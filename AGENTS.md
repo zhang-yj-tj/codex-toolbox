@@ -1,0 +1,10 @@
+# Codex Toolbox development
+
+- Windows-first, Python 3.11+, standard library only at runtime. Root `main.py` is the canonical desktop/CLI entry. Keep the management plugin independently runnable using its own `main.py`.
+- Read `docs/architecture.md` and `docs/catalog-format.md` before changing installation state or recipes.
+- Do not run user-level installs, native Codex registration, login startup, or real server deployment merely to test code. Use explicit `--home` paths in a disposable test directory.
+- Use `python main.py lock-catalog` after changing plugin or bundled-service content. Then `python main.py validate` and `python -m unittest discover -s tests -v`.
+- Keep catalog hashes pinned. Never treat hashes as publisher authentication. Avoid arbitrary shell commands in recipes, automatic pip/npm install, or force writes to Codex config/cache.
+- Retain user data, config and old artifacts across updates. Do not add purge/GC or migrations without a separate design and tests.
+- Report `prepared`, native registration and actual Codex tool loading independently. Native integration is not verified by mock CLI tests.
+- Public repository: never commit runtime receipts, credentials, `.env`, user paths, logs or personal data.

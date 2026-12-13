@@ -1,0 +1,314 @@
+from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
+from pathlib import Path
+import hashlib
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import urllib.error
+import urllib.request
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "plugins/toolbox-manager"))
+from toolbox.catalog import Catalog
+from toolbox.manager import Manager, MARKET
+from toolbox.release import bundle, lock_catalog
+from toolbox.services import probe, runtime_path
+from toolbox.storage import ToolboxError, atomic_json, download, inside, read_json, safe_unzip
+
+
+class ToolboxTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="toolbox-test-")
+        self.base = Path(self.temporary.name)
+        self.repo, self.home = self.base / "source", self.base / "app-data"
+        shutil.copytree(ROOT, self.repo, ignore=shutil.ignore_patterns(".git", "__pycache__", "dist"))
+        self.manager = Manager(self.repo, self.home)
+
+    def tearDown(self):
+        try:
+            if probe(self.home, "echo-service")["running"]:
+                self.manager.service("stop", "echo-service")
+        finally:
+            self.temporary.cleanup()
+
+    def prepare(self):
+        return self.manager.install("local-echo")
+
+    def bump(self, broken=False):
+        path = self.repo / "services/echo-service/main.py"
+        text = path.read_text(encoding="utf-8").replace('VERSION = "0.1.0"', 'VERSION = "0.2.0"')
+        if broken:
+            text = "raise RuntimeError('simulated broken release')\n" + text
+        path.write_text(text, encoding="utf-8")
+        manifest_path = self.repo / "plugins/local-echo/plugin.json"
+        manifest = read_json(manifest_path)
+        manifest["version"] = "0.2.0"
+        atomic_json(manifest_path, manifest)
+        catalog_path = self.repo / "catalog/catalog.json"
+        catalog = read_json(catalog_path)
+        catalog["plugins"][1]["version"] = "0.2.0"
+        catalog["services"][0]["version"] = "0.2.0"
+        atomic_json(catalog_path, catalog)
+        lock_catalog(self.repo)
+
+    def test_catalog_and_marketplace_paths(self):
+        self.assertTrue(Catalog(self.repo).verify()["valid"])
+        market = read_json(self.repo / ".agents/plugins/marketplace.json")
+        for plugin in market["plugins"]:
+            self.assertTrue(inside(self.repo, plugin["source"]["path"]).is_dir())
+
+    def test_duplicate_install_is_noop(self):
+        first, second = self.prepare(), self.prepare()
+        self.assertTrue(first["changed"])
+        self.assertFalse(second["changed"])
+        self.assertEqual(len(list((self.home / "packages/services/echo-service").iterdir())), 1)
+        market = read_json(self.home / "marketplace/.agents/plugins/marketplace.json")
+        self.assertEqual(market["name"], MARKET)
+        self.assertEqual(len(market["plugins"]), 1)
+
+    def test_preparation_is_not_native_registration(self):
+        self.assertEqual(self.prepare()["registration"]["status"], "not_requested")
+        check = self.manager.verify("local-echo")
+        self.assertFalse(check["native_registered"])
+        self.assertFalse(check["services_healthy"])
+
+    def test_missing_codex_is_reported_pending(self):
+        self.prepare()
+        with patch("toolbox.manager.shutil.which", return_value=None):
+            result = self.manager.register("local-echo")
+        self.assertEqual(result["status"], "pending")
+        self.assertFalse(self.manager.state()["plugins"]["local-echo"]["native_registered"])
+
+    def test_registration_requires_enabled_native_receipt(self):
+        self.prepare()
+        with patch.object(self.manager, "_codex", side_effect=[{}, {"pluginId": "test-id"}, {"installed": []}]):
+            self.assertEqual(self.manager.register("local-echo")["status"], "pending")
+        native = {"installed": [{"name": "local-echo", "marketplaceName": MARKET, "enabled": True}]}
+        with patch.object(self.manager, "_codex", side_effect=[{}, {"pluginId": "test-id"}, native]):
+            self.assertEqual(self.manager.register("local-echo")["status"], "registered")
+
+    def test_materialized_mcp_uses_current_python_and_home(self):
+        self.prepare()
+        plugin = self.manager.state()["plugins"]["local-echo"]
+        server = read_json(inside(self.home, plugin["artifact"]) / "mcp.json")["mcpServers"]["local-echo"]
+        self.assertEqual(server["command"], sys.executable)
+        self.assertEqual(server["env"]["TOOLBOX_HOME"], str(self.home.resolve()))
+
+    def test_service_start_stop_idempotence_and_auth(self):
+        self.prepare()
+        a = self.manager.service("start", "echo-service")
+        b = self.manager.service("start", "echo-service")
+        self.assertTrue(a["changed"])
+        self.assertFalse(b["changed"])
+        self.assertEqual(a["instance"], b["instance"])
+        url = f"http://127.0.0.1:{a['port']}/health"
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with self.assertRaises(urllib.error.HTTPError) as failure:
+            opener.open(url, timeout=2)
+        self.assertEqual(failure.exception.code, 401)
+        self.assertTrue(self.manager.verify("local-echo")["services_healthy"])
+        self.assertTrue(self.manager.service("stop", "echo-service")["changed"])
+        self.assertFalse(self.manager.service("stop", "echo-service")["changed"])
+
+    def test_concurrent_starts_share_one_instance(self):
+        self.prepare()
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            values = list(executor.map(lambda _: Manager(self.repo, self.home).service("start", "echo-service"), range(2)))
+        self.assertEqual(values[0]["instance"], values[1]["instance"])
+        self.assertEqual(sum(item["changed"] for item in values), 1)
+
+    def test_real_mcp_handshake_list_and_tool_call(self):
+        self.prepare()
+        self.manager.service("start", "echo-service")
+        plugin = self.manager.state()["plugins"]["local-echo"]
+        entry = inside(self.home, plugin["artifact"]) / "main.py"
+        requests = [
+            {"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "companion_message", "arguments": {}}},
+        ]
+        env = {**os.environ, "TOOLBOX_HOME": str(self.home)}
+        result = subprocess.run([sys.executable, "-B", str(entry), "--stdio"], input="".join(json.dumps(x) + "\n" for x in requests),
+                                env=env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        responses = [json.loads(x) for x in result.stdout.splitlines()]
+        self.assertEqual(len(responses), 3)
+        self.assertEqual(responses[0]["id"], 0)
+        self.assertEqual(responses[1]["result"]["tools"][0]["name"], "companion_message")
+        self.assertFalse(responses[2]["result"]["isError"])
+        self.assertIn("Hello from", responses[2]["result"]["content"][0]["text"])
+
+    def test_update_and_rollback_preserve_data_and_restart(self):
+        self.prepare()
+        self.manager.service("start", "echo-service")
+        sentinel = self.home / "data/echo-service/user-data.txt"
+        sentinel.write_text("keep me", encoding="utf-8")
+        self.bump()
+        self.assertEqual(self.manager.install("local-echo")["version"], "0.2.0")
+        self.assertEqual(probe(self.home, "echo-service")["version"], "0.2.0")
+        self.assertEqual(self.manager.rollback("local-echo")["version"], "0.1.0")
+        self.assertEqual(probe(self.home, "echo-service")["version"], "0.1.0")
+        self.assertEqual(sentinel.read_text(encoding="utf-8"), "keep me")
+
+    def test_failed_update_restores_previous_running_version(self):
+        self.prepare()
+        self.manager.service("start", "echo-service")
+        self.bump(broken=True)
+        with self.assertRaises(ToolboxError):
+            self.manager.install("local-echo")
+        self.assertEqual(self.manager.state()["plugins"]["local-echo"]["version"], "0.1.0")
+        self.assertEqual(probe(self.home, "echo-service")["version"], "0.1.0")
+
+    def test_tampered_source_rejected_before_state_change(self):
+        with (self.repo / "services/echo-service/main.py").open("a", encoding="utf-8") as stream:
+            stream.write("\n# unexpected change\n")
+        with self.assertRaises(ToolboxError):
+            self.prepare()
+        self.assertFalse((self.home / "state.json").exists())
+
+    def test_tampered_install_cannot_run(self):
+        self.prepare()
+        service = self.manager.state()["services"]["echo-service"]
+        (inside(self.home, service["artifact"]) / "main.py").write_text("bad", encoding="utf-8")
+        with self.assertRaises(ToolboxError):
+            self.manager.service("start", "echo-service")
+
+    def test_recover_interrupted_pointer_commit(self):
+        self.prepare()
+        before = self.manager.state()
+        atomic_json(self.home / "transaction.json", {"before": before})
+        atomic_json(self.home / "state.json", {"schema_version": 1, "plugins": {}, "services": {}})
+        self.assertTrue(self.manager.status()["recovery_pending"])
+        self.manager.install("local-echo")
+        self.assertEqual(self.manager.state(), before)
+        self.assertFalse((self.home / "transaction.json").exists())
+
+    def test_failed_state_restoration_keeps_journal(self):
+        self.prepare()
+        before = self.manager.state()
+        after = {"schema_version": 1, "plugins": {}, "services": {}}
+        real_write = atomic_json
+        def fail_state(path, value):
+            if Path(path).name == "state.json":
+                raise OSError("simulated disk full")
+            return real_write(path, value)
+        with patch("toolbox.manager.atomic_json", side_effect=fail_state):
+            with self.assertRaises(OSError):
+                self.manager._commit(before, after)
+        self.assertEqual(read_json(self.home / "transaction.json")["before"], before)
+        self.manager.install("local-echo")
+        self.assertEqual(self.manager.state(), before)
+
+    def test_concurrent_installs_are_deduplicated(self):
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            values = list(executor.map(lambda _: Manager(self.repo, self.home).install("local-echo"), range(2)))
+        self.assertEqual(sum(item["changed"] for item in values), 1)
+
+    @unittest.skipUnless(os.name == "nt", "Windows-specific npm shim")
+    def test_official_npm_shim_is_invoked_without_shell(self):
+        npm = self.base / "npm"
+        package = npm / "node_modules/@openai/codex"
+        (package / "bin").mkdir(parents=True)
+        atomic_json(package / "package.json", {"name": "@openai/codex"})
+        (package / "bin/codex.js").write_text("// fixture", encoding="utf-8")
+        def which(command):
+            return str(npm / "codex.cmd") if command == "codex" else "node.exe"
+        result = subprocess.CompletedProcess([], 0, stdout='{"installed": []}', stderr="")
+        with patch("toolbox.manager.shutil.which", side_effect=which), patch("toolbox.manager.subprocess.run", return_value=result) as run:
+            self.manager._codex(["plugin", "list", "--json"])
+        args, kwargs = run.call_args
+        self.assertEqual(args[0][:2], ["node.exe", str(package / "bin/codex.js")])
+        self.assertFalse(kwargs.get("shell", False))
+
+    def test_cycle_and_missing_dependency_are_rejected(self):
+        path = self.repo / "catalog/catalog.json"
+        raw = read_json(path)
+        raw["services"][0]["depends_on"] = ["echo-service"]
+        atomic_json(path, raw)
+        with self.assertRaises(ToolboxError): Catalog(self.repo)
+        raw["services"][0]["depends_on"] = ["missing"]
+        atomic_json(path, raw)
+        with self.assertRaises(ToolboxError): Catalog(self.repo)
+
+    def test_shared_service_conflict(self):
+        self.prepare()
+        state = self.manager.state()
+        state["plugins"]["other"] = {"requires": {"echo-service": "0" * 64}}
+        atomic_json(self.home / "state.json", state)
+        with self.assertRaises(ToolboxError): self.prepare()
+
+    def test_root_main_startup_json_and_error_status(self):
+        result = subprocess.run([sys.executable, "-B", str(self.repo / "main.py"), "--json", "list"],
+                                capture_output=True, text=True, encoding="utf-8", timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(json.loads(result.stdout)["result"]["plugins"]), 2)
+        result = subprocess.run([sys.executable, "-B", str(self.repo / "main.py"), "--json", "unknown-command"],
+                                capture_output=True, text=True, encoding="utf-8", timeout=10)
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse(json.loads(result.stdout)["ok"])
+
+    def test_bundle_is_reproducible_and_runnable(self):
+        a, b = bundle(self.repo, self.base / "a"), bundle(self.repo, self.base / "b")
+        self.assertEqual(a["sha256"], b["sha256"])
+        destination = self.base / "unpacked"
+        destination.mkdir()
+        safe_unzip(a["archive"], destination)
+        self.assertTrue(Catalog(destination / "codex-toolbox").verify()["valid"])
+
+    @unittest.skipUnless(shutil.which("git"), "Git unavailable")
+    def test_refresh_creates_immutable_snapshot_without_changing_install(self):
+        def git(*args):
+            return subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True, text=True, check=True).stdout.strip()
+        git("init", "-b", "main")
+        git("add", ".")
+        git("-c", "user.name=Toolbox Test", "-c", "user.email=test@example.invalid", "commit", "-m", "fixture")
+        git("remote", "add", "origin", str(self.repo))
+        result = self.manager.refresh()
+        self.assertEqual(result["commit"], git("rev-parse", "HEAD"))
+        self.assertTrue(Catalog(result["snapshot_repo"]).verify()["valid"])
+        self.assertFalse((self.home / "state.json").exists())
+
+
+class ArtifactTests(unittest.TestCase):
+    def test_path_escape_rejected(self):
+        with tempfile.TemporaryDirectory() as root:
+            for name in ["../outside", "/outside", "C:/outside", "a\\b"]:
+                with self.subTest(name=name), self.assertRaises(ToolboxError): inside(root, name)
+
+    def test_zip_traversal_link_reserved_name_and_duplicates(self):
+        for names in [["../outside"], ["CON.txt"], ["name", "NAME"], ["trailing. "], ["link"]]:
+            with self.subTest(names=names), tempfile.TemporaryDirectory() as root:
+                data = BytesIO()
+                with zipfile.ZipFile(data, "w") as bundle:
+                    for name in names:
+                        entry = zipfile.ZipInfo(name)
+                        if name == "link": entry.external_attr = (stat.S_IFLNK | 0o777) << 16
+                        bundle.writestr(entry, "payload")
+                data.seek(0)
+                with self.assertRaises(ToolboxError): safe_unzip(data, Path(root))
+
+    def test_download_checksum_and_https_requirement(self):
+        class Response(BytesIO):
+            url = "https://example.invalid/artifact.zip"
+        with tempfile.TemporaryDirectory() as root:
+            target = Path(root) / "file"
+            payload = b"test artifact"
+            with patch("toolbox.storage.urllib.request.urlopen", return_value=Response(payload)):
+                download(Response.url, target, hashlib.sha256(payload).hexdigest())
+            self.assertEqual(target.read_bytes(), payload)
+            with patch("toolbox.storage.urllib.request.urlopen", return_value=Response(payload)):
+                with self.assertRaises(ToolboxError): download(Response.url, target, "0" * 64)
+            with self.assertRaises(ToolboxError): download("http://example.invalid/file", target, "0" * 64)
+
+
+if __name__ == "__main__":
+    unittest.main()

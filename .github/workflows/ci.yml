@@ -1,0 +1,38 @@
+name: Validate toolbox
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        python: ['3.11', '3.12']
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Validate pinned catalog
+        run: python main.py --json validate
+      - name: Integration and failure tests
+        run: python -m unittest discover -s tests -v
+      - name: Build portable distribution
+        run: python main.py --json bundle --output dist
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: toolbox-${{ matrix.os }}-py${{ matrix.python }}
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS

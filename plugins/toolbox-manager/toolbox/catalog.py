@@ -1,0 +1,127 @@
+"""Validate the project's service catalog, distinct from Codex marketplace JSON."""
+from pathlib import Path
+import re
+import sys
+
+from .storage import ToolboxError, identifier, inside, read_json, tree_digest
+
+
+class Catalog:
+    def __init__(self, root):
+        self.root = Path(root).resolve()
+        self.raw = read_json(self.root / "catalog/catalog.json")
+        if not isinstance(self.raw, dict) or not all(key in self.raw for key in ["schema_version", "marketplace", "plugins", "services"]):
+            raise ToolboxError("Catalog must contain schema_version, marketplace, plugins and services")
+        if self.raw.get("schema_version") != 1:
+            raise ToolboxError("Unsupported catalog schema; update the manager first")
+        identifier(self.raw["marketplace"])
+        self.plugins = self._index("plugins")
+        self.services = self._index("services")
+        for item in [*self.plugins.values(), *self.services.values()]:
+            if not re.fullmatch(r"\d+\.\d+\.\d+", item.get("version", "")):
+                raise ToolboxError("Versions must be exact numeric x.y.z values")
+            if not re.fullmatch(r"[0-9a-f]{64}", item.get("sha256", "")):
+                raise ToolboxError(f"Missing content digest for {item['id']}")
+        for item in self.plugins.values():
+            if not all(key in item for key in ["title", "description", "path", "services", "platforms"]):
+                raise ToolboxError("Incomplete plugin entry")
+            inside(self.root, item["path"])
+            self._platforms(item)
+            self.dependencies(item["id"])
+        for item in self.services.values():
+            if not all(key in item for key in ["description", "runner", "entrypoint", "source", "depends_on", "platforms"]):
+                raise ToolboxError("Incomplete service entry")
+            self._platforms(item)
+            if item.get("runner") != "python-http":
+                raise ToolboxError("v1 supports only python-http service recipes")
+            inside(self.root, item["entrypoint"])
+            if item.get("source", {}).get("type") not in {"bundled", "https-zip"}:
+                raise ToolboxError("Unsupported artifact source")
+            if item["source"]["type"] == "bundled":
+                inside(self.root, item["source"]["path"])
+        for service_id in self.services:
+            self._walk_services([service_id])
+
+    def _index(self, key):
+        result = {}
+        if not isinstance(self.raw.get(key), list):
+            raise ToolboxError(f"{key} must be an array")
+        for value in self.raw.get(key, []):
+            if not isinstance(value, dict) or "id" not in value:
+                raise ToolboxError(f"Invalid {key} record")
+            component_id = identifier(value["id"])
+            if component_id in result:
+                raise ToolboxError(f"Duplicate {key} entry: {component_id}")
+            result[component_id] = value
+        return result
+
+    def _platforms(self, item):
+        platforms = item["platforms"]
+        if not isinstance(platforms, list) or not platforms or any(p not in {"windows", "linux", "darwin"} for p in platforms):
+            raise ToolboxError("Invalid supported platforms")
+        dependency_key = "services" if "services" in item else "depends_on"
+        if not isinstance(item[dependency_key], list):
+            raise ToolboxError("Dependencies must be an array")
+        for dep in item[dependency_key]:
+            identifier(dep)
+
+    def _walk_services(self, roots):
+        ordered, visited, visiting = [], set(), set()
+
+        def visit(component_id):
+            if component_id in visiting:
+                raise ToolboxError("Service dependency cycle")
+            if component_id in visited:
+                return
+            if component_id not in self.services:
+                raise ToolboxError(f"Unknown service dependency: {component_id}")
+            visiting.add(component_id)
+            for dep in self.services[component_id].get("depends_on", []):
+                visit(dep)
+            visiting.remove(component_id)
+            visited.add(component_id)
+            ordered.append(self.services[component_id])
+        for root in roots:
+            visit(root)
+        return ordered
+
+    def dependencies(self, plugin_id):
+        if plugin_id not in self.plugins:
+            raise ToolboxError(f"Unknown plugin: {plugin_id}")
+        return self._walk_services(self.plugins[plugin_id].get("services", []))
+
+    def verify(self):
+        for plugin in self.plugins.values():
+            directory = inside(self.root, plugin["path"])
+            if tree_digest(directory) != plugin["sha256"]:
+                raise ToolboxError(f"Plugin content mismatch: {plugin['id']}")
+            manifest = read_json(directory / "plugin.json")
+            if manifest.get("name") != plugin["id"] or manifest.get("version") != plugin["version"]:
+                raise ToolboxError(f"Plugin manifest/catalog mismatch: {plugin['id']}")
+        for service in self.services.values():
+            source = service["source"]
+            if source["type"] == "bundled":
+                directory = inside(self.root, source["path"])
+                if tree_digest(directory) != service["sha256"]:
+                    raise ToolboxError(f"Service content mismatch: {service['id']}")
+                if not inside(directory, service["entrypoint"]).is_file():
+                    raise ToolboxError("Service entrypoint missing")
+        return {"valid": True, "plugins": len(self.plugins), "services": len(self.services)}
+
+    def plan(self, plugin_id, state):
+        if sys.version_info < (3, 11):
+            raise ToolboxError("Python 3.11+ is required")
+        from platform import system
+        platform = system().lower()
+        entries = [self.plugins.get(plugin_id), *self.dependencies(plugin_id)]
+        for entry in entries:
+            if platform not in entry.get("platforms", ["windows", "linux", "darwin"]):
+                raise ToolboxError(f"Unsupported platform for {entry['id']}: {platform}")
+        return {
+            "plugin": plugin_id,
+            "version": self.plugins[plugin_id]["version"],
+            "services": [{"id": item["id"], "version": item["version"]} for item in entries[1:]],
+            "installed": plugin_id in state.get("plugins", {}),
+            "native_registration": "Explicit --register-codex; requires a working Codex CLI",
+            "data_migration": "Not supported in v1; data-format changes must be handled separately",
+        }

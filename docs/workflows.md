@@ -1,0 +1,81 @@
+# 完整操作流程
+
+## 首次接入
+
+1. 将 `zhang-yj-tj/codex-toolbox` 作为市场来源添加到 Codex；仅安装 `toolbox-manager`。
+2. 新建可执行本地命令的 Codex 任务，调用 `manage-toolbox`。普通网页会话或云执行环境不等同于 Windows 本机。
+3. 管理 Skill 定位已有 checkout/ZIP 目录，或在授权工作区克隆仓库。`--repo` 必须指向包含 `catalog/catalog.json` 的根目录。
+4. `doctor` 返回 Python、Git、Codex CLI 与 HOME。检查失败不能通过假定环境就绪跳过。
+5. `validate` 核验插件和随仓库分发服务的内容摘要；`list` 按用户目标搜索。
+
+只有市场配置、未安装管理插件时，模型不一定有主动读取整个市场或部署服务的流程。首次安装管理插件是必要的自举步骤。
+
+## 按需安装
+
+1. `plan PLUGIN` 检查 ID、平台、依赖和安装状态。
+2. 锁定 HOME，恢复任何遗留 journal，读取当前状态。
+3. 验证源码目录/下载包；HTTPS ZIP 先验证压缩包摘要，再验证解压后目录摘要。提取拒绝路径越界、链接、Windows 保留名与大小超限。
+4. 把服务和插件写入版本目录。插件 MCP 配置中 `python` 被替换为当前 Python 绝对路径，并加入本次 HOME。
+5. 写历史回退记录，原子切换本地市场和 state 指针。
+6. 指定 `--register-codex` 时，调用官方 CLI 添加本地市场并安装该插件，再查询安装列表确认 enabled 状态。
+7. 启动依赖服务；验证包内容和健康状态；在新 Codex 任务中调用实际 MCP 工具确认客户端加载。
+
+安装操作返回的 `prepared=true` 只表示本项目包准备成功。`registration.status=registered` 仅表示 CLI 确认安装启用；最终工具是否在当前任务可调用需另行核验。CLI 的成功回执不等同于外部服务授权。
+
+## 首个端到端示例
+
+```powershell
+python main.py --json install local-echo
+python main.py --json service start echo-service
+python main.py --json verify local-echo
+```
+
+CLI 可用时执行 `register local-echo`，新建 Codex 任务并说：“调用 local-echo 的 companion_message，验证配套服务。”
+
+示例链路：`check-companion Skill → MCP stdio 适配器 → 127.0.0.1 随机端口服务 → 真实返回值`。适配器缺失服务时返回 MCP `isError`，不会伪造问候。服务凭据由每次启动随机生成，状态输出不包含凭据。
+
+## 配置
+
+- 无外部账户的示例只需要 HOME；服务端口由系统选择。
+- 新业务插件需要路径、账号、密钥时，应在清单/文档说明必要输入，由管理 Skill 收集，并通过对应业务服务的配置接口保存。
+- v1 没有通用 `configure` 命令或凭据存储服务，不声称任意第三方 MCP 都能自动配置。
+- 同一安装一直使用同一个 HOME；配置与数据放在版本目录之外。Codex 插件缓存内文件不可作为持久配置。
+
+## 更新
+
+1. 用户要求更新特定插件后，运行 `refresh --ref main`。Git checkout 只 fetch，不执行 pull/reset，不触碰用户未提交文件。
+2. 把指定 commit 解出到 `HOME/sources/COMMIT`，校验目录。返回 snapshot 路径；这一步不执行新源码或修改安装版本。
+3. 检查变更和兼容性。用新快照作为 `--repo` 运行 `plan`，再 `update PLUGIN --register-codex`。
+4. 更新依赖的服务内容时，暂停运行的已验证实例，切换后重启。原来未运行的服务不会仅因更新自动启动。
+5. 校验健康状态，并开启新 Codex 会话验证工具。管理插件更新也要新会话；旧会话不会自动切换正在运行的 Python 代码。
+
+ZIP 分发包没有 `.git`，因此不运行 `refresh`；下载并校验新版 ZIP 后把新目录作为 `--repo` 即可。
+
+当前共享服务必须保持与其他已安装插件固定摘要兼容。不兼容会停止安装；跨插件协调升级尚未实现。数据格式升级也不自动执行，必须先单独设计迁移及备份。
+
+## 回滚
+
+`rollback PLUGIN --register-codex` 读取该插件上一次版本记录，验证保留的旧文件并检查共享依赖，停止相关运行实例，恢复版本指针后重启。只安装过一次时会拒绝回滚。
+
+回滚后重新注册 Codex，否则可能仍加载旧的客户端缓存。原生注册失败会明确返回 pending；服务重启失败会返回列表。数据不删除，数据库迁移不会被反向执行。
+
+## 失败与重试
+
+| 情况 | 行为与下一步 |
+|---|---|
+| 下载失败/校验失败 | 停止，不切换当前版本；检查来源后重试 |
+| 同时重复安装/启动 | 文件锁串行执行；相同内容和已运行实例复用 |
+| Codex CLI 缺失/认证失败 | 保留 prepared，返回 pending；解决 CLI 或在桌面 UI 安装 |
+| 新服务启动失败 | 尽力恢复旧指针并重启旧版本，必须检查最终状态 |
+| journal 遗留 | status 提示；下一次变更先恢复旧指针 |
+| 磁盘满/权限不足 | 返回错误；若恢复也失败，保留 journal 供恢复 |
+| 服务身份不符 | 不发关闭请求，不按 PID 杀进程 |
+| 包目录被修改 | 拒绝运行/覆盖；先保留现场检查，不能绕过摘要 |
+
+退出码：0 成功；1 错误；3 部分完成或验证未通过。模型应读取完整 JSON，尤其检查 registration、services_healthy、restart_failures。
+
+## 维护者发布
+
+新增或修改内容 → 按版本号更新清单和 manifest → `lock-catalog` → 校验/测试 → 提交 → CI → 版本 tag → Release ZIP 和 SHA256SUMS。
+
+首次交付的 Actions 配置在仓库中。是否成功执行，以 Actions 实际状态为准；设置 workflow 不代表已经发布版本包。

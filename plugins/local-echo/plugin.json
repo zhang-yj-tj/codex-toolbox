@@ -1,0 +1,19 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "local-echo",
+  "version": "0.1.0",
+  "description": "Read-only reference MCP plugin backed by a separately managed local companion service.",
+  "author": {"name": "zhang-yj-tj"},
+  "license": "MIT",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "本地服务连通测试",
+        "shortDescription": "验证插件、MCP 和额外服务的完整分发链路",
+        "developerName": "zhang-yj-tj",
+        "category": "Developer Tools",
+        "capabilities": ["Read"]
+      }
+    }
+  }
+}

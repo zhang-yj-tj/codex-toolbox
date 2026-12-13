@@ -1,0 +1,3 @@
+interface:
+  display_name: "本地服务连通测试"
+  short_description: "Verify the real MCP adapter and its local companion service"

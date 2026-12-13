@@ -1,0 +1,29 @@
+name: Publish portable release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Check catalog and tests
+        run: |
+          python main.py validate
+          python -m unittest discover -s tests -v
+      - name: Build portable distribution
+        run: python main.py bundle --output dist
+      - name: Publish archive and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/*.zip dist/SHA256SUMS --verify-tag --title "$GITHUB_REF_NAME" --generate-notes

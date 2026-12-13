@@ -1,0 +1,355 @@
+"""Receipted installation and version switching; no arbitrary recipe shell commands."""
+from copy import deepcopy
+from pathlib import Path
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import uuid
+
+from .catalog import Catalog
+from . import services
+from .storage import (ToolboxError, atomic_json, copy_tree, default_home, download,
+                      identifier, inside, mutation_lock, read_json, safe_unzip, tree_digest)
+
+MARKET = "codex-toolbox-managed"
+
+
+class Manager:
+    def __init__(self, repo=None, home=None):
+        self.repo = Path(repo).expanduser().resolve() if repo else None
+        self.home = Path(home).expanduser().resolve() if home else default_home().resolve()
+
+    def catalog(self):
+        if not self.repo:
+            raise ToolboxError("Select a toolbox checkout with --repo PATH (see README bootstrap)")
+        return Catalog(self.repo)
+
+    def state(self):
+        state = read_json(self.home / "state.json", {"schema_version": 1, "plugins": {}, "services": {}})
+        if state.get("schema_version") != 1:
+            raise ToolboxError("Unsupported installation state schema")
+        return state
+
+    def _marketplace(self, state):
+        entries = []
+        root = self.home / "marketplace"
+        for key, item in sorted(state["plugins"].items()):
+            path = inside(self.home, item["artifact"])
+            relative = path.relative_to(root).as_posix()
+            entries.append({"name": key, "source": {"source": "local", "path": "./" + relative},
+                            "policy": {"installation": "AVAILABLE", "authentication": "ON_USE"},
+                            "category": "Developer Tools"})
+        atomic_json(root / ".agents/plugins/marketplace.json", {
+            "name": MARKET, "interface": {"displayName": "My Toolbox · Installed Versions"}, "plugins": entries})
+
+    def _recover(self):
+        path = self.home / "transaction.json"
+        if path.exists():
+            journal = read_json(path)
+            self._marketplace(journal["before"])
+            atomic_json(self.home / "state.json", journal["before"])
+            path.unlink()
+
+    def _commit(self, before, after):
+        journal = self.home / "transaction.json"
+        atomic_json(journal, {"before": before})
+        try:
+            self._marketplace(after)
+            atomic_json(self.home / "state.json", after)
+        except Exception:
+            # Retain the journal if restoration itself fails (e.g. disk full).
+            self._marketplace(before)
+            atomic_json(self.home / "state.json", before)
+            journal.unlink()
+            raise
+        else:
+            journal.unlink()
+
+    def list(self, query=""):
+        catalog = self.catalog()
+        entries = list(catalog.plugins.values())
+        if query:
+            entries = [x for x in entries if query.casefold() in json.dumps(x, ensure_ascii=False).casefold()]
+        return {"plugins": entries, "source": str(catalog.root)}
+
+    def doctor(self):
+        return {"python": sys.version.split()[0], "python_executable": sys.executable,
+                "codex_cli": shutil.which("codex"), "git": shutil.which("git"),
+                "repo": str(self.repo) if self.repo else None, "home": str(self.home),
+                "native_codex_tested": False}
+
+    def plan(self, plugin_id):
+        return self.catalog().plan(identifier(plugin_id), self.state())
+
+    def _stage(self, item, kind):
+        staging = self.home / "staging"
+        staging.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=staging) as temporary:
+            temp = Path(temporary)
+            directory = temp / "payload"
+            if kind == "plugins":
+                copy_tree(inside(self.repo, item["path"]), directory)
+            elif item["source"]["type"] == "bundled":
+                copy_tree(inside(self.repo, item["source"]["path"]), directory)
+            else:
+                archive = temp / "artifact.zip"
+                source = item["source"]
+                download(source["url"], archive, source["archive_sha256"])
+                directory.mkdir()
+                safe_unzip(archive, directory)
+            if tree_digest(directory) != item["sha256"]:
+                raise ToolboxError(f"Content verification failed for {item['id']}")
+            if kind == "plugins" and (directory / "mcp.json").exists():
+                mcp = read_json(directory / "mcp.json")
+                for server in mcp.get("mcpServers", {}).values():
+                    if server.get("type") == "stdio" and server.get("command") == "python":
+                        server["command"] = sys.executable
+                        server.setdefault("env", {})["TOOLBOX_HOME"] = str(self.home)
+                atomic_json(directory / "mcp.json", mcp)
+            relative = ("marketplace/plugins" if kind == "plugins" else "packages/services")
+            relative += f"/{item['id']}/{item['version']}-{item['sha256'][:12]}"
+            destination = inside(self.home, relative)
+            installed_digest = tree_digest(directory)
+            if destination.exists():
+                if tree_digest(destination) != installed_digest:
+                    raise ToolboxError(f"Installed artifact was modified: {destination}. Preserve it for inspection before repair.")
+            else:
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(directory, destination)
+            result = {"version": item["version"], "source_sha256": item["sha256"],
+                      "installed_sha256": installed_digest, "artifact": relative}
+            if kind == "services":
+                if not inside(destination, item["entrypoint"]).is_file():
+                    raise ToolboxError("Service package is missing its entrypoint")
+                result["entrypoint"] = item["entrypoint"]
+            return result
+
+    def _verify_installed(self, item):
+        if tree_digest(inside(self.home, item["artifact"])) != item["installed_sha256"]:
+            raise ToolboxError("Installed files changed; refusing to run or roll back to unverified code")
+
+    def _conflicts(self, state, plugin_id, wanted):
+        for other_id, other in state["plugins"].items():
+            if other_id == plugin_id:
+                continue
+            for service_id, digest in wanted.items():
+                expected = other.get("requires", {}).get(service_id)
+                if expected and expected != digest:
+                    raise ToolboxError(f"Shared service conflict: {service_id} is pinned by {other_id}. Coordinated upgrades are not supported in v1.")
+
+    def install(self, plugin_id, register=False):
+        plugin_id = identifier(plugin_id)
+        with mutation_lock(self.home):
+            self._recover()
+            catalog, before = self.catalog(), self.state()
+            catalog.plan(plugin_id, before)
+            catalog.verify()
+            dependencies = catalog.dependencies(plugin_id)
+            wanted = {s["id"]: s["sha256"] for s in dependencies}
+            self._conflicts(before, plugin_id, wanted)
+            after = deepcopy(before)
+            for service in dependencies:
+                after["services"][service["id"]] = self._stage(service, "services")
+            candidate = self._stage(catalog.plugins[plugin_id], "plugins")
+            old = before["plugins"].get(plugin_id)
+            unchanged = bool(old and old["installed_sha256"] == candidate["installed_sha256"]
+                             and old.get("requires", {}) == wanted)
+            candidate.update({"requires": wanted, "native_registered": False})
+            if unchanged:
+                candidate = old
+            else:
+                receipt_id = uuid.uuid4().hex
+                candidate["previous_receipt"] = receipt_id
+                atomic_json(self.home / "history" / plugin_id / f"{receipt_id}.json", {
+                    "plugin": old, "services": {key: before["services"].get(key) for key in wanted}})
+            after["plugins"][plugin_id] = candidate
+            running = [s["id"] for s in dependencies if services.probe(self.home, s["id"])["running"]
+                       and before["services"].get(s["id"]) != after["services"].get(s["id"])]
+            try:
+                for service_id in running:
+                    services.stop(self.home, service_id)
+                self._commit(before, after)
+                for service_id in running:
+                    services.start(self.home, service_id, after["services"][service_id])
+            except Exception as exc:
+                # Revert pointers and restart previous user-level processes; user data stays untouched.
+                for service_id in running:
+                    try:
+                        services.stop(self.home, service_id)
+                    except Exception:
+                        pass
+                self._commit(before, before)
+                failures = []
+                for service_id in running:
+                    try:
+                        services.start(self.home, service_id, before["services"][service_id])
+                    except Exception:
+                        failures.append(service_id)
+                raise ToolboxError(f"Version switch failed; previous pointers restored. Restart failures: {failures}") from exc
+            registration = self._register(plugin_id) if register else {"status": "not_requested"}
+            return {"plugin": plugin_id, "version": candidate["version"], "changed": not unchanged,
+                    "prepared": True, "registration": registration,
+                    "services": [s["id"] for s in dependencies],
+                    "next": "Start required services, verify, and open a new Codex session after registration"}
+
+    def _codex(self, arguments):
+        executable = shutil.which("codex")
+        if not executable:
+            raise ToolboxError("Codex CLI not found. Install the official CLI or install the prepared plugin through the desktop UI.")
+        prefix = [executable]
+        # Invoke the official npm entry with Node, never interpolate a .cmd command line.
+        if os.name == "nt" and Path(executable).suffix.lower() in {".cmd", ".bat"}:
+            package = Path(executable).parent / "node_modules/@openai/codex"
+            script = package / "bin/codex.js"
+            node = shutil.which("node")
+            if not node or not script.is_file() or read_json(package / "package.json").get("name") != "@openai/codex":
+                raise ToolboxError("Unrecognized Codex shell shim. Use the official npm installation with Node on PATH, a native codex.exe, or the desktop UI.")
+            prefix = [node, str(script)]
+        result = subprocess.run([*prefix, *arguments], text=True, encoding="utf-8", errors="replace",
+                                capture_output=True, timeout=120)
+        if result.returncode:
+            raise ToolboxError("Codex command failed. Local packages remain prepared; inspect Codex CLI directly and retry registration.")
+        try:
+            return json.loads(result.stdout)
+        except ValueError as exc:
+            raise ToolboxError("Codex did not return JSON; update the CLI and retry") from exc
+
+    def _register(self, plugin_id):
+        state = self.state()
+        if plugin_id not in state["plugins"]:
+            raise ToolboxError("Prepare the plugin with install first")
+        try:
+            self._codex(["plugin", "marketplace", "add", str(self.home / "marketplace"), "--json"])
+            receipt = self._codex(["plugin", "add", f"{plugin_id}@{MARKET}", "--json"])
+            installed = self._codex(["plugin", "list", "--json"])
+            matches = [x for x in installed.get("installed", []) if x.get("name") == plugin_id
+                       and x.get("marketplaceName") == MARKET and x.get("enabled") is True]
+            if not matches:
+                raise ToolboxError("Codex did not confirm the plugin is installed and enabled")
+            state["plugins"][plugin_id]["native_registered"] = True
+            atomic_json(self.home / "state.json", state)
+            return {"status": "registered", "new_session_required": True,
+                    "plugin_id": receipt.get("pluginId")}
+        except (ToolboxError, subprocess.TimeoutExpired, OSError) as exc:
+            state["plugins"][plugin_id]["native_registered"] = False
+            atomic_json(self.home / "state.json", state)
+            return {"status": "pending", "reason": str(exc), "new_session_required": True}
+
+    def register(self, plugin_id):
+        with mutation_lock(self.home):
+            self._recover()
+            return self._register(identifier(plugin_id))
+
+    def service(self, action, service_id):
+        service_id = identifier(service_id)
+        with mutation_lock(self.home):
+            self._recover()
+            state = self.state()
+            if service_id not in state["services"]:
+                raise ToolboxError("Install a plugin that requires this service first")
+            if action == "start":
+                self._verify_installed(state["services"][service_id])
+                return services.start(self.home, service_id, state["services"][service_id])
+            if action == "stop":
+                return services.stop(self.home, service_id)
+            raise ToolboxError("Unknown service action")
+
+    def status(self):
+        state = self.state()
+        return {"plugins": state["plugins"], "services": {
+            key: {"installed_version": value["version"], **services.probe(self.home, key)}
+            for key, value in state["services"].items()},
+            "recovery_pending": (self.home / "transaction.json").exists()}
+
+    def verify(self, plugin_id):
+        state = self.state()
+        if plugin_id not in state["plugins"]:
+            raise ToolboxError("Plugin is not prepared")
+        item = state["plugins"][plugin_id]
+        self._verify_installed(item)
+        checks = {}
+        for key, digest in item["requires"].items():
+            service = state["services"][key]
+            self._verify_installed(service)
+            status = services.probe(self.home, key)
+            checks[key] = {**status, "healthy": status["running"] and status.get("version") == service["version"]
+                           and service["source_sha256"] == digest}
+        return {"plugin": plugin_id, "files_valid": True, "services": checks,
+                "services_healthy": all(x["healthy"] for x in checks.values()),
+                "native_registered": item["native_registered"],
+                "codex_session_loaded": "unknown; verify the actual tool in a new Codex session"}
+
+    def rollback(self, plugin_id, register=False):
+        plugin_id = identifier(plugin_id)
+        with mutation_lock(self.home):
+            self._recover()
+            before = self.state()
+            current = before["plugins"].get(plugin_id)
+            if not current or not current.get("previous_receipt"):
+                raise ToolboxError("No previous version receipt")
+            receipt = read_json(inside(self.home, f"history/{plugin_id}/{current['previous_receipt']}.json"))
+            previous = receipt["plugin"]
+            if previous is None:
+                raise ToolboxError("This was the first installation; no previous version to restore")
+            self._verify_installed(previous)
+            self._conflicts(before, plugin_id, previous.get("requires", {}))
+            after = deepcopy(before)
+            restored = deepcopy(previous)
+            restored["native_registered"] = False
+            after["plugins"][plugin_id] = restored
+            for key, value in receipt["services"].items():
+                if value is not None:
+                    self._verify_installed(value)
+                    after["services"][key] = value
+            running = [key for key in receipt["services"] if services.probe(self.home, key)["running"]]
+            for key in running:
+                services.stop(self.home, key)
+            self._commit(before, after)
+            errors = []
+            for key in running:
+                try:
+                    services.start(self.home, key, after["services"][key])
+                except Exception:
+                    errors.append(key)
+            registration = self._register(plugin_id) if register else {"status": "not_requested"}
+            return {"plugin": plugin_id, "version": previous["version"], "rolled_back": True,
+                    "registration": registration, "restart_failures": errors, "data_preserved": True}
+
+    def refresh(self, ref="main"):
+        """Fetch a new immutable source snapshot without changing the user's checkout."""
+        import re
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", ref) or ".." in ref:
+            raise ToolboxError("Invalid Git ref")
+        if not self.repo or not (self.repo / ".git").exists():
+            raise ToolboxError("Refresh requires a Git checkout; ZIP users should download the next release")
+        git = shutil.which("git")
+        if not git:
+            raise ToolboxError("Git is required to refresh")
+        def run(args):
+            result = subprocess.run([git, "-C", str(self.repo), *args], capture_output=True,
+                                    text=True, encoding="utf-8", errors="replace", timeout=120)
+            if result.returncode:
+                raise ToolboxError("Git refresh failed; check origin access and the requested ref")
+            return result.stdout.strip()
+        with mutation_lock(self.home):
+            run(["fetch", "origin", ref])
+            commit = run(["rev-parse", "FETCH_HEAD^{commit}"])
+            if not re.fullmatch(r"[0-9a-f]{40,64}", commit):
+                raise ToolboxError("Unexpected Git commit ID")
+            destination = self.home / "sources" / commit
+            if not destination.exists():
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                with tempfile.TemporaryDirectory(dir=destination.parent) as temp:
+                    archive = Path(temp) / "source.zip"
+                    run(["archive", "--format=zip", "--output", str(archive), commit])
+                    payload = Path(temp) / "payload"
+                    payload.mkdir()
+                    safe_unzip(archive, payload)
+                    Catalog(payload).verify()
+                    os.replace(payload, destination)
+            Catalog(destination).verify()
+            return {"commit": commit, "snapshot_repo": str(destination), "installed_changed": False,
+                    "next": "Use --repo snapshot_repo to plan and update selected plugins; review code before executing it"}

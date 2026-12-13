@@ -1,0 +1,57 @@
+{
+  "$schema": "../schemas/catalog.schema.json",
+  "schema_version": 1,
+  "marketplace": "codex-toolbox",
+  "plugins": [
+    {
+      "id": "toolbox-manager",
+      "version": "0.1.0",
+      "title": "工具库管理器",
+      "description": "通过自然语言查询、安装、更新和验证个人工具库。",
+      "path": "plugins/toolbox-manager",
+      "sha256": "5f74333ae43ce74dcc65053331eb790944ef52b707615f5ead0faeab9225066f",
+      "platforms": [
+        "windows",
+        "linux",
+        "darwin"
+      ],
+      "services": []
+    },
+    {
+      "id": "local-echo",
+      "version": "0.1.0",
+      "title": "本地服务连通测试",
+      "description": "只读示例：MCP 适配器调用独立本地服务，验证完整安装链路。",
+      "path": "plugins/local-echo",
+      "sha256": "e44cf63b3c628c7eb8427951d4c35efa461e77ac74e4e609a8c9279b8c023014",
+      "platforms": [
+        "windows",
+        "linux",
+        "darwin"
+      ],
+      "services": [
+        "echo-service"
+      ]
+    }
+  ],
+  "services": [
+    {
+      "id": "echo-service",
+      "version": "0.1.0",
+      "description": "Python 标准库示例服务；仅监听回环地址，使用随机端口与每实例凭据。",
+      "runner": "python-http",
+      "entrypoint": "main.py",
+      "source": {
+        "type": "bundled",
+        "path": "services/echo-service"
+      },
+      "sha256": "ebc35484505f097a377198620b1813abcbc64e4dc2f961911de17b916ebf1e12",
+      "platforms": [
+        "windows",
+        "linux",
+        "darwin"
+      ],
+      "depends_on": []
+    }
+  ]
+}
