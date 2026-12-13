@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.env.*
+!.env.example
+dist/
+.toolbox/
+*.log
+runtime.json
+state.json
+transaction.json
+.DS_Store
