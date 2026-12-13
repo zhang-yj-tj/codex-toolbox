@@ -221,6 +221,12 @@ class Manager:
         state = self.state()
         if plugin_id not in state["plugins"]:
             raise ToolboxError("Prepare the plugin with install first")
+        self._verify_installed(state["plugins"][plugin_id])
+        for service_id, digest in state["plugins"][plugin_id].get("requires", {}).items():
+            service = state["services"][service_id]
+            if service["source_sha256"] != digest:
+                raise ToolboxError("Prepared service no longer matches the plugin's pinned dependency")
+            self._verify_installed(service)
         try:
             self._codex(["plugin", "marketplace", "add", str(self.home / "marketplace"), "--json"])
             receipt = self._codex(["plugin", "add", f"{plugin_id}@{MARKET}", "--json"])

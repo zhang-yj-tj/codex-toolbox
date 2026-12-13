@@ -146,6 +146,8 @@ def safe_unzip(archive, target, max_bytes=256 * 1024 * 1024):
             name = member.filename.rstrip("/")
             if not name:
                 continue
+            if name != PurePosixPath(name).as_posix():
+                raise ToolboxError("Non-canonical archive path")
             target_path = inside(target, name)
             key = name.casefold()
             if key in seen:

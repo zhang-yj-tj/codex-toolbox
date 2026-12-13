@@ -9,7 +9,7 @@
       "title": "工具库管理器",
       "description": "通过自然语言查询、安装、更新和验证个人工具库。",
       "path": "plugins/toolbox-manager",
-      "sha256": "902ec6c4bcfed0cb9de3135c4bd1f917209d23d734296f579dfa2690a5c8b5b0",
+      "sha256": "841c736a4ed94bb96f7a7a28d60d30f41386995d1e91944877a5e7f4c2ae6637",
       "platforms": [
         "windows",
         "linux",

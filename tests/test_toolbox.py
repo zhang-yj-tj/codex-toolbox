@@ -182,6 +182,15 @@ class ToolboxTests(unittest.TestCase):
         with self.assertRaises(ToolboxError):
             self.manager.service("start", "echo-service")
 
+    def test_tampered_plugin_cannot_be_registered(self):
+        self.prepare()
+        plugin = self.manager.state()["plugins"]["local-echo"]
+        (inside(self.home, plugin["artifact"]) / "main.py").write_text("unexpected", encoding="utf-8")
+        with patch.object(self.manager, "_codex") as native:
+            with self.assertRaises(ToolboxError):
+                self.manager.register("local-echo")
+            native.assert_not_called()
+
     def test_recover_interrupted_pointer_commit(self):
         self.prepare()
         before = self.manager.state()
@@ -297,7 +306,7 @@ class ArtifactTests(unittest.TestCase):
                 with self.subTest(name=name), self.assertRaises(ToolboxError): inside(root, name)
 
     def test_zip_traversal_link_reserved_name_and_duplicates(self):
-        for names in [["../outside"], ["CON.txt"], ["name", "NAME"], ["trailing. "], ["link"]]:
+        for names in [["../outside"], ["CON.txt"], ["name", "NAME"], ["a/file", "a/./file"], ["trailing. "], ["link"]]:
             with self.subTest(names=names), tempfile.TemporaryDirectory() as root:
                 data = BytesIO()
                 with zipfile.ZipFile(data, "w") as bundle:
