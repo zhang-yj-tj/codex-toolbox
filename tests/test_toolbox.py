@@ -21,7 +21,7 @@ from toolbox.catalog import Catalog
 from toolbox.manager import Manager, MARKET
 from toolbox.release import bundle, lock_catalog
 from toolbox.services import probe, runtime_path
-from toolbox.storage import ToolboxError, atomic_json, download, inside, read_json, safe_unzip
+from toolbox.storage import ToolboxError, atomic_json, download, inside, read_json, safe_unzip, tree_digest
 
 
 class ToolboxTests(unittest.TestCase):
@@ -259,6 +259,8 @@ class ToolboxTests(unittest.TestCase):
     def test_bundle_is_reproducible_and_runnable(self):
         a, b = bundle(self.repo, self.base / "a"), bundle(self.repo, self.base / "b")
         self.assertEqual(a["sha256"], b["sha256"])
+        with zipfile.ZipFile(a["archive"]) as archive:
+            self.assertEqual(archive.namelist(), sorted(archive.namelist()))
         destination = self.base / "unpacked"
         destination.mkdir()
         safe_unzip(a["archive"], destination)
@@ -279,6 +281,16 @@ class ToolboxTests(unittest.TestCase):
 
 
 class ArtifactTests(unittest.TestCase):
+    def test_content_digest_uses_platform_independent_order(self):
+        with tempfile.TemporaryDirectory() as root:
+            values = {"Z.txt": b"first", "a.txt": b"second"}
+            expected = hashlib.sha256()
+            for name in sorted(values):
+                (Path(root) / name).write_bytes(values[name])
+                expected.update(name.encode() + b"\0")
+                expected.update(hashlib.sha256(values[name]).digest())
+            self.assertEqual(tree_digest(root), expected.hexdigest())
+
     def test_path_escape_rejected(self):
         with tempfile.TemporaryDirectory() as root:
             for name in ["../outside", "/outside", "C:/outside", "a\\b"]:
@@ -308,6 +320,28 @@ class ArtifactTests(unittest.TestCase):
             with patch("toolbox.storage.urllib.request.urlopen", return_value=Response(payload)):
                 with self.assertRaises(ToolboxError): download(Response.url, target, "0" * 64)
             with self.assertRaises(ToolboxError): download("http://example.invalid/file", target, "0" * 64)
+
+
+@unittest.skipUnless(os.environ.get("TOOLBOX_CODEX_EXE"), "Set TOOLBOX_CODEX_EXE for isolated native Codex integration")
+class NativeCodexTests(unittest.TestCase):
+    def test_native_registration_and_real_service(self):
+        executable = str(Path(os.environ["TOOLBOX_CODEX_EXE"]).resolve())
+        self.assertTrue(Path(executable).is_file())
+        with tempfile.TemporaryDirectory(prefix="toolbox-native-") as root:
+            base = Path(root)
+            (base / "codex-config").mkdir()
+            manager = Manager(ROOT, base / "toolbox-data")
+            real_which = shutil.which
+            def which(command):
+                return executable if command == "codex" else real_which(command)
+            with patch.dict(os.environ, {"CODEX_HOME": str(base / "codex-config")}), patch("toolbox.manager.shutil.which", side_effect=which):
+                result = manager.install("local-echo", register=True)
+                self.assertEqual(result["registration"]["status"], "registered", result)
+                try:
+                    manager.service("start", "echo-service")
+                    self.assertTrue(manager.verify("local-echo")["services_healthy"])
+                finally:
+                    manager.service("stop", "echo-service")
 
 
 if __name__ == "__main__":

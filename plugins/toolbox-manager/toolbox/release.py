@@ -29,7 +29,7 @@ def bundle(repo, output):
     allowed = {".agents", ".github", "catalog", "docs", "plugins", "services", "schemas", "tests"}
     root_files = {"main.py", "README.md", "LICENSE", "SECURITY.md", "CONTRIBUTING.md", ".gitignore", ".gitattributes", "AGENTS.md"}
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as target:
-        for path in sorted(repo.rglob("*")):
+        for path in sorted(repo.rglob("*"), key=lambda p: p.relative_to(repo).as_posix()):
             relative = path.relative_to(repo)
             if any(part in {"__pycache__", ".git", ".pytest_cache"} for part in relative.parts):
                 continue

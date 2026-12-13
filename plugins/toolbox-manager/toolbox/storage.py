@@ -115,7 +115,8 @@ def tree_digest(root):
     root = Path(root).resolve()
     digest = hashlib.sha256()
     count = 0
-    for item in sorted(root.rglob("*")):
+    # pathlib ordering is case-insensitive on Windows; digest order must be identical everywhere.
+    for item in sorted(root.rglob("*"), key=lambda p: p.relative_to(root).as_posix()):
         relative = item.relative_to(root)
         if any(part in IGNORED for part in relative.parts):
             continue
