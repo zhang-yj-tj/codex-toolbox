@@ -6,11 +6,11 @@
   "plugins": [
     {
       "id": "toolbox-manager",
-      "version": "0.2.3",
+      "version": "0.2.4",
       "title": "工具库管理器",
       "description": "通过自然语言查询、安装、更新和验证个人工具库。",
       "path": "plugins/toolbox-manager",
-      "sha256": "f6db28c6b0536316ec1bf85846c866b02cd9f494415155753ad9a819a71b9f16",
+      "sha256": "b7d2cfa79d2cc27b0a8ce188ff71b1262ec91e3dbcd579513bfe66519b6d6bf0",
       "platforms": [
         "windows",
         "linux",

@@ -223,6 +223,33 @@ class Manager:
                 or dependencies != prepared.get("requires", {})):
             raise ToolboxError("Git release differs from the prepared version. Refresh, review and update this plugin before retrying; historical native rollback is not supported.")
 
+    def _verified_native_install(self, plugin_id, prepared, source):
+        """Read the enabled native identity AND its actual cache, never source.path.
+
+        Codex list reports the active installed version but source.path is the
+        marketplace source. The official PluginStore locates its cache under
+        CODEX_HOME/plugins/cache/MARKET/NAME/VERSION (default ~/.codex).
+        Missing/unknown metadata or unreadable content cannot authorize reuse.
+        """
+        installed = self._codex(["plugin", "list", "--marketplace", MARKET, "--json"])
+        matches = [x for x in installed.get("installed", [])
+                   if x.get("name") == plugin_id and x.get("marketplaceName") == MARKET
+                   and x.get("pluginId") == f"{plugin_id}@{MARKET}"
+                   and x.get("installed") is True and x.get("enabled") is True
+                   and x.get("version") == prepared["version"]
+                   and x.get("marketplaceSource", {}).get("sourceType") == "git"
+                   and x.get("marketplaceSource", {}).get("source") == source]
+        if len(matches) != 1:
+            return None
+        try:
+            codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser().resolve()
+            cache = inside(codex_home, f"plugins/cache/{MARKET}/{plugin_id}/{prepared['version']}")
+            if cache.is_dir() and tree_digest(cache) == prepared["source_sha256"]:
+                return str(cache)
+        except (ToolboxError, OSError):
+            pass
+        return None
+
     def _register(self, plugin_id):
         state = self.state()
         if plugin_id not in state["plugins"]:
@@ -245,19 +272,39 @@ class Manager:
                 origin = existing.get("marketplaceSource", {})
                 if origin.get("sourceType") != "git" or origin.get("source") != source:
                     raise ToolboxError("codex-toolbox is configured with a different source; explicitly migrate the client before retrying")
-            market = self._codex(["plugin", "marketplace", "add", source, "--ref", MARKET_REF, "--json"])
-            if market.get("marketplaceName") != MARKET or not market.get("installedRoot"):
-                raise ToolboxError("Codex did not confirm the Git marketplace root")
+            else:
+                market = self._codex(["plugin", "marketplace", "add", source, "--ref", MARKET_REF, "--json"])
+                if market.get("marketplaceName") != MARKET or not market.get("installedRoot"):
+                    raise ToolboxError("Codex did not confirm the Git marketplace root")
             configured = self._codex(["plugin", "marketplace", "list", "--json"])
             configured = next((m for m in configured.get("marketplaces", []) if m.get("name") == MARKET), {})
             origin = configured.get("marketplaceSource", {})
             if origin.get("sourceType") != "git" or origin.get("source") != source:
                 raise ToolboxError("codex-toolbox is configured with a different source; inspect it before retrying")
+            if not configured.get("root"):
+                raise ToolboxError("Codex did not confirm the Git marketplace root")
             upgraded = self._codex(["plugin", "marketplace", "upgrade", MARKET, "--json"])
             if upgraded.get("errors"):
                 raise ToolboxError("Git marketplace refresh failed; retry when the source is available")
-            self._check_market_package(market["installedRoot"], plugin_id, state["plugins"][plugin_id])
-            receipt = self._codex(["plugin", "add", f"{plugin_id}@{MARKET}", "--json"])
+            prepared = state["plugins"][plugin_id]
+            self._check_market_package(configured["root"], plugin_id, prepared)
+            path = self._verified_native_install(plugin_id, prepared, source)
+            native_action = "reused_verified_installation" if path else "installed"
+            receipt = None
+            if not path:
+                try:
+                    receipt = self._codex(["plugin", "add", f"{plugin_id}@{MARKET}", "--json"])
+                except (ToolboxError, subprocess.TimeoutExpired, OSError):
+                    # A lost response does not mean installation failed. Reconcile
+                    # once; do not repeat the mutation or force-remove the cache.
+                    path = self._verified_native_install(plugin_id, prepared, source)
+                    if not path:
+                        raise
+                    native_action = "reconciled_verified_installation"
+            if path:
+                receipt = {"name": plugin_id, "marketplaceName": MARKET,
+                           "pluginId": f"{plugin_id}@{MARKET}", "version": prepared["version"],
+                           "installedPath": path}
             if (receipt.get("name") != plugin_id or receipt.get("marketplaceName") != MARKET
                     or receipt.get("pluginId") != f"{plugin_id}@{MARKET}"
                     or receipt.get("version") != state["plugins"][plugin_id]["version"]
@@ -265,7 +312,7 @@ class Manager:
                 raise ToolboxError("Codex returned an unexpected plugin install receipt")
             if tree_digest(Path(receipt["installedPath"])) != state["plugins"][plugin_id]["source_sha256"]:
                 raise ToolboxError("Codex's installed plugin differs from the verified Git package")
-            installed = self._codex(["plugin", "list", "--json"])
+            installed = self._codex(["plugin", "list", "--marketplace", MARKET, "--json"])
             matches = [x for x in installed.get("installed", []) if x.get("name") == plugin_id
                        and x.get("marketplaceName") == MARKET and x.get("enabled") is True
                        and x.get("version") == state["plugins"][plugin_id]["version"]]
@@ -275,7 +322,7 @@ class Manager:
             state["plugins"][plugin_id]["native_marketplace"] = MARKET
             state["plugins"][plugin_id]["native_installed_path"] = receipt["installedPath"]
             atomic_json(self.home / "state.json", state)
-            return {"status": "registered", "new_session_required": True,
+            return {"status": "registered", "new_session_required": True, "native_action": native_action,
                     "plugin_id": receipt.get("pluginId"), "marketplace": MARKET,
                     "source": source, "version": receipt["version"]}
         except (ToolboxError, subprocess.TimeoutExpired, OSError) as exc:

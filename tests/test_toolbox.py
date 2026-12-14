@@ -41,6 +41,10 @@ class ToolboxTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(prefix="toolbox-test-")
         self.base = Path(self.temporary.name)
         self.repo, self.home = self.base / "source", self.base / "app-data"
+        self.codex_home = self.base / "codex-home"
+        environment = patch.dict(os.environ, {"CODEX_HOME": str(self.codex_home)})
+        environment.start()
+        self.addCleanup(environment.stop)
         copy_test_repository(self.repo)
         self.manager = Manager(self.repo, self.home)
 
@@ -169,9 +173,84 @@ class ToolboxTests(unittest.TestCase):
         item = {"name": plugin, "marketplaceName": MARKET, "enabled": enabled,
                 "version": package["version"], "pluginId": f"{plugin}@{MARKET}"}
         return [{"installed": []}, {"marketplaces": []}, {"marketplaceName": MARKET, "installedRoot": str(self.repo)},
-                {"marketplaces": [{"name": MARKET, "marketplaceSource": {"sourceType": "git", "source": Catalog(self.repo).marketplace_source}}]},
-                {"errors": []}, {**item, "installedPath": str(self.repo / package["path"])},
+                {"marketplaces": [{"name": MARKET, "root": str(self.repo), "marketplaceSource": {"sourceType": "git", "source": Catalog(self.repo).marketplace_source}}]},
+                {"errors": []}, {"installed": []}, {**item, "installedPath": str(self.repo / package["path"])},
                 {"installed": [item]}]
+
+    def existing_native_install(self, plugin="grill-me"):
+        package = Catalog(self.repo).plugins[plugin]
+        cache = self.codex_home / "plugins/cache" / MARKET / plugin / package["version"]
+        shutil.copytree(self.repo / package["path"], cache)
+        item = {"name": plugin, "marketplaceName": MARKET, "pluginId": f"{plugin}@{MARKET}",
+                "installed": True, "enabled": True, "version": package["version"],
+                "marketplaceSource": {"sourceType": "git", "source": Catalog(self.repo).marketplace_source},
+                "source": {"source": "local", "path": str(self.repo / package["path"])}}
+        return cache, {"installed": [item]}
+
+    def test_exact_enabled_native_install_is_reused_and_receipt_repaired(self):
+        self.manager.install("grill-me", register=False)
+        cache, installed = self.existing_native_install()
+        responses = self.native_results()
+        responses[1] = responses[3]  # Already registered Git market: no second add.
+        responses.pop(2)
+        responses[4:] = [installed, installed]
+        with patch.object(self.manager, "_codex", side_effect=responses * 2) as native:
+            for _ in range(2):
+                result = self.manager.register("grill-me")
+                self.assertEqual(result["status"], "registered")
+                self.assertEqual(result["native_action"], "reused_verified_installation")
+        commands = [call.args[0] for call in native.call_args_list]
+        self.assertFalse(any("add" in command for command in commands))
+        self.assertIn(["plugin", "marketplace", "upgrade", MARKET, "--json"], commands)
+        receipt = self.manager.state()["plugins"]["grill-me"]
+        self.assertTrue(receipt["native_registered"])
+        self.assertEqual(receipt["native_installed_path"], str(cache))
+
+    def test_native_reuse_requires_full_cache_and_identity(self):
+        self.manager.install("grill-me", register=False)
+        cache, installed = self.existing_native_install()
+        from copy import deepcopy
+        for field, value in [("enabled", False), ("installed", False), ("version", "9.9.9"),
+                             ("pluginId", "other@codex-toolbox"), ("marketplaceName", LEGACY_MARKET),
+                             ("marketplaceSource", {"sourceType": "git", "source": MARKET_SOURCE})]:
+            with self.subTest(field=field):
+                changed = deepcopy(installed)
+                changed["installed"][0][field] = value
+                responses = self.native_results()
+                responses[5] = changed
+                with patch.object(self.manager, "_codex", side_effect=responses) as native:
+                    result = self.manager.register("grill-me")
+                self.assertEqual(result["native_action"], "installed")
+                self.assertIn(["plugin", "add", "grill-me@codex-toolbox", "--json"],
+                              [call.args[0] for call in native.call_args_list])
+        for case in ["modified", "missing"]:
+            with self.subTest(cache=case):
+                if case == "modified":
+                    (cache / "README.md").write_text("damaged", encoding="utf-8")
+                else:
+                    cache.rename(cache.with_name("unrelated-version"))
+                responses = self.native_results()
+                responses[5] = installed
+                with patch.object(self.manager, "_codex", side_effect=responses):
+                    self.assertEqual(self.manager.register("grill-me")["native_action"], "installed")
+
+    def test_failed_or_timed_out_install_reconciles_once_without_retry(self):
+        self.manager.install("grill-me", register=False)
+        cache, installed = self.existing_native_install()
+        for error in [ToolboxError("cache backup access denied"), subprocess.TimeoutExpired("codex", 120)]:
+            with self.subTest(error=type(error).__name__):
+                responses = self.native_results()[:6] + [error, installed, installed]
+                with patch.object(self.manager, "_codex", side_effect=responses) as native:
+                    result = self.manager.register("grill-me")
+                self.assertEqual(result["status"], "registered")
+                self.assertEqual(result["native_action"], "reconciled_verified_installation")
+                self.assertEqual(sum(call.args[0][:2] == ["plugin", "add"]
+                                     for call in native.call_args_list), 1)
+        (cache / "README.md").write_text("damaged", encoding="utf-8")
+        responses = self.native_results()[:6] + [ToolboxError("cache backup access denied"), installed]
+        with patch.object(self.manager, "_codex", side_effect=responses):
+            self.assertEqual(self.manager.register("grill-me")["status"], "pending")
+        self.assertFalse(self.manager.state()["plugins"]["grill-me"]["native_registered"])
 
     def test_registration_requires_enabled_native_receipt(self):
         self.manager.install("grill-me", register=False)
@@ -279,7 +358,7 @@ class ToolboxTests(unittest.TestCase):
     def test_wrong_native_receipt_is_not_success(self):
         self.manager.install("grill-me", register=False)
         responses = self.native_results()
-        responses[5]["version"] = "9.9.9"
+        responses[6]["version"] = "9.9.9"
         with patch.object(self.manager, "_codex", side_effect=responses):
             self.assertEqual(self.manager.register("grill-me")["status"], "pending")
         self.assertFalse(self.manager.state()["plugins"]["grill-me"]["native_registered"])
@@ -290,7 +369,7 @@ class ToolboxTests(unittest.TestCase):
         shutil.copytree(self.repo / "plugins/grill-me", damaged)
         (damaged / "README.md").write_text("unexpected content", encoding="utf-8")
         responses = self.native_results()
-        responses[5]["installedPath"] = str(damaged)
+        responses[6]["installedPath"] = str(damaged)
         with patch.object(self.manager, "_codex", side_effect=responses):
             result = self.manager.register("grill-me")
         self.assertEqual(result["status"], "pending")

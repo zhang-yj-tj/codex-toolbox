@@ -1,4 +1,12 @@
-# toolbox-manager 0.2.3 最终包审查
+# toolbox-manager 0.2.4 最终包审查
+
+## 0.2.4 重复安装幂等修复
+
+本次复核最终 plugin.json → manage-toolbox/SKILL.md → references/operations.md，以及 main.py → toolbox/cli.py → Manager.install/register/_register/_verified_native_install → storage.tree_digest/atomic_json。原生同名正确来源市场直接复用注册并刷新，不重复 add 市场；刷新后仍验证已发布插件与依赖等于审阅包，然后重新读取原生身份、安装/启用状态、版本与来源，校验实际 Codex 缓存完整摘要。只有全部相同才复用并同步本地登记；不能用列表 source.path 指向的市场源码代替安装缓存。缓存定位按官方 PluginStore 的 CODEX_HOME（缺省 ~/.codex）/plugins/cache/市场/插件/版本布局，未采用用户固定路径。
+
+单次 plugin add 失败或超时后只读核验一次；实际状态完整匹配才报告已核验复用，否则保留 pending，不自动重试安装、不删除缓存、不改变权限。服务文件、来源/旧市场冲突边界、实际客户端加载判断保持不变。更新只涉及既有官方 CLI 和标准库，无新依赖、MCP、hooks 或额外服务。
+
+最终完整断点仍只有下表 MANAGE-MIGRATION-01，属于既有边界保留；依据为所有者持续要求从指定 Git 市场安装、迁移须单独授权且发布不改本机安装/配置。该项触发条件与决定适用范围不变。本次新增、修改、删除人工审批断点均为零，待决 ID 为零。自动选择 true 保持。执行权限、Git 认证、OS 文件锁仍是外部机制，不能声称被消除。故障记录属于本地草稿，不因代码修复擅自提交或关闭远端 Issue。隔离测试和验证范围见 docs/validation.md。
 
 ## 0.2.3 功能简介
 
