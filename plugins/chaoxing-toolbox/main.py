@@ -1,0 +1,178 @@
+"""Canonical Chaoxing plugin entry point and two role-specific MCP servers."""
+from pathlib import Path
+import argparse
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
+VERSION = "0.1.0"
+VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
+
+
+def default_home():
+    if os.environ.get("TOOLBOX_HOME"):
+        return Path(os.environ["TOOLBOX_HOME"]).expanduser().resolve()
+    if os.name == "nt":
+        return Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData/Local"))) / "CodexToolbox"
+    return Path.home() / ".local/share/codex-toolbox"
+
+
+def call(home, role, operation, arguments):
+    try:
+        runtime = json.loads((home / "run/chaoxing-browser/runtime.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise ValueError("Companion not started. Use manage-toolbox to prepare chaoxing-toolbox and start chaoxing-browser.") from None
+    if runtime.get("service") != "chaoxing-browser" or type(runtime.get("port")) is not int or not 1 <= runtime["port"] <= 65535:
+        raise ValueError("Invalid companion runtime receipt")
+    headers = {"Authorization":"Bearer " + runtime["token"], "Content-Type":"application/json"}
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    def request(path, body=None):
+        req = urllib.request.Request(f"http://127.0.0.1:{runtime['port']}" + path,headers=headers,
+            data=json.dumps(body).encode() if body is not None else None)
+        try:
+            with opener.open(req,timeout=100) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as exc:
+            try:
+                error = json.load(exc).get("error", "Request rejected")
+            except (ValueError, AttributeError):
+                error = "Request rejected"
+            raise ValueError(error) from None
+        except urllib.error.URLError:
+            raise ValueError("Companion unreachable; a timed-out mutation must be reconciled, never automatically repeated") from None
+    health = request("/health")
+    if health.get("instance") != runtime.get("instance") or health.get("service") != "chaoxing-browser":
+        raise ValueError("Companion identity mismatch")
+    if operation == "health":
+        return health
+    return request("/call",{"role":role,"operation":operation,"arguments":arguments})["result"]
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *unused):
+        raise ValueError("Companion redirects are refused")
+
+
+def schema(properties=None, required=None):
+    return {"type":"object","properties":properties or {},"required":required or [],"additionalProperties":False}
+
+
+STRING = {"type":"string"}
+
+
+def tools(role):
+    def tool(name, description, properties=None, required=None, readonly=False):
+        return {"name":name,"description":description,"inputSchema":schema(properties,required),
+                "annotations":{"readOnlyHint":readonly,"destructiveHint":not readonly,
+                               "idempotentHint":name in {"operation_status","execute_plan","inspect_page","health"},
+                               "openWorldHint":name != "health"}}
+    result = [
+        tool("health","Check companion health; does not start or install services.",readonly=True),
+        tool("login","Open/reuse the isolated role browser. User logs in there; never request passwords or cookies in chat."),
+        tool("list_courses","Read role courses using the native Chaoxing course page."),
+        tool("browse","Open a recognized read-page URL or click a native course section. Returns chapters, homework, links and material text.",
+             {"url":STRING,"view":{"type":"string","enum":["chapters","assignments"] + (["classes","submissions"] if role == "teacher" else [])}}),
+        tool("inspect_page","Read the current role page, questions, answers, links, form controls and native actions. Returns a bound snapshot_id.",readonly=True),
+        tool("screenshot","Read a screenshot of the current role page for formulas/images/secret fonts.",readonly=True),
+        tool("execute_plan","Execute a prepared plan once. Teacher: only within an explicit requested write scope. Student final submit requires real user approval after preview.",
+             {"operation_id":STRING,"confirmation":{"type":"string","enum":["user-approved-final-submission"]}},["operation_id"]),
+        tool("operation_status","Read/reconcile an operation with a fresh platform readback; never clicks a submission button.",
+             {"operation_id":STRING},["operation_id"]),
+    ]
+    context = schema({"course":STRING,"assignment":STRING,**({"student":STRING} if role == "teacher" else {})},
+                     ["course","assignment"] + (["student"] if role == "teacher" else []))
+    props = {"snapshot_id":STRING,"kind":{"type":"string","enum":["grade","return"] if role == "teacher" else ["draft","submit"]},
+             "context":context,"action_id":STRING,"changes":{"type":"array","maxItems":200,
+             "items":schema({"control_id":STRING,"value":STRING},["control_id","value"])},
+             "max_score":{"type":"number","minimum":0},"rationale":STRING}
+    result.append(tool("prepare_plan","Create a durable preview from visible IDs and native form controls. Never writes to Chaoxing. Teacher scores require rubric max_score.",
+                       props,["snapshot_id","kind","context","action_id","changes"]))
+    return result
+
+
+def dispatch(home, role, name, arguments):
+    definitions = {t["name"]:t["inputSchema"] for t in tools(role)}
+    if name not in definitions or not isinstance(arguments,dict):
+        raise ValueError("Unknown tool or invalid arguments")
+    definition = definitions[name]
+    if set(arguments) - set(definition["properties"]) or set(definition["required"]) - set(arguments):
+        raise ValueError("Unexpected or missing tool arguments")
+    operation = {"inspect_page":"inspect","prepare_plan":"prepare","execute_plan":"execute",
+                 "operation_status":"reconcile","list_courses":"browse"}.get(name,name)
+    return call(home,role,operation,{"view":"courses"} if name == "list_courses" else arguments)
+
+
+def serve(home, role):
+    initialized = False
+    for line in sys.stdin:
+        request = None
+        try:
+            if len(line) > 3 * 1024 * 1024:
+                raise ValueError("MCP message limit exceeded")
+            request = json.loads(line)
+            if not isinstance(request,dict) or request.get("jsonrpc") != "2.0" or not isinstance(request.get("method"),str):
+                raise ValueError("Invalid JSON-RPC")
+            method = request["method"]
+            if "id" not in request:
+                continue
+            error, result = None, None
+            if method == "initialize":
+                proposed = request.get("params",{}).get("protocolVersion")
+                result = {"protocolVersion":proposed if proposed in VERSIONS else "2025-11-25",
+                          "capabilities":{"tools":{}},"serverInfo":{"name":"chaoxing-" + role,"version":VERSION}}
+                initialized = True
+            elif method == "ping":
+                result = {}
+            elif not initialized:
+                error = {"code":-32002,"message":"Initialize first"}
+            elif method == "tools/list":
+                result = {"tools":tools(role)}
+            elif method == "tools/call":
+                try:
+                    params = request.get("params",{})
+                    data = dispatch(home,role,params.get("name"),params.get("arguments",{}))
+                    content = [{"type":"image","mimeType":data["mimeType"],"data":data["data"]}] if params["name"] == "screenshot" else [{"type":"text","text":json.dumps(data,ensure_ascii=False)}]
+                    result = {"content":content,"isError":False}
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    result = {"content":[{"type":"text","text":str(exc)[:500]}],"isError":True}
+            else:
+                error = {"code":-32601,"message":"Method not found"}
+            response = {"jsonrpc":"2.0","id":request["id"],"error" if error else "result":error or result}
+        except (ValueError, KeyError, TypeError, AttributeError):
+            response = {"jsonrpc":"2.0","id":request.get("id") if isinstance(request,dict) else None,
+                        "error":{"code":-32700,"message":"Invalid JSON-RPC input"}}
+        print(json.dumps(response,ensure_ascii=False),flush=True)
+
+
+def main():
+    if hasattr(sys.stdout,"reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--home",type=Path,default=default_home())
+    parser.add_argument("--role",choices=["teacher","student"],default="teacher")
+    parser.add_argument("--stdio",action="store_true")
+    parser.add_argument("--request",type=Path,help="JSON file with tool name and arguments, for isolated diagnostics")
+    args = parser.parse_args()
+    if args.stdio:
+        return serve(args.home,args.role)
+    if args.request:
+        body = json.loads(args.request.read_text(encoding="utf-8"))
+        print(json.dumps(dispatch(args.home,args.role,body["name"],body.get("arguments",{})),ensure_ascii=False))
+        return
+    print("超星融合插件 0.1.0（实验版）\n通过 Codex 的教师/学生 MCP 使用。请由工具库管理器准备并启动 chaoxing-browser。")
+    print(json.dumps(call(args.home,args.role,"health",{}),ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError,ValueError,KeyError) as exc:
+        print(str(exc),file=sys.stderr)
+        if sys.stdin.isatty():
+            input("按 Enter 关闭...")
+        raise SystemExit(1)
+    else:
+        if len(sys.argv) == 1 and sys.stdin.isatty():
+            input("按 Enter 关闭...")

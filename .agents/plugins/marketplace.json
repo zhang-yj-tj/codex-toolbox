@@ -63,6 +63,18 @@
         "authentication": "ON_USE"
       },
       "category": "Developer Tools"
+    },
+    {
+      "name": "chaoxing-toolbox",
+      "source": {
+        "source": "local",
+        "path": "./plugins/chaoxing-toolbox"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Productivity"
     }
   ]
 }

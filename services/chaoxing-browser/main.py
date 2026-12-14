@@ -1,0 +1,145 @@
+"""Authenticated, loopback-only Chaoxing role browser companion service."""
+from pathlib import Path
+import argparse
+import hmac
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+import secrets
+import tempfile
+import threading
+
+from browser import Browser
+from core import Engine, VERSION
+
+SERVICE = "chaoxing-browser"
+
+
+def acquire_lease(data):
+    stream = (data / ".service.lock").open("a+b")
+    stream.seek(0,2)
+    if stream.tell() == 0:
+        stream.write(b"0")
+        stream.flush()
+    stream.seek(0)
+    try:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(stream.fileno(),msvcrt.LK_NBLCK,1)
+        else:
+            import fcntl
+            fcntl.flock(stream,fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        stream.close()
+        raise ValueError("Another Chaoxing service owns this data directory") from None
+    return stream
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--runtime-file", type=Path)
+    parser.add_argument("--data-dir", type=Path)
+    parser.add_argument("--instance")
+    parser.add_argument("--port", type=int, default=0)
+    args = parser.parse_args(argv)
+    default = Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData/Local"))) / "CodexToolbox" if os.name == "nt" else Path.home() / ".local/share/codex-toolbox"
+    home = Path(os.environ.get("TOOLBOX_HOME", str(default)))
+    data = args.data_dir or home / "data" / SERVICE
+    runtime = args.runtime_file or home / "run" / SERVICE / "runtime.json"
+    data.mkdir(parents=True, exist_ok=True)
+    runtime.parent.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        data.chmod(0o700)
+        runtime.parent.chmod(0o700)
+    lease = acquire_lease(data)
+    engine = Engine(data, Browser(data))
+    token, instance = secrets.token_urlsafe(32), args.instance or secrets.token_hex(16)
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *unused):
+            pass
+
+        def send_json(self, status, value):
+            body = json.dumps(value, ensure_ascii=False).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def authorized(self):
+            # No cookies, CORS, browser login endpoints or secrets in query strings.
+            return hmac.compare_digest(self.headers.get("Authorization", ""), "Bearer " + token)
+
+        def do_GET(self):
+            if not self.authorized():
+                return self.send_json(401, {"error":"unauthorized"})
+            if self.path != "/health":
+                return self.send_json(404, {"error":"not_found"})
+            self.send_json(200, {"service":SERVICE,"version":VERSION,"instance":instance,"ok":True})
+
+        def do_POST(self):
+            if not self.authorized():
+                return self.send_json(401, {"error":"unauthorized"})
+            if self.path == "/shutdown":
+                self.send_json(200,{"stopping":True})
+                threading.Thread(target=self.server.shutdown,daemon=True).start()
+                return
+            if self.path != "/call":
+                return self.send_json(404,{"error":"not_found"})
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 2 * 1024 * 1024:
+                    raise ValueError("Request body limit exceeded")
+                body = json.loads(self.rfile.read(length))
+                role, operation, arguments = body["role"], body["operation"], body.get("arguments", {})
+                if role not in {"teacher", "student"} or not isinstance(arguments, dict):
+                    raise ValueError("Invalid role or arguments")
+                # Serialize browser access, including reads, against mutations in both profiles.
+                with engine.lock:
+                    if operation == "login":
+                        result = engine.browser.login(role)
+                    elif operation == "inspect":
+                        result = engine.snapshot(role)
+                    elif operation in {"prepare", "execute", "reconcile"}:
+                        result = getattr(engine, operation)(role, arguments)
+                    elif operation in {"browse", "screenshot"}:
+                        result = engine.browser.call(role, operation, arguments)
+                    else:
+                        raise ValueError("Unknown operation")
+                self.send_json(200, {"ok":True,"result":result})
+            except (ValueError, KeyError, TypeError) as exc:
+                self.send_json(400, {"ok":False,"error":str(exc)[:500]})
+            except Exception:
+                self.send_json(500, {"ok":False,"error":"Service operation failed; no automatic retry"})
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    httpd.daemon_threads = True
+    fd, temporary = tempfile.mkstemp(prefix=".runtime-",dir=runtime.parent)
+    try:
+        with os.fdopen(fd,"w",encoding="utf-8") as stream:
+            json.dump({"service":SERVICE,"version":VERSION,"instance":instance,"pid":os.getpid(),
+                       "port":httpd.server_address[1],"token":token},stream)
+        os.replace(temporary,runtime)
+        print(f"{SERVICE} {VERSION} listening on 127.0.0.1:{httpd.server_address[1]}",flush=True)
+        httpd.serve_forever(poll_interval=.1)
+    finally:
+        httpd.server_close()
+        if Path(temporary).exists():
+            Path(temporary).unlink()
+        try:
+            if json.loads(runtime.read_text())["instance"] == instance:
+                runtime.unlink()
+        except (OSError, ValueError, KeyError):
+            pass
+        lease.close()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        print(f"Startup failed: {type(exc).__name__}. Check writable data directory and configuration.",flush=True)
+        if os.isatty(0):
+            input("Press Enter to close...")
+        raise SystemExit(1)

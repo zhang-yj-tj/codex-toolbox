@@ -152,7 +152,7 @@ SHA-256 用于校验固定内容，不能替代发布者身份验证或代码审
 
 ## 当前边界
 
-- 市场收录工具库管理器、插件导入与改造、Find Skills 和 Grill Me。本地连通测试仅供 CI 使用，不会出现在市场或管理器目录中。
+- 市场收录工具库管理器、插件导入与改造、Find Skills、Grill Me、Watermarks Remover 和超星融合工具箱（实验版）。本地连通测试仅供 CI 使用，不会出现在市场或管理器目录中。
 - 原生 Codex 注册通过官方 CLI；本项目不直接修改 Codex 的配置文件或插件缓存。
 - 历史原生安装集成测试使用隔离 CODEX_HOME 从 GitHub 安装 Grill Me；自建 Git 接入另外使用隔离 CODEX_HOME 验证市场目录读取，不修改用户实际插件。桌面插件列表和新任务加载需在目标客户端验收，不能由 CLI 回执代替。
 - 支持用户级、按需启动的服务；不安装为 Windows 系统服务，不自动开机启动。
@@ -165,3 +165,7 @@ MIT License。
 当前主源为 https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox.git ，GitHub 仓库保留为镜像。`catalog/catalog.json` 的 `marketplace_source` 可配置为其他 HTTP(S)/SSH Git 地址；不在 URL 中存密码或 token。管理器 0.2.1 将来源保存到准备记录，register 使用相同来源；refresh 从配置来源 fetch，不依赖 checkout 的 origin。插件仍只有一个逻辑市场，不生成本地市场。
 
 已注册 GitHub 来源的客户端不会在这次服务器部署中被修改。以后切换同名市场来源需单独执行客户端迁移；不要把两个地址当成两套市场同时安装同名插件。
+
+## 超星融合插件（实验版）
+
+[chaoxing-toolbox 0.1.0](plugins/chaoxing-toolbox/README.md) 提供教师/学生两个 MCP、两份自动选择 Skill 和受管理的 chaoxing-browser 服务。复用 MIT 许可的题目提取与课程导航；教师写回独立实现。要求 Python 3.11+、Node 20+ 和已有 Chrome/Edge；安装器不自动安装 Node/浏览器。教师按明确提交请求执行，学生最终提交等待人工确认；角色会话隔离、预览、持久幂等日志、读回核验。离线浏览器验证已覆盖，真实学校/租户验收待用户在测试环境登录。导入本市场不改动本机安装与配置。

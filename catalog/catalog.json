@@ -75,6 +75,22 @@
       "services": [
         "watermarks-service"
       ]
+    },
+    {
+      "id": "chaoxing-toolbox",
+      "version": "0.1.0",
+      "title": "超星融合工具箱（实验版）",
+      "description": "教师/学生角色隔离 MCP：课程章节、作业阅卷、评分读回、草稿和确认后提交；待真实账号验收。",
+      "path": "plugins/chaoxing-toolbox",
+      "sha256": "540c31376ba18993423e25a6849172e363b67ef67f3099a63d0352e525c18515",
+      "platforms": [
+        "windows",
+        "linux",
+        "darwin"
+      ],
+      "services": [
+        "chaoxing-browser"
+      ]
     }
   ],
   "services": [
@@ -89,6 +105,24 @@
         "path": "services/watermarks-service"
       },
       "sha256": "fb9f10166b50d27892dee6fe8629ba41f9982e3739629a9c3ccdde026cc0eba9",
+      "depends_on": [],
+      "platforms": [
+        "windows",
+        "linux",
+        "darwin"
+      ]
+    },
+    {
+      "id": "chaoxing-browser",
+      "version": "0.1.0",
+      "description": "超星独立浏览器桥接；Python 3.11、Node 20、已有 Chrome/Edge，内置固定 Playwright Core，不自动安装运行环境。",
+      "runner": "python-http",
+      "entrypoint": "main.py",
+      "source": {
+        "type": "bundled",
+        "path": "services/chaoxing-browser"
+      },
+      "sha256": "b2536cc91cf0a7f905c070d112c45fb4de3ea71134fee463b38e6227a17801fb",
       "depends_on": [],
       "platforms": [
         "windows",

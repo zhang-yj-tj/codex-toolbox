@@ -1,0 +1,5 @@
+interface:
+  display_name: "超星教师"
+  short_description: "超星课程、章节和作业的角色专用工作流"
+policy:
+  allow_implicit_invocation: true
