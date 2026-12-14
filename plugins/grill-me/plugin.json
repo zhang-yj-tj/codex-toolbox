@@ -19,7 +19,7 @@
         "developerName": "zhang-yj-tj · upstream Matt Pocock",
         "category": "Developer Tools",
         "capabilities": ["Read"],
-        "defaultPrompt": ["使用 $grill-me 帮我澄清需求，推敲方案中的假设和关键决策。"]
+        "defaultPrompt": ["使用 $grill-me:grill-me 帮我澄清需求，推敲方案中的假设和关键决策。"]
       }
     }
   }

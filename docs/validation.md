@@ -25,6 +25,7 @@
 - 跨平台摘要与 ZIP 排序统一使用相对路径字符串顺序，避免 Windows/Linux 大小写排序差异。
 - 可选原生 Codex 集成测试：官方 CLI 真实安装并启用插件，启动和验证服务。
 - 已从 GitHub 远程市场实际安装 `toolbox-manager`，并从 Codex 安装缓存运行其入口，成功查询到目录。
+- Grill Me 已在隔离的官方 app-server 中通过 `skills/list` 验证：`grill-me:grill-me`、`grill-me:grilling` 均被识别并启用；未运行付费模型访谈来评估问答质量。
 
 管理 Skill 使用官方 skill-creator 校验脚本通过结构校验。结构校验不证明模型每次都能正确选择能力，仍需实际对话验收。
 
