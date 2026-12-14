@@ -1,0 +1,26 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "grill-me",
+  "version": "0.1.0",
+  "description": "Matt Pocock's grill-me and grilling workflows, packaged together with a Codex-compatible entry point.",
+  "author": {
+    "name": "Matt Pocock",
+    "url": "https://github.com/mattpocock"
+  },
+  "homepage": "https://github.com/mattpocock/skills",
+  "repository": "https://github.com/zhang-yj-tj/codex-toolbox",
+  "license": "MIT",
+  "keywords": ["planning", "requirements", "interview", "design"],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Grill Me · 需求与方案推敲",
+        "shortDescription": "通过追问澄清需求、挑战假设并推敲方案",
+        "developerName": "zhang-yj-tj · upstream Matt Pocock",
+        "category": "Developer Tools",
+        "capabilities": ["Read"],
+        "defaultPrompt": ["使用 $grill-me 帮我澄清需求，推敲方案中的假设和关键决策。"]
+      }
+    }
+  }
+}

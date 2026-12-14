@@ -73,6 +73,7 @@ catalog/catalog.json               本项目的插件与配套服务依赖清单
 schemas/catalog.schema.json        编辑器可用的目录格式规范
 plugins/toolbox-manager/           管理 Skill、桌面界面、JSON 安装器
 plugins/local-echo/                示例 Skill + MCP stdio 适配器
+plugins/grill-me/                  Matt Pocock 的需求追问与方案推敲 Skill
 services/echo-service/             独立本地服务，可随项目分发
 docs/                             架构、流程、目录格式、测试与发布说明
 tests/                            安装、更新、回滚、并发和协议测试
@@ -81,6 +82,8 @@ main.py                           统一启动入口
 ```
 
 ## 更新和回滚
+
+首个业务插件：[Grill Me](plugins/grill-me/README.md)。同包包含 `grill-me` 和 `grilling`，不需要额外服务。刷新目录后可请求管理器安装，安装后用 `$grill-me` 调用。
 
 ```powershell
 python main.py --json refresh --ref main
@@ -119,7 +122,7 @@ SHA-256 用于校验固定内容，不能替代发布者身份验证或代码审
 
 ## 当前边界
 
-- 只有管理插件和本地连通测试示例；其他实际业务插件可按规范逐步加入。
+- 已收录管理插件、本地连通测试示例和 Grill Me；其他业务插件可按规范逐步加入。
 - 原生 Codex 注册通过官方 CLI；本项目不直接修改 Codex 的配置文件或插件缓存。
 - 已使用官方 Codex CLI 0.177.4，在隔离配置目录验证原生本地市场安装、插件启用及配套服务；用户当前桌面会话的工具加载仍需安装后新建任务验收。
 - 支持用户级、按需启动的服务；不安装为 Windows 系统服务，不自动开机启动。

@@ -32,6 +32,20 @@
       "services": [
         "echo-service"
       ]
+    },
+    {
+      "id": "grill-me",
+      "version": "0.1.0",
+      "title": "Grill Me · 需求与方案推敲",
+      "description": "Matt Pocock 的 grill-me 入口与 grilling 工作流；通过追问澄清需求、挑战假设和推敲方案。纯 Skill，无额外服务。",
+      "path": "plugins/grill-me",
+      "sha256": "1a790195de20537489c0cabd72b180c720ef7092c5b6849bf045bbeed15cc8eb",
+      "platforms": [
+        "windows",
+        "linux",
+        "darwin"
+      ],
+      "services": []
     }
   ],
   "services": [

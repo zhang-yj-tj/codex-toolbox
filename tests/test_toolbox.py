@@ -74,6 +74,25 @@ class ToolboxTests(unittest.TestCase):
         self.assertEqual(market["name"], MARKET)
         self.assertEqual(len(market["plugins"]), 1)
 
+    def test_grill_me_installs_complete_workflow_without_services(self):
+        result = self.manager.install("grill-me")
+        self.assertTrue(result["prepared"])
+        self.assertEqual(result["services"], [])
+        self.assertFalse(self.manager.install("grill-me")["changed"])
+        state = self.manager.state()
+        self.assertEqual(state["services"], {})
+        installed = inside(self.home, state["plugins"]["grill-me"]["artifact"])
+        for skill in ["grill-me", "grilling"]:
+            self.assertTrue((installed / "skills" / skill / "SKILL.md").is_file())
+            self.assertTrue((installed / "skills" / skill / "agents/openai.yaml").is_file())
+        metadata = read_json(installed / "UPSTREAM.json")
+        for record in metadata["files"]:
+            original = inside(installed, record["vendored_path"]).read_bytes()
+            self.assertEqual(hashlib.sha256(original).hexdigest(), record["sha256"])
+            if not record["modified_for_codex"]:
+                self.assertEqual(inside(installed, record["runtime_path"]).read_bytes(), original)
+        self.assertTrue(self.manager.verify("grill-me")["services_healthy"])
+
     def test_preparation_is_not_native_registration(self):
         self.assertEqual(self.prepare()["registration"]["status"], "not_requested")
         check = self.manager.verify("local-echo")
@@ -259,7 +278,9 @@ class ToolboxTests(unittest.TestCase):
         result = subprocess.run([sys.executable, "-B", str(self.repo / "main.py"), "--json", "list"],
                                 capture_output=True, text=True, encoding="utf-8", timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(json.loads(result.stdout)["result"]["plugins"]), 2)
+        discovered = {item["id"] for item in json.loads(result.stdout)["result"]["plugins"]}
+        self.assertIn("local-echo", discovered)
+        self.assertIn("grill-me", discovered)
         result = subprocess.run([sys.executable, "-B", str(self.repo / "main.py"), "--json", "unknown-command"],
                                 capture_output=True, text=True, encoding="utf-8", timeout=10)
         self.assertEqual(result.returncode, 1)
@@ -346,6 +367,11 @@ class NativeCodexTests(unittest.TestCase):
             with patch.dict(os.environ, {"CODEX_HOME": str(base / "codex-config")}), patch("toolbox.manager.shutil.which", side_effect=which):
                 result = manager.install("local-echo", register=True)
                 self.assertEqual(result["registration"]["status"], "registered", result)
+                grill = manager.install("grill-me", register=True)
+                self.assertEqual(grill["registration"]["status"], "registered", grill)
+                cached = manager._codex(["plugin", "add", f"grill-me@{MARKET}", "--json"])
+                for skill in ["grill-me", "grilling"]:
+                    self.assertTrue((Path(cached["installedPath"]) / "skills" / skill / "SKILL.md").is_file())
                 try:
                     manager.service("start", "echo-service")
                     self.assertTrue(manager.verify("local-echo")["services_healthy"])
