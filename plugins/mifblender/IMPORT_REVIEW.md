@@ -1,0 +1,53 @@
+# MifBlender 0.1.0 导入审查
+
+## 来源与分发
+
+- 上游 1.5.5：`https://github.com/mifsopo1/MifBlender`，静态审阅 commit `08e091d56db958c5fb9ffc8bffaa9ff2e7bfc936`。
+- 实际执行包：官方 PyPI `mifblender-mcp==1.5.5`，wheel 及全部依赖 SHA-256 见 UPSTREAM.json / requirements-win-py312.lock。官方 wheel 中的 297 份源文件逐字节匹配上述审阅 checkout；无差异。
+- 原创接入代码及 Skill 为 MIT；官方原包单独按其许可运行。服务端/上游 Skills 为自定义许可、add-on 为 MIT、书籍为 CC BY-NC-ND 4.0。市场不复制或改造上游服务端/Skills/书籍，仅从官方 PyPI 获取未修改原包。
+- 本版 Windows x64 / CPython 3.12 固定 wheel 锁；Blender 支持范围 3.6–5.3 为上游声明，不能代替本机验收。
+
+## 检查覆盖与限制
+
+| 入口 | 实际读取/追踪 | 限制 |
+|---|---|---|
+| 最终 plugin.json → control-blender/SKILL.md / agents/openai.yaml | 独立编写的引导、工具发现、调用规则和逐项授权边界；策略 true | 模型是否实际选择须在具体会话验证 |
+| 最终 mcp.json → main.py → 原包 __main__.py → mcp-server/server.py | 原包入口全文；MCP 注册、find_tools/mif_call 分派、Python 入口、工具包/项目模式/生成式开关；服务端 __main__ 不走 setup | 不把类型和工具数量当作全部工作流验收 |
+| main.py prepare → 官方 setup_cli.py | 发现/目标选择/Continue 确认/--yes/--no-clients/安装/读回/令牌；官方 Blender 后台安装脚本 | 未运行用户 Blender 安装；不修改本机客户端 |
+| server → add-on | ops_file.py 清理/文件覆盖；ops_nodes.py 已链接接口删除；ops_gen.py 项目模式；cap.py 超限预览；mif_write_roots.py / write_roots.py 路径限制；run_python 偏好与调用链 | 未逐个实测 741 工具、全部 Blender 构建和第三方插件 |
+| 上游帮助/引用 | use-mifblender 全文、领域 Skills 的入口/引用、公共 book 规则、tool_help.json / packs.json 对应说明 | 不复制上游 Skill，任务相关内容通过原包 bl_book / mif_help 读取 |
+| 第三方依赖/其他后端 | METADATA 依赖与固定 wheel 摘要；Blender 主路径静态追踪 | SDK/所有可选后端和 GPU 分支未完整审阅；所有者已明确接受该范围后导入。Skill 只编排 Blender，原包其他后端仍存在，不宣称技术隔离 |
+
+## 自动选择
+
+唯一运行时 Skill `control-blender`，agents/openai.yaml 明确 `policy.allow_implicit_invocation: true`。原创接入 Skill，未修改上游受限许可 Skills。普通建模、材质、节点、动画和渲染不增加人工审批。
+
+## 最终完整断点表
+
+决定依据：2026-12-14 所有者对本次逐项导入检查的明确选择；只保存必要摘要，不转载私人对话。
+
+| ID | 来源/最终状态 | 实际位置与触发 | 所有者决定及执行范围 |
+|---|---|---|---|
+| MIF-SETUP-01 | 上游交互保留于原包；本接入用受支持参数不再触发重复 Continue | 上游 setup_cli.py:469-475、609-613；最终 main.py setup_command/prepare、Skill 安装段 | 用户明确要求安装/更新且 blender.exe 目标明确后，--no-clients --blender PATH --yes 直接执行。缺少目标仅补必要输入；入库不运行安装；没有授权不进入 prepare |
+| MIF-MODE-01 | 通过官方配置禁用生成式；不触发首次项目模式提问 | 原 server.py:13456-13478 仅在 _GENERATIVE 为 true 时输出选择问题；最终 child_env / mcp.json 固定 MIF_GENERATIVE=off、MIF_ALLOW_GENERATIVE=0 | 所有者选择本插件固定禁用生成式，保持普通建模等功能；不询问或擅自启用生成式，不改 Blender 全局偏好。保留 run_python 但 Skill 禁止用其绕过此决定，不声称任意 Python 被沙箱隔离 |
+| MIF-PROJECT-01 | 上游保留，接入明确授权范围 | 上游 server.py:13759-13760、addon cap.py:466-499；最终 Skill 边界段 | 更改操作上限或既有计划需要所有者明确要求，否则展示变更等待确认。参数/预览/读回本身不算人工审批，不拆分绕过既定限制 |
+| MIF-DESTRUCTIVE-01 | 确认参数保留；接入按明确操作授权执行 | server.py:5788-5797；addon ops_file.py:1030-1038；ops_nodes.py:1931-1934；最终 Skill 边界段 | 已明确授权对象和删除/清理/断开操作时说明影响并执行，不再重复询问；否则展示对象和影响等待确认。confirm/previewId 不证明人已授权 |
+| MIF-OVERWRITE-01 | 上游保留；接入按明确操作授权执行 | addon ops_file.py:571-575；server.py:5117-5118；图片/导出 overwrite/discard_unsaved 分支；最终 Skill 边界段 | 明确授权具体覆盖或丢弃操作后直接执行；未授权先展示影响等待确认，保留路径校验与读回 |
+| MIF-WRITE-ROOT-01 | 上游写入范围校验保留；接入按用户指定目录设置 | mif_write_roots.py check / add-on write_roots.py；最终 Skill 边界段 | 用户明确指定输出目录时仅追加该具体目录，保留现有列表；其他扩展先展示目录并等待确认。损坏配置不覆盖，不扩大为磁盘/用户根目录 |
+| MIF-VISIBILITY-01 | 审查范围限制已接受，不是运行时审批 | 本报告覆盖表 / UPSTREAM.json | 所有者明确接受 Blender 主路径静态检查及未完整审阅的可选后端/SDK/GPU 分支后导入；不将此接受描述为所有功能已实测 |
+
+最终接入保留 4 类条件式人工授权边界（PROJECT、DESTRUCTIVE、OVERWRITE、WRITE-ROOT）；重复 SETUP 提问不触发，生成式首次模式提问不触发。删除/覆盖等已有明确授权则不重复确认。没有新增例行总审批；路径/令牌/版本/哈希校验为自动校验，必要目标输入和外部执行审批单列。所有者未限定必须只有一个断点。待决 ID：无。
+
+## 外部事实
+
+Codex/OS 执行权限、Blender 本地令牌、Allow run_python 偏好及官方正在运行 Blender 时的拒绝均保留，不伪造或关闭。run_python 在 Blender 进程权限内执行，不能将自动选择说成额外权限。官方原包可能在 .mifbridge 写本地令牌/日志；不将这些文件加入仓库。
+
+市场 services 为空，不把 Blender 内部插件假装为 python-http 服务。管理器只负责市场插件安装，首次环境准备由 onboarding Skill/本插件 main.py 负责；prepare-runtime 不等于 Blender add-on 安装完成。
+
+## 验证
+
+- 官方 wheel 与审阅源码 297 文件比对一致，31 个依赖包固定版本/摘要；上游源码未修改。
+- 隔离安装与重复准备成功；真实 stdio 初始化、工具发现/帮助和生成式拒绝通过。GUI 无参数入口通过。完整回归 83 项，82 通过，真实 Codex 安装集成 1 项默认跳过；Skill 结构及 catalog 校验通过。DPAPI 测试在当前 Windows 用户上下文通过，未降低加密要求。
+- 最终入口、安装范围、生成式强制关闭、授权边界、自动选择与引用均重新复核；安装/失败/重复请求与真实 MCP 协议检查结果记录到 docs/validation.md。
+- 全部测试仅在工作区隔离目录；不操作用户实际 Blender、Codex 缓存和安装配置。
+- 尚未验证：真实 Blender 场景操作、所有版本/第三方插件、当前 Codex 会话已加载。不能把协议检查当成这些验收。

@@ -85,6 +85,40 @@ class ToolboxTests(unittest.TestCase):
         self.assertFalse((self.home / "marketplace").exists())
         self.assertEqual(len(list((self.home / "packages/plugins/local-echo").iterdir())), 1)
 
+    def test_list_prefers_manifest_display_name_and_searches_it(self):
+        manifest_path = self.repo / "plugins/toolbox-manager/plugin.json"
+        manifest = read_json(manifest_path)
+        manifest["extensions"]["com.openai"]["interface"]["displayName"] = "专用中文展示名称"
+        atomic_json(manifest_path, manifest)
+        results = self.manager.list("中文展示")["plugins"]
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["display_name"], "专用中文展示名称")
+        self.assertEqual(results[0]["title"], "专用中文展示名称")
+        self.assertEqual(results[0]["id"], "toolbox-manager")
+        self.assertEqual(self.manager.list("toolbox-manager")["plugins"][0]["display_name"],
+                         "专用中文展示名称")
+        self.assertEqual(self.manager.plan("toolbox-manager")["display_name"], "专用中文展示名称")
+        self.assertEqual(Catalog(self.repo).plugins["toolbox-manager"]["title"], "工具库管理器")
+
+    def test_list_display_name_fallbacks_and_legacy_manifest(self):
+        directory = self.repo / "plugins/toolbox-manager"
+        manifest_path = directory / "plugin.json"
+        manifest = read_json(manifest_path)
+        manifest["extensions"]["com.openai"]["interface"]["displayName"] = "  "
+        atomic_json(manifest_path, manifest)
+        self.assertEqual(Catalog(self.repo).listing("toolbox-manager")["display_name"], "工具库管理器")
+        atomic_json(directory / ".codex-plugin/plugin.json", {
+            "extensions": {"com.openai": {"interface": {"displayName": "旧格式展示名称"}}}})
+        self.assertEqual(Catalog(self.repo).listing("toolbox-manager")["display_name"], "旧格式展示名称")
+        manifest["extensions"]["com.openai"]["interface"]["displayName"] = "原生显示优先"
+        atomic_json(manifest_path, manifest)
+        self.assertEqual(Catalog(self.repo).listing("toolbox-manager")["display_name"], "原生显示优先")
+        manifest_path.unlink()
+        (directory / ".codex-plugin/plugin.json").unlink()
+        catalog = Catalog(self.repo)
+        catalog.plugins["toolbox-manager"]["title"] = ""
+        self.assertEqual(catalog.listing("toolbox-manager")["display_name"], "toolbox-manager")
+
     def test_grill_me_installs_complete_workflow_without_services(self):
         result = self.manager.install("grill-me", register=False)
         self.assertTrue(result["prepared"])

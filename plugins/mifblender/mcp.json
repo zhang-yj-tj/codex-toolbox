@@ -1,0 +1,12 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "mifblender": {
+      "type": "stdio",
+      "command": "python",
+      "args": ["-B", "${PLUGIN_ROOT}/main.py", "mcp"],
+      "cwd": "${PLUGIN_ROOT}",
+      "env": {"MIF_GENERATIVE": "off", "MIF_ALLOW_GENERATIVE": "0"}
+    }
+  }
+}

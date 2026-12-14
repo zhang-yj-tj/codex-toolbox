@@ -1,0 +1,24 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "mifblender",
+  "version": "0.1.0",
+  "description": "Original Codex connector for official MifBlender 1.5.5: modeling, materials, nodes, animation and rendering, with generative tools disabled.",
+  "author": {"name": "zhang-yj"},
+  "homepage": "https://github.com/mifsopo1/MifBlender",
+  "repository": "https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox",
+  "license": "MIT",
+  "extensions": {
+    "com.openai": {
+      "requires_local_executor": true,
+      "onboardingSkill": "./skills/control-blender/SKILL.md",
+      "interface": {
+        "displayName": "MifBlender · Blender 参数控制",
+        "shortDescription": "建模、材质、节点、动画与渲染；禁用生成式",
+        "developerName": "zhang-yj · upstream Mifsopo",
+        "category": "Developer Tools",
+        "capabilities": ["Read", "Write"],
+        "defaultPrompt": ["检查当前 Blender 场景，按我的要求建模、设置材质节点和渲染参数，并读回验证。"]
+      }
+    }
+  }
+}

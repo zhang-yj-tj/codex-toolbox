@@ -1,4 +1,12 @@
-# toolbox-manager 0.2.1 最终包审查
+# toolbox-manager 0.2.2 最终包审查
+
+## 0.2.2 显示名称修复
+
+所有者要求市场查询使用 ChatGPT 插件展示名称。已复核最终入口 main.py → toolbox/cli.py → Manager.list / Catalog.plan → Catalog.listing，以及 manage-toolbox 的正文和 references/operations.md。listing 优先读取 portable plugin.json 的 extensions.com.openai.interface.displayName，其次兼容清单同字段，最后回退 catalog.title / id。输出 display_name 及兼容 title；ID、版本、安装来源和状态不变，读取不修改 manifest/catalog。查询匹配名称和英文 ID。Skill 明确以展示名称为主，当前市场查询先 refresh，失败时说明缓存状态。自动选择策略保持 true。
+
+这次仅增加读取和展示，无新包内人工断点；下面 MANAGE-MIGRATION-01 原有迁移边界保留，适用的所有者决定和触发条件均未变化。最终待决项为零，不修改本机安装或配置。新增名称优先级、中文搜索、ID 搜索、兼容清单和回退测试；最终运行结果记录在 docs/validation.md。
+
+以下为继承的自建来源实现与断点审查：
 
 本仓库原创，MIT；基于 0.2.0，适配自建 Git 来源。运行入口为 plugin.json → skills/manage-toolbox/SKILL.md → references/operations.md，以及 main.py → toolbox/cli.py → manager.py。复核 catalog.py 的来源解析、manager.py 的准备/原生注册/refresh/回滚路径；gui.py、storage.py、services.py、release.py 沿用既有实现并由隔离回归测试覆盖。没有本插件自带 MCP、hooks 或远端闭源运行依赖。官方 Codex CLI、Git 和 OS 的实现不是本包代码，原生服务加载不由静态审查证明。
 

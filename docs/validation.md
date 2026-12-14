@@ -1,5 +1,17 @@
 # 验证范围与已知限制
 
+## 2026-12-14：管理器 0.2.2 与 MifBlender 接入 0.1.0
+
+- 当前目录 7 个插件、2 个 python-http 服务；MifBlender 内部 add-on 不计入此服务列表。lock-catalog / validate 通过。
+- 完整回归 83 项：82 通过、1 项真实 Codex 安装集成默认跳过。首次沙箱运行仅 Windows DPAPI 测试因用户密钥不可用而失败；未修改测试，在当前 Windows 用户上下文重跑完整套件后通过。测试使用临时 HOME，不操作真实 Codex/Blender 安装配置。
+- 管理器 list/plan 实测读取 manifest displayName；中文展示名称与 ID 均可检索，portable 名称优先、兼容清单及 title/id 回退测试通过。返回示例为“我的工具库管理器”“MifBlender · Blender 参数控制”，ID 保留用于命令。源码 catalog 不被读取操作改写。
+- 两份修改/新增 Skill 通过结构校验，策略明确 allow_implicit_invocation: true。MifBlender 原创接入的无参数 main.py GUI 入口启动通过（隐藏窗口自动关闭，不触发安装）。
+- MifBlender 从官方 PyPI 下载 1.5.5 原包及依赖；31 个 wheel 固定版本和 SHA-256。官方原包的 297 份源文件逐字节匹配审阅 commit，无差异。不把修改版上游源码/Skill/书籍打入市场。
+- 在工作区独立 venv 中实际安装固定 wheel；重复 prepare-runtime 返回 changed=false。未执行真实 Blender setup。失败安装不会产生 ready 回执，缺少运行环境时 MCP 启动不会下载或创建用户目录；这些失败分支测试通过。
+- 使用真实 MCP SDK 子进程验收：初始化返回 mifblender 1.5.5；tools/list 返回 find_tools、run_python、mif_call；搜索 Blender 几何节点工具和读取 bl_set_node_property 参数通过。即使继承 MIF_GENERATIVE=on，调用 bl_gen_image 仍因强制 off 被拒绝，未运行生成任务。
+- 剩余限制：Windows x64 / Python 3.12 是本接入锁支持的环境；其他系统/解释器未验收。Blender 3.6–5.3 兼容范围为上游声明。未安装用户 Blender add-on，未做真实建模、渲染或当前 Codex 会话加载验收；协议测试不能代替这些结果。原包其他后端/所有 SDK 分支未完整审查，已按所有者明确接受的范围导入。
+- 问题跟踪：名称问题仅保存本地脱敏草稿，未提出或关闭远端 Issue；已有记录核对未发现待关闭的 open Issue。
+
 ## v0.2.1 自建 Git 适配验证
 
 验证日期：2026-12-14。Windows、Python 3.12、官方 Codex CLI 0.177.4。所有安装/服务测试使用临时 HOME，原生测试使用临时 CODEX_HOME，不修改用户实际插件、市场或配置。

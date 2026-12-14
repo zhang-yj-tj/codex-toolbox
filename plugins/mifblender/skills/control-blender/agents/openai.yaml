@@ -1,0 +1,5 @@
+interface:
+  display_name: "Blender 参数控制"
+  short_description: "通过 MifBlender 控制建模、材质、节点、动画与渲染，并读回验证结果"
+policy:
+  allow_implicit_invocation: true

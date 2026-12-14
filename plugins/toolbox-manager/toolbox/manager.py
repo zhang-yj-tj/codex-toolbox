@@ -58,7 +58,7 @@ class Manager:
 
     def list(self, query=""):
         catalog = self.catalog()
-        entries = list(catalog.plugins.values())
+        entries = [catalog.listing(plugin_id) for plugin_id in catalog.plugins]
         if query:
             entries = [x for x in entries if query.casefold() in json.dumps(x, ensure_ascii=False).casefold()]
         return {"plugins": entries, "source": str(catalog.root)}

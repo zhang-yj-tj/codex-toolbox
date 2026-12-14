@@ -127,6 +127,28 @@ class Catalog:
                     raise ToolboxError("Service entrypoint missing")
         return {"valid": True, "plugins": len(self.plugins), "services": len(self.services)}
 
+    def listing(self, plugin_id):
+        """Read the UI name while preserving the stable installation ID."""
+        item = dict(self.plugins[plugin_id])
+        directory = inside(self.root, item["path"])
+        display_name = None
+        for relative in ("plugin.json", ".codex-plugin/plugin.json"):
+            path = inside(directory, relative)
+            if not path.is_file():
+                continue
+            manifest = read_json(path)
+            if not isinstance(manifest, dict):
+                raise ToolboxError(f"Invalid plugin manifest: {plugin_id}")
+            value = manifest
+            for key in ("extensions", "com.openai", "interface", "displayName"):
+                value = value.get(key) if isinstance(value, dict) else None
+            if isinstance(value, str) and value.strip():
+                display_name = value.strip()
+                break
+        item["display_name"] = display_name or item.get("title") or plugin_id
+        item["title"] = item["display_name"]
+        return item
+
     def plan(self, plugin_id, state):
         if sys.version_info < (3, 11):
             raise ToolboxError("Python 3.11+ is required")
@@ -138,6 +160,7 @@ class Catalog:
                 raise ToolboxError(f"Unsupported platform for {entry['id']}: {platform}")
         return {
             "plugin": plugin_id,
+            "display_name": self.listing(plugin_id)["display_name"],
             "marketplace_source": self.marketplace_source,
             "version": self.plugins[plugin_id]["version"],
             "services": [{"id": item["id"], "version": item["version"]} for item in entries[1:]],

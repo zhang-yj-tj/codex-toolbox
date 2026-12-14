@@ -18,6 +18,8 @@
 | services | 需要的服务 ID，管理器递归解析依赖 |
 | title / description | 给模型和界面检索用的说明 |
 
+管理器 0.2.2 的 list/plan 提供 `display_name`：优先读取插件 `plugin.json` 中的 `extensions.com.openai.interface.displayName`，再兼容 `.codex-plugin/plugin.json` 同字段，最后回退 catalog.title / id。list 的 title 同步为该展示名称，以兼容旧消费者；源 catalog 不变，id 始终用于安装命令，搜索同时支持展示名称与 ID。
+
 目录摘要算法：按相对路径排序，依次加入 `相对路径的 UTF-8 字节 + NUL + 文件内容 SHA-256 原始字节`，最后计算总 SHA-256。忽略 `.git`、`__pycache__`、`.pytest_cache`；拒绝符号链接和目录联接。文件换行也计入摘要，仓库用 `.gitattributes` 固定 LF。
 
 ## 服务记录

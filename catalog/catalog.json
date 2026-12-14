@@ -6,11 +6,11 @@
   "plugins": [
     {
       "id": "toolbox-manager",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "title": "工具库管理器",
       "description": "通过自然语言查询、安装、更新和验证个人工具库。",
       "path": "plugins/toolbox-manager",
-      "sha256": "82bad41c12726831dd6ba057b44482270100e49408e6bd9e81dda9821c6f38c1",
+      "sha256": "fb506b6ff20cd406e7544da6043d0d6a13ec3e30f30ff0d9f3d5531a7b8dce35",
       "platforms": [
         "windows",
         "linux",
@@ -91,6 +91,18 @@
       "services": [
         "chaoxing-browser"
       ]
+    },
+    {
+      "id": "mifblender",
+      "version": "0.1.0",
+      "title": "MifBlender · Blender 参数控制",
+      "description": "官方 MifBlender 1.5.5 原包接入：建模、材质、节点、动画和渲染；Windows x64/Python 3.12，独立环境，固定禁用生成式。",
+      "path": "plugins/mifblender",
+      "sha256": "c386fc865ed79c9971dc3d50c4f40fc824adc65d03903e9a81c6ba985e119767",
+      "platforms": [
+        "windows"
+      ],
+      "services": []
     }
   ],
   "services": [
