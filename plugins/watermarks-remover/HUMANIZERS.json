@@ -1,0 +1,56 @@
+{
+  "archive": "humanizer-sources.zip",
+  "archive_sha256": "9ced27c16567f2dc59d78eff2694f9a0cbcef14dd697260efb1eeb651e50ffbc",
+  "sources": [
+    {
+      "repository": "https://github.com/blader/humanizer",
+      "commit": "a7d8ee075f06e624024beac0d4485b179a5e16ab",
+      "upstream_version_or_revision": "5.0.0",
+      "runtime_skill": "humanizer",
+      "license": "MIT",
+      "original_skill_sha256": "27056f29f711f28d4f397cb2d8df448f96fac1fa52d1cf90da4feee17690ff62",
+      "archived_files": [
+        ".agents/plugins/marketplace.json",
+        ".claude-plugin/marketplace.json",
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".cursor-plugin/plugin.json",
+        ".gitattributes",
+        ".github/ISSUE_TEMPLATE/config.yml",
+        ".github/ISSUE_TEMPLATE/new-pattern.yml",
+        ".github/ISSUE_TEMPLATE/rewrite-problem.yml",
+        ".github/workflows/validate.yml",
+        "AGENTS.md",
+        "CHANGELOG.md",
+        "LICENSE",
+        "README.md",
+        "SKILL.md",
+        "agents/openai.yaml",
+        "package.json",
+        "scripts/validate-package.py",
+        "skills/humanizer/SKILL.md",
+        "tests/edits.md"
+      ]
+    },
+    {
+      "repository": "https://github.com/op7418/Humanizer-zh",
+      "commit": "f4518a8eab97b8bfebc66a89d34320a89bef6930",
+      "upstream_version_or_revision": "2026-09-23",
+      "runtime_skill": "humanizer-zh",
+      "license": "MIT",
+      "original_skill_sha256": "95627fd4437d886f98032ccc62d79136e6310f1fc04e354bb86431795ff206df",
+      "archived_files": [
+        ".gitignore",
+        "CHANGELOG.md",
+        "LICENSE",
+        "README.md",
+        "SKILL.md",
+        "tests/README.md",
+        "tests/check_structure.py",
+        "tests/fixtures/cases.json",
+        "tests/fixtures/structure.md"
+      ]
+    }
+  ],
+  "adaptation": "Task-scoped direct Codex rewriting, language routing, facts-only editing, preserved Unicode approval, no external service or installer for the added Skills."
+}

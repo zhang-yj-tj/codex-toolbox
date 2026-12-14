@@ -1,11 +1,13 @@
 # Watermarks Remover
 
-市场插件 watermarks-remover 0.1.0，来源为 guillaumemeyer/watermarks-remover 的固定 commit 43f0c346102901656e83c06464a71931b5812687（上游 manifest 0.7.0）。配套服务 watermarks-service 0.1.0 的源码随市场分发。两份 Skill 均允许按任务自动选择。
+市场插件 watermarks-remover 0.2.0，来源为 guillaumemeyer/watermarks-remover 的固定 commit 43f0c346102901656e83c06464a71931b5812687（上游 manifest 0.7.0）。配套服务 watermarks-service 0.1.0 的源码随市场分发。四份 Skill 均允许按任务自动选择。
 
 | Skill | 作用 | 依赖 |
 |---|---|---|
 | remove-ai-marks | 检查并清理不可见字符和文件 AI/C2PA/EXIF/XMP 元数据；按请求改写文本或代码 | Python 3.11+，本机配套服务；部分格式需可选系统工具 |
 | clean-user-facing-text | 文本 Unicode 清理、评分与按请求润色 | Python 3.11+；不需要 HTTP 服务 |
+| humanizer | 英文自然表达、去空话与模板句，保留事实和声音 | Codex 直接编辑；无需 HTTP 服务或额外 API |
+| humanizer-zh | 中文自然表达与文件正文润色，保留事实、限定与文体 | Codex 直接编辑；无需 HTTP 服务或额外 API |
 
 ## 安装与调用
 
@@ -39,3 +41,14 @@ Skill 使用示例：
 支持程度以实际 report/capabilities 为准。核心源码使用 Python 标准库；ExifTool、qpdf、Ghostscript、ffmpeg 等可选工具没有随包安装。PDF 深层清理等功能可能降级；删除元数据可能使数字签名失效，因此默认生成清理副本。
 
 GPU 后端、外部评分模型及权重不随包分发，未经实际配置不能声称可用；上游 Claude Hook、全局安装器与 watermark 生成功能不启用。改写不能证明人类原创或保证通过厂商检测。此适配版没有新增 MCP 工具列表，能力通过自动选择 Skill 与本机服务使用。
+
+## Humanizer 融合来源与调用
+
+- 英文：blader/humanizer 5.0.0，固定提交 a7d8ee075f06e624024beac0d4485b179a5e16ab。
+- 中文：op7418/Humanizer-zh，2026-09-23 修订，固定提交 f4518a8eab97b8bfebc66a89d34320a89bef6930。
+
+两者 MIT 许可证保存在对应 Skill 目录，原始文本证据及摘要在 humanizer-sources.zip、HUMANIZERS.json。原上游独立市场、安装命令和验证脚本不作为运行入口；只加载融合后的四份 Skill。
+
+纯英文润色选择 humanizer，中文选择 humanizer-zh，混合内容按段落语言使用规则，避免两遍重写全文。需要字符/文件元数据清理时由原清理流程编排。英文上游允许从模型记忆补充事实的规则已收紧为仅依据原文/用户材料；保护引文、数值、限定、声音、代码及文件结构。已请求改写直接执行，只有 WM-NORMALIZE-01 的激进 Unicode 处理仍需适用确认。风格改善不证明人类原创或 textGrain 已被移除。
+
+本次只增加 Skill 与来源证据，watermarks-service 仍为 0.1.0；不新增运行服务、后台 Hook、第三方模型、npx/pip 安装或客户端配置修改。验证重点是来源一致性、四份自动选择策略、相互引用、既有确认条件及清理回归；不把结构检查当作所有模型的改写效果保证。

@@ -72,7 +72,7 @@ codex plugin add toolbox-manager@codex-toolbox
 
 ## Watermarks Remover
 
-`watermarks-remover` 0.1.0 包含两个允许自动选择的 Skill：`remove-ai-marks` 和 `clean-user-facing-text`。配套 `watermarks-service` 0.1.0 的源码随市场分发，由管理器准备和启停；不会因入库而安装本机服务。普通清理不强制调用改写模型，文本/代码改写按当前请求执行；保留激进 Unicode 清理前的影响确认。详见 [使用说明](docs/watermarks-remover.md) 和 [最终导入审查](plugins/watermarks-remover/IMPORT_REVIEW.md)。
+`watermarks-remover` 0.2.0 包含四份允许自动选择的 Skill：`remove-ai-marks`、`clean-user-facing-text`、英文 `humanizer` 与中文 `humanizer-zh`。配套 `watermarks-service` 0.1.0 的源码随市场分发，由管理器准备和启停；不会因入库而安装本机服务。普通清理不强制调用改写模型，文本/代码改写按当前请求执行；保留激进 Unicode 清理前的影响确认。详见 [使用说明](docs/watermarks-remover.md) 和 [最终导入审查](plugins/watermarks-remover/IMPORT_REVIEW.md)。
 
 ## 命令行接口
 
@@ -101,7 +101,7 @@ plugins/plugin-importer/           实际包检查、断点审阅及市场导入
 plugins/find-skills/               搜索并列出候选，等待人工选择后安装
 plugins/local-echo/                仅供 CI 的 MCP 测试夹具，已从市场下架
 plugins/grill-me/                  Matt Pocock 的需求追问与方案推敲 Skill
-plugins/watermarks-remover/        两份来源标记/文本清理 Skill 和客户端
+plugins/watermarks-remover/        四份清理/中英文 Humanizer Skill 和客户端
 services/echo-service/             仅供 CI 的配套服务测试夹具
 services/watermarks-service/       带认证与管理器生命周期的核心清理服务
 docs/                             架构、流程、目录格式、测试与发布说明

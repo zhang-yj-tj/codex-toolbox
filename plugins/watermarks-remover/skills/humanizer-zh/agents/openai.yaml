@@ -1,0 +1,5 @@
+interface:
+  display_name: "Humanizer 中文润色"
+  short_description: "保留事实与作者声音，改写中文空话、重复和模板表达"
+policy:
+  allow_implicit_invocation: true

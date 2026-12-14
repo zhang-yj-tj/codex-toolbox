@@ -62,11 +62,11 @@
     },
     {
       "id": "watermarks-remover",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "title": "Watermarks Remover · 来源标记清理",
-      "description": "检查并清理不可见字符和文件 AI/C2PA 元数据；两份自动选择 Skill，按当前请求决定文本改写。",
+      "description": "字符/元数据清理与 Humanizer 中英改写融合；四份自动选择 Skill，已要求改写不重复确认，激进 Unicode 清理保留确认。",
       "path": "plugins/watermarks-remover",
-      "sha256": "30e21dfda3d8e14716d73e0d69ab20f155fe25b325801068674ce819cbb6450a",
+      "sha256": "f9594fd3ddb93f57f31858d64c5eb84b9a2766dbf5a79ad78d0858a22ae05b67",
       "platforms": [
         "windows",
         "linux",

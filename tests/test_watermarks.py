@@ -132,6 +132,34 @@ class WatermarksTests(unittest.TestCase):
         for name in ('remove-ai-marks','clean-user-facing-text'):
             self.assertIn('allow_implicit_invocation: true',(plugin/'skills'/name/'agents/openai.yaml').read_text())
 
+    def test_humanizer_source_evidence_and_complete_skill_routes(self):
+        import hashlib
+        import re
+        plugin=ROOT/'plugins/watermarks-remover'
+        provenance=read_json(plugin/'HUMANIZERS.json')
+        archive_path=plugin/provenance['archive']
+        self.assertEqual(hashlib.sha256(archive_path.read_bytes()).hexdigest(),provenance['archive_sha256'])
+        with zipfile.ZipFile(archive_path) as archive:
+            for source in provenance['sources']:
+                name=source['runtime_skill']
+                original=archive.read(name+'/SKILL.md')
+                self.assertEqual(hashlib.sha256(original).hexdigest(),source['original_skill_sha256'])
+                self.assertEqual((plugin/'skills'/name/'LICENSE').read_bytes(),archive.read(name+'/LICENSE').replace(b'\r\n',b'\n'))
+                self.assertNotEqual((plugin/'skills'/name/'SKILL.md').read_bytes(),original)
+        names={'remove-ai-marks','clean-user-facing-text','humanizer','humanizer-zh'}
+        self.assertEqual({p.name for p in (plugin/'skills').iterdir() if p.is_dir()},names)
+        for name in names:
+            directory=plugin/'skills'/name
+            self.assertIn('allow_implicit_invocation: true',(directory/'agents/openai.yaml').read_text(encoding='utf-8'))
+            text=(directory/'SKILL.md').read_text(encoding='utf-8')
+            for target in re.findall(r'\[[^\]]+\]\(([^)]+)\)',text):
+                if '://' not in target and not target.startswith('#'):
+                    self.assertTrue((directory/target.split('#')[0]).is_file(),f'{name}: {target}')
+        english=(plugin/'skills/humanizer/SKILL.md').read_text(encoding='utf-8')
+        self.assertIn('Do not add facts from memory.',english)
+        self.assertIn('WM-NORMALIZE-01',english)
+        self.assertNotIn('you can add a fact you know to be true',english)
+
 
 if __name__=='__main__':
     unittest.main()

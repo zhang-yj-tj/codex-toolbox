@@ -1,9 +1,11 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "watermarks-remover",
-  "version": "0.1.0",
-  "description": "Pinned Watermarks Remover skills with automatic discovery, deterministic cleanup and task-scoped Codex rewriting.",
-  "author": {"name": "Guillaume Meyer and contributors"},
+  "version": "0.2.0",
+  "description": "Watermarks cleanup plus bundled Humanizer English/Chinese prose editing, automatic skill discovery and task-scoped rewriting.",
+  "author": {
+    "name": "Guillaume Meyer, Siqi Chen, 歸藏 and contributors"
+  },
   "homepage": "https://github.com/guillaumemeyer/watermarks-remover",
   "repository": "https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox",
   "license": "MIT",
@@ -12,11 +14,17 @@
       "requires_local_executor": true,
       "interface": {
         "displayName": "Watermarks Remover · 来源标记清理",
-        "shortDescription": "检查不可见字符、清理文件元数据，并按要求改写文本",
+        "shortDescription": "字符与元数据清理，融合 Humanizer 英文和中文润色",
         "developerName": "zhang-yj · upstream Guillaume Meyer",
         "category": "Developer Tools",
-        "capabilities": ["Read", "Write"],
-        "defaultPrompt": ["检查这个文件的不可见字符和来源元数据，按我的要求清理并报告结果。"]
+        "capabilities": [
+          "Read",
+          "Write"
+        ],
+        "defaultPrompt": [
+          "检查这个文件的不可见字符和来源元数据，按我的要求清理并报告结果。",
+          "保留事实和作者声音，按中文或英文 Humanizer 规则润色这篇文章。"
+        ]
       }
     }
   }

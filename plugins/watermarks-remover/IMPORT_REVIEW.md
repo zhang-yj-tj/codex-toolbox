@@ -1,3 +1,48 @@
+# Watermarks Remover 0.2.0 最终导入审查
+
+## 来源与本次范围
+
+以本市场 0.1.0 为基础，服务仍为 watermarks-service 0.1.0。新增两份 MIT 许可纯 Skill：blader/humanizer 5.0.0（a7d8ee075f06e624024beac0d4485b179a5e16ab）及 op7418/Humanizer-zh 2026-09-23 修订（f4518a8eab97b8bfebc66a89d34320a89bef6930）。本次所有者明确要求合入现有 watermarks-remover，不另建插件/市场，不安装本机副本。
+
+新增 HUMANIZERS.json 固定来源、版本/修订、原文摘要和归档文件清单；humanizer-sources.zip 直接读取固定 Git blob，保留原文证据而非执行入口。每份运行 Skill 都保留上游 MIT LICENSE。原 watermarks 的 UPSTREAM.json、upstream-source.zip、服务源码与既有许可不变。
+
+## 实际覆盖与改造
+
+| 入口 | 已检查内容和实际改动 | 边界 |
+|---|---|---|
+| 上游 humanizer | 根 SKILL.md 全文（26 类）、LICENSE、agents/openai.yaml、Claude/Codex/Cursor manifest、两份 marketplace、package.json、包验证脚本入口及文件树 | 只有根 Skill 作为运行提示；没有 MCP、Hook 或运行脚本依赖；CI/安装包装不执行 |
+| 上游 Humanizer-zh | 根 SKILL.md 全文（31 类）、LICENSE、README/CHANGELOG、文件树和只读测试材料 | 根 Skill 自包含，来源链接用于归因，不是必须加载的外部操作入口 |
+| 四份最终 Skill | 原 remove-ai-marks、clean-user-facing-text 路由到新增 humanizer/humanizer-zh；复核正文、openai.yaml、相互引用及既有保护约束 | 四份均明确 allow_implicit_invocation: true；按段落语言选择，不机械重写两遍 |
+| 英文运行副本 | 新增 task-scoped 融合段；把“可从记忆补充事实”收紧为仅原文/用户来源，并修正两处示例中新添事实/实验方法的问题 | 保留事实、数据、限定、原意、引文、声音及受保护代码，示例不作为新增事实授权 |
+| 中文运行副本 | 新增融合段、MIT 标记与 openai.yaml；移除非通用 allowed-tools 名称列表，保留补充必要信息的普通询问 | 不是删除审批；AskUserQuestion 名称本身不授予权限，不增加改写等待 |
+| 服务与客户端 | 新增纯 Skill 不改 main.py、服务 server.py 或其余 18 个 vendor 模块；服务依赖保持 0.1.0 | 纯润色由当前 Codex 模型执行，不需服务/外部模型 API；确定性清理仍依原流程真实运行，失败不谎报完成 |
+
+## 最终完整断点与所有者决定
+
+| ID | 来源/变化 | 最终位置及触发条件 | 所有者决定依据与状态 |
+|---|---|---|---|
+| WM-CODE-01 | 旧版重复审批已删除，本次不恢复 | remove-ai-marks 的 code scope；新 Humanizer 只处理正文，保护代码/命令/标识符 | 既有明确决定：已请求代码改写则按范围直接做，普通清理不改代码；继续落实 |
+| WM-NORMALIZE-01 | 旧版保留，新增入口引用同一规则 | 原两份 Skill 的 Retained approval，以及新增 Humanizer 的融合段；激进同形字、NFKC、移除 emoji glue 之前说明影响、等待适用接受决定 | 所有者既有逐项决定明确保留；最终仍为唯一一类包内人工审批，不因四入口变四种 |
+| WM-REWRITE-01 | 旧版改造保留，扩展到新增中英规则 | 任务包含润色/改写/降低统计信号时由 Codex 直接改，不重复确认；字符/元数据清理或只审阅不自行增加改写 | 所有者先前明确选择按任务执行，本次要求合入两份改写 Skill；无新增审批 |
+| WM-INSTALL-01 | 旧上游全局安装器不可达 | 仅作为原始归档，不执行 install_skill.py/Hook | 已定统一原生市场分发及本次只入库范围；不改本机安装 |
+| HUMANIZER-INSTALL-01 | 上游独立安装入口不纳入本融合包 | 上游 .agents marketplace 的 authentication=ON_INSTALL、README npx/clone 安装说明只在源证据归档；最终沿用现有 watermarks 市场条目与策略 | 本次明确“合入 watermarks-remover”及既定单市场分发；不发布独立上游市场，不执行独立安装，不声称取消宿主认证 |
+
+两份上游正文未发现新增的“先得到同意再润色”审批。必要信息缺失时询问、仅对已授权文件写回是任务输入/范围边界；教学示例中的确认备份或“我不同意”不是代理审批。移除非通用工具名、按语言路由及事实保护不产生新人工等待。
+
+最终包内保留 WM-NORMALIZE-01，共 1 类。未决项：无；新增人工审批：无。以上最终表在发布前报告所有者，既有决定继续覆盖对应触发条件，无额外总发布确认。
+
+## 验证与限制
+
+四份 Skill 结构、自动选择和相对引用检查通过；新增测试核对原始 Git 证据摘要、MIT 许可、四入口与英文事实保护适配；原服务认证/启停、文本与 PNG 清理、离线不写文件、独立文本入口等回归通过。完整市场测试结果与便携包见 docs/validation.md，不将静态测试当作所有模型/所有文体的改写质量保证。
+
+不新增服务、MCP、Hook、模型权重或 npm/pip 安装，不部署本机环境。润色改善不证明人类原创、不保证 textGrain 或任何 AI 检测结果。用作背景的外部研究链接不等同已验证的厂商检测实现。
+
+只读检查本机反馈记录目录未发现已有目录或 watermarks-remover 记录，本次没有提交/关闭 Issue。发布目标为既定 Gogs main；不更新 GitHub，不创建独立分支/工作树。以下保留 0.1.0 的历史审查，旧版本号及“两份 Skill”等描述只适用于历史。
+
+---
+
+## 历史 0.1.0 审查
+
 # Watermarks Remover 0.1.0 最终导入审查
 
 ## 来源与范围
