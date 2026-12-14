@@ -1,0 +1,18 @@
+{
+  "id": "adobe-after-effects",
+  "display_name": "After Effects · 合成与动画控制",
+  "payload_sha256": "cf93cf2c228eb0a551e6f815209f62b644aa96fea2ed715b5f605f063678749e",
+  "kind": "node",
+  "upstream_version": "1.4.1",
+  "commit": "0073d99e3217bc2bfba0af49aff3937cac7a5987",
+  "entry": "server.mjs",
+  "panel": "panel",
+  "panel_type": "cep",
+  "panel_id": "com.aemcp",
+  "csxs": null,
+  "environment": {
+    "CODEX_ADOBE_MANAGED": "1",
+    "SUREHAND_AE_NO_AUTOSETUP": "1",
+    "SUREHAND_AE_NO_UPDATE_CHECK": "1"
+  }
+}

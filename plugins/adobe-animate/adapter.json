@@ -1,0 +1,14 @@
+{
+  "id": "adobe-animate",
+  "display_name": "Animate · 时间轴与绘图控制",
+  "payload_sha256": "c824eb5c32490ff5ccee9e42c6e3e98b86f0e88731210c16ff39fbec9dab6a6e",
+  "kind": "node",
+  "upstream_version": "1.0.0",
+  "commit": "d15664f6ae55737b3b3e97ed7b7555232771ef62",
+  "entry": "build/index.js",
+  "panel": "panel",
+  "panel_type": "cep",
+  "panel_id": "com.adobe.animatemcp.bridge",
+  "csxs": "11",
+  "environment": {}
+}

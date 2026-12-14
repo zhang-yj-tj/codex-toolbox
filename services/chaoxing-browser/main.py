@@ -15,6 +15,19 @@ from core import Engine, VERSION
 SERVICE = "chaoxing-browser"
 
 
+def background_tick(engine):
+    if not engine.lock.acquire(blocking=False):
+        return
+    try:
+        engine.browser.maintain_background()
+    except (ValueError,OSError):
+        # Durable mode state exposes a pending request for recovery. Do not
+        # log cookies/URLs or reset the account when a background tick fails.
+        pass
+    finally:
+        engine.lock.release()
+
+
 def acquire_lease(data):
     stream = (data / ".service.lock").open("a+b")
     stream.seek(0,2)
@@ -53,6 +66,11 @@ def main(argv=None):
         runtime.parent.chmod(0o700)
     lease = acquire_lease(data)
     engine = Engine(data, Browser(data))
+    monitor_stop = threading.Event()
+    def monitor():
+        while not monitor_stop.wait(2):
+            background_tick(engine)
+    threading.Thread(target=monitor,daemon=True).start()
     token, instance = secrets.token_urlsafe(32), args.instance or secrets.token_hex(16)
 
     class Handler(BaseHTTPRequestHandler):
@@ -77,7 +95,7 @@ def main(argv=None):
             if self.path != "/health":
                 return self.send_json(404, {"error":"not_found"})
             self.send_json(200, {"service":SERVICE,"version":VERSION,"instance":instance,"ok":True,
-                                 "account_scope":"shared","background_browser":True})
+                                 "account_scope":"shared","background_browser":True,"automatic_background":True})
 
         def do_POST(self):
             if not self.authorized():
@@ -103,7 +121,7 @@ def main(argv=None):
                     elif operation == "account_status":
                         result = engine.browser.account_status()
                     elif operation == "set_browser_mode":
-                        result = engine.browser.set_browser_mode(role,arguments.get("mode"),arguments.get("request_id"))
+                        result = engine.browser.set_browser_mode(role,arguments.get("mode"),arguments.get("request_id"),arguments.get("purpose","authentication"))
                     elif operation in {"logout","relogin"}:
                         result = engine.account(role,operation,arguments)
                     elif operation == "inspect":
@@ -131,6 +149,7 @@ def main(argv=None):
         print(f"{SERVICE} {VERSION} listening on 127.0.0.1:{httpd.server_address[1]}",flush=True)
         httpd.serve_forever(poll_interval=.1)
     finally:
+        monitor_stop.set()
         httpd.server_close()
         if Path(temporary).exists():
             Path(temporary).unlink()

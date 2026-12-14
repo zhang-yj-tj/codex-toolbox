@@ -78,11 +78,11 @@
     },
     {
       "id": "chaoxing-toolbox",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "title": "超星融合工具箱（实验版）",
-      "description": "教师/学生共享登录，登录后切换无头后台，退出浏览器或重启服务后恢复当前会话；课程作业批阅、草稿与确认后提交，支持手动退出换号。",
+      "description": "教师/学生共享账号；仅必要认证前台，完成后服务自动无头；课程作业批阅、草稿和确认后提交，手动退出换号。",
       "path": "plugins/chaoxing-toolbox",
-      "sha256": "20588542f323c413935324f6bd6ded6aa8912225df185bbd2f92b77d17b45b78",
+      "sha256": "de15b23cb8ad9b006707f15e3f8ce8b06d9293795184269d1abd2ca105f6f727",
       "platforms": [
         "windows",
         "linux",
@@ -99,6 +99,66 @@
       "description": "官方 MifBlender 1.5.5 原包接入：建模、材质、节点、动画和渲染；Windows x64/Python 3.12，独立环境，固定禁用生成式。",
       "path": "plugins/mifblender",
       "sha256": "c386fc865ed79c9971dc3d50c4f40fc824adc65d03903e9a81c6ba985e119767",
+      "platforms": [
+        "windows"
+      ],
+      "services": []
+    },
+    {
+      "id": "adobe-photoshop",
+      "version": "0.1.0",
+      "title": "Photoshop · 图像与图层控制（实验版）",
+      "description": "图层、选区、蒙版、滤镜、图像处理及保存导出；UXP 面板实验接入",
+      "path": "plugins/adobe-photoshop",
+      "sha256": "da31f7c4f0236f557d66c9d8f706d60d98efe00482e657c9c97775b90849209d",
+      "platforms": [
+        "windows"
+      ],
+      "services": []
+    },
+    {
+      "id": "adobe-after-effects",
+      "version": "0.1.0",
+      "title": "After Effects · 合成与动画控制（实验版）",
+      "description": "合成、图层、关键帧、表达式、预检与渲染；Surehand CEP 面板实验接入",
+      "path": "plugins/adobe-after-effects",
+      "sha256": "b606ac67ef59525b88bbdaad740dcbe057a752aaa44dce86cce490347353faf4",
+      "platforms": [
+        "windows"
+      ],
+      "services": []
+    },
+    {
+      "id": "adobe-animate",
+      "version": "0.1.0",
+      "title": "Animate · 时间轴与绘图控制（实验版）",
+      "description": "文档、时间轴、帧、矢量绘图、元件和导出；CEP/JSFL 实验接入",
+      "path": "plugins/adobe-animate",
+      "sha256": "8e4550766e56161a471cadb3ec4f5a307809f70f9263178e650c35bb2313eb1b",
+      "platforms": [
+        "windows"
+      ],
+      "services": []
+    },
+    {
+      "id": "adobe-illustrator",
+      "version": "0.1.0",
+      "title": "Illustrator · 矢量与画板控制（实验版）",
+      "description": "矢量路径、对象、文字、画板、颜色和导出；CEP 面板实验接入",
+      "path": "plugins/adobe-illustrator",
+      "sha256": "e90a75d72819bf3fc4757aa697ecd0ba242fc60b84f31417f91272217716f9ea",
+      "platforms": [
+        "windows"
+      ],
+      "services": []
+    },
+    {
+      "id": "adobe-premiere",
+      "version": "0.1.0",
+      "title": "Premiere Pro · 剪辑与导出控制（实验版）",
+      "description": "项目、素材、序列、轨道、字幕、剪辑计划和导出；CEP 面板实验接入",
+      "path": "plugins/adobe-premiere",
+      "sha256": "c12c865a6b4b88992a5e7fc31a3a7028f2ddc6bca55aac0951c31ec4a1fb1c76",
       "platforms": [
         "windows"
       ],
@@ -126,15 +186,15 @@
     },
     {
       "id": "chaoxing-browser",
-      "version": "0.3.0",
-      "description": "超星共享账号与无头后台浏览器桥接，支持模式切换、会话保护和恢复；Python 3.11、Node 20、Chrome/Edge，不自动安装运行环境。",
+      "version": "0.3.1",
+      "description": "超星共享账号桥接；默认无头、必要认证前台并自动回后台；Python3.11、Node20、Chrome/Edge，不自动安装运行环境。",
       "runner": "python-http",
       "entrypoint": "main.py",
       "source": {
         "type": "bundled",
         "path": "services/chaoxing-browser"
       },
-      "sha256": "50fefc8e23f3ec2ea46814eec48451031dffc93dc1f1c933dc8543e47a7981e6",
+      "sha256": "7fbe163a2188b8fa967d0e7ac6ac4f786f702f3394f63a74db076c6d496426cb",
       "depends_on": [],
       "platforms": [
         "windows",

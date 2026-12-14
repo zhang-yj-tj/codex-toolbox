@@ -1,0 +1,11 @@
+{
+  "name": "illustrator",
+  "repository": "jinkeda/Illustrator_MCP",
+  "commit": "152f21a430c2001fd16330fd9ffa6b1a98b8f27f",
+  "archive_sha256": "5e4c16131b0b948612952c316279d1349846c5c05018324502638b29112eddfd",
+  "license": "MIT",
+  "runtime_sha256": "391886f69567da5168050aca55d5fe30748f6c8e29a626166ced45999f4c12d9",
+  "upstream_version": "4.1.0",
+  "runtime_files": 51,
+  "runtime_unpacked_bytes": 24431020
+}

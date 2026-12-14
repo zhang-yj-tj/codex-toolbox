@@ -1,0 +1,17 @@
+{
+  "id": "adobe-illustrator",
+  "display_name": "Illustrator · 矢量与画板控制",
+  "payload_sha256": "391886f69567da5168050aca55d5fe30748f6c8e29a626166ced45999f4c12d9",
+  "kind": "python",
+  "upstream_version": "4.1.0",
+  "commit": "152f21a430c2001fd16330fd9ffa6b1a98b8f27f",
+  "entry": "illustrator_mcp.server",
+  "panel": "panel",
+  "panel_type": "cep",
+  "panel_id": "com.illustrator.mcp",
+  "csxs": "12",
+  "environment": {
+    "WS_HOST": "127.0.0.1",
+    "START_MODE": "embedded"
+  }
+}

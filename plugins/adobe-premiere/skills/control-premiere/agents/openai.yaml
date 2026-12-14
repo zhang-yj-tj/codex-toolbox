@@ -1,0 +1,5 @@
+interface:
+  display_name: "Premiere Pro · 剪辑与导出控制"
+  short_description: "项目、素材、序列、轨道、字幕、剪辑计划和导出；CEP 面板实验接入"
+policy:
+  allow_implicit_invocation: true

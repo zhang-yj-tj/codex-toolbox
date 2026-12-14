@@ -72,7 +72,7 @@ class SharedAccountTests(unittest.TestCase):
                 patch.object(self.browser,"_open",return_value={"opened":True}) as opened:
             first = self.browser.account_action("student","relogin","switch-request-one")
             repeated = self.browser.account_action("teacher","relogin","switch-request-one")
-        opened.assert_called_once_with(first["account_generation"])
+        opened.assert_called_once_with(first["account_generation"],"visible")
         self.assertNotEqual(first["account_generation"],original)
         self.assertEqual(first["login_state"],"login_required")
         self.assertTrue(repeated["replayed"])

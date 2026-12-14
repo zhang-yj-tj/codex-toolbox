@@ -1,0 +1,11 @@
+{
+  "name": "premiere",
+  "repository": "leancoderkavy/premiere-pro-mcp",
+  "commit": "7ebfd7f8e2b934d08ee34597ac662c6eea2f3a34",
+  "archive_sha256": "1d7ef7fa37f1f5b38bba0b2ec8be456e561476ab1429885de320951c7cabacc0",
+  "license": "MIT",
+  "runtime_sha256": "1efcd3ec15d268e0194c7ec34b2239416f246ab8a1be39d190817776605fcb17",
+  "upstream_version": "1.33.0",
+  "runtime_files": 3193,
+  "runtime_unpacked_bytes": 32515619
+}

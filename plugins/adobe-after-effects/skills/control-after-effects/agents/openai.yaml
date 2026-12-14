@@ -1,0 +1,5 @@
+interface:
+  display_name: "After Effects · 合成与动画控制"
+  short_description: "合成、图层、关键帧、表达式、预检与渲染；Surehand CEP 面板实验接入"
+policy:
+  allow_implicit_invocation: true

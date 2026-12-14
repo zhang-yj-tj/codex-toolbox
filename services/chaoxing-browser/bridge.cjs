@@ -15,6 +15,38 @@ function loginPage(page) {
     return /^(?:passport2?|sso)\./.test(url.hostname) && /login|fanyalogin/i.test(url.pathname);
   } catch { return false; }
 }
+async function humanAuthentication(page) {
+  if (!page) return false;
+  if (loginPage(page)) return true;
+  try {
+    const url = new URL(page.url());
+    if (/^(?:passport2?|sso)\./.test(url.hostname) && /login|verify|captcha|auth|check/i.test(url.pathname)) return true;
+    return await page.evaluate(() => [...document.querySelectorAll(
+      'input[type="password"],input[autocomplete="one-time-code"],input[name*="captcha" i],input[name*="verifycode" i],input[name*="verification" i]'
+    )].some(el => !!el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden'));
+  } catch { return true; } // Navigating authentication UI is not proof login completed.
+}
+async function selectPage(pages, context) {
+  // CDP attachment does not preserve tab array order. Use the actual active tab;
+  // ambiguity must never turn an uncompleted authentication into success.
+  const states = await Promise.all(pages.map(async page => {
+    try {
+      // Playwright enables focus emulation on attached targets. Without this
+      // reset every tab can report itself focused/visible, hiding a captcha.
+      const cdp = await context.newCDPSession(page);
+      try { await cdp.send('Emulation.setFocusEmulationEnabled',{enabled:false}); }
+      finally { await cdp.detach(); }
+      return {page, ...await page.evaluate(() => ({focused:document.hasFocus(), visible:document.visibilityState === 'visible'}))};
+    }
+    catch { return {page,focused:false,visible:false}; }
+  }));
+  const focused = states.filter(state => state.focused);
+  if (focused.length === 1) return {page:focused[0].page,ambiguous:false};
+  const visible = states.filter(state => state.visible);
+  if (visible.length === 1) return {page:visible[0].page,ambiguous:false};
+  if (pages.length === 1) return {page:pages[0],ambiguous:false};
+  return {page:null,ambiguous:pages.length > 1};
+}
 function allowed(raw) {
   try {
     const u = new URL(raw);
@@ -299,7 +331,12 @@ async function main() {
   if (request.operation === 'capture_session') {
     const cookies = (await context.cookies()).filter(c => /(^|\.)chaoxing\.com$/.test(c.domain));
     const tabs = [];
-    for (const page of pages.filter(p => readURL(p.url()))) {
+    const selected = await selectPage(pages,context);
+    if (selected.ambiguous) throw new BridgeError('PAGE_NOT_READY','Cannot checkpoint an ambiguous active tab; browser was preserved');
+    const reads = pages.filter(p => readURL(p.url()));
+    // The last checkpoint is the actual active tab, independent of CDP order.
+    reads.sort((a,b) => Number(a === selected.page) - Number(b === selected.page));
+    for (const page of reads) {
       const storage = await page.evaluate(() => Object.entries(sessionStorage));
       tabs.push({url:page.url(),storage});
     }
@@ -319,16 +356,23 @@ async function main() {
         if (typeof key === 'string' && typeof value === 'string' && sessionStorage.getItem(key) === null) sessionStorage.setItem(key,value);
       }
     },tabs);
-    const page = context.pages().at(-1) || await context.newPage();
+    // A restored native tab may carry stale sessionStorage from another tab.
+    // Restore into a fresh owned tab and leave existing tabs/data untouched.
+    const page = await context.newPage();
     await page.goto(tabs.at(-1)?.url || 'https://i.chaoxing.com/base?t=course', {waitUntil:'domcontentloaded'});
+    await page.bringToFront();
     process.stdout.write(JSON.stringify({ok:true,result:{restored:true}}));
     process.exit(0);
   }
   if (request.operation === 'account_status') {
-    const current = pages.at(-1);
+    const selected = await selectPage(pages,context);
+    const current = selected.page;
     const present = !!await session(context);
+    const humanInput = selected.ambiguous || await humanAuthentication(current);
     process.stdout.write(JSON.stringify({ok:true,result:{account_scope:'shared',
-      login_state:present && current && !loginPage(current) ? 'session_present' : 'login_required'}}));
+      active_tab_state:selected.ambiguous ? 'ambiguous' : current ? 'identified' : 'none',
+      human_input_required:humanInput,
+      login_state:present && current && !humanInput ? 'session_present' : 'login_required'}}));
     process.exit(0);
   }
   if (['close_shared_browser','suspend_shared_browser'].includes(request.operation)) {
@@ -341,8 +385,13 @@ async function main() {
     process.stdout.write(JSON.stringify({ok:true,result:{disconnected:true}}));
     process.exit(0);
   }
-  const page = pages.at(-1);
+  const selected = await selectPage(pages,context);
+  if (selected.ambiguous) throw new BridgeError('PAGE_NOT_READY', 'Cannot identify the active shared tab; no operation was dispatched');
+  const page = selected.page;
   if (!page) throw new Error('No Chaoxing tab; log in in the isolated role browser');
+  if (request.operation !== 'screenshot' && await humanAuthentication(page)) {
+    throw new BridgeError('LOGIN_REQUIRED', 'Complete authentication in the shared login window');
+  }
   page.setDefaultTimeout(12000);
   let result;
   if (request.operation === 'inspect') result = await inspect(page,context,request.role);
@@ -361,5 +410,5 @@ function failure(error) {
   if (transientFrame(error)) return {ok:false,code:'PAGE_NOT_READY',error:'A frame navigated while being read; no automatic write retry'};
   return {ok:false,code:'UNSUPPORTED_PAGE',error:'The browser operation failed on the current page; inspect the template and role browser'};
 }
-module.exports = {allowed,readURL,inspect,browse,setFields,verify,execute,failure,readViewReady};
+module.exports = {allowed,readURL,inspect,browse,setFields,verify,execute,failure,readViewReady,selectPage};
 if (require.main === module) main().catch(error => { process.stdout.write(JSON.stringify(failure(error)));process.exit(1); });

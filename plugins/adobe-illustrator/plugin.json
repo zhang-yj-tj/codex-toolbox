@@ -1,0 +1,31 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "adobe-illustrator",
+  "version": "0.1.0",
+  "description": "矢量路径、对象、文字、画板、颜色和导出；CEP 面板实验接入",
+  "author": {
+    "name": "zhang-yj"
+  },
+  "homepage": "https://github.com/jinkeda/Illustrator_MCP",
+  "repository": "https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox",
+  "license": "MIT",
+  "extensions": {
+    "com.openai": {
+      "requires_local_executor": true,
+      "onboardingSkill": "./skills/control-illustrator/SKILL.md",
+      "interface": {
+        "displayName": "Illustrator · 矢量与画板控制（实验版）",
+        "shortDescription": "矢量路径、对象、文字、画板、颜色和导出；CEP 面板实验接入",
+        "developerName": "zhang-yj · jinkeda/Illustrator_MCP",
+        "category": "Developer Tools",
+        "capabilities": [
+          "Read",
+          "Write"
+        ],
+        "defaultPrompt": [
+          "检查连接和当前文档，按我的要求操作并读回验证。"
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,5 @@
+interface:
+  display_name: "Photoshop · 图像与图层控制"
+  short_description: "图层、选区、蒙版、滤镜、图像处理及保存导出；UXP 面板实验接入"
+policy:
+  allow_implicit_invocation: true

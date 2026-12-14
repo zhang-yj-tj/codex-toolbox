@@ -1,0 +1,11 @@
+{
+  "name": "after-effects",
+  "repository": "ConformLabs/surehand-mcp",
+  "commit": "0073d99e3217bc2bfba0af49aff3937cac7a5987",
+  "archive_sha256": "8d90a1b898f4e272a86ee6d035d9869dc8d037a094d3617730bfbc91c5a30a07",
+  "license": "MIT",
+  "runtime_sha256": "cf93cf2c228eb0a551e6f815209f62b644aa96fea2ed715b5f605f063678749e",
+  "upstream_version": "1.4.1",
+  "runtime_files": 22,
+  "runtime_unpacked_bytes": 4015523
+}

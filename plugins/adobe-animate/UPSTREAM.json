@@ -1,0 +1,11 @@
+{
+  "name": "animate",
+  "repository": "vanhock/adobe-animate-mcp",
+  "commit": "d15664f6ae55737b3b3e97ed7b7555232771ef62",
+  "archive_sha256": "dbe79dd1128a9f5f5d277e2040f206f942f57e2862a3a54e4045bd034ff51466",
+  "license": "MIT",
+  "runtime_sha256": "c824eb5c32490ff5ccee9e42c6e3e98b86f0e88731210c16ff39fbec9dab6a6e",
+  "upstream_version": "1.0.0",
+  "runtime_files": 2993,
+  "runtime_unpacked_bytes": 15718485
+}

@@ -1,0 +1,5 @@
+interface:
+  display_name: "Illustrator · 矢量与画板控制"
+  short_description: "矢量路径、对象、文字、画板、颜色和导出；CEP 面板实验接入"
+policy:
+  allow_implicit_invocation: true

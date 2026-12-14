@@ -1,0 +1,19 @@
+{
+  "id": "adobe-photoshop",
+  "display_name": "Photoshop · 图像与图层控制",
+  "payload_sha256": "ea1948835073664ce51c15951c0d03dc46d15f7abe62210a8472c92022ebd6c7",
+  "kind": "node",
+  "upstream_version": "0.1.0",
+  "commit": "c9e4ed0ee98e02536c221a57b1f4967788cddecd",
+  "entry": "packages/mcp-server/bin/photoshop-mcp.js",
+  "panel": "photoshop-uxp",
+  "panel_type": "uxp",
+  "panel_id": "com.drmedia.photoshopmcp",
+  "csxs": null,
+  "environment": {
+    "PHOTOSHOP_MCP_ALLOW": "read,edit,external,destructive",
+    "PHOTOSHOP_MCP_EXTENSIONS_ENABLED": "none",
+    "PHOTOSHOP_MCP_PORT": "8774",
+    "PHOTOSHOP_MCP_BRIDGE": "uxp"
+  }
+}

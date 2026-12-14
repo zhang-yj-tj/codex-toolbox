@@ -1,0 +1,31 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "adobe-photoshop",
+  "version": "0.1.0",
+  "description": "图层、选区、蒙版、滤镜、图像处理及保存导出；UXP 面板实验接入",
+  "author": {
+    "name": "zhang-yj"
+  },
+  "homepage": "https://github.com/drmedia/photoshop-mcp",
+  "repository": "https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox",
+  "license": "MIT",
+  "extensions": {
+    "com.openai": {
+      "requires_local_executor": true,
+      "onboardingSkill": "./skills/control-photoshop/SKILL.md",
+      "interface": {
+        "displayName": "Photoshop · 图像与图层控制（实验版）",
+        "shortDescription": "图层、选区、蒙版、滤镜、图像处理及保存导出；UXP 面板实验接入",
+        "developerName": "zhang-yj · drmedia/photoshop-mcp",
+        "category": "Developer Tools",
+        "capabilities": [
+          "Read",
+          "Write"
+        ],
+        "defaultPrompt": [
+          "检查连接和当前文档，按我的要求操作并读回验证。"
+        ]
+      }
+    }
+  }
+}

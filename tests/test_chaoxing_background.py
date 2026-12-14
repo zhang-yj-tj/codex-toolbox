@@ -4,8 +4,10 @@ import json
 import os
 import queue
 import subprocess
+import sys
 import tempfile
 import threading
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -13,6 +15,10 @@ ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("cx_background", ROOT / "services/chaoxing-browser/browser.py")
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
+service_spec = importlib.util.spec_from_file_location("cx_foreground_monitor",ROOT / "services/chaoxing-browser/main.py")
+service = importlib.util.module_from_spec(service_spec)
+with patch.dict(sys.modules,{"browser":module,"core":SimpleNamespace(Engine=object,VERSION="test")}):
+    service_spec.loader.exec_module(service)
 
 
 class BackgroundTests(unittest.TestCase):
@@ -126,6 +132,37 @@ class BackgroundTests(unittest.TestCase):
             self.browser.endpoint("teacher")
         opened.assert_called_once_with(self.browser.account_generation(),"background")
 
+    def test_automatic_background_respects_manual_purpose_and_inflight_lock(self):
+        generation = self.browser.account_generation()
+        self.browser._save_modes({"schema":1,"generations":{
+            generation:{"mode":"visible","purpose":"manual","pending":None}},"requests":{}})
+        with patch.object(self.browser,"_endpoint",side_effect=AssertionError("Manual UI must remain visible")):
+            self.assertFalse(self.browser.maintain_background()["changed"])
+        locked = threading.Lock()
+        locked.acquire()
+        with patch.object(self.browser,"maintain_background") as tick:
+            service.background_tick(SimpleNamespace(lock=locked,browser=self.browser))
+            tick.assert_not_called()
+        locked.release()
+
+    def test_authenticated_session_rejects_unnecessary_authentication_window(self):
+        endpoint,_,_ = self.simulate()
+        with patch.object(self.browser,"_endpoint",side_effect=endpoint), \
+                patch.object(self.browser,"_bridge",return_value={"login_state":"session_present","human_input_required":False}), \
+                patch.object(self.browser,"_open",side_effect=AssertionError("Do not open a login UI")):
+            with self.assertRaisesRegex(ValueError,"AUTHENTICATION_NOT_REQUIRED"):
+                self.browser.set_browser_mode("teacher","visible","unnecessary-window-request")
+
+    def test_automatic_transition_reuses_pending_request_after_failure(self):
+        generation = self.browser.account_generation()
+        pending = "auto-background-pending-request"
+        self.browser._save_modes({"schema":1,"generations":{
+            generation:{"mode":"visible","purpose":"authentication","pending":pending}},
+            "requests":{pending:{"generation":generation,"mode":"background","phase":"closing","result":None}}})
+        with patch.object(self.browser,"set_browser_mode",return_value={"recovered":True}) as change:
+            self.assertTrue(self.browser.maintain_background()["recovered"])
+        change.assert_called_once_with("student","background",pending)
+
     def test_real_visible_login_headless_shared_reads_restart_expiry_and_logout(self):
         if os.name != "nt" and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
             self.skipTest("Temporary visible-login acceptance requires a display")
@@ -154,13 +191,24 @@ class BackgroundTests(unittest.TestCase):
                 self.browser.login("student")
                 request(op="seed")
                 self.assertFalse(request(op="evidence")["headless"])
-                self.assertEqual(self.browser.account_status()["login_state"],"session_present")
+                request(op="challenge")
+                verification = self.browser.account_status()
+                self.assertTrue(verification["human_input_required"])
+                self.assertEqual(verification["login_state"],"login_required")
+                self.browser.maintain_background()
+                self.assertFalse(request(op="evidence")["headless"])
+                request(op="resolve_challenge")
+                resolved = self.browser.account_status()
+                self.assertEqual(resolved["login_state"],"session_present",resolved)
                 original = self.browser.account_generation()
-                self.browser.set_browser_mode("teacher","background","real-background-request")
+                # Invoke the exact service monitor tick: no model/user mode tool.
+                service.background_tick(SimpleNamespace(lock=threading.RLock(),browser=self.browser))
                 evidence = request(op="evidence")
                 self.assertTrue(evidence["headless"])
                 self.assertTrue(evidence["session_storage_restored"])
                 self.assertTrue(evidence["unrelated_preserved"])
+                self.assertEqual(self.browser.login("teacher")["browser_mode"],"background")
+                self.assertTrue(request(op="evidence")["headless"])
                 request(op="update_storage")
                 teacher = self.browser.call("teacher","browse",{"url":"https://i.chaoxing.com/base?t=course","view":"courses"})
                 self.assertTrue(request(op="evidence")["session_storage_updated"])

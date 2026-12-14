@@ -1,0 +1,31 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "adobe-after-effects",
+  "version": "0.1.0",
+  "description": "合成、图层、关键帧、表达式、预检与渲染；Surehand CEP 面板实验接入",
+  "author": {
+    "name": "zhang-yj"
+  },
+  "homepage": "https://github.com/ConformLabs/surehand-mcp",
+  "repository": "https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox",
+  "license": "MIT",
+  "extensions": {
+    "com.openai": {
+      "requires_local_executor": true,
+      "onboardingSkill": "./skills/control-after-effects/SKILL.md",
+      "interface": {
+        "displayName": "After Effects · 合成与动画控制（实验版）",
+        "shortDescription": "合成、图层、关键帧、表达式、预检与渲染；Surehand CEP 面板实验接入",
+        "developerName": "zhang-yj · ConformLabs/surehand-mcp",
+        "category": "Developer Tools",
+        "capabilities": [
+          "Read",
+          "Write"
+        ],
+        "defaultPrompt": [
+          "检查连接和当前文档，按我的要求操作并读回验证。"
+        ]
+      }
+    }
+  }
+}

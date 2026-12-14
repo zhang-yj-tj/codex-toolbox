@@ -1,0 +1,5 @@
+--- a/src/tools/documentTools.ts
++++ b/src/tools/documentTools.ts
+@@
+-import { DocumentNameOpt, OutputPathOptional } from "../schemas/common.js";
++import { DocumentNameOpt, OutputPathOptional, SceneIndexOneBased } from "../schemas/common.js";

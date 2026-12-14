@@ -120,6 +120,23 @@ class Browser:
         if role not in {"teacher","student"}:
             raise ValueError("Unknown role")
         generation = self.accounts.ready()
+        # Try current-session recovery without showing a window. A request to
+        # ensure login is not a request to reopen an already authenticated UI.
+        try:
+            endpoint = self._endpoint(generation)
+        except ValueError:
+            endpoint = None
+            if self.accounts.profile(generation).exists() and not self._mode_state()["generations"].get(generation,{}).get("pending"):
+                self._open(generation,"background")
+                endpoint = self._endpoint(generation)
+        if endpoint:
+            details = self._bridge({"role":role,"operation":"account_status","args":{},"endpoint":endpoint})
+            if details.get("login_state") == "session_present" and not self._mode_state()["generations"].get(generation,{}).get("pending"):
+                self.maintain_background()
+                mode = self._mode_state()["generations"].get(generation,{})
+                return {"opened":False,"account_scope":"shared","account_generation":generation,
+                        "browser_mode":mode.get("mode","unknown"),"login_state":"session_present",
+                        "message":"Existing shared login reused without opening an authentication window"}
         pending = self._mode_state()["generations"].get(generation,{}).get("pending")
         request_id = pending if pending and pending.startswith("login-") else "login-" + uuid.uuid4().hex
         return self.set_browser_mode(role,"visible",request_id)
@@ -167,16 +184,41 @@ class Browser:
             time.sleep(.1)
         raise ValueError("BROWSER_MODE_PENDING: browser has not closed; retry the same request_id")
 
-    def set_browser_mode(self, role, mode, request_id):
+    def maintain_background(self):
+        """Called under the service lock; never interrupts an in-flight edit."""
+        generation = self.accounts.ready()
+        state = self._mode_state()
+        current = state["generations"].get(generation,{})
+        pending = current.get("pending")
+        if pending:
+            # Resume only OUR own durable transition. Do not take over a user's
+            # pending manual-mode or account request.
+            if pending.startswith("auto-background-"):
+                return self.set_browser_mode("student","background",pending)
+            return {"changed":False}
+        if current.get("mode") != "visible" or current.get("purpose","authentication") == "manual":
+            return {"changed":False}
+        try:
+            endpoint = self._endpoint(generation)
+        except ValueError:
+            return {"changed":False}
+        details = self._bridge({"role":"student","operation":"account_status","args":{},"endpoint":endpoint})
+        if details.get("login_state") != "session_present" or details.get("human_input_required"):
+            return {"changed":False}
+        return self.set_browser_mode("student","background","auto-background-" + uuid.uuid4().hex)
+
+    def set_browser_mode(self, role, mode, request_id, purpose="authentication"):
         if role not in {"teacher","student"} or mode not in {"visible","background"}:
             raise ValueError("Choose visible or background browser mode")
         if not isinstance(request_id,str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,128}",request_id):
             raise ValueError("set_browser_mode requires a stable request_id of 8-128 letters, digits, underscore or hyphen")
+        if purpose not in {"authentication","manual"}:
+            raise ValueError("Visible mode purpose must be authentication or explicit manual interaction")
         generation = self.accounts.ready()
         state = self._mode_state()
         previous = state["requests"].get(request_id)
         if previous:
-            if previous["generation"] != generation or previous["mode"] != mode:
+            if previous["generation"] != generation or previous["mode"] != mode or previous.get("purpose","authentication") != purpose:
                 raise ValueError("Browser mode request belongs to another account session or mode")
             if previous["result"] is not None:
                 return {**previous["result"],"replayed":True}
@@ -185,9 +227,19 @@ class Browser:
             raise ValueError("BROWSER_MODE_PENDING: retry the original set_browser_mode request_id")
         if mode == "background" and not self.accounts.profile(generation).exists():
             raise ValueError("LOGIN_REQUIRED: call login before switching to background")
-        record = previous or {"generation":generation,"mode":mode,"phase":"prepare","result":None}
+        if mode == "visible" and purpose == "authentication" and not previous:
+            try:
+                active = self._endpoint(generation)
+            except ValueError:
+                active = None
+            if active:
+                details = self._bridge({"role":role,"operation":"account_status","args":{},"endpoint":active})
+                if details.get("login_state") == "session_present" and not details.get("human_input_required"):
+                    raise ValueError("AUTHENTICATION_NOT_REQUIRED: reuse the background session; visible manual interaction requires an explicit user request and purpose=manual")
+        record = previous or {"generation":generation,"mode":mode,"purpose":purpose,"phase":"prepare","result":None}
         state["requests"][request_id] = record
         current["pending"] = request_id
+        current["purpose"] = purpose if mode == "visible" else None
         self._save_modes(state)
         try:
             endpoint = self._endpoint(generation)
@@ -213,7 +265,7 @@ class Browser:
         self._save_modes(state)
         return result
 
-    def _open(self, generation, mode="visible"):
+    def _open(self, generation, mode="background"):
         # Validate the complete runtime before opening any window.
         self.node()
         self.package()
@@ -232,7 +284,7 @@ class Browser:
         profile = self.accounts.profile(generation).resolve()
         profile.mkdir(parents=True, exist_ok=True)
         recovery = _sessions.SessionStore(self.data,generation).load()
-        current.update(mode=mode,ready=False)
+        current.update(mode=mode,ready=False,purpose=(current.get("purpose") or "authentication") if mode == "visible" else None)
         self._save_modes(state)  # Startup/restore can be resumed after service restart.
         child = self.children.get(generation)
         if child is None or child.poll() is not None:
@@ -268,6 +320,7 @@ class Browser:
                   "login_state":"browser_closed"}
         mode = self._mode_state()["generations"].get(state["generation"],{})
         result.update(browser_mode=mode.get("mode","unknown"),mode_transition_pending=bool(mode.get("pending")),
+                      foreground_purpose=mode.get("purpose"),automatic_background=True,
                       pending_mode_request_id=mode.get("pending"),
                       pending_browser_mode=self._mode_state()["requests"].get(mode.get("pending"),{}).get("mode"),
                       can_resume_background=self.accounts.profile(state["generation"]).exists())
@@ -313,12 +366,13 @@ class Browser:
         if old_session.path.exists():
             old_session.save({"cookies":[],"tabs":[]})  # Keep the receipt, revoke its recovery payload.
         if action == "relogin":
-            result.update(self._open(record["generation"]))
+            result.update(self._open(record["generation"],"visible"))
             result["login_state"] = "login_required"
         return self.accounts.finish(request_id,result)
 
     def call(self, role, operation, args):
         generation = self.accounts.ready()
+        self.maintain_background()
         request = {"role":role,"operation":operation,"args":args,"endpoint":self.endpoint(role)}
         result = self._bridge(request)
         if isinstance(result,dict):

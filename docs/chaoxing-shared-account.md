@@ -1,16 +1,18 @@
-# 超星 0.3.0 共享账号与后台设计
+# 超星 0.3.1 共享账号与后台设计
 
 ## Issue #3：后台运行
 
 交付采用 Chrome/Edge 的统一无头模式；官方说明见 [Chrome Headless](https://developer.chrome.com/docs/automation-and-testing/headless)、[Playwright 持久配置](https://playwright.dev/docs/api/class-browsertype#browser-type-launch-persistent-context)。既有实现基于平台页面控件，当前来源没有足以覆盖教师写回和学生流程的稳定公开 HTTP 契约，因此不假造平台 API；本版仍依赖浏览器引擎，正常任务无需可见窗口。
 
-任一端 login 完成可见认证 → account_status → set_browser_mode(background, request_id) → 两端共享后台读取。模式切换先保存当前阶段的私有会话，再正常关闭受管浏览器，同一配置以 --headless=new 重启。需要认证或人工操作时 login 切回 visible，不轮换账号。只恢复经白名单识别的只读页面，不重放 POST 或提交按钮；未保存的页面编辑内容可能丢失，写回前仍重新检查快照/身份。后台/服务退出后下一次业务调用自动以 background 恢复当前配置，没有当前配置或明确登录页时提示登录，不自动切号。
+默认后台恢复当前账号；任一端必要可见认证完成 → 服务空闲监测自动 set_browser_mode(background, 稳定内部 request_id) → 两端共享后台读取。验证码/二次认证输入仍在时保留可见窗口；业务锁忙时监测跳过，明确要求的 purpose=manual 窗口保留。模式切换先保存当前阶段的私有会话，再正常关闭受管浏览器，同一配置以 --headless=new 重启。需要认证或人工操作时 login 切回 visible，不轮换账号。只恢复经白名单识别的只读页面，不重放 POST 或提交按钮；未保存的页面编辑内容可能丢失，写回前仍重新检查快照/身份。后台/服务退出后下一次业务调用自动以 background 恢复当前配置，没有当前配置或明确登录页时提示登录，不自动切号。
 
 browser-modes.json 保存当前阶段模式、准备/关闭/打开阶段和 request_id 回执，不含凭据。模式转换与业务操作复用服务锁；重复请求跨角色/重启只读回已完成结果。关闭响应丢失后沿同一请求继续，不反复关闭/重启。待恢复模式转换阻止业务，状态工具给出原请求 ID 和目标模式；旧账号请求拒绝作用于新账号。
 
 sessions/GENERATION.session 保存 Cookie 与只读页 sessionStorage 的私有检查点，以补足仅靠原生配置无法保证保存的会话级数据。Windows 用当前用户 DPAPI 并以固定用途熵隔离，失败不降级明文；POSIX 为 0700 目录/0600 文件。原生配置自身保留 localStorage/IndexedDB。本版未实现特殊认证介质、所有页面内存或任意附件恢复，也不保证平台永不过期。检查点只在 Python 服务与固定本地 Node 子进程间传递，不经 MCP、参数、日志或仓库；恢复仅允许超星域 Cookie 和白名单只读页面。退出轮换账号后清空旧阶段检查点载荷，保留历史文件，不将旧账号重新采用。
 
-health 增加 background_browser=true；0.3.0 MCP 的两端各 13 个工具，新增 set_browser_mode(mode,request_id)。新客户端在任何调用前拒绝缺少共享账号/后台能力的旧服务。account_status 返回实际模式、是否运行、登录状态、后台可恢复条件、待恢复请求；它不把浏览器停止误判为凭据失效。session_present 仍不是所有权限证明。
+health 增加 background_browser=true、automatic_background=true；0.3.1 MCP 的两端各 13 个工具，set_browser_mode(mode,request_id,purpose=authentication/manual)。新客户端在任何调用前拒绝缺少共享账号/后台能力的旧服务。account_status 返回实际模式、是否运行、登录状态、后台可恢复条件、待恢复请求；它不把浏览器停止误判为凭据失效。session_present 仍不是所有权限证明。
+
+0.3.1 不依赖 CDP 标签数组顺序：先恢复受管标签的原生焦点语义，再按焦点/可见性选择当前页；无法唯一判断时不执行业务，不将认证当成完成。Playwright 固定包在连接时开启焦点模拟，本实现仅在受管配置内用 [CDP setFocusEmulationEnabled](https://chromedevtools.github.io/devtools-protocol/tot/Emulation/#method-setFocusEmulationEnabled) 关闭该模拟；不会置顶窗口。检查点将实际活动的只读标签放到末位；恢复进新的受管标签，避免从其他旧标签继承过时 sessionStorage。只有显式人工窗口才保留前台，普通恢复仍为无头。Issue #4 的其他预览路由、图片、附件和截图问题不据此宣称全部解决。
 
 验收以临时 Chrome/Edge 及合成网页验证：可见→无头、同一会话级 Cookie/sessionStorage、两端课程/作业、关闭浏览器并新建服务对象恢复、登录重定向、退出撤销恢复、无写请求及无关浏览器保持。真实学校账号的无头兼容性需单独验收，不把此前有头只读结果或合成网页等同生产验收。以下为继续适用的共享账号基础设计。
 

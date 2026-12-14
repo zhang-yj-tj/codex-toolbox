@@ -288,3 +288,26 @@ class ChaoxingServiceTests(unittest.TestCase):
                     client.dispatch(home,"teacher","login",{})
             self.assertEqual(len(opener.requests),1)
             self.assertEqual(opener.requests[0].get_method(),"GET")
+
+    def test_new_mcp_refuses_background_service_without_automatic_return_before_post(self):
+        from io import BytesIO
+        with tempfile.TemporaryDirectory() as directory:
+            home=Path(directory)
+            target=home/"run/chaoxing-browser/runtime.json"
+            target.parent.mkdir(parents=True)
+            target.write_text(json.dumps({"service":"chaoxing-browser","port":1234,"instance":"fixture","token":"synthetic"}))
+            class Response(BytesIO):
+                def __enter__(self):return self
+                def __exit__(self,*unused):self.close()
+            class Opener:
+                def __init__(self):self.requests=[]
+                def open(self,request,timeout):
+                    self.requests.append(request)
+                    return Response(json.dumps({"service":"chaoxing-browser","instance":"fixture","version":"0.3.0",
+                        "account_scope":"shared","background_browser":True}).encode())
+            opener=Opener()
+            with patch.object(client.urllib.request,"build_opener",return_value=opener):
+                with self.assertRaisesRegex(ValueError,"automatic return to background"):
+                    client.dispatch(home,"teacher","login",{})
+            self.assertEqual(len(opener.requests),1)
+            self.assertEqual(opener.requests[0].get_method(),"GET")

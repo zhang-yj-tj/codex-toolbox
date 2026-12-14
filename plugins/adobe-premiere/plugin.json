@@ -1,0 +1,31 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "adobe-premiere",
+  "version": "0.1.0",
+  "description": "项目、素材、序列、轨道、字幕、剪辑计划和导出；CEP 面板实验接入",
+  "author": {
+    "name": "zhang-yj"
+  },
+  "homepage": "https://github.com/leancoderkavy/premiere-pro-mcp",
+  "repository": "https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox",
+  "license": "MIT",
+  "extensions": {
+    "com.openai": {
+      "requires_local_executor": true,
+      "onboardingSkill": "./skills/control-premiere/SKILL.md",
+      "interface": {
+        "displayName": "Premiere Pro · 剪辑与导出控制（实验版）",
+        "shortDescription": "项目、素材、序列、轨道、字幕、剪辑计划和导出；CEP 面板实验接入",
+        "developerName": "zhang-yj · leancoderkavy/premiere-pro-mcp",
+        "category": "Developer Tools",
+        "capabilities": [
+          "Read",
+          "Write"
+        ],
+        "defaultPrompt": [
+          "检查连接和当前文档，按我的要求操作并读回验证。"
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "adobe-animate",
+  "version": "0.1.0",
+  "description": "文档、时间轴、帧、矢量绘图、元件和导出；CEP/JSFL 实验接入",
+  "author": {
+    "name": "zhang-yj"
+  },
+  "homepage": "https://github.com/vanhock/adobe-animate-mcp",
+  "repository": "https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox",
+  "license": "MIT",
+  "extensions": {
+    "com.openai": {
+      "requires_local_executor": true,
+      "onboardingSkill": "./skills/control-animate/SKILL.md",
+      "interface": {
+        "displayName": "Animate · 时间轴与绘图控制（实验版）",
+        "shortDescription": "文档、时间轴、帧、矢量绘图、元件和导出；CEP/JSFL 实验接入",
+        "developerName": "zhang-yj · vanhock/adobe-animate-mcp",
+        "category": "Developer Tools",
+        "capabilities": [
+          "Read",
+          "Write"
+        ],
+        "defaultPrompt": [
+          "检查连接和当前文档，按我的要求操作并读回验证。"
+        ]
+      }
+    }
+  }
+}
