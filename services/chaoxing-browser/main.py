@@ -76,7 +76,8 @@ def main(argv=None):
                 return self.send_json(401, {"error":"unauthorized"})
             if self.path != "/health":
                 return self.send_json(404, {"error":"not_found"})
-            self.send_json(200, {"service":SERVICE,"version":VERSION,"instance":instance,"ok":True,"account_scope":"shared"})
+            self.send_json(200, {"service":SERVICE,"version":VERSION,"instance":instance,"ok":True,
+                                 "account_scope":"shared","background_browser":True})
 
         def do_POST(self):
             if not self.authorized():
@@ -101,6 +102,8 @@ def main(argv=None):
                         result = engine.browser.login(role)
                     elif operation == "account_status":
                         result = engine.browser.account_status()
+                    elif operation == "set_browser_mode":
+                        result = engine.browser.set_browser_mode(role,arguments.get("mode"),arguments.get("request_id"))
                     elif operation in {"logout","relogin"}:
                         result = engine.account(role,operation,arguments)
                     elif operation == "inspect":

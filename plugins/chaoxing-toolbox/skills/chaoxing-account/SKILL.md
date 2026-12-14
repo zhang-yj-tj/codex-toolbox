@@ -9,10 +9,18 @@ description: Manage the single shared Chaoxing/Xuexitong account used by teacher
 
 ## 状态与首次使用
 
-1. 使用当前可用的 chaoxing-teacher 或 chaoxing-student MCP 调用 health，再调用 account_status。服务需 0.2.0+，health.account_scope 必须为 shared；旧服务不支持时由管理器按已授权更新任务更新并重启，不能把旧的分角色会话说成已经共享。
-2. 0.2.0 首次使用按所有者决定**不采用旧 teacher/student 登录资料**。在用户请求登录或使用超星、但共享窗口未打开时调用 login，用户在新共享窗口登录。不要复制旧 Cookie、合并旧账号或读取日常浏览器资料；导入市场或安装插件本身不触发账号登录。
+1. 使用当前可用的 chaoxing-teacher 或 chaoxing-student MCP 调用 health，再调用 account_status。服务需 0.3.0+，health.account_scope 必须为 shared、background_browser 为 true；旧服务不支持时由管理器按已授权更新任务更新并重启，不能把旧服务说成已有后台能力。
+2. 共享账号首次使用仍按所有者决定**不采用旧 teacher/student 登录资料**。没有当前共享配置、明确需要登录或平台返回 LOGIN_REQUIRED 时调用 login，用户在临时可见的共享窗口登录。已有 can_resume_background=true 的当前账号，不因 browser_running=false 就要求重新登录，先继续只读任务，让服务后台恢复。不要复制旧角色 Cookie、合并旧账号或读取日常浏览器资料；导入市场或安装插件本身不触发账号登录。
 3. login 重复调用复用同一共享窗口，不要求两端各登录一次。验证码、扫码、二次认证在窗口由用户完成，密码和 Cookie 不进入聊天、命令行或公开仓库。平台登录失效时仍可能需要重新认证，不承诺永不失效。
 4. account_status 的 session_present 只表示检测到当前会话，不证明所有课程/教师权限；应以实际页面和平台授权为准。使用教师端需要该账号拥有相应教师权限，不能通过切换 MCP 获得权限。
+
+## 无头后台与恢复
+
+- 登录完成并由 account_status 检测到 session_present 后，通常直接调用 set_browser_mode(mode=background, request_id=模型生成的稳定 ID)，然后在没有可见窗口的情况下继续课程、作业与批阅任务；所有者已要求这种后台使用方式，不再询问“是否转后台”。用户明确要求保留可见窗口时遵从。两角色共用同一模式和账号，切换模式不等于退出或换号。
+- 需要人工扫码/验证码、用户手动导航或调试页面时调用 login（恢复同一账号的可见窗口），完成后再转 background。不绕过平台验证，不把普通模板错误当成登录过期。窗口切换前服务保存当前共享阶段的私有会话，正常关闭受管窗口后以同一配置重新打开；未保存的页面编辑内容可能丢失，因此在准备新操作前切换，已有预览应重新读取核对。后台仍使用本机 Chrome/Edge，不声称完全无浏览器。
+- set_browser_mode 的 request_id 与退出/重登 ID 一样由模型生成，无须用户输入；失败、超时或响应丢失后复用原 ID。mode_transition_pending 时，读取 pending_mode_request_id / pending_browser_mode 并沿原请求恢复，不用新 ID 重启；不要手动删文件或强杀浏览器。相同请求跨角色/重启只执行一次，旧账号请求不能切换新账号。
+- account_status 区分 browser_running、browser_mode、login_state、can_resume_background 和切换待恢复状态。后台停止或服务重启后，下一次调用只恢复当前共享阶段的配置并读取；没有当前资料时明确 LOGIN_REQUIRED。恢复后平台会话已过期则提示登录，不能承诺永久免登录，不自动重复评分/提交。
+- 会话检查点只在本地服务内部保存当前共享配置的 Cookie 和 sessionStorage；Windows 使用当前用户 DPAPI，加密失败不降级明文。其他系统使用所有者专用目录/文件权限。不得读取、打印或上传检查点，也不把内部 capture_session/restore_session 当作可调用 MCP 工具。session_checkpoint_saved=false 时不宣称恢复资料已保存。
 
 ## 手动退出、重新登录和切换
 

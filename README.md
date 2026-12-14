@@ -8,7 +8,7 @@
 
 plugin-importer 0.2.1 修复 Gogs Basic 校验接口，所有内部 Skill 共用原有 DPAPI 密码文件，已在问题反馈中保存的密码直接用于发布，无需重复输入。chaoxing-toolbox / chaoxing-browser 0.1.1 修复登录后课程菜单、作业导航和瞬时 iframe 读取错误；仍保留学生最终提交确认，真实学校租户兼容性需测试账号复验。
 
-chaoxing-toolbox / chaoxing-browser **0.2.0** 统一账号：教师、学生及账号管理 Skill 共用一次登录，支持用户手动退出、重新登录和切换账号；旧待执行计划在切换后失效。按所有者决定不沿用旧账号，下次使用在新的共享窗口登录。旧资料保留，平台角色权限和学生提交确认不变；更新时需同时更新插件与服务。见[共享账号设计](docs/chaoxing-shared-account.md)。
+chaoxing-toolbox / chaoxing-browser **0.3.0** 支持共享账号的无头后台：临时可见窗口完成认证后转后台，两端读取课程作业；后台退出或服务重启后恢复当前会话。保留 0.2.0 的当前 shared 配置，支持显式退出换号、模式请求去重及旧计划失效；平台角色权限和学生提交确认不变。Windows 会话恢复检查点使用当前用户 DPAPI；仍需 Chrome/Edge，真实平台无头兼容性需分别验收。更新时需同时更新插件与服务。见[共享账号与后台设计](docs/chaoxing-shared-account.md)。
 
 ## 想获得的使用体验
 
@@ -174,7 +174,7 @@ MIT License。
 
 ## 超星融合插件（实验版）
 
-[chaoxing-toolbox 0.1.0](plugins/chaoxing-toolbox/README.md) 提供教师/学生两个 MCP、两份自动选择 Skill 和受管理的 chaoxing-browser 服务。复用 MIT 许可的题目提取与课程导航；教师写回独立实现。要求 Python 3.11+、Node 20+ 和已有 Chrome/Edge；安装器不自动安装 Node/浏览器。教师按明确提交请求执行，学生最终提交等待人工确认；角色会话隔离、预览、持久幂等日志、读回核验。离线浏览器验证已覆盖，真实学校/租户验收待用户在测试环境登录。导入本市场不改动本机安装与配置。
+[chaoxing-toolbox 0.3.0](plugins/chaoxing-toolbox/README.md) 提供教师/学生两个 MCP、三份自动选择 Skill 和受管理的 chaoxing-browser 服务。复用 MIT 许可的题目提取与课程导航；教师写回独立实现。要求 Python 3.11+、Node 20+ 和已有 Chrome/Edge；安装器不自动安装 Node/浏览器。两角色共享账号及后台浏览器，教师按明确提交请求执行，学生最终提交等待人工确认；保留预览、持久幂等日志和读回核验。临时真实浏览器与合成网页验证已覆盖，真实学校/租户验收待用户在测试环境登录。导入本市场不改动本机安装与配置。
 
 ## 插件问题反馈与修复跟踪
 

@@ -30,7 +30,8 @@ function readURL(raw) {
 }
 async function session(context) {
   const cookies = (await context.cookies()).filter(c => /(^_?uid$|^UID$)/i.test(c.name));
-  // No cookie values leave the bridge. _uid binds a prepared write to the logged-in identity.
+  // Public tool results contain only this fingerprint. Private recovery stays
+  // inside the local service and is sealed before being persisted.
   return cookies.length ? hash(cookies.map(c => [c.domain, c.name, c.value]).sort()) : null;
 }
 async function inspectOnce(page, context, role) {
@@ -295,6 +296,34 @@ async function main() {
   const browser = await chromium.connectOverCDP(request.endpoint, {timeout:15000});
   const context = browser.contexts()[0];
   const pages = context.pages().filter(p => allowed(p.url()));
+  if (request.operation === 'capture_session') {
+    const cookies = (await context.cookies()).filter(c => /(^|\.)chaoxing\.com$/.test(c.domain));
+    const tabs = [];
+    for (const page of pages.filter(p => readURL(p.url()))) {
+      const storage = await page.evaluate(() => Object.entries(sessionStorage));
+      tabs.push({url:page.url(),storage});
+    }
+    // Internal subprocess response only; Browser._checkpoint seals it with
+    // current-user DPAPI on Windows. Never forward it as an MCP result.
+    process.stdout.write(JSON.stringify({ok:true,result:{cookies,tabs}}));
+    process.exit(0);
+  }
+  if (request.operation === 'restore_session') {
+    const saved = request.args.session || {};
+    const cookies = (saved.cookies || []).filter(c => /(^|\.)chaoxing\.com$/.test(c.domain));
+    if (cookies.length) await context.addCookies(cookies);
+    const tabs = (saved.tabs || []).filter(t => readURL(t.url) && Array.isArray(t.storage));
+    await context.addInitScript(tabs => {
+      const tab = tabs.findLast(t => new URL(t.url).origin === location.origin);
+      if (tab) for (const [key,value] of tab.storage) {
+        if (typeof key === 'string' && typeof value === 'string' && sessionStorage.getItem(key) === null) sessionStorage.setItem(key,value);
+      }
+    },tabs);
+    const page = context.pages().at(-1) || await context.newPage();
+    await page.goto(tabs.at(-1)?.url || 'https://i.chaoxing.com/base?t=course', {waitUntil:'domcontentloaded'});
+    process.stdout.write(JSON.stringify({ok:true,result:{restored:true}}));
+    process.exit(0);
+  }
   if (request.operation === 'account_status') {
     const current = pages.at(-1);
     const present = !!await session(context);
@@ -302,10 +331,10 @@ async function main() {
       login_state:present && current && !loginPage(current) ? 'session_present' : 'login_required'}}));
     process.exit(0);
   }
-  if (request.operation === 'close_shared_browser') {
+  if (['close_shared_browser','suspend_shared_browser'].includes(request.operation)) {
     // This endpoint comes only from the owned shared-profile receipt. Do not
     // delete profiles, visit arbitrary logout URLs, or close daily browsers.
-    await context.clearCookies();
+    if (request.operation === 'close_shared_browser') await context.clearCookies();
     const cdp = await browser.newBrowserCDPSession();
     try { await cdp.send('Browser.close'); }
     catch (error) { if (browser.isConnected()) throw error; }

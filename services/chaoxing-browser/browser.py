@@ -6,14 +6,20 @@ import os
 import shutil
 import subprocess
 import tarfile
+import tempfile
 import time
 import urllib.request
+import re
+import uuid
 
 # Import by this file's directory also when loaded for isolated diagnostics.
 import importlib.util
 _spec = importlib.util.spec_from_file_location("chaoxing_accounts",Path(__file__).with_name("accounts.py"))
 _accounts = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_accounts)
+_session_spec = importlib.util.spec_from_file_location("chaoxing_sessions",Path(__file__).with_name("session_store.py"))
+_sessions = importlib.util.module_from_spec(_session_spec)
+_session_spec.loader.exec_module(_sessions)
 
 ROOT = Path(__file__).resolve().parent
 
@@ -79,7 +85,20 @@ class Browser:
     def endpoint(self, role):
         if role not in {"teacher","student"}:
             raise ValueError("Unknown role")
-        return self._endpoint(self.accounts.ready())
+        generation = self.accounts.ready()
+        mode = self._mode_state()["generations"].get(generation,{})
+        if mode.get("pending"):
+            raise ValueError("BROWSER_MODE_PENDING: retry the original set_browser_mode request_id")
+        try:
+            endpoint = self._endpoint(generation)
+        except ValueError:
+            if not self.accounts.profile(generation).exists():
+                raise ValueError("LOGIN_REQUIRED: call login to authenticate the shared account") from None
+            self._open(generation,"background")
+            return self._endpoint(generation)
+        if mode.get("ready") is False:
+            self._open(generation,mode["mode"])
+        return endpoint
 
     def _endpoint(self, generation):
         receipt = self.accounts.profile(generation) / "DevToolsActivePort"
@@ -100,40 +119,158 @@ class Browser:
     def login(self, role):
         if role not in {"teacher","student"}:
             raise ValueError("Unknown role")
-        return self._open(self.accounts.ready())
+        generation = self.accounts.ready()
+        pending = self._mode_state()["generations"].get(generation,{}).get("pending")
+        request_id = pending if pending and pending.startswith("login-") else "login-" + uuid.uuid4().hex
+        return self.set_browser_mode(role,"visible",request_id)
 
-    def _open(self, generation):
+    def _mode_state(self):
+        path = self.data / "browser-modes.json"
+        if not path.exists():
+            return {"schema":1,"generations":{},"requests":{}}
+        try:
+            state = json.loads(path.read_text(encoding="utf-8"))
+            if state["schema"] != 1 or not isinstance(state["generations"],dict) or not isinstance(state["requests"],dict):
+                raise ValueError()
+            return state
+        except (OSError,ValueError,KeyError,TypeError):
+            raise ValueError("Browser mode state is unreadable; preserve it instead of resetting the session") from None
+
+    def _save_modes(self, state):
+        fd, temporary = tempfile.mkstemp(prefix=".mode-",dir=self.data)
+        try:
+            with os.fdopen(fd,"w",encoding="utf-8") as stream:
+                json.dump(state,stream)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary,self.data / "browser-modes.json")
+        finally:
+            if Path(temporary).exists():
+                Path(temporary).unlink()
+
+    def _checkpoint(self, generation, endpoint):
+        session = self._bridge({"role":"student","operation":"capture_session","args":{},"endpoint":endpoint})
+        _sessions.SessionStore(self.data,generation).save(session)
+
+    def _wait_closed(self, generation):
+        for _ in range(80):
+            try:
+                self._endpoint(generation)
+            except ValueError:
+                child = self.children.get(generation)
+                if child is not None:
+                    try:
+                        child.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        raise ValueError("BROWSER_MODE_PENDING: browser has not exited; retry the same request_id") from None
+                return
+            time.sleep(.1)
+        raise ValueError("BROWSER_MODE_PENDING: browser has not closed; retry the same request_id")
+
+    def set_browser_mode(self, role, mode, request_id):
+        if role not in {"teacher","student"} or mode not in {"visible","background"}:
+            raise ValueError("Choose visible or background browser mode")
+        if not isinstance(request_id,str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,128}",request_id):
+            raise ValueError("set_browser_mode requires a stable request_id of 8-128 letters, digits, underscore or hyphen")
+        generation = self.accounts.ready()
+        state = self._mode_state()
+        previous = state["requests"].get(request_id)
+        if previous:
+            if previous["generation"] != generation or previous["mode"] != mode:
+                raise ValueError("Browser mode request belongs to another account session or mode")
+            if previous["result"] is not None:
+                return {**previous["result"],"replayed":True}
+        current = state["generations"].setdefault(generation,{"mode":"unknown","pending":None})
+        if current["pending"] not in {None,request_id}:
+            raise ValueError("BROWSER_MODE_PENDING: retry the original set_browser_mode request_id")
+        if mode == "background" and not self.accounts.profile(generation).exists():
+            raise ValueError("LOGIN_REQUIRED: call login before switching to background")
+        record = previous or {"generation":generation,"mode":mode,"phase":"prepare","result":None}
+        state["requests"][request_id] = record
+        current["pending"] = request_id
+        self._save_modes(state)
+        try:
+            endpoint = self._endpoint(generation)
+        except ValueError:
+            endpoint = None
+        if endpoint and record["phase"] == "prepare" and current["mode"] != mode:
+            # Persist even session-only cookies BEFORE closing the same profile.
+            self._checkpoint(generation,endpoint)
+            record["phase"] = "closing"
+            self._save_modes(state)
+        if record["phase"] == "closing":
+            if endpoint:
+                self._bridge({"role":role,"operation":"suspend_shared_browser","args":{},"endpoint":endpoint})
+            self._wait_closed(generation)
+            record["phase"] = "opening"
+            self._save_modes(state)
+        opened = self._open(generation,mode)
+        # _open updates the actual mode; reload instead of overwriting it.
+        state = self._mode_state()
+        state["generations"][generation]["pending"] = None
+        result = {**opened,"browser_mode":mode,"request_id":request_id,"replayed":False}
+        state["requests"][request_id]["result"] = result
+        self._save_modes(state)
+        return result
+
+    def _open(self, generation, mode="visible"):
         # Validate the complete runtime before opening any window.
         self.node()
         self.package()
         try:
-            self._endpoint(generation)
-            return {"opened":False,"account_scope":"shared","account_generation":generation,
-                    "message":"Existing shared browser available to teacher and student tools"}
+            endpoint = self._endpoint(generation)
         except ValueError:
-            pass
+            endpoint = None
+        state = self._mode_state()
+        current = state["generations"].setdefault(generation,{"mode":"unknown","pending":None})
+        if endpoint:
+            if current.get("ready") is False:
+                self._restore(generation,endpoint)
+            return {"opened":False,"account_scope":"shared","account_generation":generation,
+                    "browser_mode":current["mode"],
+                    "message":"Existing shared browser available to teacher and student tools"}
         profile = self.accounts.profile(generation).resolve()
         profile.mkdir(parents=True, exist_ok=True)
+        recovery = _sessions.SessionStore(self.data,generation).load()
+        current.update(mode=mode,ready=False)
+        self._save_modes(state)  # Startup/restore can be resumed after service restart.
         child = self.children.get(generation)
         if child is None or child.poll() is not None:
             self.children[generation] = subprocess.Popen([self.browser_path(), "--remote-debugging-port=0",
                 "--remote-debugging-address=127.0.0.1", "--user-data-dir=" + str(profile),
-                "--no-first-run", "--no-default-browser-check", "https://i.chaoxing.com/base?t=course"],
+                "--no-first-run", "--no-default-browser-check", "--disable-session-crashed-bubble",
+                *(["--headless=new","--window-size=1440,1000"] if mode == "background" else []),
+                "about:blank"],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(80):
             try:
-                self._endpoint(generation)
-                return {"opened":True,"account_scope":"shared","account_generation":generation,
-                        "message":"Log in once in this shared browser; both roles reuse it. CAPTCHA/2FA remain platform-controlled."}
+                endpoint = self._endpoint(generation)
             except ValueError:
                 time.sleep(.1)
+                continue
+            self._restore(generation,endpoint,recovery)
+            return {"opened":True,"account_scope":"shared","account_generation":generation,
+                    "browser_mode":mode,"message":"Shared account browser ready; complete authentication in visible mode when required"}
         raise ValueError("Isolated browser did not expose its loopback debugging endpoint")
+
+    def _restore(self, generation, endpoint, recovery=None):
+        recovery = recovery if recovery is not None else _sessions.SessionStore(self.data,generation).load()
+        self._bridge({"role":"student","operation":"restore_session",
+                      "args":{"session":recovery or {}},"endpoint":endpoint})
+        state = self._mode_state()
+        state["generations"][generation]["ready"] = True
+        self._save_modes(state)
 
     def account_status(self):
         state = self.accounts.load()
         result = {"account_scope":"shared","account_generation":state["generation"],
                   "transition_pending":bool(state["pending"]),"browser_running":False,
                   "login_state":"browser_closed"}
+        mode = self._mode_state()["generations"].get(state["generation"],{})
+        result.update(browser_mode=mode.get("mode","unknown"),mode_transition_pending=bool(mode.get("pending")),
+                      pending_mode_request_id=mode.get("pending"),
+                      pending_browser_mode=self._mode_state()["requests"].get(mode.get("pending"),{}).get("mode"),
+                      can_resume_background=self.accounts.profile(state["generation"]).exists())
         if state["pending"]:
             return {**result,"pending_request_id":state["pending"]}
         try:
@@ -141,6 +278,12 @@ class Browser:
         except ValueError:
             return result
         details = self._bridge({"role":"student","operation":"account_status","args":{},"endpoint":endpoint})
+        if details.get("login_state") == "session_present" and not mode.get("pending"):
+            try:
+                self._checkpoint(state["generation"],endpoint)
+                result["session_checkpoint_saved"] = True
+            except (OSError,ValueError):
+                result["session_checkpoint_saved"] = False
         return {**result,**details,"browser_running":True}
 
     def account_action(self, role, action, request_id):
@@ -166,6 +309,9 @@ class Browser:
         result = {"account_scope":"shared","account_generation":record["generation"],
                   "request_id":request_id,"action":action,"replayed":False,
                   "login_state":"browser_closed","previous_session_disconnected":True}
+        old_session = _sessions.SessionStore(self.data,record["old_generation"])
+        if old_session.path.exists():
+            old_session.save({"cookies":[],"tabs":[]})  # Keep the receipt, revoke its recovery payload.
         if action == "relogin":
             result.update(self._open(record["generation"]))
             result["login_state"] = "login_required"
@@ -177,6 +323,12 @@ class Browser:
         result = self._bridge(request)
         if isinstance(result,dict):
             result["account_generation"] = generation
+            if operation in {"inspect","browse","verify"}:
+                try:
+                    self._checkpoint(generation,request["endpoint"])
+                    result["session_checkpoint_saved"] = True
+                except (OSError,ValueError):
+                    result["session_checkpoint_saved"] = False
         return result
 
     def _bridge(self, request):

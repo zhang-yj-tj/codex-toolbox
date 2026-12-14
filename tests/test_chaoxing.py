@@ -238,7 +238,7 @@ class ChaoxingServiceTests(unittest.TestCase):
                     self.assertEqual(process.returncode,0,process.stderr)
                     responses = [json.loads(l) for l in process.stdout.splitlines()]
                     self.assertEqual(len(responses),3)
-                    self.assertEqual(len(responses[1]["result"]["tools"]),12)
+                    self.assertEqual(len(responses[1]["result"]["tools"]),13)
                     self.assertFalse(responses[2]["result"]["isError"])
             finally:
                 manager.service("stop","chaoxing-browser")
@@ -262,6 +262,29 @@ class ChaoxingServiceTests(unittest.TestCase):
             opener = Opener()
             with patch.object(client.urllib.request,"build_opener",return_value=opener):
                 with self.assertRaisesRegex(ValueError,"requires a shared account"):
+                    client.dispatch(home,"teacher","login",{})
+            self.assertEqual(len(opener.requests),1)
+            self.assertEqual(opener.requests[0].get_method(),"GET")
+
+    def test_new_mcp_refuses_shared_service_without_background_capability_before_post(self):
+        from io import BytesIO
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            target = home / "run/chaoxing-browser/runtime.json"
+            target.parent.mkdir(parents=True)
+            target.write_text(json.dumps({"service":"chaoxing-browser","port":1234,"instance":"fixture","token":"synthetic"}))
+            class Response(BytesIO):
+                def __enter__(self): return self
+                def __exit__(self,*unused): self.close()
+            class Opener:
+                def __init__(self): self.requests = []
+                def open(self,request,timeout):
+                    self.requests.append(request)
+                    return Response(json.dumps({"service":"chaoxing-browser","instance":"fixture",
+                                                "version":"0.2.0","account_scope":"shared"}).encode())
+            opener = Opener()
+            with patch.object(client.urllib.request,"build_opener",return_value=opener):
+                with self.assertRaisesRegex(ValueError,"background browser support"):
                     client.dispatch(home,"teacher","login",{})
             self.assertEqual(len(opener.requests),1)
             self.assertEqual(opener.requests[0].get_method(),"GET")

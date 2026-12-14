@@ -7,7 +7,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 
 
@@ -47,6 +47,8 @@ def call(home, role, operation, arguments):
         raise ValueError("Companion identity mismatch")
     if health.get("account_scope") != "shared":
         raise ValueError("Update chaoxing-browser to 0.2.0+ and restart it; this MCP requires a shared account session")
+    if health.get("background_browser") is not True:
+        raise ValueError("Update chaoxing-browser to 0.3.0+ and restart it; this MCP requires background browser support")
     if operation == "health":
         return health
     return request("/call",{"role":role,"operation":operation,"arguments":arguments})["result"]
@@ -68,12 +70,14 @@ def tools(role):
     def tool(name, description, properties=None, required=None, readonly=False):
         return {"name":name,"description":description,"inputSchema":schema(properties,required),
                 "annotations":{"readOnlyHint":readonly,"destructiveHint":not readonly,
-                               "idempotentHint":name in {"operation_status","execute_plan","inspect_page","health","logout","relogin","login","account_status"},
+                               "idempotentHint":name in {"operation_status","execute_plan","inspect_page","health","logout","relogin","login","account_status","set_browser_mode"},
                                "openWorldHint":name != "health"}}
     result = [
         tool("health","Check companion health; does not start or install services.",readonly=True),
         tool("login","Open/reuse the shared Chaoxing browser. Log in once for both roles; never request passwords or cookies in chat."),
         tool("account_status","Read shared login state and account generation used by all Chaoxing components.",readonly=True),
+        tool("set_browser_mode","Switch the SAME account between background headless and visible login modes. Does not logout. Reuse request_id on retry; after login normally choose background.",
+             {"mode":{"type":"string","enum":["background","visible"]},"request_id":STRING},["mode","request_id"]),
         tool("logout","Only on the user's explicit logout request: disconnect the shared account for both roles and invalidate old plans. Reuse request_id on retry.",
              {"request_id":STRING},["request_id"]),
         tool("relogin","Only on the user's explicit account-switch/relogin request: disconnect both roles and open a clean shared login window. Reuse request_id on retry.",
@@ -168,7 +172,7 @@ def main():
         body = json.loads(args.request.read_text(encoding="utf-8"))
         print(json.dumps(dispatch(args.home,args.role,body["name"],body.get("arguments",{})),ensure_ascii=False))
         return
-    print("超星融合插件 0.2.0（实验版，共享账号）\n通过 Codex 的教师/学生 MCP 使用。请由工具库管理器准备并启动 chaoxing-browser。")
+    print("超星融合插件 0.3.0（实验版，共享账号、无头后台）\n通过 Codex 的教师/学生 MCP 使用。请由工具库管理器准备并启动 chaoxing-browser。")
     print(json.dumps(call(args.home,args.role,"health",{}),ensure_ascii=False))
 
 
