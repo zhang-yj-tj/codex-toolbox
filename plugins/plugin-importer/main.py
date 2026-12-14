@@ -213,10 +213,19 @@ def publish(repo,store):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action",choices=["setup","status","publish"],nargs="?",default="setup")
+    parser.add_argument("action",choices=["setup","status","publish","feedback"],nargs="?",default="setup")
+    parser.add_argument("feedback_action",nargs="?",choices=["draft","preview","list","check","submit","sync","prepare-close","close"])
     parser.add_argument("--repo",type=Path)
     parser.add_argument("--credential-file",type=Path,help="Isolated credential file for testing; never use a repository path for real credentials")
+    parser.add_argument("--feedback-home",type=Path,help="Explicit isolated feedback data directory")
+    parser.add_argument("--input",type=Path,help="Report or fix-evidence JSON; no passwords")
+    parser.add_argument("--id",dest="report_id")
+    parser.add_argument("--confirm",help="Preview digest: supply only after the human approves that exact action")
     args = parser.parse_args()
+    if args.action == "feedback":
+        return feedback_command(args)
+    if args.feedback_action:
+        raise ValueError("A feedback subcommand must follow feedback")
     store = Store(args.credential_file or default_store())
     if args.action == "setup":
         result = setup(store)
@@ -226,6 +235,54 @@ def main():
         if not args.repo:
             raise ValueError("publish requires --repo with the reviewed marketplace checkout")
         result = publish(args.repo,store)
+    print(json.dumps(result,ensure_ascii=True))
+
+
+def feedback_command(args):
+    import feedback
+    base = Path(os.environ.get("LOCALAPPDATA",str(Path.home() / "AppData/Local"))) / "CodexToolbox" if os.name == "nt" else Path.home() / ".local/share/codex-toolbox"
+    home = args.feedback_home or base / "plugin-importer/feedback"
+    action = args.feedback_action
+    if not action:
+        raise ValueError("feedback requires a subcommand")
+    local = feedback.Feedback(home)
+    if action == "draft":
+        if not args.repo or not args.input:
+            raise ValueError("draft requires --repo and --input report.json")
+        catalog = json.loads((args.repo / "catalog/catalog.json").read_text(encoding="utf-8"))
+        result = local.draft(json.loads(args.input.read_text(encoding="utf-8")),catalog)
+    elif action == "list":
+        result = local.list()
+    elif action == "check":
+        if not args.repo:
+            raise ValueError("check requires --repo with the current marketplace source")
+        result = local.check(json.loads((args.repo / "catalog/catalog.json").read_text(encoding="utf-8")))
+    else:
+        if not args.report_id:
+            raise ValueError("This action requires --id")
+        if action == "preview":
+            result = local.load(args.report_id)
+        elif action == "prepare-close":
+            if not args.input:
+                raise ValueError("prepare-close requires --input fix-evidence.json")
+            result = local.prepare_close(args.report_id,json.loads(args.input.read_text(encoding="utf-8")))
+        else:
+            # Reject missing/stale approval before reading credentials or making any network request.
+            if action in {"submit","close"}:
+                record = local.load(args.report_id)
+                expected = feedback.submission_digest(record) if action == "submit" else feedback.closure_digest(record) if record.get("close_body") else None
+                saved = record.get("submit_digest" if action == "submit" else "close_digest")
+                if not args.confirm or args.confirm != expected or args.confirm != saved:
+                    raise ValueError("Show the exact preview and wait for human approval before this action")
+            store = Store(args.credential_file or default_store())
+            password = store.load()
+            if not password:
+                raise ValueError("Run setup to enter and encrypt the Gogs password before remote feedback")
+            check_password(password)
+            remote = feedback.Feedback(home,feedback.Gogs(password))
+            result = {"submit":lambda:remote.submit(args.report_id,args.confirm),
+                      "close":lambda:remote.close(args.report_id,args.confirm),
+                      "sync":lambda:remote.sync(args.report_id)}[action]()
     print(json.dumps(result,ensure_ascii=True))
 
 

@@ -52,7 +52,7 @@ codex plugin add toolbox-manager@codex-toolbox
 
 ## 将新插件导入市场
 
-市场中的 **插件导入与改造**（`plugin-importer` 0.1.3）提供 `$plugin-importer:import-plugin`。例如：
+市场中的 **插件导入与改造**（`plugin-importer` 0.2.0）提供 `$plugin-importer:import-plugin`。例如：
 
 > 检查这个插件包，列出人工审批断点，按我的决定改造或直接导入我的市场。
 
@@ -169,3 +169,7 @@ MIT License。
 ## 超星融合插件（实验版）
 
 [chaoxing-toolbox 0.1.0](plugins/chaoxing-toolbox/README.md) 提供教师/学生两个 MCP、两份自动选择 Skill 和受管理的 chaoxing-browser 服务。复用 MIT 许可的题目提取与课程导航；教师写回独立实现。要求 Python 3.11+、Node 20+ 和已有 Chrome/Edge；安装器不自动安装 Node/浏览器。教师按明确提交请求执行，学生最终提交等待人工确认；角色会话隔离、预览、持久幂等日志、读回核验。离线浏览器验证已覆盖，真实学校/租户验收待用户在测试环境登录。导入本市场不改动本机安装与配置。
+
+## 插件问题反馈与修复跟踪
+
+plugin-importer 0.2.0 新增自动选择 Skill `report-plugin-problem`：市场插件使用失败时自动整理本地脱敏草稿，经用户确认才向固定 Gogs 仓库提出 Issue；修复/更新后主动核对记录、验证原问题，再经用户确认关闭并记录修复依据。所有者明确选择 Issue，不创建反馈分支或 PR；源代码直接修改 main。版本变化只提示验证候选，不证明已经修复。复用已有 Windows 加密凭据，超时/未知结果先只读核验，不自动重复提交或关闭。详见[反馈工作流](plugins/plugin-importer/skills/report-plugin-problem/SKILL.md)。本版在当前会话流程内检查，不增加后台轮询或跨会话守护服务。

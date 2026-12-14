@@ -7,6 +7,8 @@ description: Inspect actual Skill/MCP plugin packages before importing or updati
 
 本工具库唯一更新地址为 **Gogs（所有者称 dogs）`https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox.git`**，分支 `main`，原生市场名 `codex-toolbox`，发布用户名固定为 **`zhang-yj`**。后续导入、修改、更新只发布到此 Gogs，不推送 GitHub、不创建 GitHub PR/Release、不继续镜像；旧 GitHub 仅保留历史。`catalog/catalog.json.marketplace_source` 及 checkout 的 origin fetch/push 地址应与上述来源一致；不匹配时报告未完成，不静默改目标或客户端配置。本 Skill 负责检查、改造和入库，不因市场导入安装本机插件，不创建第二个本地市场。
 
+用户反馈市场插件故障，或当前任务遇到插件失败时，使用同包的 [问题反馈与修复跟踪](../report-plugin-problem/SKILL.md) 自动整理本地脱敏草稿；所有者已明确改用 Gogs Issue，不创建反馈分支或 PR，代码修改直接在 main 原源码进行。提出 Issue 和修复后关闭分别等待人工确认；不要把本 Skill 的市场发布授权当作反馈提交/关闭授权。
+
 ## 首次安装与发布凭据
 
 本插件通过 manifest 的 onboardingSkill 指向本 Skill。**首次安装的引导流程必须执行插件根 `main.py setup`，向用户询问上述固定账号的密码并保存，后续直接读取复用。** 密码通过本机遮罩窗口输入，不能要求用户写入聊天、命令参数、Skill 或仓库。若客户端未执行安装引导，在首次使用/首次发布前补做同一 setup；不能声称仅靠 Skill 文本可保证安装界面自动弹窗。
@@ -63,5 +65,6 @@ Windows 执行 `python -B <插件根>/main.py setup`；也可直接双击该 mai
 - 检查/测试通过且最终断点无未决项后，在市场 checkout 提交本次已审阅文件，再运行插件根 `main.py publish --repo <市场根目录>`。脚本从本机加密存储复用固定用户凭据，仅快进推送 Gogs main 并读回远端提交；禁止 force、GitHub 镜像和无关 refs。超时先查远端提交，不能因返回超时重复推送或报告失败。
 - 运行根 `main.py lock-catalog`、`main.py validate`、相关 Skill 结构校验和仓库要求的测试。按实际改动验证允许自动选择的配置、所有运行时 Skill、保留/改造断点、服务失败和重复操作。测试使用临时 HOME/CODEX_HOME；未经安装请求不操作用户真实配置。
 - 发布前执行上面的最终包门槛，不能用“所有断点已覆盖”的总括结论替代逐项依据。所有运行时 Skill 明确允许自动选择；审批断点/无法审查项的适用决定与最终包、依赖、版本相符；未决项为零并符合所有者限定后才发布。用户只要检查或草稿时不发布。
+- 完成相关插件修复/更新和验证后，主动运行插件根 `main.py feedback check --repo <市场根>`，检查已有问题记录并用 sync 只读核对；发现适用的已修复问题，按同包反馈 Skill 展示验证与关闭预览、等待用户确认关闭。不得仅因版本提升自动关闭，也不将确认关闭作为无问题的普通市场发布门槛。
 
 交付市场链接、插件/Skill 名称与版本、检查范围、自动选择结果、断点的保留/改造决定、验证和剩余外部审批。区分已发布、已安装和实际客户端已加载；本 Skill 不因导入成功而自动安装插件。

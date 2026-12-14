@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "plugin-importer",
-  "version": "0.1.3",
-  "description": "Inspect, adapt and import Skill and MCP plugin packages into the owner's configured Git marketplace, with automatic Skill discovery and an approval-checkpoint review before publishing.",
+  "version": "0.2.0",
+  "description": "Inspect and import marketplace plugins; record plugin failures and track fixes in Gogs Issues, with separate human confirmation before submission and closure.",
   "author": {
     "name": "zhang-yj-tj"
   },
@@ -14,7 +14,7 @@
       "requires_local_executor": true,
       "interface": {
         "displayName": "插件导入与改造",
-        "shortDescription": "检查实际插件包，审阅人工确认断点后导入个人市场",
+        "shortDescription": "导入插件、整理故障反馈，经确认提交和关闭 Gogs Issue",
         "developerName": "zhang-yj-tj",
         "category": "Developer Tools",
         "capabilities": [
@@ -22,7 +22,8 @@
           "Write"
         ],
         "defaultPrompt": [
-          "检查这个插件包，允许所有 Skill 自动调用，向我报告审批断点并按我的决定导入市场。"
+          "检查这个插件包，允许所有 Skill 自动调用，向我报告审批断点并按我的决定导入市场。",
+          "记录这个市场插件的故障，向我展示报告，确认后提交 Issue；修复验证后再确认关闭。"
         ]
       }
     }

@@ -20,11 +20,11 @@
     },
     {
       "id": "plugin-importer",
-      "version": "0.1.3",
+      "version": "0.2.0",
       "title": "插件导入与改造",
-      "description": "检查实际 Skill/MCP 包并审阅断点；仅发布到自建 Gogs，首次询问固定账号密码并加密保存复用。",
+      "description": "导入检查与 Gogs Issue 故障跟踪：自动整理脱敏草稿，提出和修复后关闭分别等待人工确认；不创建分支。",
       "path": "plugins/plugin-importer",
-      "sha256": "aca415504398f3e82998d865c7add61f32783a36344eda20690a48c25709a89d",
+      "sha256": "8432e763cb19b4329c7692295e8e28e8810c5b4dbc2b280acf3b43e9e4ccb9e7",
       "platforms": [
         "windows",
         "linux",
