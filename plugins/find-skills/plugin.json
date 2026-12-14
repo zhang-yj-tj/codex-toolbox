@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "find-skills",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Discover relevant agent skills, list verified candidates, then wait for the user's explicit selection before installing. Adapted from Vercel Labs find-skills.",
   "author": {"name": "Vercel, Inc.; codex-toolbox adaptation by zhang-yj-tj"},
   "repository": "https://github.com/zhang-yj-tj/codex-toolbox",

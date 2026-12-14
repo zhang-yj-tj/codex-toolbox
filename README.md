@@ -52,7 +52,7 @@ codex plugin add toolbox-manager@codex-toolbox
 
 ## 将新插件导入市场
 
-市场中的 **插件导入与改造**（`plugin-importer` 0.1.0）提供 `$plugin-importer:import-plugin`。例如：
+市场中的 **插件导入与改造**（`plugin-importer` 0.1.1）提供 `$plugin-importer:import-plugin`。例如：
 
 > 检查这个插件包，列出人工审批断点，按我的决定改造或直接导入我的市场。
 
@@ -60,11 +60,15 @@ codex plugin add toolbox-manager@codex-toolbox
 
 允许自动选择不保证每次对话都会调用，也不关闭 Codex 或账号的外部审批。详见 [导入 Skill](plugins/plugin-importer/skills/import-plugin/SKILL.md)。该流程依赖实际包审阅和所有者决定，静态搜索不能证明不存在任何运行时断点。
 
+0.1.1 增加最终包发布门槛：改造后重新审查全部断点及新增/删除项；每项处理对应可核对的所有者决定；有未决项或不符合所有者数量/触发条件限定时只保留草稿。满足已有发布请求后自主发布，不另加一次总审批。
+
 ## 寻找 Skill 并审批安装
 
-**Find Skills · 技能发现**（`find-skills` 0.1.0）改编自 Vercel Labs 的 [find-skills](https://github.com/vercel-labs/skills/tree/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/skills/find-skills)。可使用 `$find-skills:find-skills`，或让模型按任务自动选用。
+**Find Skills · 技能发现**（`find-skills` 0.1.1）改编自 Vercel Labs 的 [find-skills](https://github.com/vercel-labs/skills/tree/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/skills/find-skills)。可使用 `$find-skills:find-skills`，或让模型按任务自动选用。
 
 它会只读搜索、核对实际来源，列出带编号的候选、用途、链接及安装方案，然后等待你明确批准安装哪一个。即使只有一项也等待；不会替你默认全选、全局安装或将外部候选自动导入市场。搜索不需要 Node.js 或 Skills CLI，安装仍需对应的执行能力。详见 [插件说明](plugins/find-skills/README.md) 和 [导入检查](plugins/find-skills/IMPORT_REVIEW.md)。
+
+0.1.1 仅保留这一个包内审批断点：安装范围和可预见依赖在列候选前准备，一次选择后执行；运行时方案失效则报告未完成，不追加范围变化、服务或覆盖冲突的“是否继续”审批。平台自身强制权限/认证仍由平台处理。
 
 ## 命令行接口
 

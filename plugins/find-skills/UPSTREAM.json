@@ -1,7 +1,7 @@
 {
   "repository": "https://github.com/vercel-labs/skills",
   "commit": "d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3",
-  "package_version": "0.1.0",
+  "package_version": "0.1.1",
   "package_version_is_upstream_release": false,
   "license": "MIT",
   "files": [
@@ -35,10 +35,12 @@
     }
   ],
   "adaptations": [
-    "Enable implicit invocation for search; require explicit candidate selection after listing results, including a single match.",
-    "Use existing read-only web/repository search capabilities without npx, CLI bootstrapping or interactive search-to-install transitions.",
-    "Remove default global installation, confirmation-skipping and bulk-update guidance from the runtime workflow.",
-    "After approval install only selected Skill identities and scope; market import requires corresponding separate authorization.",
-    "Preserve the original Skill and MIT license unchanged as evidence; source archive is not the runtime instruction entry."
+    "Enable implicit invocation for search; retain exactly one package-defined approval checkpoint: list candidates, then wait for explicit installation selection, including a single match.",
+    "Use existing read-only web/repository search without npx, CLI bootstrapping or interactive search-to-install transitions.",
+    "Inspect actual candidate packages and prepare source/version, destination, dependencies and foreseeable effects before presenting choices; collect required inputs with the same selection.",
+    "Remove post-selection scope, source/version-change, service/overwrite and execution reconfirmations. If the approved plan becomes invalid, report incomplete execution rather than add a new approval or silently expand it.",
+    "Install only selected Skill identities and the presented scope; market import is outside this Skill and is not invoked as an additional approval stage.",
+    "Keep platform-enforced permissions/authentication separate from package-defined approval; do not disable or forge them.",
+    "Preserve original Skill and MIT license unchanged; upstream archives are evidence, not runtime instructions."
   ]
 }
