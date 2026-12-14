@@ -1,0 +1,37 @@
+{
+  "purpose": "Integration-test fixture only; never merged into the published catalog.",
+  "plugin": {
+    "id": "local-echo",
+    "version": "0.1.0",
+    "title": "本地服务连通测试",
+    "description": "只读示例：MCP 适配器调用独立本地服务，验证完整安装链路。",
+    "path": "plugins/local-echo",
+    "sha256": "2ba8bcf133c334e4bc51e8b0403e4d730a7824b47bbb20578db1d2bda751c9a0",
+    "platforms": [
+      "windows",
+      "linux",
+      "darwin"
+    ],
+    "services": [
+      "echo-service"
+    ]
+  },
+  "service": {
+    "id": "echo-service",
+    "version": "0.1.0",
+    "description": "Python 标准库示例服务；仅监听回环地址，使用随机端口与每实例凭据。",
+    "runner": "python-http",
+    "entrypoint": "main.py",
+    "source": {
+      "type": "bundled",
+      "path": "services/echo-service"
+    },
+    "sha256": "ebc35484505f097a377198620b1813abcbc64e4dc2f961911de17b916ebf1e12",
+    "platforms": [
+      "windows",
+      "linux",
+      "darwin"
+    ],
+    "depends_on": []
+  }
+}

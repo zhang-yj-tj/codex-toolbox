@@ -22,21 +22,23 @@
 
 安装操作返回的 `prepared=true` 只表示本项目包准备成功。`registration.status=registered` 仅表示 CLI 确认安装启用；最终工具是否在当前任务可调用需另行核验。CLI 的成功回执不等同于外部服务授权。
 
-## 首个端到端示例
+## 当前市场安装示例
+
+当前市场保留 `toolbox-manager` 和 `grill-me`：
 
 ```powershell
-python main.py --json install local-echo
-python main.py --json service start echo-service
-python main.py --json verify local-echo
+python main.py --json plan grill-me
+python main.py --json install grill-me --register-codex
+python main.py --json verify grill-me
 ```
 
-CLI 可用时执行 `register local-echo`，新建 Codex 任务并说：“调用 local-echo 的 companion_message，验证配套服务。”
+Grill Me 是纯 Skill，没有配套服务。原生注册成功后，新建 Codex 任务并使用 `$grill-me:grill-me`。读取实际技能列表和进行真实对话仍属于目标客户端验收。
 
-示例链路：`check-companion Skill → MCP stdio 适配器 → 127.0.0.1 随机端口服务 → 真实返回值`。适配器缺失服务时返回 MCP `isError`，不会伪造问候。服务凭据由每次启动随机生成，状态输出不包含凭据。
+`local-echo` 与 `echo-service` 已从两个公开目录中移除。源码仅供仓库集成测试；测试程序将 `tests/fixtures/echo-catalog.json` 加入临时测试目录，以继续验证 MCP、服务启停、更新和回滚。不会修改发布目录，也不提供面向用户的安装入口。
 
 ## 配置
 
-- 无外部账户的示例只需要 HOME；服务端口由系统选择。
+- 当前 Grill Me 示例无外部账户或服务配置；以后新增服务时按其清单收集必要输入。
 - 新业务插件需要路径、账号、密钥时，应在清单/文档说明必要输入，由管理 Skill 收集，并通过对应业务服务的配置接口保存。
 - v1 没有通用 `configure` 命令或凭据存储服务，不声称任意第三方 MCP 都能自动配置。
 - 同一安装一直使用同一个 HOME；配置与数据放在版本目录之外。Codex 插件缓存内文件不可作为持久配置。

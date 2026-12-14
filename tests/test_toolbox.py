@@ -24,12 +24,24 @@ from toolbox.services import probe, runtime_path
 from toolbox.storage import ToolboxError, atomic_json, download, inside, read_json, safe_unzip, tree_digest
 
 
+def copy_test_repository(destination):
+    """Add the removed demo only to the disposable integration-test catalog."""
+    shutil.copytree(ROOT, destination, ignore=shutil.ignore_patterns(".git", "__pycache__", "dist"))
+    fixture = read_json(destination / "tests/fixtures/echo-catalog.json")
+    catalog_path = destination / "catalog/catalog.json"
+    catalog = read_json(catalog_path)
+    catalog["plugins"].append(fixture["plugin"])
+    catalog["services"].append(fixture["service"])
+    atomic_json(catalog_path, catalog)
+    return destination
+
+
 class ToolboxTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="toolbox-test-")
         self.base = Path(self.temporary.name)
         self.repo, self.home = self.base / "source", self.base / "app-data"
-        shutil.copytree(ROOT, self.repo, ignore=shutil.ignore_patterns(".git", "__pycache__", "dist"))
+        copy_test_repository(self.repo)
         self.manager = Manager(self.repo, self.home)
 
     def tearDown(self):
@@ -54,7 +66,7 @@ class ToolboxTests(unittest.TestCase):
         atomic_json(manifest_path, manifest)
         catalog_path = self.repo / "catalog/catalog.json"
         catalog = read_json(catalog_path)
-        catalog["plugins"][1]["version"] = "0.2.0"
+        next(item for item in catalog["plugins"] if item["id"] == "local-echo")["version"] = "0.2.0"
         catalog["services"][0]["version"] = "0.2.0"
         atomic_json(catalog_path, catalog)
         lock_catalog(self.repo)
@@ -311,6 +323,23 @@ class ToolboxTests(unittest.TestCase):
 
 
 class ArtifactTests(unittest.TestCase):
+    def test_public_catalog_excludes_local_echo(self):
+        catalog = Catalog(ROOT)
+        self.assertIn("toolbox-manager", catalog.plugins)
+        self.assertIn("grill-me", catalog.plugins)
+        self.assertNotIn("local-echo", catalog.plugins)
+        self.assertNotIn("echo-service", catalog.services)
+        native = read_json(ROOT / ".agents/plugins/marketplace.json")
+        self.assertNotIn("local-echo", {item["name"] for item in native["plugins"]})
+        with tempfile.TemporaryDirectory() as root:
+            home = Path(root) / "unused-home"
+            manager = Manager(ROOT, home)
+            self.assertNotIn("local-echo", {item["id"] for item in manager.list()["plugins"]})
+            with self.assertRaises(ToolboxError):
+                manager.plan("local-echo")
+            self.assertFalse(home.exists())
+
+
     def test_content_digest_uses_platform_independent_order(self):
         with tempfile.TemporaryDirectory() as root:
             values = {"Z.txt": b"first", "a.txt": b"second"}
@@ -360,7 +389,8 @@ class NativeCodexTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="toolbox-native-") as root:
             base = Path(root)
             (base / "codex-config").mkdir()
-            manager = Manager(ROOT, base / "toolbox-data")
+            source = copy_test_repository(base / "source")
+            manager = Manager(source, base / "toolbox-data")
             real_which = shutil.which
             def which(command):
                 return executable if command == "codex" else real_which(command)

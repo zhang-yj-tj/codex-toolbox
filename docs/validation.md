@@ -1,12 +1,12 @@
 # 验证范围与已知限制
 
-## 本地验收
+## 历史隔离验收
 
 首版验证日期：2026-12-14。环境：Windows、Python 3.12、官方 Codex CLI 0.177.4。测试通过项目根 `main.py` 调用 CLI，并以临时 HOME 运行独立服务。原生 Codex 测试另设隔离 CODEX_HOME，不修改用户现有 Codex 安装配置。
 
 桌面入口已通过根 `main.py` 实际启动，执行“查询目录”并检查结果、按钮布局；桌面自动化未识别隔离测试窗口，因此没有完成截图视觉验收。
 
-当前本地测试共 29 项全部通过，包含可选原生 Codex 测试和 Grill Me 的无服务安装、依赖 Skill 完整性、上游文件校验。默认 CI 不下载 Codex 二进制，因此会跳过该项；Linux 还会跳过 Windows 专用的 npm shim 测试。
+此前本地测试共 29 项全部通过，包含可选原生 Codex 测试和 Grill Me 的无服务安装、依赖 Skill 完整性、上游文件校验。默认 CI 不下载 Codex 二进制，因此会跳过该项；Linux 还会跳过 Windows 专用的 npm shim 测试。
 
 自动测试覆盖：
 
@@ -39,15 +39,20 @@
 | 当前 Codex 会话工具加载 | 尚未原生验收，安装后新建任务验证 |
 | Windows/Linux 多版本 CI | 查看 GitHub Actions 实际结果，不能只根据 YAML 宣称通过 |
 
+## 当前公开目录与远程验证
+
+市场中保留 `toolbox-manager` 和 `grill-me`；`local-echo` 与 `echo-service` 不再是公开目录条目。新增回归测试同时检查 Codex 市场、管理器查询和安装计划均不再提供它们。
+
+服务与 MCP 集成测试使用 `tests/fixtures/echo-catalog.json`，只把示例加入 GitHub runner 的临时目录，不修改公开目录。下架操作的验证只在 GitHub Actions 中运行，不操作用户本机的插件安装、服务或配置。
+
 ## 目标客户端手工验收
 
-1. 添加 `zhang-yj-tj/codex-toolbox`，安装管理插件，开启本地新任务。
-2. 请求查询目录并安装 `local-echo` 和配套服务。
-3. 确认 JSON 显示注册成功、服务健康。重复请求一次，应复用现有安装。
-4. 新建任务，确认实际存在 `companion_message`，调用并看到真实问候。
-5. 停止服务，再调用应返回 unavailable；重新启动后恢复。
+1. 在用户明确要求安装时，添加市场并安装管理插件，开启本地新任务。
+2. 查询目录，确认只有工具库管理器和 Grill Me，没有本地服务连通测试。
+3. 用户要求安装 Grill Me 时，确认注册状态及两个 Skill 文件完整；其服务依赖应为空。
+4. 新建任务，使用 `$grill-me:grill-me` 或允许模型按任务匹配选择它。
 
-没有完成以上原生客户端步骤前，不把“已准备文件”描述为“Codex 完整集成已验证”。
+没有完成目标客户端步骤前，不把“已准备文件”描述为“Codex 完整集成已验证”。
 
 ## v0.1 限制
 
