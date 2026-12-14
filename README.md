@@ -1,6 +1,6 @@
 # Codex Toolbox · 我的个人工具库
 
-把个人常用的 **Skill、MCP 插件和配套服务**放在一个公开 Git 仓库（自建 Gogs 主源，GitHub 镜像），通过 Codex 对话按需发现、安装、配置、验证、更新和回滚。
+把个人常用的 **Skill、MCP 插件和配套服务**放在自建 Gogs 的公开 Git 仓库，通过 Codex 对话按需发现、安装、配置、验证、更新和回滚。
 
 **管理器 v0.2.1，Windows 本机优先。** Python 3.11+，运行时只使用标准库。管理器从 catalog 中配置的 `codex-toolbox` Git 市场安装插件，不再生成第二个本地市场。提供双击启动的桌面管理器、JSON CLI 和管理 Skill。MCP + 独立服务示例仅保留为 CI 测试夹具；当前支持用户级 Python HTTP 服务，Docker、系统服务和数据库迁移尚未实现。
 
@@ -162,7 +162,7 @@ MIT License。
 
 ## 自建 Git 主源
 
-当前主源为 https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox.git ，GitHub 仓库保留为镜像。`catalog/catalog.json` 的 `marketplace_source` 可配置为其他 HTTP(S)/SSH Git 地址；不在 URL 中存密码或 token。管理器 0.2.1 将来源保存到准备记录，register 使用相同来源；refresh 从配置来源 fetch，不依赖 checkout 的 origin。插件仍只有一个逻辑市场，不生成本地市场。
+唯一更新与发布地址为 https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox.git 。所有者于 2026-12-14 停止 GitHub 镜像同步；GitHub 仅保留已有历史，后续插件导入、修改、版本和发布均只进入自建 Gogs。`catalog/catalog.json` 的 `marketplace_source` 可配置为其他 HTTP(S)/SSH Git 地址；不在 URL 中存密码或 token。管理器 0.2.1 将来源保存到准备记录，register 使用相同来源；refresh 从配置来源 fetch，不依赖 checkout 的 origin。插件仍只有一个逻辑市场，不生成本地市场。
 
 已注册 GitHub 来源的客户端不会在这次服务器部署中被修改。以后切换同名市场来源需单独执行客户端迁移；不要把两个地址当成两套市场同时安装同名插件。
 
