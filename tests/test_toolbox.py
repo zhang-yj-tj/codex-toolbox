@@ -67,7 +67,7 @@ class ToolboxTests(unittest.TestCase):
         catalog_path = self.repo / "catalog/catalog.json"
         catalog = read_json(catalog_path)
         next(item for item in catalog["plugins"] if item["id"] == "local-echo")["version"] = "0.2.0"
-        catalog["services"][0]["version"] = "0.2.0"
+        next(item for item in catalog["services"] if item["id"] == "echo-service")["version"] = "0.2.0"
         atomic_json(catalog_path, catalog)
         lock_catalog(self.repo)
 
@@ -396,10 +396,10 @@ class ToolboxTests(unittest.TestCase):
     def test_cycle_and_missing_dependency_are_rejected(self):
         path = self.repo / "catalog/catalog.json"
         raw = read_json(path)
-        raw["services"][0]["depends_on"] = ["echo-service"]
+        next(item for item in raw["services"] if item["id"] == "echo-service")["depends_on"] = ["echo-service"]
         atomic_json(path, raw)
         with self.assertRaises(ToolboxError): Catalog(self.repo)
-        raw["services"][0]["depends_on"] = ["missing"]
+        next(item for item in raw["services"] if item["id"] == "echo-service")["depends_on"] = ["missing"]
         atomic_json(path, raw)
         with self.assertRaises(ToolboxError): Catalog(self.repo)
 

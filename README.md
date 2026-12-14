@@ -70,6 +70,10 @@ codex plugin add toolbox-manager@codex-toolbox
 
 0.1.1 仅保留这一个包内审批断点：安装范围和可预见依赖在列候选前准备，一次选择后执行；运行时方案失效则报告未完成，不追加范围变化、服务或覆盖冲突的“是否继续”审批。平台自身强制权限/认证仍由平台处理。
 
+## Watermarks Remover
+
+`watermarks-remover` 0.1.0 包含两个允许自动选择的 Skill：`remove-ai-marks` 和 `clean-user-facing-text`。配套 `watermarks-service` 0.1.0 的源码随市场分发，由管理器准备和启停；不会因入库而安装本机服务。普通清理不强制调用改写模型，文本/代码改写按当前请求执行；保留激进 Unicode 清理前的影响确认。详见 [使用说明](docs/watermarks-remover.md) 和 [最终导入审查](plugins/watermarks-remover/IMPORT_REVIEW.md)。
+
 ## 命令行接口
 
 普通用户直接双击 `main.py`。以下命令供 Codex、自动化和开发调试使用。全局参数放在子命令前；不指定 `--home` 时使用上述用户数据目录。
@@ -97,7 +101,9 @@ plugins/plugin-importer/           实际包检查、断点审阅及市场导入
 plugins/find-skills/               搜索并列出候选，等待人工选择后安装
 plugins/local-echo/                仅供 CI 的 MCP 测试夹具，已从市场下架
 plugins/grill-me/                  Matt Pocock 的需求追问与方案推敲 Skill
+plugins/watermarks-remover/        两份来源标记/文本清理 Skill 和客户端
 services/echo-service/             仅供 CI 的配套服务测试夹具
+services/watermarks-service/       带认证与管理器生命周期的核心清理服务
 docs/                             架构、流程、目录格式、测试与发布说明
 tests/                            安装、更新、回滚、并发和协议测试
 .github/workflows/                 Windows/Linux 检查与版本包发布

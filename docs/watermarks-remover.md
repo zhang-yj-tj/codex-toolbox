@@ -1,0 +1,41 @@
+# Watermarks Remover
+
+市场插件 watermarks-remover 0.1.0，来源为 guillaumemeyer/watermarks-remover 的固定 commit 43f0c346102901656e83c06464a71931b5812687（上游 manifest 0.7.0）。配套服务 watermarks-service 0.1.0 的源码随市场分发。两份 Skill 均允许按任务自动选择。
+
+| Skill | 作用 | 依赖 |
+|---|---|---|
+| remove-ai-marks | 检查并清理不可见字符和文件 AI/C2PA/EXIF/XMP 元数据；按请求改写文本或代码 | Python 3.11+，本机配套服务；部分格式需可选系统工具 |
+| clean-user-facing-text | 文本 Unicode 清理、评分与按请求润色 | Python 3.11+；不需要 HTTP 服务 |
+
+## 安装与调用
+
+以后需要安装时，在现有市场中选择 watermarks-remover，或让管理器执行：
+
+```text
+python main.py --json plan watermarks-remover
+python main.py --json install watermarks-remover
+python main.py --json service start watermarks-service
+python main.py --json verify watermarks-remover
+```
+
+正常 install 会准备依赖并原生安装指定插件；直接在桌面 UI 安装 Skill 包时，仍需由管理器准备配套服务。这里的命令是说明，本次市场导入没有执行用户级安装。安装后新任务能否加载，以实际客户端为准。
+
+插件根 main.py 是客户端入口，服务根 main.py 是服务入口。管理器启动服务时分配空闲 loopback 端口与每实例凭据；客户端从相同 TOOLBOX_HOME 的 runtime 记录自动发现端口，凭据不打印。自定义 HOME 可用客户端全局 --home 参数。独立服务 main.py 也可双击启动，监听位置会显示在窗口中。
+
+Skill 使用示例：
+
+- “检查并清理这份文档的来源元数据，保留原文件，不改写正文。”
+- “清理这些不可见字符，并按我的原意润色这段文本。”
+- “只做 Unicode 审计，不修改文件。”
+
+## 已决定的行为
+
+明确要求代码改写时直接在该范围执行，不再重复确认；普通清理不改代码。文本是否改写取决于请求，HTTP 核心清理不再强制依赖外部模型。服务端 strategy 参数会明确拒绝，不能把它当成已执行改写。
+
+唯一保留的包内人工审批类型：激进 Unicode 归一化前说明对多语言、emoji 和排版的影响，取得用户接受。Codex/OS/账号的外部审批仍由对应平台处理。完整逐项决定见 [IMPORT_REVIEW.md](../plugins/watermarks-remover/IMPORT_REVIEW.md)。
+
+## 功能范围
+
+支持程度以实际 report/capabilities 为准。核心源码使用 Python 标准库；ExifTool、qpdf、Ghostscript、ffmpeg 等可选工具没有随包安装。PDF 深层清理等功能可能降级；删除元数据可能使数字签名失效，因此默认生成清理副本。
+
+GPU 后端、外部评分模型及权重不随包分发，未经实际配置不能声称可用；上游 Claude Hook、全局安装器与 watermark 生成功能不启用。改写不能证明人类原创或保证通过厂商检测。此适配版没有新增 MCP 工具列表，能力通过自动选择 Skill 与本机服务使用。

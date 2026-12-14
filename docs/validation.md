@@ -4,11 +4,12 @@
 
 验证日期：2026-12-14。Windows、Python 3.12、官方 Codex CLI 0.177.4。所有安装/服务测试使用临时 HOME，原生测试使用临时 CODEX_HOME，不修改用户实际插件、市场或配置。
 
-本版默认测试共 45 项：44 项通过，1 项真实 Codex 安装集成默认跳过。本次不执行插件安装；历史 0.2.0 曾单独启用该集成并通过，不代替本版自建源验收。Linux 还会跳过 Windows 专用 npm shim 测试。Windows/Linux 3.11/3.12 的最终跨平台结果以本次 GitHub Actions 实际运行记录为准。
+当前市场包含 Watermarks Remover 后，默认测试共 51 项：Windows 本地 50 项通过，1 项真实 Codex 安装集成默认跳过。本次不执行插件安装；历史 0.2.0 曾单独启用该集成并通过，不代替本版自建源验收。Linux 还会跳过 Windows 专用 npm shim 测试。Windows/Linux 3.11/3.12 的最终跨平台结果以本次 GitHub Actions 实际运行记录为准。
 
 自动测试覆盖：
 
-- 公开市场收录管理器、插件导入 Skill、Find Skills 和 Grill Me，下架示例仅在临时测试 catalog 中加入。
+- 公开市场收录管理器、插件导入 Skill、Find Skills、Grill Me 和 Watermarks Remover；下架示例仅在临时测试 catalog 中加入。
+- Watermarks 的临时 HOME 实测覆盖服务认证/身份与重复启停、无外部模型的 Unicode 清理、PNG 元数据清理与像素流保留、离线不写输出、重复清理不重写相同文件、独立文本入口，以及原始快照/vendor 一致性。全部文件格式和外部 GPU/评分模型未在本次运行验收。
 - 默认 install/update 发起原生安装，`--prepare-only` 明确跳过；缺少 CLI 返回 pending 和退出码 3。
 - 原生安装使用 catalog 配置的 `codex-toolbox` Git 来源，准备记录保留该 URL，刷新市场并安装指定插件；不生成本地市场。
 - 来源不符、市场刷新失败、发布内容漂移、错误版本/未启用回执均不得报成功。

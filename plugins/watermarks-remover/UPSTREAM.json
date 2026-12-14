@@ -1,0 +1,28 @@
+{
+  "repository": "https://github.com/guillaumemeyer/watermarks-remover",
+  "commit": "43f0c346102901656e83c06464a71931b5812687",
+  "manifest_version": "0.7.0",
+  "license": "MIT",
+  "archive_sha256": "b689775576d94a4eaa281af4a1a94950421f6fcfbea3fa0adc416f08f5283533",
+  "service_scripts": [
+    "server",
+    "av_meta",
+    "clean_audio",
+    "clean_video",
+    "common",
+    "container_meta",
+    "detect_gumbel",
+    "detect_text_watermark",
+    "format_dispatch",
+    "humanize_pass",
+    "image_meta",
+    "rewrite_text",
+    "score_stylometry",
+    "text_detectors",
+    "text_unicode",
+    "text_watermark",
+    "clean_ctrlregen",
+    "markdiffusion_harness",
+    "score_synthid"
+  ]
+}

@@ -59,7 +59,42 @@
         "darwin"
       ],
       "services": []
+    },
+    {
+      "id": "watermarks-remover",
+      "version": "0.1.0",
+      "title": "Watermarks Remover · 来源标记清理",
+      "description": "检查并清理不可见字符和文件 AI/C2PA 元数据；两份自动选择 Skill，按当前请求决定文本改写。",
+      "path": "plugins/watermarks-remover",
+      "sha256": "30e21dfda3d8e14716d73e0d69ab20f155fe25b325801068674ce819cbb6450a",
+      "platforms": [
+        "windows",
+        "linux",
+        "darwin"
+      ],
+      "services": [
+        "watermarks-service"
+      ]
     }
   ],
-  "services": []
+  "services": [
+    {
+      "id": "watermarks-service",
+      "version": "0.1.0",
+      "description": "Watermarks Remover 核心清理服务；带每实例认证与管理器生命周期，额外系统工具和 GPU 模型不自动安装。",
+      "runner": "python-http",
+      "entrypoint": "main.py",
+      "source": {
+        "type": "bundled",
+        "path": "services/watermarks-service"
+      },
+      "sha256": "fb9f10166b50d27892dee6fe8629ba41f9982e3739629a9c3ccdde026cc0eba9",
+      "depends_on": [],
+      "platforms": [
+        "windows",
+        "linux",
+        "darwin"
+      ]
+    }
+  ]
 }
