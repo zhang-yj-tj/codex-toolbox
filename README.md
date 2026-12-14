@@ -60,6 +60,12 @@ codex plugin add toolbox-manager@codex-toolbox
 
 允许自动选择不保证每次对话都会调用，也不关闭 Codex 或账号的外部审批。详见 [导入 Skill](plugins/plugin-importer/skills/import-plugin/SKILL.md)。该流程依赖实际包审阅和所有者决定，静态搜索不能证明不存在任何运行时断点。
 
+## 寻找 Skill 并审批安装
+
+**Find Skills · 技能发现**（`find-skills` 0.1.0）改编自 Vercel Labs 的 [find-skills](https://github.com/vercel-labs/skills/tree/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/skills/find-skills)。可使用 `$find-skills:find-skills`，或让模型按任务自动选用。
+
+它会只读搜索、核对实际来源，列出带编号的候选、用途、链接及安装方案，然后等待你明确批准安装哪一个。即使只有一项也等待；不会替你默认全选、全局安装或将外部候选自动导入市场。搜索不需要 Node.js 或 Skills CLI，安装仍需对应的执行能力。详见 [插件说明](plugins/find-skills/README.md) 和 [导入检查](plugins/find-skills/IMPORT_REVIEW.md)。
+
 ## 命令行接口
 
 普通用户直接双击 `main.py`。以下命令供 Codex、自动化和开发调试使用。全局参数放在子命令前；不指定 `--home` 时使用上述用户数据目录。
@@ -83,6 +89,8 @@ python main.py --json status
 catalog/catalog.json               本项目的插件与配套服务依赖清单
 schemas/catalog.schema.json        编辑器可用的目录格式规范
 plugins/toolbox-manager/           管理 Skill、桌面界面、JSON 安装器
+plugins/plugin-importer/           实际包检查、断点审阅及市场导入 Skill
+plugins/find-skills/               搜索并列出候选，等待人工选择后安装
 plugins/local-echo/                仅供 CI 的 MCP 测试夹具，已从市场下架
 plugins/grill-me/                  Matt Pocock 的需求追问与方案推敲 Skill
 services/echo-service/             仅供 CI 的配套服务测试夹具
@@ -134,7 +142,7 @@ SHA-256 用于校验固定内容，不能替代发布者身份验证或代码审
 
 ## 当前边界
 
-- 市场收录工具库管理器、插件导入与改造和 Grill Me。本地连通测试仅供 CI 使用，不会出现在市场或管理器目录中。
+- 市场收录工具库管理器、插件导入与改造、Find Skills 和 Grill Me。本地连通测试仅供 CI 使用，不会出现在市场或管理器目录中。
 - 原生 Codex 注册通过官方 CLI；本项目不直接修改 Codex 的配置文件或插件缓存。
 - 原生集成测试使用隔离 CODEX_HOME 从 GitHub 安装 Grill Me，不修改用户实际插件。桌面插件列表和新任务加载需在目标客户端验收，不能由 CLI 回执代替。
 - 支持用户级、按需启动的服务；不安装为 Windows 系统服务，不自动开机启动。

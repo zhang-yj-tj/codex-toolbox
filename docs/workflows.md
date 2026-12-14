@@ -24,7 +24,7 @@
 
 ## 当前市场安装示例
 
-当前市场提供 `toolbox-manager`、`plugin-importer` 和 `grill-me`。以下以安装 Grill Me 为例：
+当前市场提供 `toolbox-manager`、`plugin-importer`、`find-skills` 和 `grill-me`。以下以安装 Grill Me 为例：
 
 ```powershell
 python main.py --json plan grill-me

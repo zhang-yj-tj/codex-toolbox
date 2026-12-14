@@ -1,0 +1,44 @@
+{
+  "repository": "https://github.com/vercel-labs/skills",
+  "commit": "d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3",
+  "package_version": "0.1.0",
+  "package_version_is_upstream_release": false,
+  "license": "MIT",
+  "files": [
+    {
+      "upstream_path": "skills/find-skills/SKILL.md",
+      "vendored_path": "upstream/skills/find-skills/SKILL.md",
+      "runtime_path": "skills/find-skills/SKILL.md",
+      "git_blob_sha": "a41bdd074bb587afd861332cf2f473f3154de4d7",
+      "modified_for_codex": true,
+      "sha256": "c00eeea0e13e74fe4a9d84ba0a8542205a1b736d65f13134fe1a6647eb14976f"
+    },
+    {
+      "upstream_path": "LICENSE",
+      "vendored_path": "upstream/LICENSE",
+      "runtime_path": "LICENSE",
+      "git_blob_sha": "eabe3008f6c0275929faa8b07d406e82717648cc",
+      "modified_for_codex": false,
+      "sha256": "661142e53c313d2bb5e1b055f5c0a39001450ff1b5e27b89dc4bc7de9a6352ca"
+    }
+  ],
+  "reviewed_external_files": [
+    {
+      "path": "package.json",
+      "git_blob_sha": "588583620ca6b010bd5ba0f34f5feab3d30b43e1",
+      "purpose": "CLI dependency/runtime review only; CLI not bundled or invoked by this search adaptation."
+    },
+    {
+      "path": "src/commands/find.ts",
+      "git_blob_sha": "548d8921adbb88a7a0af89e2dbf43bddad6bf798",
+      "purpose": "Reviewed query return and interactive runAdd branches; no CLI path is executed by the adapted search Skill."
+    }
+  ],
+  "adaptations": [
+    "Enable implicit invocation for search; require explicit candidate selection after listing results, including a single match.",
+    "Use existing read-only web/repository search capabilities without npx, CLI bootstrapping or interactive search-to-install transitions.",
+    "Remove default global installation, confirmation-skipping and bulk-update guidance from the runtime workflow.",
+    "After approval install only selected Skill identities and scope; market import requires corresponding separate authorization.",
+    "Preserve the original Skill and MIT license unchanged as evidence; source archive is not the runtime instruction entry."
+  ]
+}

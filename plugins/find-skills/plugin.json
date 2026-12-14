@@ -1,0 +1,22 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "find-skills",
+  "version": "0.1.0",
+  "description": "Discover relevant agent skills, list verified candidates, then wait for the user's explicit selection before installing. Adapted from Vercel Labs find-skills.",
+  "author": {"name": "Vercel, Inc.; codex-toolbox adaptation by zhang-yj-tj"},
+  "repository": "https://github.com/zhang-yj-tj/codex-toolbox",
+  "license": "MIT",
+  "extensions": {
+    "com.openai": {
+      "onboardingSkill": "./skills/find-skills/SKILL.md",
+      "interface": {
+        "displayName": "Find Skills · 技能发现",
+        "shortDescription": "查找并列出候选 Skill，等待你批准具体安装哪一个",
+        "developerName": "zhang-yj-tj",
+        "category": "Developer Tools",
+        "capabilities": ["Read", "Write"],
+        "defaultPrompt": ["帮我寻找适合当前任务的 Skill，先列出候选，等待我选择批准后再安装。"]
+      }
+    }
+  }
+}

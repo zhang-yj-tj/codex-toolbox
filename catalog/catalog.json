@@ -32,6 +32,20 @@
       "services": []
     },
     {
+      "id": "find-skills",
+      "version": "0.1.0",
+      "title": "Find Skills · 技能发现",
+      "description": "Vercel Labs find-skills 适配：搜索并列出候选，等待用户明确批准具体安装哪个；允许自动搜索，不自动安装。",
+      "path": "plugins/find-skills",
+      "sha256": "3cd4516d94c125cf14a444621f52c49e6a3ca39cb1a1a186d3a1e5dbb8b45aff",
+      "platforms": [
+        "windows",
+        "linux",
+        "darwin"
+      ],
+      "services": []
+    },
+    {
       "id": "grill-me",
       "version": "0.1.1",
       "title": "Grill Me · 需求与方案推敲",
