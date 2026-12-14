@@ -76,7 +76,7 @@ def main(argv=None):
                 return self.send_json(401, {"error":"unauthorized"})
             if self.path != "/health":
                 return self.send_json(404, {"error":"not_found"})
-            self.send_json(200, {"service":SERVICE,"version":VERSION,"instance":instance,"ok":True})
+            self.send_json(200, {"service":SERVICE,"version":VERSION,"instance":instance,"ok":True,"account_scope":"shared"})
 
         def do_POST(self):
             if not self.authorized():
@@ -95,10 +95,14 @@ def main(argv=None):
                 role, operation, arguments = body["role"], body["operation"], body.get("arguments", {})
                 if role not in {"teacher", "student"} or not isinstance(arguments, dict):
                     raise ValueError("Invalid role or arguments")
-                # Serialize browser access, including reads, against mutations in both profiles.
+                # Serialize both roles and account switching against every write.
                 with engine.lock:
                     if operation == "login":
                         result = engine.browser.login(role)
+                    elif operation == "account_status":
+                        result = engine.browser.account_status()
+                    elif operation in {"logout","relogin"}:
+                        result = engine.account(role,operation,arguments)
                     elif operation == "inspect":
                         result = engine.snapshot(role)
                     elif operation in {"prepare", "execute", "reconcile"}:

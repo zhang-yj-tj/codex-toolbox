@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "chaoxing-toolbox",
-  "version": "0.1.1",
-  "description": "Chaoxing teacher/student browser MCP and automatically discoverable skills. Experimental, real-account acceptance pending.",
+  "version": "0.2.0",
+  "description": "Chaoxing MCP with one shared login for teacher/student components, explicit logout/account switching, bound write plans and automatically discoverable skills.",
   "author": {
     "name": "zhang-yj and contributors"
   },
@@ -11,9 +11,10 @@
   "extensions": {
     "com.openai": {
       "requires_local_executor": true,
+      "onboardingSkill": "./skills/chaoxing-account/SKILL.md",
       "interface": {
         "displayName": "超星融合工具箱（实验版）",
-        "shortDescription": "教师批改、学生作业与章节；角色隔离、可追踪写回",
+        "shortDescription": "教师学生共用登录，手动退出换号；作业与批阅",
         "developerName": "zhang-yj",
         "category": "Productivity",
         "capabilities": [

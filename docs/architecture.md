@@ -50,6 +50,8 @@ HOME 的 `packages/plugins` 仅保存已校验备份。旧版 `codex-toolbox-man
 
 不引入 Web 后端、数据库或常驻安装代理。以后有多设备管理需求再增加网络管理层。
 
+超星 0.2.0 的账号状态由同一个 chaoxing-browser 服务管理，两角色 MCP 共用登录，操作权限及计划仍按角色约束。首次不采用旧账号；手动退出/换号、幂等恢复、历史保留及验收设计见 [共享账号设计](chaoxing-shared-account.md)。
+
 ## 安装目录
 
 ```text

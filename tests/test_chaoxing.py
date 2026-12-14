@@ -34,8 +34,9 @@ class FakeBrowser:
         self.writes = 0
         self.fail = False
         self.verified = True
+        self.generation = "fixture-generation"
         self.snapshot = {"url":"https://mooc1.chaoxing.com/mooc2/work/view?workId=fixture","session":"fixture-account",
-            "fingerprint":"fixture-state","frames":[{"text":"测试课程 作业一 学生甲","controls":[
+            "account_generation":self.generation,"fingerprint":"fixture-state","frames":[{"text":"测试课程 作业一 学生甲","controls":[
                 {"key":"f0:c0","value":"0","max":"100","purpose":"score","writable":True},
                 {"key":"f0:c1","value":"","purpose":"answer","writable":True}],
                 "actions":[{"key":"f0:a0","kind":"grade","label":"保存评分"},
@@ -50,6 +51,14 @@ class FakeBrowser:
             if self.fail:
                 raise TimeoutError("private session URL should never escape")
         return {"verified":self.verified}
+
+    def account_generation(self):
+        return self.generation
+
+    def account_action(self,role,action,request_id):
+        self.generation = request_id
+        self.snapshot["account_generation"] = self.generation
+        return {"account_generation":self.generation}
 
 
 class ChaoxingCoreTests(unittest.TestCase):
@@ -110,6 +119,30 @@ class ChaoxingCoreTests(unittest.TestCase):
         engine = core.Engine(self.temp.name,self.browser)
         self.assertEqual(engine.execute("teacher",{"operation_id":plan["operation_id"]})["state"],"unknown")
         self.assertEqual(self.browser.writes,0)
+
+    def test_logout_invalidates_prepared_writes_for_both_roles_and_old_snapshots(self):
+        teacher = self.prepare()
+        student = self.prepare("student")
+        snapshot = self.engine.snapshot("teacher")
+        self.engine.account("student","logout",{"request_id":"manual-logout-request"})
+        for role,plan in (("teacher",teacher),("student",student)):
+            result = self.engine.execute(role,{"operation_id":plan["operation_id"],"confirmation":"user-approved-final-submission"})
+            self.assertEqual(result["state"],"invalidated")
+        with self.assertRaisesRegex(ValueError,"old account session"):
+            self.prepare(snapshot_id=snapshot["snapshot_id"])
+        self.assertEqual(self.browser.writes,0)
+
+    def test_same_uid_after_new_login_cannot_execute_or_verify_old_plan(self):
+        plan = self.prepare()
+        self.browser.generation = "same-uid-new-session"
+        with self.assertRaisesRegex(ValueError,"old account session"):
+            self.engine.execute("teacher",{"operation_id":plan["operation_id"]})
+        self.assertEqual(self.browser.writes,0)
+        self.browser.generation = "fixture-generation"
+        self.browser.fail = True
+        self.assertEqual(self.engine.execute("teacher",{"operation_id":plan["operation_id"]})["state"],"unknown")
+        self.browser.generation = "another-generation"
+        self.assertEqual(self.engine.reconcile("teacher",{"operation_id":plan["operation_id"]})["state"],"unknown")
 
     def test_stale_role_context_invalid_score_and_arbitrary_controls_fail_closed(self):
         for value in ["-1","101","NaN","inf"]:
@@ -178,6 +211,15 @@ class ChaoxingServiceTests(unittest.TestCase):
                 self.assertTrue(first["changed"])
                 self.assertFalse(manager.service("start","chaoxing-browser")["changed"])
                 self.assertEqual(client.call(home,"teacher","health",{})["service"],"chaoxing-browser")
+                teacher = client.dispatch(home,"teacher","account_status",{})
+                student = client.dispatch(home,"student","account_status",{})
+                self.assertEqual(teacher["account_generation"],student["account_generation"])
+                self.assertEqual(teacher["account_scope"],"shared")
+                first_exit = client.dispatch(home,"teacher","logout",{"request_id":"service-logout-request"})
+                second_exit = client.dispatch(home,"student","logout",{"request_id":"service-logout-request"})
+                self.assertNotEqual(first_exit["account_generation"],teacher["account_generation"])
+                self.assertTrue(second_exit["replayed"])
+                self.assertEqual(first_exit["account_generation"],second_exit["account_generation"])
                 import urllib.request
                 import urllib.error
                 runtime = read_json(runtime_path(home,"chaoxing-browser"))
@@ -196,8 +238,30 @@ class ChaoxingServiceTests(unittest.TestCase):
                     self.assertEqual(process.returncode,0,process.stderr)
                     responses = [json.loads(l) for l in process.stdout.splitlines()]
                     self.assertEqual(len(responses),3)
-                    self.assertEqual(len(responses[1]["result"]["tools"]),9)
+                    self.assertEqual(len(responses[1]["result"]["tools"]),12)
                     self.assertFalse(responses[2]["result"]["isError"])
             finally:
                 manager.service("stop","chaoxing-browser")
             self.assertFalse((home / "data/chaoxing-browser/profiles").exists())
+
+    def test_new_mcp_refuses_old_nonshared_service_before_post(self):
+        from io import BytesIO
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            target = home / "run/chaoxing-browser/runtime.json"
+            target.parent.mkdir(parents=True)
+            target.write_text(json.dumps({"service":"chaoxing-browser","port":1234,"instance":"fixture","token":"synthetic"}))
+            class Response(BytesIO):
+                def __enter__(self): return self
+                def __exit__(self,*unused): self.close()
+            class Opener:
+                def __init__(self): self.requests = []
+                def open(self,request,timeout):
+                    self.requests.append(request)
+                    return Response(json.dumps({"service":"chaoxing-browser","instance":"fixture","version":"0.1.1"}).encode())
+            opener = Opener()
+            with patch.object(client.urllib.request,"build_opener",return_value=opener):
+                with self.assertRaisesRegex(ValueError,"requires a shared account"):
+                    client.dispatch(home,"teacher","login",{})
+            self.assertEqual(len(opener.requests),1)
+            self.assertEqual(opener.requests[0].get_method(),"GET")

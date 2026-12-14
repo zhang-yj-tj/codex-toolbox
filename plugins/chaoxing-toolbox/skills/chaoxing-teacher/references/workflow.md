@@ -1,10 +1,10 @@
 # 工具输入与首次验收
 
-环境：Python 3.11+、Node.js 20+、已安装 Chrome/Edge。Playwright Core 1.66.0 随服务分发，不下载浏览器，不运行 npm/pip。可用 CHAOXING_NODE、CHAOXING_BROWSER 指定绝对可执行文件路径；服务需继承这些环境变量。账号登录后只保存在本机服务数据目录下的 profiles/teacher 与 profiles/student，请按账号资料保护该目录，不提交 Git。
+环境：Python 3.11+、Node.js 20+、已安装 Chrome/Edge。Playwright Core 1.66.0 随服务分发，不下载浏览器，不运行 npm/pip。可用 CHAOXING_NODE、CHAOXING_BROWSER 指定绝对可执行文件路径；服务需继承这些环境变量。0.2.0 起账号统一保存在服务 data 的 profiles/shared-会话阶段，shared-account.json 记录共享阶段及幂等回执；不得提交 Git。旧角色目录保留但不自动使用。
 
 通过工具库管理器安装/准备本插件并启动 chaoxing-browser 后，重新加载 Codex 插件会话；服务健康、MCP 列表和实际客户端加载分别核验。导入市场本身不安装本机插件。
 
-1. 分别调用两个角色的 login，在独立窗口登录测试账号。只使用测试课程/学生；先检查登录身份。
+1. 任一端调用 account_status / login，只在共享窗口登录一次；另一端复用。只使用测试课程/学生并核对平台身份。需要退出或换号时按明确请求调用 logout / relogin，细节见 [统一账号](../../chaoxing-account/SKILL.md)。
 2. list_courses，打开返回的课程链接，browse 的 chapters/assignments；教师另外读取 classes/submissions。菜单或链接不识别时，手动在该角色窗口进入页面，inspect_page 留下实际模板证据。
 3. 选一份可恢复的测试作业，核对题面、图片、已有答案和身份。当前页必须同时包含 context 中的可见课程、作业及教师场景的学生标识；不符合时拒绝写回，不能用猜测替代。
 4. prepare_plan 只准备预览。例如教师 kind=grade，changes=[{control_id:来自快照的评分框,value:"88"}]、max_score=100、action_id=快照中保存评分的 key。另给出实际 context、snapshot_id、rationale。教师明确提交范围后可执行。

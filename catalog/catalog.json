@@ -78,11 +78,11 @@
     },
     {
       "id": "chaoxing-toolbox",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "title": "超星融合工具箱（实验版）",
-      "description": "教师/学生角色隔离 MCP：课程章节、作业阅卷、评分读回、草稿和确认后提交；当前学生测试租户只读通过，写回及其他租户仍待验收。",
+      "description": "教师/学生 MCP 共用一次登录，可手动退出和切换账号；课程章节、作业阅卷、评分读回、草稿与确认后提交，旧账号待执行计划自动失效。",
       "path": "plugins/chaoxing-toolbox",
-      "sha256": "f3a8144ae7fb50b01247ff6abab6014c9f4ff817a9d5b159c4e93651444dfccd",
+      "sha256": "a2a3425ec0df32ec36e8848406173c791fec1c6aa4f8d2cd6e750a814a108a08",
       "platforms": [
         "windows",
         "linux",
@@ -126,15 +126,15 @@
     },
     {
       "id": "chaoxing-browser",
-      "version": "0.1.1",
-      "description": "超星独立浏览器桥接；Python 3.11、Node 20、已有 Chrome/Edge，内置固定 Playwright Core，不自动安装运行环境。",
+      "version": "0.2.0",
+      "description": "超星共享账号浏览器桥接；Python 3.11、Node 20、Chrome/Edge，含退出换号幂等回执及账号阶段，不自动安装运行环境。",
       "runner": "python-http",
       "entrypoint": "main.py",
       "source": {
         "type": "bundled",
         "path": "services/chaoxing-browser"
       },
-      "sha256": "449eac4127853ba5d2242f156b9b0704e56a10559355a48ff998dbe0b61cacb1",
+      "sha256": "46bd58ae1e481ae4b99b08cccb1fee9327b3fb13d7019a0ab30326c019797263",
       "depends_on": [],
       "platforms": [
         "windows",

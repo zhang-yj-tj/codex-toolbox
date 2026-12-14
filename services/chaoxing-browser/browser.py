@@ -9,6 +9,12 @@ import tarfile
 import time
 import urllib.request
 
+# Import by this file's directory also when loaded for isolated diagnostics.
+import importlib.util
+_spec = importlib.util.spec_from_file_location("chaoxing_accounts",Path(__file__).with_name("accounts.py"))
+_accounts = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_accounts)
+
 ROOT = Path(__file__).resolve().parent
 
 
@@ -16,6 +22,10 @@ class Browser:
     def __init__(self, data_dir):
         self.data = Path(data_dir)
         self.children = {}
+        self.accounts = _accounts.Accounts(self.data)
+
+    def account_generation(self):
+        return self.accounts.generation()
 
     def node(self):
         node = os.environ.get("CHAOXING_NODE") or shutil.which("node")
@@ -67,7 +77,12 @@ class Browser:
         return dest / "package/index.js"
 
     def endpoint(self, role):
-        receipt = self.data / "profiles" / role / "DevToolsActivePort"
+        if role not in {"teacher","student"}:
+            raise ValueError("Unknown role")
+        return self._endpoint(self.accounts.ready())
+
+    def _endpoint(self, generation):
+        receipt = self.accounts.profile(generation) / "DevToolsActivePort"
         try:
             lines = receipt.read_text().splitlines()
             port = int(lines[0])
@@ -80,33 +95,91 @@ class Browser:
                 raise ValueError()
             return url
         except (OSError, ValueError, KeyError, IndexError):
-            raise ValueError("Role browser is not running; call login for this role") from None
+            raise ValueError("Shared browser is not running; call login from either role") from None
 
     def login(self, role):
+        if role not in {"teacher","student"}:
+            raise ValueError("Unknown role")
+        return self._open(self.accounts.ready())
+
+    def _open(self, generation):
         # Validate the complete runtime before opening any window.
         self.node()
         self.package()
         try:
-            self.endpoint(role)
-            return {"opened": False, "role": role, "message": "Existing isolated role browser available"}
+            self._endpoint(generation)
+            return {"opened":False,"account_scope":"shared","account_generation":generation,
+                    "message":"Existing shared browser available to teacher and student tools"}
         except ValueError:
             pass
-        profile = (self.data / "profiles" / role).resolve()
+        profile = self.accounts.profile(generation).resolve()
         profile.mkdir(parents=True, exist_ok=True)
-        self.children[role] = subprocess.Popen([self.browser_path(), "--remote-debugging-port=0",
-            "--remote-debugging-address=127.0.0.1", "--user-data-dir=" + str(profile),
-            "--no-first-run", "--no-default-browser-check", "https://i.chaoxing.com/base?t=course"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        child = self.children.get(generation)
+        if child is None or child.poll() is not None:
+            self.children[generation] = subprocess.Popen([self.browser_path(), "--remote-debugging-port=0",
+                "--remote-debugging-address=127.0.0.1", "--user-data-dir=" + str(profile),
+                "--no-first-run", "--no-default-browser-check", "https://i.chaoxing.com/base?t=course"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(80):
             try:
-                self.endpoint(role)
-                return {"opened": True, "role": role, "message": "Log in manually in this isolated browser. CAPTCHA/2FA remain platform-controlled."}
+                self._endpoint(generation)
+                return {"opened":True,"account_scope":"shared","account_generation":generation,
+                        "message":"Log in once in this shared browser; both roles reuse it. CAPTCHA/2FA remain platform-controlled."}
             except ValueError:
                 time.sleep(.1)
         raise ValueError("Isolated browser did not expose its loopback debugging endpoint")
 
+    def account_status(self):
+        state = self.accounts.load()
+        result = {"account_scope":"shared","account_generation":state["generation"],
+                  "transition_pending":bool(state["pending"]),"browser_running":False,
+                  "login_state":"browser_closed"}
+        if state["pending"]:
+            return {**result,"pending_request_id":state["pending"]}
+        try:
+            endpoint = self._endpoint(state["generation"])
+        except ValueError:
+            return result
+        details = self._bridge({"role":"student","operation":"account_status","args":{},"endpoint":endpoint})
+        return {**result,**details,"browser_running":True}
+
+    def account_action(self, role, action, request_id):
+        if role not in {"teacher","student"}:
+            raise ValueError("Unknown role")
+        record = self.accounts.begin(action,request_id)
+        if record["result"] is not None:
+            return {**record["result"],"replayed":True}
+        try:
+            endpoint = self._endpoint(record["old_generation"])
+        except ValueError:
+            endpoint = None
+        if endpoint:
+            self._bridge({"role":role,"operation":"close_shared_browser","args":{},"endpoint":endpoint})
+            for _ in range(40):
+                try:
+                    self._endpoint(record["old_generation"])
+                except ValueError:
+                    break
+                time.sleep(.1)
+            else:
+                raise ValueError("ACCOUNT_CHANGE_PENDING: shared browser has not closed; retry the same request_id")
+        result = {"account_scope":"shared","account_generation":record["generation"],
+                  "request_id":request_id,"action":action,"replayed":False,
+                  "login_state":"browser_closed","previous_session_disconnected":True}
+        if action == "relogin":
+            result.update(self._open(record["generation"]))
+            result["login_state"] = "login_required"
+        return self.accounts.finish(request_id,result)
+
     def call(self, role, operation, args):
-        request = {"role": role, "operation": operation, "args": args, "endpoint": self.endpoint(role)}
+        generation = self.accounts.ready()
+        request = {"role":role,"operation":operation,"args":args,"endpoint":self.endpoint(role)}
+        result = self._bridge(request)
+        if isinstance(result,dict):
+            result["account_generation"] = generation
+        return result
+
+    def _bridge(self, request):
         try:
             process = subprocess.run([self.node(), str(ROOT / "bridge.cjs"), str(self.package())],
                 input=json.dumps(request), capture_output=True, encoding="utf-8", timeout=80)

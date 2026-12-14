@@ -295,6 +295,23 @@ async function main() {
   const browser = await chromium.connectOverCDP(request.endpoint, {timeout:15000});
   const context = browser.contexts()[0];
   const pages = context.pages().filter(p => allowed(p.url()));
+  if (request.operation === 'account_status') {
+    const current = pages.at(-1);
+    const present = !!await session(context);
+    process.stdout.write(JSON.stringify({ok:true,result:{account_scope:'shared',
+      login_state:present && current && !loginPage(current) ? 'session_present' : 'login_required'}}));
+    process.exit(0);
+  }
+  if (request.operation === 'close_shared_browser') {
+    // This endpoint comes only from the owned shared-profile receipt. Do not
+    // delete profiles, visit arbitrary logout URLs, or close daily browsers.
+    await context.clearCookies();
+    const cdp = await browser.newBrowserCDPSession();
+    try { await cdp.send('Browser.close'); }
+    catch (error) { if (browser.isConnected()) throw error; }
+    process.stdout.write(JSON.stringify({ok:true,result:{disconnected:true}}));
+    process.exit(0);
+  }
   const page = pages.at(-1);
   if (!page) throw new Error('No Chaoxing tab; log in in the isolated role browser');
   page.setDefaultTimeout(12000);

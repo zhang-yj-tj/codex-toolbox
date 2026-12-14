@@ -7,7 +7,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VERSION = "0.1.1"
+VERSION = "0.2.0"
 VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 
 
@@ -45,6 +45,8 @@ def call(home, role, operation, arguments):
     health = request("/health")
     if health.get("instance") != runtime.get("instance") or health.get("service") != "chaoxing-browser":
         raise ValueError("Companion identity mismatch")
+    if health.get("account_scope") != "shared":
+        raise ValueError("Update chaoxing-browser to 0.2.0+ and restart it; this MCP requires a shared account session")
     if operation == "health":
         return health
     return request("/call",{"role":role,"operation":operation,"arguments":arguments})["result"]
@@ -66,11 +68,16 @@ def tools(role):
     def tool(name, description, properties=None, required=None, readonly=False):
         return {"name":name,"description":description,"inputSchema":schema(properties,required),
                 "annotations":{"readOnlyHint":readonly,"destructiveHint":not readonly,
-                               "idempotentHint":name in {"operation_status","execute_plan","inspect_page","health"},
+                               "idempotentHint":name in {"operation_status","execute_plan","inspect_page","health","logout","relogin","login","account_status"},
                                "openWorldHint":name != "health"}}
     result = [
         tool("health","Check companion health; does not start or install services.",readonly=True),
-        tool("login","Open/reuse the isolated role browser. User logs in there; never request passwords or cookies in chat."),
+        tool("login","Open/reuse the shared Chaoxing browser. Log in once for both roles; never request passwords or cookies in chat."),
+        tool("account_status","Read shared login state and account generation used by all Chaoxing components.",readonly=True),
+        tool("logout","Only on the user's explicit logout request: disconnect the shared account for both roles and invalidate old plans. Reuse request_id on retry.",
+             {"request_id":STRING},["request_id"]),
+        tool("relogin","Only on the user's explicit account-switch/relogin request: disconnect both roles and open a clean shared login window. Reuse request_id on retry.",
+             {"request_id":STRING},["request_id"]),
         tool("list_courses","Read role courses using the native Chaoxing course page."),
         tool("browse","Open a recognized read-page URL or click a native course section. Returns chapters, homework, links and material text.",
              {"url":STRING,"view":{"type":"string","enum":["chapters","assignments"] + (["classes","submissions"] if role == "teacher" else [])}}),
@@ -161,7 +168,7 @@ def main():
         body = json.loads(args.request.read_text(encoding="utf-8"))
         print(json.dumps(dispatch(args.home,args.role,body["name"],body.get("arguments",{})),ensure_ascii=False))
         return
-    print("超星融合插件 0.1.1（实验版）\n通过 Codex 的教师/学生 MCP 使用。请由工具库管理器准备并启动 chaoxing-browser。")
+    print("超星融合插件 0.2.0（实验版，共享账号）\n通过 Codex 的教师/学生 MCP 使用。请由工具库管理器准备并启动 chaoxing-browser。")
     print(json.dumps(call(args.home,args.role,"health",{}),ensure_ascii=False))
 
 

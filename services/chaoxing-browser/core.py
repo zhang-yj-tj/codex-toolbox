@@ -8,7 +8,7 @@ import sqlite3
 import threading
 import time
 
-VERSION = "0.1.1"
+VERSION = "0.2.0"
 KINDS = {"teacher": {"grade", "return"}, "student": {"draft", "submit"}}
 
 
@@ -56,6 +56,8 @@ class Engine:
         if not row:
             raise ValueError("Unknown role-scoped snapshot")
         snap = json.loads(row[0])
+        if snap.get("account_generation") != self.browser.account_generation():
+            raise ValueError("Snapshot belongs to an old account session; inspect and prepare again")
         if time.time() - snap["captured_at"] > 1800:
             raise ValueError("Snapshot expired; inspect the current page again")
         if not snap.get("session"):
@@ -100,6 +102,7 @@ class Engine:
             raise ValueError("A grade plan must contain a score/comment change")
         # Fingerprint excludes capture time; repeat preparation of the same intent reuses its journal row.
         plan = {"kind": args["kind"], "url": snap["url"], "session": snap["session"],
+                "account_generation":snap["account_generation"],
                 "fingerprint": snap["fingerprint"], "context": context,
                 "changes": sorted(changes, key=lambda c: c["control_id"]),
                 "expected": [{"control_id": c["control_id"], "before": controls[c["control_id"]]["value"],
@@ -119,12 +122,27 @@ class Engine:
             raise ValueError("Unknown role-scoped operation")
         return json.loads(row[0]), row[1], json.loads(row[2]) if row[2] else None
 
+    def account(self, role, action, args):
+        with self.lock:
+            before = self.browser.account_generation()
+            try:
+                return self.browser.account_action(role,action,args.get("request_id"))
+            finally:
+                # Rotation is durable before closing the browser. Even a lost
+                # close response must invalidate prepared writes in BOTH roles.
+                if self.browser.account_generation() != before:
+                    result = encode({"verified":False,"reason":"Account session changed; inspect and prepare a new plan"})
+                    with self.db() as db:
+                        db.execute("UPDATE operations SET state='invalidated',result=? WHERE state='prepared'",(result,))
+
     def execute(self, role, args):
         with self.lock:
             op = args["operation_id"]
             plan, state, result = self.get(role, op)
             if state != "prepared":
                 return {"operation_id": op, "state": state, "result": result, "replayed": True}
+            if plan.get("account_generation") != self.browser.account_generation():
+                raise ValueError("Plan belongs to an old account session; inspect and prepare again")
             if role == "student" and plan["kind"] == "submit" and args.get("confirmation") != "user-approved-final-submission":
                 raise ValueError("Show the full preview and obtain the user's final-submission approval first")
             # No write occurs until the complete original page and session are checked again.
@@ -151,6 +169,9 @@ class Engine:
             op = args["operation_id"]
             plan, state, result = self.get(role, op)
             if state in {"unknown", "executing"}:
+                if plan.get("account_generation") != self.browser.account_generation():
+                    return {"operation_id":op,"state":state,"result":{
+                        "verified":False,"reason":"Account session changed; do not verify this operation using another login"}}
                 result = self.browser.call(role, "verify", plan)
                 if result.get("verified") is True:
                     state = "completed"

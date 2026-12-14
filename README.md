@@ -8,6 +8,8 @@
 
 plugin-importer 0.2.1 修复 Gogs Basic 校验接口，所有内部 Skill 共用原有 DPAPI 密码文件，已在问题反馈中保存的密码直接用于发布，无需重复输入。chaoxing-toolbox / chaoxing-browser 0.1.1 修复登录后课程菜单、作业导航和瞬时 iframe 读取错误；仍保留学生最终提交确认，真实学校租户兼容性需测试账号复验。
 
+chaoxing-toolbox / chaoxing-browser **0.2.0** 统一账号：教师、学生及账号管理 Skill 共用一次登录，支持用户手动退出、重新登录和切换账号；旧待执行计划在切换后失效。按所有者决定不沿用旧账号，下次使用在新的共享窗口登录。旧资料保留，平台角色权限和学生提交确认不变；更新时需同时更新插件与服务。见[共享账号设计](docs/chaoxing-shared-account.md)。
+
 ## 想获得的使用体验
 
 首次添加市场并安装管理插件后，在 Codex 本地任务中说：
