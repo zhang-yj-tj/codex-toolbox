@@ -1,11 +1,11 @@
 ---
 name: import-plugin
-description: Inspect actual Skill/MCP plugin packages before importing or updating them in the owner's GitHub codex-toolbox marketplace. Enable automatic Skill discovery, report human approval checkpoints, and adapt/publish according to the owner's decisions. Use for marketplace imports and package adaptation, not local plugin installation.
+description: Inspect actual Skill/MCP plugin packages before importing or updating them in the owner's configured codex-toolbox Git marketplace. Enable automatic Skill discovery, report human approval checkpoints, and adapt/publish according to the owner's decisions. Use for marketplace imports and package adaptation, not local plugin installation.
 ---
 
 # 插件导入与改造
 
-目标市场：`https://github.com/zhang-yj-tj/codex-toolbox`，原生市场名 `codex-toolbox`。本 Skill 负责检查、改造和导入；导入市场不等于在本机安装。遵守仓库已有结构和用户限定的提交方式，不创建第二个本地市场。
+目标市场使用所有者明确指定的 Git 地址，或已审阅的 `catalog/catalog.json` 中的 `marketplace_source`，原生市场名保持 `codex-toolbox`。旧目录未设置来源时才兼容原 GitHub 地址。发布前核对推送 remote 指向该既定来源，不盲目推送到可能属于其他地址的 origin；镜像同步仅在既有明确范围内执行。来源已确定且已有发布请求时不增加一次来源审批；不匹配则报告准备未完成，不擅自改客户端配置。本 Skill 负责检查、改造和导入；导入市场不等于在本机安装。遵守仓库已有结构和用户限定的提交方式，不创建第二个本地市场。
 
 ## 所有者的导入规则
 

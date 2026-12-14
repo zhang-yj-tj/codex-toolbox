@@ -17,7 +17,7 @@
 3. 验证源码目录/下载包；HTTPS ZIP 先验证压缩包摘要，再验证解压后目录摘要。提取拒绝路径越界、链接、Windows 保留名与大小超限。
 4. 把服务和插件备份写入 `packages/` 的版本目录；保留发布原包，不改写 MCP 文件。
 5. 写历史回退记录，原子切换 state 指针；不创建任何本地市场。
-6. 默认调用官方 CLI 从 GitHub 市场安装。先检查同名旧市场安装，再添加 GitHub 来源、确认 Git 来源、刷新 `codex-toolbox`、比对已审阅插件/依赖、安装 `PLUGIN@codex-toolbox`，最后核对实际缓存摘要和 enabled/version。`--prepare-only` 跳过此步。
+6. 默认调用官方 CLI 从 配置的 Git 市场安装。先检查同名旧市场安装，再添加 配置的 Git 来源、确认 Git 来源、刷新 `codex-toolbox`、比对已审阅插件/依赖、安装 `PLUGIN@codex-toolbox`，最后核对实际缓存摘要和 enabled/version。`--prepare-only` 跳过此步。
 7. 启动依赖服务；验证包内容和健康状态；在新 Codex 任务中调用实际 MCP 工具确认客户端加载。
 
 安装操作返回的 `prepared=true` 只表示本项目包准备成功。`registration.status=registered` 仅表示 CLI 确认安装启用；最终工具是否在当前任务可调用需另行核验。CLI 的成功回执不等同于外部服务授权。
@@ -48,7 +48,7 @@ Grill Me 是纯 Skill，没有配套服务。原生注册成功后，新建 Code
 
 1. 用户要求更新特定插件后，运行 `refresh --ref main`。Git checkout 只 fetch，不执行 pull/reset，不触碰用户未提交文件。
 2. 把指定 commit 解出到 `HOME/sources/COMMIT`，校验目录。返回 snapshot 路径；这一步不执行新源码或修改安装版本。
-3. 检查变更和兼容性。用新快照作为 `--repo` 运行 `plan`，再 `update PLUGIN`。只安装指定插件；市场刷新不等于更新全部已安装插件。快照与 GitHub 发布内容不匹配时返回 pending，需重新刷新、审阅。
+3. 检查变更和兼容性。用新快照作为 `--repo` 运行 `plan`，再 `update PLUGIN`。只安装指定插件；市场刷新不等于更新全部已安装插件。快照与 配置的 Git 发布内容不匹配时返回 pending，需重新刷新、审阅。
 4. 更新依赖的服务内容时，暂停运行的已验证实例，切换后重启。原来未运行的服务不会仅因更新自动启动。
 5. 校验健康状态，并开启新 Codex 会话验证工具。管理插件更新也要新会话；旧会话不会自动切换正在运行的 Python 代码。
 
@@ -60,7 +60,7 @@ ZIP 分发包没有 `.git`，因此不运行 `refresh`；下载并校验新版 Z
 
 `rollback PLUGIN` 读取该插件上一次版本记录，验证保留的旧文件并检查共享依赖，停止相关运行实例，恢复本地文件/服务版本指针后重启。只安装过一次时会拒绝回滚。结果明确标记 `native_plugin_rolled_back=false`。
 
-这不会回滚 Codex 已安装的插件。当前原生安装使用 GitHub main，不能用本地保留文件伪装成历史原生版本。`rollback --register-codex` 在改动前拒绝；随后 register 也会拒绝与 GitHub 当前版本不匹配的旧包。需要完整原生回滚时应单独设计发布版本选择机制。服务重启失败返回列表，数据不删除，数据库迁移不会被反向执行。
+这不会回滚 Codex 已安装的插件。当前原生安装使用 配置的 Git main，不能用本地保留文件伪装成历史原生版本。`rollback --register-codex` 在改动前拒绝；随后 register 也会拒绝与 配置的 Git 当前版本不匹配的旧包。需要完整原生回滚时应单独设计发布版本选择机制。服务重启失败返回列表，数据不删除，数据库迁移不会被反向执行。
 
 ## 旧安装兼容
 
@@ -74,7 +74,7 @@ ZIP 分发包没有 `.git`，因此不运行 `refresh`；下载并校验新版 Z
 | 同时重复安装/启动 | 文件锁串行执行；相同内容和已运行实例复用 |
 | Codex CLI 缺失/认证失败 | 保留 prepared，返回 pending；解决 CLI 或在桌面 UI 安装 |
 | 旧本地市场同名安装 | 返回 pending；单独授权迁移，不自动卸载或重复安装 |
-| GitHub 版本与已审阅快照不同 | 原生安装前停止；重新 refresh、审阅和更新 |
+| 配置的 Git 版本与已审阅快照不同 | 原生安装前停止；重新 refresh、审阅和更新 |
 | 新服务启动失败 | 尽力恢复旧指针并重启旧版本，必须检查最终状态 |
 | journal 遗留 | status 提示；下一次变更先恢复旧指针 |
 | 磁盘满/权限不足 | 返回错误；若恢复也失败，保留 journal 供恢复 |

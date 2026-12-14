@@ -2,8 +2,26 @@
 from pathlib import Path
 import re
 import sys
+from urllib.parse import urlsplit
 
 from .storage import ToolboxError, identifier, inside, read_json, tree_digest
+
+DEFAULT_MARKET_SOURCE = "https://github.com/zhang-yj-tj/codex-toolbox.git"
+
+
+def validate_market_source(value):
+    if not isinstance(value, str) or any(c.isspace() for c in value):
+        raise ToolboxError("Marketplace source must be a Git URL")
+    try:
+        parsed = urlsplit(value)
+        _ = parsed.port  # Validate the port even when it is not used separately.
+    except ValueError as exc:
+        raise ToolboxError("Invalid marketplace Git URL") from exc
+    if (parsed.scheme not in {"http", "https", "ssh"} or not parsed.hostname
+            or not parsed.path.strip("/") or parsed.password is not None or parsed.query or parsed.fragment
+            or (parsed.username and parsed.scheme != "ssh")):
+        raise ToolboxError("Marketplace source requires an HTTP(S) or SSH Git URL without embedded secrets")
+    return value
 
 
 class Catalog:
@@ -15,6 +33,7 @@ class Catalog:
         if self.raw.get("schema_version") != 1:
             raise ToolboxError("Unsupported catalog schema; update the manager first")
         identifier(self.raw["marketplace"])
+        self.marketplace_source = validate_market_source(self.raw.get("marketplace_source", DEFAULT_MARKET_SOURCE))
         self.plugins = self._index("plugins")
         self.services = self._index("services")
         for item in [*self.plugins.values(), *self.services.values()]:
@@ -119,9 +138,10 @@ class Catalog:
                 raise ToolboxError(f"Unsupported platform for {entry['id']}: {platform}")
         return {
             "plugin": plugin_id,
+            "marketplace_source": self.marketplace_source,
             "version": self.plugins[plugin_id]["version"],
             "services": [{"id": item["id"], "version": item["version"]} for item in entries[1:]],
             "installed": plugin_id in state.get("plugins", {}),
-            "native_registration": "Install/update defaults to the GitHub codex-toolbox marketplace; --prepare-only skips Codex",
+            "native_registration": "Install/update defaults to the configured codex-toolbox Git marketplace; --prepare-only skips Codex",
             "data_migration": "Not supported in v1; data-format changes must be handled separately",
         }

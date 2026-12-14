@@ -66,3 +66,7 @@ python -B main.py --runtime-file ABS_PATH --data-dir ABS_PATH --instance RANDOM_
 ## 通知集成
 
 以后添加邮件或短信插件时，复用用户提供的自托管 API。缺少 API 规范时停止在接口设计阶段，不猜测 URL、令牌、参数或成功码。凭据保存于服务端/本地用户配置；通知发送使用稳定业务事件 ID 防重复。当前示例不发送任何邮件或短信。
+
+## 市场 Git 来源
+
+顶层可选 `marketplace_source` 为不含内嵌密码、查询参数或 fragment 的 HTTP(S)/SSH Git URL。管理器将它与固定包一起保存到准备记录，并用于原生来源核对和 refresh；旧目录缺省时兼容原 GitHub 来源。来源更改需要审阅，不自动迁移本机原生市场注册，不修改插件加载缓存。

@@ -2,14 +2,15 @@
   "$schema": "../schemas/catalog.schema.json",
   "schema_version": 1,
   "marketplace": "codex-toolbox",
+  "marketplace_source": "https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox.git",
   "plugins": [
     {
       "id": "toolbox-manager",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "title": "工具库管理器",
       "description": "通过自然语言查询、安装、更新和验证个人工具库。",
       "path": "plugins/toolbox-manager",
-      "sha256": "aad79d9a6ef1177a11492c71a8834f3e73889e8d473919dd65df62dd1f3b5192",
+      "sha256": "82bad41c12726831dd6ba057b44482270100e49408e6bd9e81dda9821c6f38c1",
       "platforms": [
         "windows",
         "linux",
@@ -19,11 +20,11 @@
     },
     {
       "id": "plugin-importer",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "title": "插件导入与改造",
       "description": "导入前检查实际 Skill/MCP 插件包，统一允许 Skill 自动选择，报告人工审批断点并按所有者决定改造或直接导入。",
       "path": "plugins/plugin-importer",
-      "sha256": "a5f8f92962e722c7b249675e68265f4768df3b0f595c524d5cdd108939d61826",
+      "sha256": "8ebc2c24620bd9d5116aa931e72f70f2d3a7ed1134856abd78ea942433e907a1",
       "platforms": [
         "windows",
         "linux",

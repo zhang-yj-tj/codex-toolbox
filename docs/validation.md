@@ -1,16 +1,16 @@
 # 验证范围与已知限制
 
-## v0.2 验证
+## v0.2.1 自建 Git 适配验证
 
 验证日期：2026-12-14。Windows、Python 3.12、官方 Codex CLI 0.177.4。所有安装/服务测试使用临时 HOME，原生测试使用临时 CODEX_HOME，不修改用户实际插件、市场或配置。
 
-默认测试共 41 项：40 项通过，1 项真实 Codex 集成默认跳过。另启用 `TOOLBOX_CODEX_EXE` 单独执行该真实集成测试，已通过。Linux 还会跳过 Windows 专用 npm shim 测试。Windows/Linux 3.11/3.12 的最终跨平台结果以本次 GitHub Actions 实际运行记录为准。
+本版默认测试共 45 项：44 项通过，1 项真实 Codex 安装集成默认跳过。本次不执行插件安装；历史 0.2.0 曾单独启用该集成并通过，不代替本版自建源验收。Linux 还会跳过 Windows 专用 npm shim 测试。Windows/Linux 3.11/3.12 的最终跨平台结果以本次 GitHub Actions 实际运行记录为准。
 
 自动测试覆盖：
 
 - 公开市场收录管理器、插件导入 Skill、Find Skills 和 Grill Me，下架示例仅在临时测试 catalog 中加入。
 - 默认 install/update 发起原生安装，`--prepare-only` 明确跳过；缺少 CLI 返回 pending 和退出码 3。
-- 原生安装只使用固定 GitHub `codex-toolbox` 来源，刷新市场并安装指定插件；不生成本地市场。
+- 原生安装使用 catalog 配置的 `codex-toolbox` Git 来源，准备记录保留该 URL，刷新市场并安装指定插件；不生成本地市场。
 - 来源不符、市场刷新失败、发布内容漂移、错误版本/未启用回执均不得报成功。
 - 同名旧 `codex-toolbox-managed` 安装阻止重复安装，不执行自动卸载或迁移。
 - 插件备份与发布内容一致，不再注入本机 Python 路径或 HOME。
@@ -21,8 +21,11 @@
 - 内容篡改、路径越界、依赖循环、共享服务冲突、HTTPS 摘要和受限 ZIP 提取。
 - 根 main.py 的 JSON 接口、错误退出码、便携包可复现与 Git 不可变快照。
 - 官方 Windows npm shim 通过 Node 参数数组执行，不经过 shell。
+- 自建来源保留在准备记录，脱离源码目录也能注册；仅来源变化复用包；同名不同来源在任何原生市场写入前停止；refresh 不使用错误的 origin。
 
-真实 Codex 集成测试从 GitHub 安装 Grill Me，核对安装缓存中的两个 Skill、来源配置和启用状态，确认没有生成旧本地市场。随后仅在临时 HOME 准备测试服务、启动并健康检查；该示例不重新上架。
+自建 Gogs 接入已在 Windows 使用官方 Codex CLI 0.177.4 和工作区隔离 CODEX_HOME 验证：添加 HTTPS Git 来源、列出四个候选插件，installed 为空；未执行插件安装。home/lhome 两个 HTTPS Git 地址均通过 ls-remote；无需 SSO。本次没有改动用户真实 Codex 配置或安装。桌面列表/新会话加载仍需后续客户端验收。
+
+历史 0.2.0 真实 Codex 集成测试从 GitHub 安装 Grill Me，核对安装缓存中的两个 Skill、来源配置和启用状态，确认没有生成旧本地市场。随后仅在临时 HOME 准备测试服务、启动并健康检查；该示例不重新上架。
 
 ## 必须区分的验证层次
 
@@ -30,7 +33,7 @@
 |---|---|
 | 安装器、服务、本地更新/回滚 | 临时目录真实运行及失败测试 |
 | MCP 协议与服务调用 | 真实子进程和 HTTP 调用 |
-| Codex GitHub 安装 | 模拟错误回执 + 官方 0.177.4 隔离真实安装 |
+| Codex Git 安装 | 本版模拟错误回执；历史 0.2.0 官方 0.177.4 隔离真实安装 |
 | 桌面入口 | 根 main.py 启动和查询目录检查 |
 | 用户当前桌面插件列表、新会话加载 | 仍需目标客户端验收，CLI 回执不能替代 |
 | Windows/Linux CI | 查看对应 GitHub Actions 运行结果 |
@@ -39,7 +42,7 @@
 
 ## 目标客户端验收
 
-1. 刷新 GitHub 的 codex-toolbox 市场，更新管理器到 0.2.0，开启新本地任务。
+1. 在单独授权客户端迁移后选择配置的 codex-toolbox Git 来源，更新管理器到 0.2.1，开启新本地任务。
 2. 若存在同名旧市场插件，先报告并取得单独迁移授权；测试不自动处理用户旧安装。
 3. 请求安装 Grill Me，检查结果显示 `grill-me@codex-toolbox`、0.1.1 和 registered。
 4. 重复安装应复用本地备份；不得出现第二个生成的本地市场。
@@ -47,7 +50,7 @@
 
 ## 当前边界
 
-- 原生插件从 GitHub main 安装；不支持原生历史版本回滚。rollback 只恢复本地文件/服务，结果明确标记 native_plugin_rolled_back=false。
+- 原生插件从配置的 Git main 安装；不支持原生历史版本回滚。rollback 只恢复本地文件/服务，结果明确标记 native_plugin_rolled_back=false。
 - 服务 runner 仅为本项目约定的 Python HTTP 服务；没有通用 MCP 配置注入、任意第三方部署、Docker、系统服务或数据库迁移。
 - 自定义服务 HOME 和解释器依赖插件自身支持的配置机制，不修改 Codex 缓存。
 - 旧市场/插件不自动迁移或卸载，代码、配置和数据保留，无垃圾回收。

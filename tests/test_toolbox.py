@@ -17,7 +17,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins/toolbox-manager"))
-from toolbox.catalog import Catalog
+from toolbox.catalog import Catalog, validate_market_source
 from toolbox.manager import Manager, MARKET, MARKET_SOURCE, LEGACY_MARKET
 from toolbox.release import bundle, lock_catalog
 from toolbox.services import probe, runtime_path
@@ -121,8 +121,8 @@ class ToolboxTests(unittest.TestCase):
         package = Catalog(self.repo).plugins[plugin]
         item = {"name": plugin, "marketplaceName": MARKET, "enabled": enabled,
                 "version": package["version"], "pluginId": f"{plugin}@{MARKET}"}
-        return [{"installed": []}, {"marketplaceName": MARKET, "installedRoot": str(self.repo)},
-                {"marketplaces": [{"name": MARKET, "marketplaceSource": {"sourceType": "git", "source": MARKET_SOURCE}}]},
+        return [{"installed": []}, {"marketplaces": []}, {"marketplaceName": MARKET, "installedRoot": str(self.repo)},
+                {"marketplaces": [{"name": MARKET, "marketplaceSource": {"sourceType": "git", "source": Catalog(self.repo).marketplace_source}}]},
                 {"errors": []}, {**item, "installedPath": str(self.repo / package["path"])},
                 {"installed": [item]}]
 
@@ -133,7 +133,7 @@ class ToolboxTests(unittest.TestCase):
         with patch.object(self.manager, "_codex", side_effect=self.native_results()) as native:
             self.assertEqual(self.manager.register("grill-me")["status"], "registered")
         calls = [call.args[0] for call in native.call_args_list]
-        self.assertEqual(calls[1], ["plugin", "marketplace", "add", MARKET_SOURCE, "--ref", "main", "--json"])
+        self.assertEqual(calls[2], ["plugin", "marketplace", "add", Catalog(self.repo).marketplace_source, "--ref", "main", "--json"])
         self.assertIn(["plugin", "marketplace", "upgrade", MARKET, "--json"], calls)
         self.assertIn(["plugin", "add", "grill-me@codex-toolbox", "--json"], calls)
         self.assertFalse((self.home / "marketplace").exists())
@@ -148,6 +148,39 @@ class ToolboxTests(unittest.TestCase):
         self.assertEqual(self.manager.state()["plugins"]["grill-me"]["native_marketplace"], MARKET)
         self.assertEqual(len(list((self.home / "packages/plugins/grill-me").iterdir())), 1)
 
+    def test_self_hosted_source_survives_registration_without_checkout(self):
+        self.manager.install("grill-me", register=False)
+        detached = Manager(None, self.home)
+        source = Catalog(self.repo).marketplace_source
+        with patch.object(detached, "_codex", side_effect=self.native_results()) as native:
+            result = detached.register("grill-me")
+        self.assertEqual(result["status"], "registered")
+        self.assertEqual(result["source"], source)
+        self.assertEqual(native.call_args_list[2].args[0][3], source)
+
+    def test_source_change_updates_receipt_without_rewriting_plugin(self):
+        self.manager.install("grill-me", register=False)
+        old = self.manager.state()["plugins"]["grill-me"]
+        path = self.repo / "catalog/catalog.json"
+        catalog = read_json(path)
+        catalog["marketplace_source"] = "https://git.example.invalid/toolbox.git"
+        atomic_json(path, catalog)
+        result = self.manager.install("grill-me", register=False)
+        new = self.manager.state()["plugins"]["grill-me"]
+        self.assertTrue(result["changed"])
+        self.assertEqual(new["artifact"], old["artifact"])
+        self.assertEqual(new["marketplace_source"], catalog["marketplace_source"])
+
+    def test_market_source_validation_and_legacy_fallback(self):
+        for invalid in ["file:///tmp/repo", "https://user:secret@example.com/repo.git", "https://host/repo?token=x", "https://host", "https://host:bad/repo", None]:
+            with self.subTest(source=invalid), self.assertRaises(ToolboxError):
+                validate_market_source(invalid)
+        path = self.repo / "catalog/catalog.json"
+        catalog = read_json(path)
+        catalog.pop("marketplace_source", None)
+        atomic_json(path, catalog)
+        self.assertEqual(Catalog(self.repo).marketplace_source, MARKET_SOURCE)
+
     def test_legacy_install_requires_explicit_migration(self):
         self.manager.install("grill-me", register=False)
         legacy = {"installed": [{"name": "grill-me", "marketplaceName": LEGACY_MARKET}]}
@@ -158,23 +191,35 @@ class ToolboxTests(unittest.TestCase):
         self.assertEqual(native.call_count, 1)
         self.assertFalse((self.home / "marketplace").exists())
 
-    def test_github_source_mismatch_stops_before_install(self):
+    def test_existing_different_source_stops_before_marketplace_add(self):
         self.manager.install("grill-me", register=False)
         responses = self.native_results()
-        responses[2]["marketplaces"][0]["marketplaceSource"]["sourceType"] = "local"
+        responses[1] = {"marketplaces": [{"name": MARKET, "marketplaceSource": {
+            "sourceType": "git", "source": MARKET_SOURCE}}]}
         with patch.object(self.manager, "_codex", side_effect=responses) as native:
-            self.assertEqual(self.manager.register("grill-me")["status"], "pending")
-        self.assertEqual(native.call_count, 3)
+            result = self.manager.register("grill-me")
+        self.assertEqual(result["status"], "pending")
+        self.assertIn("different source", result["reason"])
+        self.assertEqual(native.call_count, 2)
+        self.assertEqual(native.call_args_list[-1].args[0], ["plugin", "marketplace", "list", "--json"])
 
-    def test_github_refresh_failure_does_not_install(self):
+    def test_git_source_mismatch_stops_before_install(self):
         self.manager.install("grill-me", register=False)
         responses = self.native_results()
-        responses[3]["errors"] = ["offline"]
+        responses[3]["marketplaces"][0]["marketplaceSource"]["sourceType"] = "local"
         with patch.object(self.manager, "_codex", side_effect=responses) as native:
             self.assertEqual(self.manager.register("grill-me")["status"], "pending")
         self.assertEqual(native.call_count, 4)
 
-    def test_github_release_drift_stops_before_native_install(self):
+    def test_git_refresh_failure_does_not_install(self):
+        self.manager.install("grill-me", register=False)
+        responses = self.native_results()
+        responses[4]["errors"] = ["offline"]
+        with patch.object(self.manager, "_codex", side_effect=responses) as native:
+            self.assertEqual(self.manager.register("grill-me")["status"], "pending")
+        self.assertEqual(native.call_count, 5)
+
+    def test_git_release_drift_stops_before_native_install(self):
         self.manager.install("grill-me", register=False)
         (self.repo / "plugins/grill-me/README.md").write_text("new release", encoding="utf-8")
         lock_catalog(self.repo)
@@ -182,12 +227,12 @@ class ToolboxTests(unittest.TestCase):
             result = self.manager.register("grill-me")
         self.assertEqual(result["status"], "pending")
         self.assertIn("differs from the prepared version", result["reason"])
-        self.assertEqual(native.call_count, 4)
+        self.assertEqual(native.call_count, 5)
 
     def test_wrong_native_receipt_is_not_success(self):
         self.manager.install("grill-me", register=False)
         responses = self.native_results()
-        responses[4]["version"] = "9.9.9"
+        responses[5]["version"] = "9.9.9"
         with patch.object(self.manager, "_codex", side_effect=responses):
             self.assertEqual(self.manager.register("grill-me")["status"], "pending")
         self.assertFalse(self.manager.state()["plugins"]["grill-me"]["native_registered"])
@@ -198,7 +243,7 @@ class ToolboxTests(unittest.TestCase):
         shutil.copytree(self.repo / "plugins/grill-me", damaged)
         (damaged / "README.md").write_text("unexpected content", encoding="utf-8")
         responses = self.native_results()
-        responses[4]["installedPath"] = str(damaged)
+        responses[5]["installedPath"] = str(damaged)
         with patch.object(self.manager, "_codex", side_effect=responses):
             result = self.manager.register("grill-me")
         self.assertEqual(result["status"], "pending")
@@ -436,7 +481,8 @@ class ToolboxTests(unittest.TestCase):
         git("init", "-b", "main")
         git("add", ".")
         git("-c", "user.name=Toolbox Test", "-c", "user.email=test@example.invalid", "commit", "-m", "fixture")
-        git("remote", "add", "origin", str(self.repo))
+        git("remote", "add", "origin", "https://wrong-origin.example.invalid/repository.git")
+        git("config", "url." + self.repo.as_posix() + ".insteadOf", Catalog(self.repo).marketplace_source)
         result = self.manager.refresh()
         self.assertEqual(result["commit"], git("rev-parse", "HEAD"))
         self.assertTrue(Catalog(result["snapshot_repo"]).verify()["valid"])
@@ -523,7 +569,7 @@ class NativeCodexTests(unittest.TestCase):
                     self.assertTrue((Path(cached["installedPath"]) / "skills" / skill / "SKILL.md").is_file())
                 self.assertFalse((manager.home / "marketplace").exists())
                 config = (base / "codex-config/config.toml").read_text(encoding="utf-8")
-                self.assertIn(MARKET_SOURCE, config)
+                self.assertIn(Catalog(source).marketplace_source, config)
                 self.assertNotIn(LEGACY_MARKET, config)
                 manager.install("local-echo", register=False)
                 try:

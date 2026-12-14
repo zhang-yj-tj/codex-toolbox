@@ -2,9 +2,9 @@
 
 ## 目标与验收
 
-个人工具库使用 GitHub 管理内容及版本，Codex 提供对话入口和插件加载，管理 Skill 编排流程，确定性安装器处理副作用，配套服务承担实际业务。
+个人工具库使用 Git 仓库管理内容及版本，Codex 提供对话入口和插件加载，管理 Skill 编排流程，确定性安装器处理副作用，配套服务承担实际业务。
 
-v0.2 目标：Windows 上可双击启动；无需第三方 Python 包；管理器直接从 GitHub 原生市场安装与更新插件，负责服务准备和启停；任何失败都能区分准备、运行、注册与加载状态。本地文件/服务可回滚，原生插件历史回滚不在本版实现。
+v0.2 目标：Windows 上可双击启动；无需第三方 Python 包；管理器直接从 配置的 Git 原生市场安装与更新插件，负责服务准备和启停；任何失败都能区分准备、运行、注册与加载状态。本地文件/服务可回滚，原生插件历史回滚不在本版实现。
 
 ## 组件关系
 
@@ -16,7 +16,7 @@ flowchart TD
     M --> CAT[项目 catalog: 依赖和校验值]
     M --> A[不可变包目录和安装记录]
     M --> N[官方 Codex CLI]
-    N --> GH[GitHub codex-toolbox 市场]
+    N --> GH[codex-toolbox Git 市场]
     GH --> P[Codex 安装插件副本]
     P --> MCP[MCP stdio 适配器]
     MCP --> SV[用户级配套服务]
@@ -30,7 +30,7 @@ flowchart TD
 | 仓库 `.agents/plugins/marketplace.json` | Codex | 发现并安装管理器及业务插件 |
 | `catalog/catalog.json` | 本项目管理器 | 固定插件版本、服务依赖、平台和内容摘要 |
 
-唯一安装来源是 `https://github.com/zhang-yj-tj/codex-toolbox.git`，ref 为 `main`，市场名为 `codex-toolbox`。管理器通过官方 CLI 添加/刷新该市场、检查发布内容，再安装 `PLUGIN@codex-toolbox`。不创建本地市场，不修改插件包。插件实际缓存、登记和启用由 Codex 管理。
+安装来源由 `catalog/catalog.json.marketplace_source` 配置，当前主源为自建 Gogs，ref 为 `main`，市场名为 `codex-toolbox`；旧目录缺省时使用原 GitHub 地址。准备记录保留来源，注册验证同一 URL，refresh 从配置来源获取快照；不会改用户现有的客户端来源注册。管理器通过官方 CLI 添加/刷新该市场、检查发布内容，再安装 `PLUGIN@codex-toolbox`。不创建本地市场，不修改插件包。插件实际缓存、登记和启用由 Codex 管理。
 
 HOME 的 `packages/plugins` 仅保存已校验备份。旧版 `codex-toolbox-managed` 的记录与目录保持可读取；检测到同名旧安装时返回 pending，迁移和卸载必须单独授权。更新管理器本身后需要新会话。
 
@@ -78,7 +78,7 @@ state 提交保留 journal 以兼容旧版中断恢复；下一次变更操作�
 
 服务升级先停止已验证实例，再切换和重启。失败时尽力恢复旧指针并重启旧版本，失败项必须报告。原生 Codex 注册在本地版本提交之后执行；注册失败保留已准备状态供重试，不撤销已有用户数据。
 
-原生安装前核对 GitHub 市场的插件版本、目录摘要和服务依赖是否匹配本地审阅内容；安装后再次检查缓存摘要及 enabled/version 回执。不匹配时返回 pending，不把准备成功当成插件安装成功。GitHub main 的安装机制不提供本项目旧版的本地包回滚能力，因此原生历史回滚参数在任何切换前被拒绝。
+原生安装前核对 配置的 Git 市场的插件版本、目录摘要和服务依赖是否匹配本地审阅内容；安装后再次检查缓存摘要及 enabled/version 回执。不匹配时返回 pending，不把准备成功当成插件安装成功。配置的 Git main 的安装机制不提供本项目旧版的本地包回滚能力，因此原生历史回滚参数在任何切换前被拒绝。
 
 配套服务路径与解释器按插件公开支持的配置机制处理；本版没有通用 MCP 配置注入器。服务未就绪、缺少解释器或自定义 HOME 未配置时应明确报告，不能悄悄修改 Codex 缓存。
 

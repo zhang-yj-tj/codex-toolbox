@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "plugin-importer",
-  "version": "0.1.1",
-  "description": "Inspect, adapt and import Skill and MCP plugin packages into the owner's GitHub marketplace, with automatic Skill discovery and an approval-checkpoint review before publishing.",
+  "version": "0.1.2",
+  "description": "Inspect, adapt and import Skill and MCP plugin packages into the owner's configured Git marketplace, with automatic Skill discovery and an approval-checkpoint review before publishing.",
   "author": {"name": "zhang-yj-tj"},
   "repository": "https://github.com/zhang-yj-tj/codex-toolbox",
   "license": "MIT",

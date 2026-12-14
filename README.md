@@ -1,8 +1,8 @@
 # Codex Toolbox · 我的个人工具库
 
-把个人常用的 **Skill、MCP 插件和配套服务**放在一个公开 GitHub 仓库，通过 Codex 对话按需发现、安装、配置、验证、更新和回滚。
+把个人常用的 **Skill、MCP 插件和配套服务**放在一个公开 Git 仓库（自建 Gogs 主源，GitHub 镜像），通过 Codex 对话按需发现、安装、配置、验证、更新和回滚。
 
-**管理器 v0.2.0，Windows 本机优先。** Python 3.11+，运行时只使用标准库。管理器直接从你的 GitHub `codex-toolbox` 市场安装插件，不再生成第二个本地市场。提供双击启动的桌面管理器、JSON CLI 和管理 Skill。MCP + 独立服务示例仅保留为 CI 测试夹具；当前支持用户级 Python HTTP 服务，Docker、系统服务和数据库迁移尚未实现。
+**管理器 v0.2.1，Windows 本机优先。** Python 3.11+，运行时只使用标准库。管理器从 catalog 中配置的 `codex-toolbox` Git 市场安装插件，不再生成第二个本地市场。提供双击启动的桌面管理器、JSON CLI 和管理 Skill。MCP + 独立服务示例仅保留为 CI 测试夹具；当前支持用户级 Python HTTP 服务，Docker、系统服务和数据库迁移尚未实现。
 
 ## 想获得的使用体验
 
@@ -19,9 +19,9 @@
 1. 下载仓库 ZIP 或克隆仓库。解压后保留完整目录。
 2. 安装 Python 3.11+（Windows 安装时保留 Tk/Tcl 和 `.py` 文件关联）。
 3. **双击项目根目录的 `main.py`**，直接打开管理界面。
-4. 点击“查询目录”，选择 `grill-me`，点击“安装 / 更新”；默认通过官方 Codex CLI 从 GitHub 市场安装。
+4. 点击“查询目录”，选择 `grill-me`，点击“安装 / 更新”；默认通过官方 Codex CLI 从 catalog 配置的 Git 市场安装。
 5. 点击“验证”。Grill Me 没有额外服务，不需要启动后台进程。
-6. 没有 CLI 时，管理器报告 `pending`；可在桌面应用的 GitHub `codex-toolbox` 市场中手动安装。勾选“仅准备文件和依赖服务”可跳过原生安装；不会生成本地市场。
+6. 没有 CLI 时，管理器报告 `pending`；可在桌面应用中对应来源的 `codex-toolbox` 市场中手动安装。勾选“仅准备文件和依赖服务”可跳过原生安装；不会生成本地市场。
 
 默认 HOME：Windows 为 `%LOCALAPPDATA%\CodexToolbox`；Linux/macOS 为 `~/.local/share/codex-toolbox`。可在界面选择，或设置 `TOOLBOX_HOME`。HOME 保存服务、数据和校验后的备份；真正的插件副本由 Codex 缓存。管理器不改写 MCP 文件；使用自定义服务路径时，需按该插件支持的配置方式设置，不能假定自动注入。
 
@@ -32,7 +32,7 @@
 在 Codex 的“添加插件市场”中填仓库地址：
 
 ```text
-zhang-yj-tj/codex-toolbox
+https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox.git
 ```
 
 Git ref 填 `main`，Sparse paths 留空（管理器还要读取 catalog 和 services）。先安装 `toolbox-manager`，新建本地任务后说：
@@ -42,17 +42,17 @@ Git ref 填 `main`，Sparse paths 留空（管理器还要读取 catalog 和 ser
 也可用官方 CLI 添加并安装管理插件：
 
 ```powershell
-codex plugin marketplace add zhang-yj-tj/codex-toolbox --ref main
+codex plugin marketplace add https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox.git --ref main
 codex plugin add toolbox-manager@codex-toolbox
 ```
 
-管理 Skill 首次使用会定位现有源码目录，必要时在工作区克隆仓库。`TOOLBOX_REPO` 可指定已有目录。管理器与业务插件统一从 **GitHub 的 `codex-toolbox` 市场**安装；本地 `packages/plugins/` 只是备份目录，不会注册为市场。
+管理 Skill 首次使用会定位现有源码目录，必要时在工作区克隆仓库。`TOOLBOX_REPO` 可指定已有目录。管理器与业务插件统一从 **catalog 指定来源的 `codex-toolbox` 市场**安装；本地 `packages/plugins/` 只是备份目录，不会注册为市场。
 
 如果之前安装过 `PLUGIN@codex-toolbox-managed`，新版会提示迁移并停止该插件的注册。它不会自动卸载旧插件、删除旧市场或改动已有数据；迁移需要单独授权。
 
 ## 将新插件导入市场
 
-市场中的 **插件导入与改造**（`plugin-importer` 0.1.1）提供 `$plugin-importer:import-plugin`。例如：
+市场中的 **插件导入与改造**（`plugin-importer` 0.1.2）提供 `$plugin-importer:import-plugin`。例如：
 
 > 检查这个插件包，列出人工审批断点，按我的决定改造或直接导入我的市场。
 
@@ -120,7 +120,7 @@ python main.py --repo "返回的快照目录" --json update grill-me
 python main.py --json verify grill-me
 ```
 
-始终使用相同 HOME。ZIP 用户下载新版 ZIP，选择新版源码目录后更新。安装器刷新 GitHub 市场并核对所选插件与依赖是否匹配已审阅快照，版本漂移时停止原生安装，不自动更新其他插件。
+始终使用相同 HOME。ZIP 用户下载新版 ZIP，选择新版源码目录后更新。安装器刷新配置的 Git 市场并核对所选插件与依赖是否匹配已审阅快照，版本漂移时停止原生安装，不自动更新其他插件。
 
 `rollback PLUGIN` 仅恢复保留的本地文件和配套服务，不回滚 Codex 插件。当前不支持原生历史版本回滚；`rollback --register-codex` 会在改动前拒绝。旧代码和用户数据保留。详情见[完整操作流程](docs/workflows.md)。
 
@@ -148,8 +148,14 @@ SHA-256 用于校验固定内容，不能替代发布者身份验证或代码审
 
 - 市场收录工具库管理器、插件导入与改造、Find Skills 和 Grill Me。本地连通测试仅供 CI 使用，不会出现在市场或管理器目录中。
 - 原生 Codex 注册通过官方 CLI；本项目不直接修改 Codex 的配置文件或插件缓存。
-- 原生集成测试使用隔离 CODEX_HOME 从 GitHub 安装 Grill Me，不修改用户实际插件。桌面插件列表和新任务加载需在目标客户端验收，不能由 CLI 回执代替。
+- 历史原生安装集成测试使用隔离 CODEX_HOME 从 GitHub 安装 Grill Me；自建 Git 接入另外使用隔离 CODEX_HOME 验证市场目录读取，不修改用户实际插件。桌面插件列表和新任务加载需在目标客户端验收，不能由 CLI 回执代替。
 - 支持用户级、按需启动的服务；不安装为 Windows 系统服务，不自动开机启动。
 - 暂无自动卸载、数据清理、数据库迁移、跨插件协调升级和安装器自举替换。
 
 MIT License。
+
+## 自建 Git 主源
+
+当前主源为 https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox.git ，GitHub 仓库保留为镜像。`catalog/catalog.json` 的 `marketplace_source` 可配置为其他 HTTP(S)/SSH Git 地址；不在 URL 中存密码或 token。管理器 0.2.1 将来源保存到准备记录，register 使用相同来源；refresh 从配置来源 fetch，不依赖 checkout 的 origin。插件仍只有一个逻辑市场，不生成本地市场。
+
+已注册 GitHub 来源的客户端不会在这次服务器部署中被修改。以后切换同名市场来源需单独执行客户端迁移；不要把两个地址当成两套市场同时安装同名插件。

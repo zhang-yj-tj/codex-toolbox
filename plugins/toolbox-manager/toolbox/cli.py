@@ -35,7 +35,7 @@ def parser():
         command.add_argument("plugin")
         if name in {"install", "update"}:
             mode = command.add_mutually_exclusive_group()
-            mode.add_argument("--register-codex", dest="register_codex", action="store_true", help="Install through Codex from GitHub (default)")
+            mode.add_argument("--register-codex", dest="register_codex", action="store_true", help="Install through Codex from the configured Git source (default)")
             mode.add_argument("--prepare-only", dest="register_codex", action="store_false", help="Prepare verified artifacts/services without installing in Codex")
             command.set_defaults(register_codex=True)
         if name == "rollback":

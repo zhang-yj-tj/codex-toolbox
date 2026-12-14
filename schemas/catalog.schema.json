@@ -7,6 +7,7 @@
     "$schema": {"type": "string"},
     "schema_version": {"const": 1},
     "marketplace": {"type": "string"},
+    "marketplace_source": {"type": "string", "pattern": "^(https?|ssh)://"},
     "plugins": {"type": "array", "items": {"$ref": "#/$defs/plugin"}},
     "services": {"type": "array", "items": {"$ref": "#/$defs/service"}}
   },
