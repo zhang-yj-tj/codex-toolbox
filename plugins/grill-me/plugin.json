@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "grill-me",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Matt Pocock's grill-me and grilling workflows, packaged together with a Codex-compatible entry point.",
   "author": {
     "name": "Matt Pocock",

@@ -1,7 +1,7 @@
 {
   "repository": "https://github.com/mattpocock/skills",
   "commit": "dc4eb4d7e5e8c7a6720fb10d7823984ad11b49bf",
-  "package_version": "0.1.0",
+  "package_version": "0.1.1",
   "package_version_is_upstream_release": false,
   "license": "MIT",
   "files": [
@@ -24,7 +24,7 @@
       "vendored_path": "upstream/skills/grill-me/agents/openai.yaml",
       "runtime_path": "skills/grill-me/agents/openai.yaml",
       "sha256": "c061e39c3e0f9d865fb1b97556d485704af2a8a58f4b8221a8917a5c2074a32b",
-      "modified_for_codex": false
+      "modified_for_codex": true
     },
     {
       "upstream_path": "skills/productivity/grilling/SKILL.md",
@@ -42,6 +42,8 @@
     }
   ],
   "adaptations": [
-    "skills/grill-me/SKILL.md: use a relative reference to the packaged grilling workflow instead of requiring a host-specific Skill tool; explicit-only invocation is retained in agents/openai.yaml."
+    "skills/grill-me/SKILL.md: use a relative reference to the packaged grilling workflow instead of requiring a host-specific Skill tool.",
+    "skills/grill-me/agents/openai.yaml: allow implicit invocation as requested by the toolbox owner (package 0.1.1). The original explicit-only policy is retained unchanged under upstream/.",
+    "assets/conversation-default.AGENTS.md: optional user-level conversation-start guidance; installing the plugin does not modify global instructions automatically."
   ]
 }

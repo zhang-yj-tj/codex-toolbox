@@ -83,7 +83,7 @@ main.py                           统一启动入口
 
 ## 更新和回滚
 
-首个业务插件：[Grill Me](plugins/grill-me/README.md)。同包包含 `grill-me` 和 `grilling`，不需要额外服务。刷新目录后可请求管理器安装，安装后用 `$grill-me:grill-me` 调用。
+首个业务插件：[Grill Me](plugins/grill-me/README.md)。同包包含 `grill-me` 和 `grilling`，不需要额外服务。`0.1.1` 允许自动调用，也可用 `$grill-me:grill-me` 手动调用。希望每个新对话先加载时，按插件说明追加个人全局指令；单独的自动调用声明不保证每个对话必选中。
 
 ```powershell
 python main.py --json refresh --ref main
