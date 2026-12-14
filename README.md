@@ -2,9 +2,11 @@
 
 把个人常用的 **Skill、MCP 插件和配套服务**放在自建 Gogs 的公开 Git 仓库，通过 Codex 对话按需发现、安装、配置、验证、更新和回滚。
 
-**管理器 v0.2.2，Windows 本机优先。** Python 3.11+，管理器运行时只使用标准库。管理器从 catalog 中配置的 `codex-toolbox` Git 市场安装插件，不再生成第二个本地市场。市场查询优先使用插件 manifest 的 ChatGPT 展示名称，保留 ID 供命令调用。提供双击启动的桌面管理器、JSON CLI 和管理 Skill。当前支持用户级 Python HTTP 服务，Docker、系统服务和数据库迁移尚未实现。
+**管理器 v0.2.3，Windows 本机优先。** Python 3.11+，管理器运行时只使用标准库。管理器从 catalog 中配置的 `codex-toolbox` Git 市场安装插件，不再生成第二个本地市场。市场列表展示 ChatGPT 插件名称、版本和功能简介，保留 ID 供命令调用；名称和简介取自 manifest，缺失时回退目录信息。提供双击启动的桌面管理器、JSON CLI 和管理 Skill。当前支持用户级 Python HTTP 服务，Docker、系统服务和数据库迁移尚未实现。
 
 新增 [MifBlender · Blender 参数控制](plugins/mifblender/README.md) 0.1.0：独立接入官方 1.5.5 原包，覆盖建模、材质、节点、动画和渲染。固定关闭生成式，不分发修改版服务端；其 Windows x64/Python 3.12 配套环境由插件安装引导准备，不是管理器 python-http 服务。仅发布市场包不等于安装或 Blender 实测完成。
+
+plugin-importer 0.2.1 修复 Gogs Basic 校验接口，所有内部 Skill 共用原有 DPAPI 密码文件，已在问题反馈中保存的密码直接用于发布，无需重复输入。chaoxing-toolbox / chaoxing-browser 0.1.1 修复登录后课程菜单、作业导航和瞬时 iframe 读取错误；仍保留学生最终提交确认，真实学校租户兼容性需测试账号复验。
 
 ## 想获得的使用体验
 

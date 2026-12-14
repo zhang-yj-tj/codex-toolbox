@@ -8,7 +8,7 @@ import sqlite3
 import threading
 import time
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 KINDS = {"teacher": {"grade", "return"}, "student": {"draft", "submit"}}
 
 

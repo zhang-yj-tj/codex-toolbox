@@ -5,6 +5,16 @@ const crypto = require('node:crypto');
 const { chromium } = require(process.argv[2]);
 const hash = v => crypto.createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const clean = s => String(s || '').replace(/\s+/g, ' ').trim();
+class BridgeError extends Error {
+  constructor(code, message) { super(message); this.code = code; }
+}
+const transientFrame = error => /Execution context was destroyed|Frame was detached|frame has been detached|Cannot find context/i.test(String(error?.message));
+function loginPage(page) {
+  try {
+    const url = new URL(page.url());
+    return /^(?:passport2?|sso)\./.test(url.hostname) && /login|fanyalogin/i.test(url.pathname);
+  } catch { return false; }
+}
 function allowed(raw) {
   try {
     const u = new URL(raw);
@@ -23,10 +33,14 @@ async function session(context) {
   // No cookie values leave the bridge. _uid binds a prepared write to the logged-in identity.
   return cookies.length ? hash(cookies.map(c => [c.domain, c.name, c.value]).sort()) : null;
 }
-async function inspect(page, context, role) {
+async function inspectOnce(page, context, role) {
+  if (loginPage(page)) throw new BridgeError('LOGIN_REQUIRED', 'The role browser is on a login page; complete login there');
   const frames = [];
-  for (const [index, frame] of page.frames().entries()) {
+  const originalFrames = page.frames();
+  const originalURLs = originalFrames.map(frame => frame.url());
+  for (const [index, frame] of originalFrames.entries()) {
     if (!allowed(frame.url())) continue;
+    await frame.waitForLoadState('domcontentloaded', {timeout:3000});
     const data = await frame.evaluate(({index, role}) => {
       const text = s => String(s || '').replace(/\s+/g, ' ').trim();
       const visible = el => !!el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
@@ -75,6 +89,10 @@ async function inspect(page, context, role) {
     }
     frames.push(data);
   }
+  if (originalFrames.some(frame => frame.isDetached()) ||
+      JSON.stringify(originalURLs) !== JSON.stringify(page.frames().map(frame => frame.url()))) {
+    throw new BridgeError('PAGE_NOT_READY', 'Frames changed while reading; no write was attempted');
+  }
   const identity = await session(context);
   const result = {url: page.url(), role, session: identity, frames};
   // Exclude signed URLs and navigation text that can include unrelated dynamic notices.
@@ -83,28 +101,115 @@ async function inspect(page, context, role) {
     frames: frames.map(f => ({index:f.index,text:f.text,controls:f.controls,actions:f.actions}))});
   return result;
 }
+async function inspect(page, context, role) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try { return await inspectOnce(page,context,role); }
+    catch (error) {
+      if (!transientFrame(error) && error.code !== 'PAGE_NOT_READY') throw error;
+      if (attempt === 2) throw new BridgeError('PAGE_NOT_READY', 'Frames are still navigating; retry the read after the page settles');
+      await page.waitForTimeout(150);
+    }
+  }
+}
+async function readViewReady(page, view) {
+  for (const frame of page.frames()) {
+    if (!allowed(frame.url())) continue;
+    const path = new URL(frame.url()).pathname;
+    try {
+      const state = await frame.evaluate(() => ({
+        text: String(document.body?.innerText || '').replace(/\s+/g,' '),
+        links: [...document.querySelectorAll('a[href]')].filter(a => a.getClientRects().length)
+          .map(a => a.href).slice(0,1000)
+      }));
+      if (view === 'courses' && (state.links.some(url => readURL(url) && /\/visit\/stucoursemiddle|\/mycourse\/(?:studentcourse|teachercourse)(?:\/|$)|\/course\/isNewCourse/i.test(new URL(url).pathname)) ||
+          /暂无课程|还没有课程|没有加入任何课程|课程列表为空/.test(state.text))) return true;
+      if (view === 'assignments' && (/\/(?:work|workmark)\/(?:list|stuwork|worklist|mywork)(?:\/|$)/i.test(path) ||
+          /暂无作业|没有作业|作业列表为空|作业名称|作业截止时间/.test(state.text))) return true;
+    } catch (error) { if (!transientFrame(error)) throw error; }
+  }
+  return false;
+}
+async function clickNavigation(page, label) {
+  const exact = new RegExp('^\\s*' + label + '(?:\\s*[（(]?\\s*\\d+\\s*[）)]?)?\\s*$');
+  for (const frame of [...page.frames()].reverse()) {
+    if (!allowed(frame.url())) continue;
+    // Prefer semantic navigation; onclick div/li/span are used by real course shells.
+    for (const selector of ['a,button,[role="tab"],[role="menuitem"],[role="link"]', 'li[onclick],div[onclick],span[onclick]']) {
+      try {
+        // hasText includes hidden duplicates in the real course sidebar.
+        // Use it only to narrow candidates, then match the visible label.
+        const candidates = frame.locator(selector).filter({hasText:label});
+        const visible = [];
+        for (let index=0; index < Math.min(await candidates.count(),50); index++) {
+          const candidate = candidates.nth(index);
+          if (!await candidate.isVisible()) continue;
+          if (!exact.test(await candidate.innerText())) continue;
+          const href = await candidate.getAttribute('href');
+          if (href && !/^(?:#|javascript:)/i.test(href) && !readURL(new URL(href,frame.url()).href)) continue;
+          visible.push(candidate);
+        }
+        if (visible.length > 1) throw new BridgeError('NAVIGATION_AMBIGUOUS', 'More than one matching native navigation control; inspect the page instead of guessing');
+        if (visible.length === 1) { await visible[0].click({timeout:5000}); return true; }
+      } catch (error) { if (!transientFrame(error)) throw error; }
+    }
+  }
+  return false;
+}
+async function waitReadView(page, view) {
+  const deadline = Date.now()+10000;
+  while (Date.now() < deadline) {
+    if (loginPage(page)) throw new BridgeError('LOGIN_REQUIRED', 'Navigation reached a login page; complete login in the role browser');
+    if (await readViewReady(page,view)) return;
+    await page.waitForTimeout(150);
+  }
+  throw new BridgeError('NAVIGATION_NOT_READY', 'The requested course or assignment list did not become readable; login expiry is not assumed');
+}
 async function browse(page, role, args) {
+  const labels = {courses:'课程',chapters:'章节',assignments:'作业',classes:'班级',submissions:'批阅'};
+  if (args.view && (!labels[args.view] || (role === 'student' && ['classes','submissions'].includes(args.view)))) {
+    throw new BridgeError('UNSUPPORTED_VIEW', 'Unsupported view for this role');
+  }
   if (args.url) {
     if (!readURL(args.url)) throw new Error('Only recognized read-page HTTPS Chaoxing URLs are accepted');
     await page.goto(args.url, {waitUntil:'domcontentloaded'});
+    if (loginPage(page)) throw new BridgeError('LOGIN_REQUIRED', 'Navigation reached a login page; complete login in the role browser');
   }
   if (args.view === 'courses') {
-    await page.goto('https://i.chaoxing.com/base?t=course&folder=0', {waitUntil:'domcontentloaded'});
-    // Licensed wearemy008 course navigation: courses are inside an interaction iframe.
-    await page.waitForTimeout(1500);
-  } else if (args.view) {
-    const labels = {chapters:'章节',assignments:'作业',classes:'班级',submissions:'批阅'};
-    const label = labels[args.view];
-    if (!label || (role === 'student' && ['classes','submissions'].includes(args.view))) throw new Error('Unsupported view for role');
-    let clicked = false;
-    for (const frame of page.frames()) {
-      if (!allowed(frame.url())) continue;
-      // Exact native navigation, never click fuzzy destructive text.
-      const link = frame.locator('a').filter({hasText:new RegExp('^\\s*' + label + '\\s*$')});
-      if (await link.count() === 1 && await link.isVisible()) { await link.click(); clicked = true; break; }
+    if (new URL(page.url()).hostname !== 'i.chaoxing.com') {
+      await page.goto('https://i.chaoxing.com/base?t=course&folder=0', {waitUntil:'domcontentloaded'});
     }
-    if (!clicked && !args.url) throw new Error('Open the corresponding course/assignment page first, or provide its read-page URL');
-    await page.waitForTimeout(1000);
+    if (loginPage(page)) throw new BridgeError('LOGIN_REQUIRED', 'Course navigation reached a login page; complete login in the role browser');
+    if (await readViewReady(page,'courses')) return;
+    let clicked = await clickNavigation(page,'课程');
+    if (!clicked) {
+      await page.goto('https://i.chaoxing.com/base?t=course&folder=0', {waitUntil:'domcontentloaded'});
+      // Some tenants ignore t=course until the native menu loads and is clicked.
+      const deadline = Date.now()+5000;
+      do {
+        if (loginPage(page)) throw new BridgeError('LOGIN_REQUIRED', 'Course navigation reached a login page; complete login in the role browser');
+        if (await readViewReady(page,'courses')) return;
+        clicked = await clickNavigation(page,'课程');
+        if (clicked) break;
+        await page.waitForTimeout(150);
+      } while (Date.now() < deadline);
+    }
+    if (!clicked) throw new BridgeError('NAVIGATION_NOT_FOUND', 'The native course menu was not found; inspect the role browser');
+    await waitReadView(page,'courses');
+  } else if (args.view) {
+    const label = labels[args.view];
+    if (args.view === 'assignments' && await readViewReady(page,'assignments')) return;
+    let clicked = false;
+    const deadline = Date.now()+7000;
+    do {
+      if (loginPage(page)) throw new BridgeError('LOGIN_REQUIRED', 'Navigation reached a login page; complete login in the role browser');
+      if (args.view === 'assignments' && await readViewReady(page,'assignments')) return;
+      clicked = await clickNavigation(page,label);
+      if (clicked) break;
+      await page.waitForTimeout(150);
+    } while (Date.now() < deadline);
+    if (!clicked) throw new BridgeError('NAVIGATION_NOT_FOUND', 'The requested native course navigation control was not found; provide its read-page URL or inspect the page');
+    if (args.view === 'assignments') await waitReadView(page,'assignments');
+    else await page.waitForLoadState('domcontentloaded');
   }
 }
 async function setFields(page, plan) {
@@ -204,5 +309,11 @@ async function main() {
   // Do not close the owned browser: the user may be completing login in it.
   process.exit(0);
 }
-module.exports = {allowed,readURL,inspect,browse,setFields,verify,execute};
-if (require.main === module) main().catch(() => { process.stdout.write(JSON.stringify({ok:false,error:'Unsupported page, expired login or browser operation failure; inspect the isolated role browser'}));process.exit(1); });
+function failure(error) {
+  if (error instanceof BridgeError) return {ok:false,code:error.code,error:error.message};
+  if (error?.name === 'TimeoutError') return {ok:false,code:'PAGE_TIMEOUT',error:'The browser page or navigation timed out; login expiry is not assumed'};
+  if (transientFrame(error)) return {ok:false,code:'PAGE_NOT_READY',error:'A frame navigated while being read; no automatic write retry'};
+  return {ok:false,code:'UNSUPPORTED_PAGE',error:'The browser operation failed on the current page; inspect the template and role browser'};
+}
+module.exports = {allowed,readURL,inspect,browse,setFields,verify,execute,failure,readViewReady};
+if (require.main === module) main().catch(error => { process.stdout.write(JSON.stringify(failure(error)));process.exit(1); });

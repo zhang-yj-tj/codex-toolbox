@@ -1,4 +1,24 @@
-# 插件导入与改造 0.2.0 最终包检查
+# 插件导入与改造 0.2.1 最终包检查
+
+## 0.2.1：Issue #2 与共享凭据
+
+所有者要求修复 Gogs 认证错误，并要求插件内所有 Skill 复用已保存密码。本次复核最终 main.py 的 setup/status/publish/feedback、credential_store、Store、check_password、safe_environment/git、非交互退出，以及两份 Skill 和其引用。全部入口通过同一个 credential_store 使用原 DPAPI 文件，不按 Skill/版本/工作目录新建凭据；只保留显式 --credential-file 隔离测试能力。已输入的密码验证通过并复用，没有再次询问、迁移或覆盖用户凭据。
+
+认证改为固定用户的 Basic GET /api/v1/users/zhang-yj/tokens，只检查 200，不读取响应正文或创建 Token。已核对 Gogs v0.14.4 官方 api.go：/user 需 reqToken，tokens 路由需 reqBasicAuth。401 与 403/404/405/网络错误分类，不把接口或权限问题当成坏密码。git 仅在子进程信任明确选择的精确 checkout，仍禁 Hook、trace、凭据助手和跳转，不写全局 Git 配置。CLI 参数调用不暂停；双击入口的暂停捕获 EOF，保留原始错误。
+
+### 0.2.1 最终完整断点复核
+
+| ID | 最终状态及触发 | 既有/本次决定依据 |
+|---|---|---|
+| IMPORT-REVIEW-01 | 保留：实际包及最终包未决审批必须逐项报告/取得决定 | 所有者既有逐项导入规则不变 |
+| IMPORT-VISIBILITY-01 | 保留：无法检查的实现需报告并由所有者决定是否接受 | 所有者既有规则不变 |
+| IMPORT-GOGS-AUTH-01 | 有效共享凭据直接复用；仅明确 setup 且缺失/确实失效时输入；接口/身份环境错误不重复询问 | 所有者要求所有内部 Skill 共用密码、已输入则复用；首次安装凭据输入决定仍适用 |
+| FEEDBACK-SUBMIT-01 | 保留：完整脱敏 Issue 预览确认后提出 | 所有者要求提出问题须人工确认 |
+| FEEDBACK-CLOSE-01 | 保留：修复证据和关闭预览确认后关闭，不因更新版本自动关闭 | 所有者要求关闭须另行人工确认 |
+
+新增包内审批断点：无；删除审批断点：无；待决 ID：无。两份 Skill 自动选择 true 不变。无 MCP/Hook/新服务依赖。认证只读验证及现有 Issue 只读同步已通过，单元/回归结果见 docs/validation.md；没有提交、评论或关闭真实 Issue。只发布 Gogs main，不修改真实插件安装/配置。
+
+以下为 0.2.0 及更早版本的历史审查，不代表当前认证接口：
 
 本仓库原创，MIT，plugin-importer 0.2.0。保留导入/凭据/发布能力，新增 report-plugin-problem 自动选择 Skill 与标准库 feedback.py；不增加 MCP、Hook、常驻服务或外部依赖。以下为当前报告，旧版内容保留为历史。
 

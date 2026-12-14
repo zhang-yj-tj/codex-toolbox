@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVICE = ROOT / "services/chaoxing-browser"
@@ -136,6 +137,34 @@ class ChaoxingCoreTests(unittest.TestCase):
             capture_output=True,encoding="utf-8",timeout=70)
         self.assertEqual(process.returncode,0,process.stderr)
         self.assertEqual(json.loads(process.stdout)["native_writes"],4)
+
+    def test_real_chromium_lazy_course_menu_and_assignment_navigation(self):
+        browser = browser_module.Browser(self.temp.name)
+        try:
+            node,exe = browser.node(),browser.browser_path()
+        except ValueError as exc:
+            self.skipTest(str(exc))
+        process = subprocess.run([node,str(ROOT / "tests/fixtures/chaoxing-navigation.cjs"),str(browser.package()),
+                                  exe,str(Path(self.temp.name) / "navigation-profile")],
+                                 capture_output=True,encoding="utf-8",timeout=45)
+        self.assertEqual(process.returncode,0,process.stderr)
+        result = json.loads(process.stdout)
+        self.assertTrue(result["course_menu_clicked"])
+        self.assertTrue(result["assignment_div_navigation"])
+        self.assertTrue(result["transient_frame_recovered"])
+        self.assertEqual(result["writes"],0)
+
+    def test_bridge_failure_retains_safe_category_even_with_nonzero_exit(self):
+        browser = browser_module.Browser(self.temp.name)
+        response = subprocess.CompletedProcess([],1,
+            json.dumps({"ok":False,"code":"NAVIGATION_NOT_FOUND","error":"cookie=private"}),"private stderr")
+        with patch.object(browser,"endpoint",return_value="http://127.0.0.1:1"), \
+                patch.object(browser,"node",return_value="node"),patch.object(browser,"package",return_value="unused"), \
+                patch.object(browser_module.subprocess,"run",return_value=response):
+            with self.assertRaisesRegex(ValueError,"NAVIGATION_NOT_FOUND") as error:
+                browser.call("student","browse",{"view":"assignments"})
+        self.assertNotIn("private",str(error.exception))
+        self.assertNotIn("expired",str(error.exception))
 
 
 class ChaoxingServiceTests(unittest.TestCase):

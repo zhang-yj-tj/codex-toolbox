@@ -3,8 +3,10 @@ import importlib.util
 import json
 import os
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+import urllib.error
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("importer_entry",ROOT / "plugins/plugin-importer/main.py")
@@ -26,6 +28,63 @@ class MemoryStore:
 
 
 class ImporterTests(unittest.TestCase):
+    def test_basic_auth_probe_uses_supported_endpoint_without_reading_tokens(self):
+        class Response:
+            status = 200
+            def __enter__(self): return self
+            def __exit__(self,*unused): pass
+            def read(self,*unused): raise AssertionError("Token-list body must never be read")
+        requests = []
+        class Opener:
+            def open(self,request,timeout):
+                requests.append(request)
+                return Response()
+        with patch.object(module.urllib.request,"build_opener",return_value=Opener()):
+            module.check_password("synthetic-only")
+        self.assertEqual(requests[0].full_url,module.SOURCE.split("/toolbox/")[0] + "/api/v1/users/zhang-yj/tokens")
+        self.assertEqual(requests[0].get_method(),"GET")
+        self.assertTrue(requests[0].get_header("Authorization").startswith("Basic "))
+
+    def test_probe_only_bad_credentials_trigger_authentication_failed(self):
+        for status in (401,403,404,405,500):
+            failure = module.urllib.error.HTTPError(module.API,status,"synthetic",{},None)
+            class Opener:
+                def open(self,*args,**kwargs): raise failure
+            with self.subTest(status=status), patch.object(module.urllib.request,"build_opener",return_value=Opener()):
+                expected = module.AuthenticationFailed if status == 401 else ValueError
+                with self.assertRaises(expected) as caught:
+                    module.check_password("synthetic-only")
+                if status != 401:
+                    self.assertNotIsInstance(caught.exception,module.AuthenticationFailed)
+
+    def test_all_actions_resolve_same_shared_store_across_install_paths(self):
+        path = Path("synthetic-shared") / "plugin-importer-gogs.dpapi"
+        with patch.object(module,"default_store",return_value=path):
+            first = module.credential_store(SimpleNamespace(credential_file=None))
+            second = module.credential_store(SimpleNamespace(credential_file=None))
+        self.assertEqual(first.path,second.path)
+        self.assertEqual(first.path,path)
+        explicit = module.credential_store(SimpleNamespace(credential_file=Path("isolated-test.dpapi")))
+        self.assertEqual(explicit.path,Path("isolated-test.dpapi"))
+
+    def test_cli_errors_never_pause_or_replace_error_with_eof(self):
+        with patch.object(module.sys,"argv",["main.py","publish"]), \
+                patch.object(module.sys.stdin,"isatty",return_value=True), patch("builtins.input") as prompt:
+            module.pause_for_desktop()
+            prompt.assert_not_called()
+        with patch.object(module.sys,"argv",["main.py"]), \
+                patch.object(module.sys.stdin,"isatty",return_value=True), patch("builtins.input",side_effect=EOFError):
+            module.pause_for_desktop()
+
+    def test_git_trust_is_scoped_to_exact_checkout_and_does_not_write_global_config(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(module.shutil,"which",return_value="git"), \
+                patch.object(module.subprocess,"run",return_value=SimpleNamespace(returncode=0,stdout="ok")) as run:
+            module.git(Path(directory),"status","--porcelain")
+            command = run.call_args.args[0]
+            self.assertIn("safe.directory=" + Path(directory).resolve().as_posix(),command)
+            self.assertNotIn("safe.directory=*",command)
+            self.assertNotIn("--global",command)
+
     def test_first_setup_prompts_once_and_following_setup_reuses(self):
         store = MemoryStore()
         calls = []

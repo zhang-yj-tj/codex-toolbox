@@ -1,4 +1,25 @@
-# chaoxing-toolbox 0.1.0 最终导入审查
+# chaoxing-toolbox 0.1.1 最终导入审查
+
+## 0.1.1：Issue #1 导航与诊断
+
+复核最终 plugin.json → 两角色 Skill / workflow → mcp.json → main.py → chaoxing-browser main.py/core.py → browser.py → bridge.cjs。课程入口在真实菜单加载后点击“课程”，不再假定 t=course 已切换 iframe；作业导航识别精确标签的原生 a/button/role/onclick 菜单，多个目标拒绝猜测。等待课程/作业列表可读，无法导航时即使提供 url 也不伪报已切页。读取时对瞬时 iframe 导航/分离做有限只读重试，写回不重试。保留快照指纹、身份、上下文、分数、幂等及原生确认规则。
+
+bridge 返回明确错误类别；Python 即使收到非零退出码也先解析安全 JSON，分别报告 LOGIN_REQUIRED、NAVIGATION_NOT_FOUND/AMBIGUOUS/NOT_READY、PAGE_NOT_READY/TIMEOUT、UNSUPPORTED_PAGE 等。只在明确登录页时报告登录需求，不从超时推断过期。错误不暴露原始 stderr、Cookie 或页面参数。
+
+### 最终断点表
+
+| ID | 最终处理与触发 | 所有者适用决定 |
+|---|---|---|
+| CX-TEACHER-WRITE-01 | 保留预览、幂等和读回；明确要求批改并提交后直接执行，新增导航不改变写回 | 既有教师端明确提交不重复确认决定 |
+| CX-STUDENT-SUBMIT-01 | 保留最终提交前展示内容并等待本次确认；草稿无新增确认 | 既有学生端最终提交确认决定 |
+| CX-NATIVE-DIALOG-01 | 仍仅处理当前已授权操作的一次匹配 JS confirm，不批准其他弹窗 | 既有教师/学生限定原生确认决定 |
+| CX-SIGNIN-OUT-01 | 签到/刷课等仍不可达 | 原有课程与作业范围，不新增签到能力 |
+
+新增/删除人工断点：无；最终包内人工审批仍 1 类 CX-STUDENT-SUBMIT-01；待决 ID：无。导航不支持时的技术拒绝、目标必要输入和登录认证不是新增包内审批。两份 Skill allow_implicit_invocation: true 不变，服务和插件均升至 0.1.1，仍只发布 Gogs，不安装到用户真实环境。
+
+真实隔离 Chromium 夹具已复现“参数无效直到点击课程菜单”和非 a 标签的作业菜单，新增课程中转页延迟跳转、菜单隐藏重复文字；含动态 iframe、临时 context 销毁、歧义拒绝及零写请求回归。原教师评分/退回、学生草稿/提交路径保持原验证。所有者同意后复用原独立学生配置打开窗口并人工登录，在临时新标签只读实测：课程列表、原生课程链接进入、作业列表及 iframe 检查均通过；不改原标签，不评分或提交，不更改真实插件安装/配置。该结果只证明当前学生测试租户的只读路径，不代表全部学校、教师写回或学生提交均已实测。完整结果见 docs/validation.md。
+
+以下为 0.1.0 历史来源及原始融合审查：
 
 ## 来源与范围
 

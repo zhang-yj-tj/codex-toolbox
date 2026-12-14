@@ -107,11 +107,28 @@ class Browser:
 
     def call(self, role, operation, args):
         request = {"role": role, "operation": operation, "args": args, "endpoint": self.endpoint(role)}
-        process = subprocess.run([self.node(), str(ROOT / "bridge.cjs"), str(self.package())],
-            input=json.dumps(request), capture_output=True, encoding="utf-8", timeout=80)
-        if process.returncode:
-            raise ValueError("Browser operation failed; page may be unsupported or the login expired")
-        result = json.loads(process.stdout)
-        if not result.get("ok"):
-            raise ValueError(result.get("error", "Browser operation failed"))
+        try:
+            process = subprocess.run([self.node(), str(ROOT / "bridge.cjs"), str(self.package())],
+                input=json.dumps(request), capture_output=True, encoding="utf-8", timeout=80)
+        except subprocess.TimeoutExpired:
+            raise ValueError("BROWSER_TIMEOUT: bridge timed out; inspect actual state before retrying, login expiry is not assumed") from None
+        try:
+            result = json.loads(process.stdout)
+        except (ValueError, TypeError):
+            raise ValueError("BRIDGE_PROTOCOL_ERROR: bridge returned no valid JSON; raw stderr was not exposed") from None
+        if not isinstance(result, dict):
+            raise ValueError("BRIDGE_PROTOCOL_ERROR: bridge returned an invalid response")
+        if process.returncode or not result.get("ok"):
+            messages = {
+                "LOGIN_REQUIRED":"Role browser is on a login page; complete login there",
+                "PAGE_NOT_READY":"Frames are still navigating; retry the read after the page settles",
+                "PAGE_TIMEOUT":"Page/navigation timed out; login expiry is not assumed",
+                "NAVIGATION_NOT_FOUND":"Native course navigation was not found; inspect the page or provide its read-page URL",
+                "NAVIGATION_AMBIGUOUS":"Multiple native navigation targets match; inspect the page instead of guessing",
+                "NAVIGATION_NOT_READY":"Requested list did not become readable; inspect the page, login expiry is not assumed",
+                "UNSUPPORTED_VIEW":"Unsupported view for this role",
+                "UNSUPPORTED_PAGE":"Browser operation failed on the current page; inspect its template and role browser"
+            }
+            code = result.get("code") if result.get("code") in messages else "UNSUPPORTED_PAGE"
+            raise ValueError(code + ": " + messages[code])
         return result["result"]

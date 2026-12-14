@@ -1,5 +1,15 @@
 # 验证范围与已知限制
 
+## 2026-12-14：管理器 0.2.3、导入器 0.2.1、超星 0.1.1
+
+- 最终完整回归 91 项，90 通过、1 项真实 Codex 安装集成默认跳过；两项实际 Chromium 夹具、DPAPI、服务生命周期与 MCP 检查均执行。目录锁/validate、5 份相关 Skill 结构/策略、Git diff 检查及便携包通过。
+- 目录 7 个插件、2 个配套服务；承接上次未发布的 MifBlender 接入，仍固定关闭生成式。list/plan 实测输出 display_name、summary；简介来自 ChatGPT manifest.shortDescription，回退目录 description。名称/简介检索与回退测试通过。
+- Issue #2：按 Gogs 0.14.4 官方源码改用支持 Basic 的固定用户 tokens GET，只检查状态、不读取响应正文或创建 Token。真实已存 DPAPI 密码校验通过；真实 setup 复用验证返回 reused=true，无弹窗，凭据文件更新时间不变。setup/publish/feedback 统一 credential_store；接口/权限/网络错误不当成坏密码。CLI 非交互 EOF 与 Git 精确目录信任测试通过。
+- Issue #1：真实 Chromium 拦截网络夹具覆盖课程菜单延迟加载、参数不生效、非 a 标签作业入口、课程中转页延迟跳转、隐藏重复菜单文字、iframe context 销毁重读、菜单歧义拒绝及登录分类；导航夹具未发写请求。原评分/退回/草稿/提交回归路径继续保留。
+- 所有者同意测试后，在现有独立学生配置窗口人工登录，使用临时新标签完成真实只读复验：课程列表、原生课程链接进入、作业列表及 iframe 检查均通过。不输出课程/学生私有内容，不改原标签，不评分或提交，不改变实际 Codex 插件或服务安装。当前账号/租户只读路径已验收，不外推全部租户或真实写回能力。
+- 修改的所有运行时 Skill 保持 allow_implicit_invocation: true；导入的逐项审批、可见性决定及反馈的提出/关闭确认、超星学生最终提交确认均保留；没有新增人工审批。
+- 已有两个 Issue 仅做认证读取和同步。关闭必须在修复证据预览后另获确认；本次发布不自动关闭。
+
 ## 2026-12-14：管理器 0.2.2 与 MifBlender 接入 0.1.0
 
 - 当前目录 7 个插件、2 个 python-http 服务；MifBlender 内部 add-on 不计入此服务列表。lock-catalog / validate 通过。

@@ -89,16 +89,29 @@ class ToolboxTests(unittest.TestCase):
         manifest_path = self.repo / "plugins/toolbox-manager/plugin.json"
         manifest = read_json(manifest_path)
         manifest["extensions"]["com.openai"]["interface"]["displayName"] = "专用中文展示名称"
+        manifest["extensions"]["com.openai"]["interface"]["shortDescription"] = "创建模型与渲染预览"
         atomic_json(manifest_path, manifest)
         results = self.manager.list("中文展示")["plugins"]
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["display_name"], "专用中文展示名称")
         self.assertEqual(results[0]["title"], "专用中文展示名称")
         self.assertEqual(results[0]["id"], "toolbox-manager")
+        self.assertEqual(results[0]["summary"], "创建模型与渲染预览")
+        self.assertEqual(self.manager.list("渲染预览")["plugins"][0]["id"], "toolbox-manager")
         self.assertEqual(self.manager.list("toolbox-manager")["plugins"][0]["display_name"],
                          "专用中文展示名称")
         self.assertEqual(self.manager.plan("toolbox-manager")["display_name"], "专用中文展示名称")
         self.assertEqual(Catalog(self.repo).plugins["toolbox-manager"]["title"], "工具库管理器")
+
+    def test_list_summary_falls_back_without_hiding_catalog_description(self):
+        directory = self.repo / "plugins/toolbox-manager"
+        manifest = read_json(directory / "plugin.json")
+        manifest["extensions"]["com.openai"]["interface"]["shortDescription"] = "  "
+        atomic_json(directory / "plugin.json", manifest)
+        item = Catalog(self.repo).listing("toolbox-manager")
+        self.assertEqual(item["summary"], item["description"])
+        self.assertTrue(item["summary"])
+        self.assertIn("安装",item["summary"])
 
     def test_list_display_name_fallbacks_and_legacy_manifest(self):
         directory = self.repo / "plugins/toolbox-manager"

@@ -6,11 +6,11 @@
   "plugins": [
     {
       "id": "toolbox-manager",
-      "version": "0.2.2",
+      "version": "0.2.3",
       "title": "工具库管理器",
       "description": "通过自然语言查询、安装、更新和验证个人工具库。",
       "path": "plugins/toolbox-manager",
-      "sha256": "fb506b6ff20cd406e7544da6043d0d6a13ec3e30f30ff0d9f3d5531a7b8dce35",
+      "sha256": "f6db28c6b0536316ec1bf85846c866b02cd9f494415155753ad9a819a71b9f16",
       "platforms": [
         "windows",
         "linux",
@@ -20,11 +20,11 @@
     },
     {
       "id": "plugin-importer",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "title": "插件导入与改造",
       "description": "导入检查与 Gogs Issue 故障跟踪：自动整理脱敏草稿，提出和修复后关闭分别等待人工确认；不创建分支。",
       "path": "plugins/plugin-importer",
-      "sha256": "8432e763cb19b4329c7692295e8e28e8810c5b4dbc2b280acf3b43e9e4ccb9e7",
+      "sha256": "5274007d841ad53aa6a443d4467c0e9813481862152101bfecbb4ba5d45452b7",
       "platforms": [
         "windows",
         "linux",
@@ -78,11 +78,11 @@
     },
     {
       "id": "chaoxing-toolbox",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "title": "超星融合工具箱（实验版）",
-      "description": "教师/学生角色隔离 MCP：课程章节、作业阅卷、评分读回、草稿和确认后提交；待真实账号验收。",
+      "description": "教师/学生角色隔离 MCP：课程章节、作业阅卷、评分读回、草稿和确认后提交；当前学生测试租户只读通过，写回及其他租户仍待验收。",
       "path": "plugins/chaoxing-toolbox",
-      "sha256": "540c31376ba18993423e25a6849172e363b67ef67f3099a63d0352e525c18515",
+      "sha256": "f3a8144ae7fb50b01247ff6abab6014c9f4ff817a9d5b159c4e93651444dfccd",
       "platforms": [
         "windows",
         "linux",
@@ -126,7 +126,7 @@
     },
     {
       "id": "chaoxing-browser",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "description": "超星独立浏览器桥接；Python 3.11、Node 20、已有 Chrome/Edge，内置固定 Playwright Core，不自动安装运行环境。",
       "runner": "python-http",
       "entrypoint": "main.py",
@@ -134,7 +134,7 @@
         "type": "bundled",
         "path": "services/chaoxing-browser"
       },
-      "sha256": "b2536cc91cf0a7f905c070d112c45fb4de3ea71134fee463b38e6227a17801fb",
+      "sha256": "449eac4127853ba5d2242f156b9b0704e56a10559355a48ff998dbe0b61cacb1",
       "depends_on": [],
       "platforms": [
         "windows",

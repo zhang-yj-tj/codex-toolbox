@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "plugin-importer",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Inspect and import marketplace plugins; record plugin failures and track fixes in Gogs Issues, with separate human confirmation before submission and closure.",
   "author": {
     "name": "zhang-yj-tj"

@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "chaoxing-toolbox",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Chaoxing teacher/student browser MCP and automatically discoverable skills. Experimental, real-account acceptance pending.",
   "author": {
     "name": "zhang-yj and contributors"

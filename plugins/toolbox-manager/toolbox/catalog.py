@@ -132,6 +132,7 @@ class Catalog:
         item = dict(self.plugins[plugin_id])
         directory = inside(self.root, item["path"])
         display_name = None
+        summary = None
         for relative in ("plugin.json", ".codex-plugin/plugin.json"):
             path = inside(directory, relative)
             if not path.is_file():
@@ -139,14 +140,19 @@ class Catalog:
             manifest = read_json(path)
             if not isinstance(manifest, dict):
                 raise ToolboxError(f"Invalid plugin manifest: {plugin_id}")
-            value = manifest
-            for key in ("extensions", "com.openai", "interface", "displayName"):
-                value = value.get(key) if isinstance(value, dict) else None
-            if isinstance(value, str) and value.strip():
-                display_name = value.strip()
-                break
+            interface = manifest
+            for key in ("extensions", "com.openai", "interface"):
+                interface = interface.get(key) if isinstance(interface, dict) else None
+            if isinstance(interface, dict):
+                name = interface.get("displayName")
+                brief = interface.get("shortDescription")
+                if display_name is None and isinstance(name, str) and name.strip():
+                    display_name = name.strip()
+                if summary is None and isinstance(brief, str) and brief.strip():
+                    summary = " ".join(brief.split())
         item["display_name"] = display_name or item.get("title") or plugin_id
         item["title"] = item["display_name"]
+        item["summary"] = summary or " ".join(str(item.get("description") or "暂无功能简介").split())
         return item
 
     def plan(self, plugin_id, state):
@@ -158,9 +164,11 @@ class Catalog:
         for entry in entries:
             if platform not in entry.get("platforms", ["windows", "linux", "darwin"]):
                 raise ToolboxError(f"Unsupported platform for {entry['id']}: {platform}")
+        presentation = self.listing(plugin_id)
         return {
             "plugin": plugin_id,
-            "display_name": self.listing(plugin_id)["display_name"],
+            "display_name": presentation["display_name"],
+            "summary": presentation["summary"],
             "marketplace_source": self.marketplace_source,
             "version": self.plugins[plugin_id]["version"],
             "services": [{"id": item["id"], "version": item["version"]} for item in entries[1:]],

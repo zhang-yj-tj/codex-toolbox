@@ -13,8 +13,8 @@ import urllib.error
 import urllib.request
 
 SOURCE = "https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox.git"
-API = "https://git.home.zhangyjfile.top:8088/api/v1/user"
 USERNAME = "zhang-yj"
+API = "https://git.home.zhangyjfile.top:8088/api/v1/users/" + USERNAME + "/tokens"
 BRANCH = "main"
 
 
@@ -91,20 +91,30 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         raise ValueError("Gogs credential redirects are refused")
 
 
+def credential_store(args):
+    """One DPAPI store for setup, publishing and every remote feedback action."""
+    return Store(args.credential_file or default_store())
+
+
 def check_password(password):
     basic = base64.b64encode((USERNAME + ":" + password).encode()).decode()
     request = urllib.request.Request(API,headers={"Authorization":"Basic " + basic})
     try:
         with urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect()).open(request,timeout=20) as response:
-            user = json.load(response)
+            # Gogs 0.14.4 /user is token-only. This GET is protected by
+            # reqBasicAuth; do not read its token-list body or create a token.
+            if response.status != 200:
+                raise ValueError("Gogs Basic authentication probe returned an unsupported status")
     except urllib.error.HTTPError as exc:
-        if exc.code in {401,403}:
+        if exc.code == 401:
             raise AuthenticationFailed("Gogs rejected the credential; run setup to enter the current password") from None
+        if exc.code in {404,405}:
+            raise ValueError("Gogs Basic authentication probe is unsupported; saved credential was not changed") from None
+        if exc.code == 403:
+            raise ValueError("Gogs denied the Basic authentication probe; check server permissions, not a new password") from None
         raise ValueError("Gogs authentication check unavailable") from None
     except (OSError,ValueError):
         raise ValueError("Gogs authentication check unavailable; saved credential was not changed") from None
-    if user.get("username",user.get("login")) != USERNAME:
-        raise AuthenticationFailed("Gogs returned a different account")
 
 
 def prompt_password():
@@ -160,7 +170,10 @@ def git(repo,*arguments,password=None,timeout=45):
     if not executable:
         raise ValueError("Git is required")
     with tempfile.TemporaryDirectory(prefix="toolbox-no-hooks-") as hooks:
-        result = subprocess.run([executable,"-c","core.hooksPath=" + hooks,*arguments],cwd=repo,
+        # Trust this explicitly selected checkout only, even when the host's
+        # execution identity differs. No wildcard or persistent Git config.
+        result = subprocess.run([executable,"-c","safe.directory=" + Path(repo).resolve().as_posix(),
+            "-c","core.hooksPath=" + hooks,*arguments],cwd=repo,
             env=safe_environment(password),capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=timeout)
     if result.returncode:
         # Never replay Git stderr, which may include transport headers/configuration.
@@ -226,7 +239,7 @@ def main():
         return feedback_command(args)
     if args.feedback_action:
         raise ValueError("A feedback subcommand must follow feedback")
-    store = Store(args.credential_file or default_store())
+    store = credential_store(args)
     if args.action == "setup":
         result = setup(store)
     elif args.action == "status":
@@ -274,7 +287,7 @@ def feedback_command(args):
                 saved = record.get("submit_digest" if action == "submit" else "close_digest")
                 if not args.confirm or args.confirm != expected or args.confirm != saved:
                     raise ValueError("Show the exact preview and wait for human approval before this action")
-            store = Store(args.credential_file or default_store())
+            store = credential_store(args)
             password = store.load()
             if not password:
                 raise ValueError("Run setup to enter and encrypt the Gogs password before remote feedback")
@@ -286,15 +299,21 @@ def feedback_command(args):
     print(json.dumps(result,ensure_ascii=True))
 
 
+def pause_for_desktop():
+    if len(sys.argv) == 1 and sys.stdin.isatty():
+        try:
+            input("Press Enter to close...")
+        except (EOFError, OSError):
+            pass
+
+
 if __name__ == "__main__":
     try:
         main()
     except Exception as exc:
         message = str(exc) if isinstance(exc,ValueError) else "Setup/publish failed. Verify the Gogs destination, account and local runtime; no credential is printed."
         print(json.dumps({"ok":False,"error":message}))
-        if sys.stdin.isatty():
-            input("Press Enter to close...")
+        pause_for_desktop()
         raise SystemExit(1)
     else:
-        if len(sys.argv) == 1 and sys.stdin.isatty():
-            input("Press Enter to close...")
+        pause_for_desktop()

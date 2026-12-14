@@ -7,7 +7,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 
 
@@ -161,7 +161,7 @@ def main():
         body = json.loads(args.request.read_text(encoding="utf-8"))
         print(json.dumps(dispatch(args.home,args.role,body["name"],body.get("arguments",{})),ensure_ascii=False))
         return
-    print("超星融合插件 0.1.0（实验版）\n通过 Codex 的教师/学生 MCP 使用。请由工具库管理器准备并启动 chaoxing-browser。")
+    print("超星融合插件 0.1.1（实验版）\n通过 Codex 的教师/学生 MCP 使用。请由工具库管理器准备并启动 chaoxing-browser。")
     print(json.dumps(call(args.home,args.role,"health",{}),ensure_ascii=False))
 
 

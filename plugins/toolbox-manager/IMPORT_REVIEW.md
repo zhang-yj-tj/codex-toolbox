@@ -1,4 +1,8 @@
-# toolbox-manager 0.2.2 最终包审查
+# toolbox-manager 0.2.3 最终包审查
+
+## 0.2.3 功能简介
+
+所有者补充要求每次列出插件时简介其功能。复核 list/plan → Catalog.listing，以及 manage-toolbox 最终正文：输出 display_name、summary，优先读取 ChatGPT manifest displayName / shortDescription；缺少简介时回退目录 description，原始 description 保留。Skill 明确每行展示名称、版本和一句功能概述，ID 单列，不能仅输出英文 ID/版本。新增简介搜索和回退测试。新增或删除人工审批断点均无；原 MANAGE-MIGRATION-01 边界不变，待决项为零。
 
 ## 0.2.2 显示名称修复
 

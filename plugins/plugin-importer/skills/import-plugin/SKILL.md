@@ -13,7 +13,7 @@ description: Inspect actual Skill/MCP plugin packages before importing or updati
 
 本插件通过 manifest 的 onboardingSkill 指向本 Skill。**首次安装的引导流程必须执行插件根 `main.py setup`，向用户询问上述固定账号的密码并保存，后续直接读取复用。** 密码通过本机遮罩窗口输入，不能要求用户写入聊天、命令参数、Skill 或仓库。若客户端未执行安装引导，在首次使用/首次发布前补做同一 setup；不能声称仅靠 Skill 文本可保证安装界面自动弹窗。
 
-Windows 执行 `python -B <插件根>/main.py setup`；也可直接双击该 main.py，默认进入同一引导。脚本先检查已有加密凭据；有效时不询问密码，缺失或认证已失效时询问，验证 Gogs 返回的账号确为 `zhang-yj` 后使用当前 Windows 用户的 DPAPI 加密保存到 `%LOCALAPPDATA%/CodexToolbox/credentials/plugin-importer-gogs.dpapi`。取消、认证失败或网络失败不覆盖已有凭据；网络故障不误判为需要换密码。升级不清除已有文件。凭据只用于固定 Gogs 地址，不用于 GitHub、SSH root 或其他账号。
+Windows 执行 `python -B <插件根>/main.py setup`；也可直接双击该 main.py，默认进入同一引导。脚本先检查已有加密凭据；有效时不询问密码，缺失或认证已失效时才在 setup 中询问。固定用户名 `zhang-yj` 通过 Gogs 实际支持的 Basic GET `/api/v1/users/zhang-yj/tokens` 校验，仅检查状态、不读取令牌列表正文、不创建 Token；禁止用 token-only 的 `/api/v1/user` 误判密码。验证后以当前 Windows 用户 DPAPI 保存到 `%LOCALAPPDATA%/CodexToolbox/credentials/plugin-importer-gogs.dpapi`。**本插件所有 Skill、发布和问题反馈共用这一个文件，反馈中已保存的密码直接复用，不因切换 Skill、版本或工作目录再次询问。** 取消、认证失败或网络失败不覆盖已有凭据；网络故障/权限或接口错误不误判为需要换密码，DPAPI 受限时切回原用户上下文读取。升级不清除已有文件。凭据只用于固定 Gogs 地址，不用于 GitHub、SSH root 或其他账号。
 
 发布方法、命令及平台限制见 [Gogs 发布与凭据](references/gogs-publishing.md)。此初始化是所有者本次明确要求的认证输入，不新增一次总发布审批；原有逐项断点报告规则仍然有效。
 
