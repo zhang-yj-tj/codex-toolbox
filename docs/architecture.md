@@ -4,7 +4,7 @@
 
 个人工具库使用 GitHub 管理内容及版本，Codex 提供对话入口和插件加载，管理 Skill 编排流程，确定性安装器处理副作用，配套服务承担实际业务。
 
-第一版目标：Windows 上可双击启动；无需第三方 Python 包；可查询目录、计划安装、校验内容、重复安装、启动/停止服务、实际调用 MCP、按版本更新和回滚；任何失败都能区分准备、运行、注册与加载状态。
+v0.2 目标：Windows 上可双击启动；无需第三方 Python 包；管理器直接从 GitHub 原生市场安装与更新插件，负责服务准备和启停；任何失败都能区分准备、运行、注册与加载状态。本地文件/服务可回滚，原生插件历史回滚不在本版实现。
 
 ## 组件关系
 
@@ -16,22 +16,23 @@ flowchart TD
     M --> CAT[项目 catalog: 依赖和校验值]
     M --> A[不可变包目录和安装记录]
     M --> N[官方 Codex CLI]
-    N --> LM[生成的本地版本市场]
-    LM --> P[Codex 安装插件副本]
+    N --> GH[GitHub codex-toolbox 市场]
+    GH --> P[Codex 安装插件副本]
     P --> MCP[MCP stdio 适配器]
     MCP --> SV[用户级配套服务]
     M --> SV
 ```
 
-## 两种清单与两个市场
+## 两种清单与一个市场
 
 | 文件/市场 | 谁读取 | 作用 |
 |---|---|---|
-| 仓库 `.agents/plugins/marketplace.json` | Codex | 发现并首次安装管理插件 |
+| 仓库 `.agents/plugins/marketplace.json` | Codex | 发现并安装管理器及业务插件 |
 | `catalog/catalog.json` | 本项目管理器 | 固定插件版本、服务依赖、平台和内容摘要 |
-| HOME 下生成的市场清单 | Codex | 安装已经校验、注入本机 Python/HOME 的功能插件 |
 
-源市场名为 `codex-toolbox`，生成的本地市场名为 `codex-toolbox-managed`。功能插件只从后者安装，避免源仓库直接安装的插件跳过服务准备。管理器 bootstrap 来自源市场；如要升级管理器本身，可重新安装源市场管理插件并开启新任务。当前不自动迁移或删除另一个市场的同名插件。
+唯一安装来源是 `https://github.com/zhang-yj-tj/codex-toolbox.git`，ref 为 `main`，市场名为 `codex-toolbox`。管理器通过官方 CLI 添加/刷新该市场、检查发布内容，再安装 `PLUGIN@codex-toolbox`。不创建本地市场，不修改插件包。插件实际缓存、登记和启用由 Codex 管理。
+
+HOME 的 `packages/plugins` 仅保存已校验备份。旧版 `codex-toolbox-managed` 的记录与目录保持可读取；检测到同名旧安装时返回 pending，迁移和卸载必须单独授权。更新管理器本身后需要新会话。
 
 ## 安装器架构
 
@@ -56,9 +57,7 @@ HOME/
 ├── operation.lock              操作系统文件锁，进程退出自动释放
 ├── state.json                  当前已准备版本和最近原生注册记录
 ├── transaction.json            版本指针提交日志，仅提交过程中存在
-├── marketplace/
-│   ├── .agents/plugins/marketplace.json
-│   └── plugins/ID/VERSION-DIGEST/  已配置插件，不修改 Codex 缓存
+├── packages/plugins/ID/VERSION-DIGEST/  已校验备份，不是安装来源
 ├── packages/services/ID/VERSION-DIGEST/
 ├── history/PLUGIN/RECEIPT.json  旧插件/服务版本指针
 ├── data/SERVICE/               持久数据，不参加版本目录切换
@@ -75,9 +74,13 @@ HOME/
 
 每个变更操作持有跨进程文件锁。文件写入使用同目录临时文件和 `os.replace`。包目录不可原地更新：先校验来源，再准备新目录，最后切换版本指针。重复操作复用已经验证的包；运行服务按实例身份复用。
 
-市场目录与 state 两个指针文件之间通过 journal 恢复到之前的状态。进程在 journal 存在时中断，下一次变更操作会恢复；只读 status 会提示待恢复。该机制不是分布式事务：正在运行的服务和 Codex 自己的安装状态仍需重新核验，不能宣称宕机后所有外部副作用自动回滚。
+state 提交保留 journal 以兼容旧版中断恢复；下一次变更操作恢复旧 state，只读 status 提示待恢复。恢复过程不会重新生成旧市场。该机制不是分布式事务：正在运行的服务和 Codex 自己的安装状态仍需重新核验，不能宣称宕机后所有外部副作用自动回滚。
 
 服务升级先停止已验证实例，再切换和重启。失败时尽力恢复旧指针并重启旧版本，失败项必须报告。原生 Codex 注册在本地版本提交之后执行；注册失败保留已准备状态供重试，不撤销已有用户数据。
+
+原生安装前核对 GitHub 市场的插件版本、目录摘要和服务依赖是否匹配本地审阅内容；安装后再次检查缓存摘要及 enabled/version 回执。不匹配时返回 pending，不把准备成功当成插件安装成功。GitHub main 的安装机制不提供本项目旧版的本地包回滚能力，因此原生历史回滚参数在任何切换前被拒绝。
+
+配套服务路径与解释器按插件公开支持的配置机制处理；本版没有通用 MCP 配置注入器。服务未就绪、缺少解释器或自定义 HOME 未配置时应明确报告，不能悄悄修改 Codex 缓存。
 
 ## 信任与未来扩展
 

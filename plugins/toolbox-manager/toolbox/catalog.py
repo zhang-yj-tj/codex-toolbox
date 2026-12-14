@@ -122,6 +122,6 @@ class Catalog:
             "version": self.plugins[plugin_id]["version"],
             "services": [{"id": item["id"], "version": item["version"]} for item in entries[1:]],
             "installed": plugin_id in state.get("plugins", {}),
-            "native_registration": "Explicit --register-codex; requires a working Codex CLI",
+            "native_registration": "Install/update defaults to the GitHub codex-toolbox marketplace; --prepare-only skips Codex",
             "data_migration": "Not supported in v1; data-format changes must be handled separately",
         }

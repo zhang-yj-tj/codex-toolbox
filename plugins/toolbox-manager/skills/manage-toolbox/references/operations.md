@@ -4,24 +4,27 @@ All global options precede the subcommand. Examples assume `ENTRY`, `REPO`, and 
 
 ```text
 python ENTRY --repo REPO --home HOME --json list
-python ENTRY --repo REPO --home HOME --json plan local-echo
-python ENTRY --repo REPO --home HOME --json install local-echo --register-codex
-python ENTRY --home HOME --json service start echo-service
-python ENTRY --home HOME --json verify local-echo
+python ENTRY --repo REPO --home HOME --json plan grill-me
+python ENTRY --repo REPO --home HOME --json install grill-me
+python ENTRY --repo REPO --home HOME --json install grill-me --prepare-only
+python ENTRY --home HOME --json verify grill-me
 python ENTRY --home HOME --json status
 python ENTRY --repo REPO --home HOME --json refresh --ref main
-python ENTRY --repo SNAPSHOT --home HOME --json update local-echo --register-codex
-python ENTRY --home HOME --json rollback local-echo --register-codex
-python ENTRY --home HOME --json service stop echo-service
+python ENTRY --repo SNAPSHOT --home HOME --json update grill-me
+python ENTRY --home HOME --json rollback grill-me
 ```
 
-- Exit 0: requested operation succeeded. Preparation without `--register-codex` does not install in Codex.
+- Exit 0: requested operation succeeded. Install/update performs native installation by default; `--prepare-only` does not. The old `--register-codex` flag remains compatible with install/update.
 - Exit 1: invalid input, unsupported state, permission error, integrity failure, or execution error.
 - Exit 3: pending native registration, unhealthy verification, or a reported rollback restart failure.
 - Results use `{ "ok": boolean, "result": ... }`; failures use `{ "ok": false, "error": ... }`.
 - `native_registered` is the last confirmed registration receipt, not a live guarantee. `codex_session_loaded` remains unknown until a real Codex tool call succeeds.
-- If the official Codex CLI is unavailable, the manager still prepares a local marketplace at `HOME/marketplace`. Use the desktop app to add this folder, install the target plugin, and start a new task. Report manual installation separately because the manager has no receipt for it.
+- If the official Codex CLI is unavailable, artifacts/services remain prepared and registration is pending. Use the desktop app's existing GitHub `codex-toolbox` marketplace to install the plugin, then start a new task. No local marketplace is generated. Report manual installation separately because the manager has no receipt for it.
+- Registration calls native plugin list, adds the exact GitHub source on main, confirms its Git source, refreshes only codex-toolbox, verifies the published package/dependencies match preparation, installs PLUGIN@codex-toolbox and checks the cache digest plus enabled/version receipt. It does not change other installed plugins.
+- A legacy PLUGIN@codex-toolbox-managed installation stops registration with a migration message. Existing markets, artifacts and user config are retained; no automatic uninstall/migration is performed.
+- `rollback` restores local artifacts/services only; `native_plugin_rolled_back=false`. Native historical rollback with `--register-codex` is rejected without changing state. A subsequent register also refuses if the prepared historical version differs from GitHub main.
+- Plugin MCP files are unchanged. Ensure the published command is available and configure custom service paths through that plugin's documented supported mechanism. The manager does not inject Python paths or TOOLBOX_HOME into Codex's cache.
 - Windows official npm Codex shims are resolved to `node_modules/@openai/codex/bin/codex.js` and invoked directly with Node. Unknown shell shims are rejected. Use a native `codex.exe`, the official npm installation, or the desktop app. Do not weaken the sandbox or change unrelated config.
-- State lives outside the source checkout: packages, marketplace, state, history, config, data, logs, run receipts, and source snapshots under HOME.
+- State lives outside the source checkout: packages, state, history, config, data, logs, run receipts, and source snapshots under HOME. packages/plugins contains retained backups, not an installation market. Old marketplace artifacts remain readable for recovery.
 - Services use the `python-http` contract documented by the repository. Unrecognized runners (Docker, Windows Services, npm, pip) are rejected in v1; do not invent a successful installation for them.
 - Code artifacts are retained. Uninstallation, garbage collection, automatic startup at login, and data purges are intentionally not implemented in v1.

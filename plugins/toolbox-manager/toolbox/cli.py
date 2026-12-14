@@ -33,8 +33,13 @@ def parser():
     for name in ["plan", "install", "update", "register", "verify", "rollback"]:
         command = commands.add_parser(name)
         command.add_argument("plugin")
-        if name in {"install", "update", "rollback"}:
-            command.add_argument("--register-codex", action="store_true")
+        if name in {"install", "update"}:
+            mode = command.add_mutually_exclusive_group()
+            mode.add_argument("--register-codex", dest="register_codex", action="store_true", help="Install through Codex from GitHub (default)")
+            mode.add_argument("--prepare-only", dest="register_codex", action="store_false", help="Prepare verified artifacts/services without installing in Codex")
+            command.set_defaults(register_codex=True)
+        if name == "rollback":
+            command.add_argument("--register-codex", action="store_true", help="Unsupported: rejected before changing state")
     service = commands.add_parser("service")
     service.add_argument("action", choices=["start", "stop"])
     service.add_argument("service")
@@ -87,7 +92,8 @@ def main(argv=None):
         result = dispatch(args)
         pending = (result.get("registration", {}).get("status") == "pending"
                    or (args.command == "register" and result.get("status") == "pending"))
-        failed_check = args.command == "verify" and not result.get("services_healthy", False)
+        failed_check = args.command == "verify" and (not result.get("services_healthy", False)
+                                                      or not result.get("native_registered", False))
         failed_restart = bool(result.get("restart_failures"))
         code = 3 if pending or failed_check or failed_restart else 0
         print(json.dumps({"ok": code == 0, "result": result}, ensure_ascii=False, indent=2))

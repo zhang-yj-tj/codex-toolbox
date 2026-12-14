@@ -77,10 +77,9 @@ def mutation_lock(home, timeout=10):
     home = Path(home)
     home.mkdir(parents=True, exist_ok=True)
     path = home / "operation.lock"
-    with path.open("a+b") as stream:
-        if path.stat().st_size == 0:
-            stream.write(b"0")
-            stream.flush()
+    # Windows permits locking past EOF. Writing an initial byte before taking
+    # the lock races with another process that has already locked that byte.
+    with path.open("a+b", buffering=0) as stream:
         deadline = time.monotonic() + timeout
         while True:
             try:

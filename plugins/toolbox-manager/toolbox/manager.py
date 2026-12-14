@@ -14,7 +14,10 @@ from . import services
 from .storage import (ToolboxError, atomic_json, copy_tree, default_home, download,
                       identifier, inside, mutation_lock, read_json, safe_unzip, tree_digest)
 
-MARKET = "codex-toolbox-managed"
+MARKET = "codex-toolbox"
+MARKET_SOURCE = "https://github.com/zhang-yj-tj/codex-toolbox.git"
+MARKET_REF = "main"
+LEGACY_MARKET = "codex-toolbox-managed"
 
 
 class Manager:
@@ -33,23 +36,10 @@ class Manager:
             raise ToolboxError("Unsupported installation state schema")
         return state
 
-    def _marketplace(self, state):
-        entries = []
-        root = self.home / "marketplace"
-        for key, item in sorted(state["plugins"].items()):
-            path = inside(self.home, item["artifact"])
-            relative = path.relative_to(root).as_posix()
-            entries.append({"name": key, "source": {"source": "local", "path": "./" + relative},
-                            "policy": {"installation": "AVAILABLE", "authentication": "ON_USE"},
-                            "category": "Developer Tools"})
-        atomic_json(root / ".agents/plugins/marketplace.json", {
-            "name": MARKET, "interface": {"displayName": "My Toolbox · Installed Versions"}, "plugins": entries})
-
     def _recover(self):
         path = self.home / "transaction.json"
         if path.exists():
             journal = read_json(path)
-            self._marketplace(journal["before"])
             atomic_json(self.home / "state.json", journal["before"])
             path.unlink()
 
@@ -57,11 +47,9 @@ class Manager:
         journal = self.home / "transaction.json"
         atomic_json(journal, {"before": before})
         try:
-            self._marketplace(after)
             atomic_json(self.home / "state.json", after)
         except Exception:
             # Retain the journal if restoration itself fails (e.g. disk full).
-            self._marketplace(before)
             atomic_json(self.home / "state.json", before)
             journal.unlink()
             raise
@@ -102,14 +90,8 @@ class Manager:
                 safe_unzip(archive, directory)
             if tree_digest(directory) != item["sha256"]:
                 raise ToolboxError(f"Content verification failed for {item['id']}")
-            if kind == "plugins" and (directory / "mcp.json").exists():
-                mcp = read_json(directory / "mcp.json")
-                for server in mcp.get("mcpServers", {}).values():
-                    if server.get("type") == "stdio" and server.get("command") == "python":
-                        server["command"] = sys.executable
-                        server.setdefault("env", {})["TOOLBOX_HOME"] = str(self.home)
-                atomic_json(directory / "mcp.json", mcp)
-            relative = ("marketplace/plugins" if kind == "plugins" else "packages/services")
+            # Retained artifacts are backups, never a Codex marketplace or edited install source.
+            relative = ("packages/plugins" if kind == "plugins" else "packages/services")
             relative += f"/{item['id']}/{item['version']}-{item['sha256'][:12]}"
             destination = inside(self.home, relative)
             installed_digest = tree_digest(directory)
@@ -140,7 +122,7 @@ class Manager:
                 if expected and expected != digest:
                     raise ToolboxError(f"Shared service conflict: {service_id} is pinned by {other_id}. Coordinated upgrades are not supported in v1.")
 
-    def install(self, plugin_id, register=False):
+    def install(self, plugin_id, register=True):
         plugin_id = identifier(plugin_id)
         with mutation_lock(self.home):
             self._recover()
@@ -193,12 +175,12 @@ class Manager:
             return {"plugin": plugin_id, "version": candidate["version"], "changed": not unchanged,
                     "prepared": True, "registration": registration,
                     "services": [s["id"] for s in dependencies],
-                    "next": "Start required services, verify, and open a new Codex session after registration"}
+                    "next": "Check registration, start required services, verify, and open a new Codex session"}
 
     def _codex(self, arguments):
         executable = shutil.which("codex")
         if not executable:
-            raise ToolboxError("Codex CLI not found. Install the official CLI or install the prepared plugin through the desktop UI.")
+            raise ToolboxError("Codex CLI not found. Use the official CLI, or install from the GitHub codex-toolbox marketplace in the desktop UI. No local marketplace is generated.")
         prefix = [executable]
         # Invoke the official npm entry with Node, never interpolate a .cmd command line.
         if os.name == "nt" and Path(executable).suffix.lower() in {".cmd", ".bat"}:
@@ -217,6 +199,28 @@ class Manager:
         except ValueError as exc:
             raise ToolboxError("Codex did not return JSON; update the CLI and retry") from exc
 
+    def _check_market_package(self, root, plugin_id, prepared):
+        """Never install different code/dependencies than the reviewed preparation."""
+        root = Path(root)
+        native = read_json(root / ".agents/plugins/marketplace.json")
+        remote = Catalog(root)
+        remote.verify()
+        if native.get("name") != MARKET or remote.raw["marketplace"] != MARKET:
+            raise ToolboxError("Unexpected GitHub marketplace identity")
+        package = remote.plugins.get(plugin_id)
+        entry = next((x for x in native.get("plugins", []) if x.get("name") == plugin_id), None)
+        if not package or not entry:
+            raise ToolboxError("Plugin is not published in the GitHub marketplace")
+        source = entry.get("source", {})
+        if (source.get("source") != "local"
+                or inside(root, source.get("path", "")) != inside(root, package["path"])):
+            raise ToolboxError("GitHub marketplace plugin path does not match its catalog")
+        dependencies = {s["id"]: s["sha256"] for s in remote.dependencies(plugin_id)}
+        if (package["version"] != prepared["version"]
+                or package["sha256"] != prepared["source_sha256"]
+                or dependencies != prepared.get("requires", {})):
+            raise ToolboxError("GitHub release differs from the prepared version. Refresh, review and update this plugin before retrying; historical native rollback is not supported.")
+
     def _register(self, plugin_id):
         state = self.state()
         if plugin_id not in state["plugins"]:
@@ -228,17 +232,43 @@ class Manager:
                 raise ToolboxError("Prepared service no longer matches the plugin's pinned dependency")
             self._verify_installed(service)
         try:
-            self._codex(["plugin", "marketplace", "add", str(self.home / "marketplace"), "--json"])
+            current = self._codex(["plugin", "list", "--json"])
+            if any(x.get("name") == plugin_id and x.get("marketplaceName") == LEGACY_MARKET
+                   for x in current.get("installed", [])):
+                raise ToolboxError("Legacy installation detected in codex-toolbox-managed. Explicitly migrate that plugin before installing from GitHub; no plugin or marketplace was removed.")
+            market = self._codex(["plugin", "marketplace", "add", MARKET_SOURCE, "--ref", MARKET_REF, "--json"])
+            if market.get("marketplaceName") != MARKET or not market.get("installedRoot"):
+                raise ToolboxError("Codex did not confirm the GitHub marketplace root")
+            configured = self._codex(["plugin", "marketplace", "list", "--json"])
+            configured = next((m for m in configured.get("marketplaces", []) if m.get("name") == MARKET), {})
+            origin = configured.get("marketplaceSource", {})
+            if origin.get("sourceType") != "git" or origin.get("source") != MARKET_SOURCE:
+                raise ToolboxError("codex-toolbox is configured with a different source; inspect it before retrying")
+            upgraded = self._codex(["plugin", "marketplace", "upgrade", MARKET, "--json"])
+            if upgraded.get("errors"):
+                raise ToolboxError("GitHub marketplace refresh failed; retry when the source is available")
+            self._check_market_package(market["installedRoot"], plugin_id, state["plugins"][plugin_id])
             receipt = self._codex(["plugin", "add", f"{plugin_id}@{MARKET}", "--json"])
+            if (receipt.get("name") != plugin_id or receipt.get("marketplaceName") != MARKET
+                    or receipt.get("pluginId") != f"{plugin_id}@{MARKET}"
+                    or receipt.get("version") != state["plugins"][plugin_id]["version"]
+                    or not receipt.get("installedPath")):
+                raise ToolboxError("Codex returned an unexpected plugin install receipt")
+            if tree_digest(Path(receipt["installedPath"])) != state["plugins"][plugin_id]["source_sha256"]:
+                raise ToolboxError("Codex's installed plugin differs from the verified GitHub package")
             installed = self._codex(["plugin", "list", "--json"])
             matches = [x for x in installed.get("installed", []) if x.get("name") == plugin_id
-                       and x.get("marketplaceName") == MARKET and x.get("enabled") is True]
+                       and x.get("marketplaceName") == MARKET and x.get("enabled") is True
+                       and x.get("version") == state["plugins"][plugin_id]["version"]]
             if not matches:
                 raise ToolboxError("Codex did not confirm the plugin is installed and enabled")
             state["plugins"][plugin_id]["native_registered"] = True
+            state["plugins"][plugin_id]["native_marketplace"] = MARKET
+            state["plugins"][plugin_id]["native_installed_path"] = receipt["installedPath"]
             atomic_json(self.home / "state.json", state)
             return {"status": "registered", "new_session_required": True,
-                    "plugin_id": receipt.get("pluginId")}
+                    "plugin_id": receipt.get("pluginId"), "marketplace": MARKET,
+                    "source": MARKET_SOURCE, "version": receipt["version"]}
         except (ToolboxError, subprocess.TimeoutExpired, OSError) as exc:
             state["plugins"][plugin_id]["native_registered"] = False
             atomic_json(self.home / "state.json", state)
@@ -286,10 +316,13 @@ class Manager:
         return {"plugin": plugin_id, "files_valid": True, "services": checks,
                 "services_healthy": all(x["healthy"] for x in checks.values()),
                 "native_registered": item["native_registered"],
+                "native_marketplace": item.get("native_marketplace", "unknown (older receipt)"),
                 "codex_session_loaded": "unknown; verify the actual tool in a new Codex session"}
 
     def rollback(self, plugin_id, register=False):
         plugin_id = identifier(plugin_id)
+        if register:
+            raise ToolboxError("Native historical rollback is not supported by this GitHub-main installer. No state changed. Use rollback without --register-codex only to restore local artifacts/services; it does not roll back the Codex plugin.")
         with mutation_lock(self.home):
             self._recover()
             before = self.state()
@@ -320,9 +353,9 @@ class Manager:
                     services.start(self.home, key, after["services"][key])
                 except Exception:
                     errors.append(key)
-            registration = self._register(plugin_id) if register else {"status": "not_requested"}
             return {"plugin": plugin_id, "version": previous["version"], "rolled_back": True,
-                    "registration": registration, "restart_failures": errors, "data_preserved": True}
+                    "native_plugin_rolled_back": False,
+                    "registration": {"status": "not_requested"}, "restart_failures": errors, "data_preserved": True}
 
     def refresh(self, ref="main"):
         """Fetch a new immutable source snapshot without changing the user's checkout."""

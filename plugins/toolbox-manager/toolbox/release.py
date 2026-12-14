@@ -24,7 +24,8 @@ def bundle(repo, output):
     repo, output = Path(repo).resolve(), Path(output).resolve()
     Catalog(repo).verify()
     output.mkdir(parents=True, exist_ok=True)
-    name = "codex-toolbox-0.1.0.zip"
+    version = read_json(repo / "plugins/toolbox-manager/plugin.json")["version"]
+    name = f"codex-toolbox-{version}.zip"
     archive = output / name
     allowed = {".agents", ".github", "catalog", "docs", "plugins", "services", "schemas", "tests"}
     root_files = {"main.py", "README.md", "LICENSE", "SECURITY.md", "CONTRIBUTING.md", ".gitignore", ".gitattributes", "AGENTS.md"}

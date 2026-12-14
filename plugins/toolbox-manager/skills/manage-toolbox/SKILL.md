@@ -19,17 +19,17 @@ Use the actual available Python 3.11+ executable. Run `main.py --repo REPO --hom
 
 1. Run `doctor`, `validate`, and `list --query QUERY` as appropriate. Report real matches; do not invent catalog entries.
 2. Run `plan PLUGIN` before a new install or update. Resolve material choices from the user's request. Existing authorization to install covers the necessary preparation and registration steps within the execution environment's permissions.
-3. Run `install PLUGIN --register-codex`. This stages exact artifacts and registers the generated `codex-toolbox-managed` market. A result with registration `pending` is partial success, not a working Codex plugin. Read the reason and resolve it when possible. The original `codex-toolbox` source is for discovery/bootstrap; avoid installing a second copy of each functional plugin from that source.
-4. Start the listed dependencies using `service start SERVICE`. Calls are idempotent. The echo service uses a random port, so do not ask the user to select one.
+3. Run `install PLUGIN`. It prepares verified artifacts/services, then uses the official Codex CLI to install `PLUGIN@codex-toolbox` directly from `https://github.com/zhang-yj-tj/codex-toolbox.git` on `main`. It does not generate a local marketplace or rewrite plugin files. `--prepare-only` explicitly skips native installation. Registration `pending` is partial success; read its reason. If an existing `codex-toolbox-managed` installation is detected, report the migration requirement; do not uninstall it or create a duplicate without authorization.
+4. Start the listed dependencies using `service start SERVICE`. Calls are idempotent. Configure each MCP using its documented settings; a custom toolbox HOME is not automatically injected into the plugin. Grill Me has no services.
 5. Run `verify PLUGIN`. Verify a real tool call when the current client exposes it. Otherwise explicitly report that a new session is needed and that client loading has not been verified. Never call a shell-based protocol smoke test proof of native Codex integration.
 
 ## Update and recover
 
-- `refresh --ref main` fetches an immutable snapshot without overwriting the checkout or installed files. Read its `snapshot_repo`, inspect release/code changes relevant to the request, then pass that snapshot as `--repo` for `plan` and `update PLUGIN --register-codex`.
+- `refresh --ref main` fetches an immutable snapshot without overwriting the checkout or installed files. Read its `snapshot_repo`, inspect release/code changes relevant to the request, then pass that snapshot as `--repo` for `plan` and `update PLUGIN`. Native installation refreshes only the GitHub `codex-toolbox` market, checks that the selected published plugin and dependencies match the reviewed artifacts, and installs only the requested plugin. A stale/unpublished snapshot is rejected before plugin installation.
 - Update only the plugins requested by the user. Do not update all packages merely because a newer catalog exists. Keep the same `--home`.
 - If a service startup fails, inspect its log and the returned state. If a version switch failed, the manager attempts pointer recovery and reports restart failures. Verify before trying again; do not loop the same failing operation.
-- `rollback PLUGIN --register-codex` restores retained local artifacts and requires rechecking the service. It preserves data and does not reverse database migrations. v1 does not implement migrations or coordinated shared-service upgrades.
-- Missing credentials or configuration must come from the user or the documented existing integration. Do not invent them or print secret files. v1's echo example requires no external account.
+- `rollback PLUGIN` restores retained local artifacts/services only. It does not roll back the Codex plugin. `rollback --register-codex` is rejected before any change because this installer uses the GitHub main release, not historical native installs. Do not describe local file rollback as a completed plugin rollback. Database migrations and coordinated shared-service upgrades are unsupported.
+- Missing credentials or configuration must come from the user or the documented existing integration. Do not invent them or print secret files.
 - `service stop SERVICE` stops only an authenticated matching local instance. Do not kill arbitrary PIDs or remove user data to force success.
 
 Read [command and state reference](references/operations.md) for exit codes, Windows CLI shims, native registration, and maintenance boundaries.

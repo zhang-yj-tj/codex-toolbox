@@ -27,13 +27,13 @@ def launch(repo=None, home=None):
         ttk.Label(row, text=label, width=20).pack(side="left")
         ttk.Entry(row, textvariable=variable).pack(side="left", fill="x", expand=True)
         ttk.Button(row, text="选择", command=lambda v=variable: choose(v)).pack(side="right", padx=5)
-    selection = tk.StringVar(value="local-echo")
+    selection = tk.StringVar(value="grill-me")
     row = ttk.Frame(frame)
     row.pack(fill="x", pady=10)
     ttk.Label(row, text="插件 ID", width=20).pack(side="left")
     ttk.Entry(row, textvariable=selection).pack(side="left", fill="x", expand=True)
-    register = tk.BooleanVar(value=False)
-    ttk.Checkbutton(frame, text="安装 / 更新时同时注册到 Codex（需要官方 CLI）", variable=register).pack(anchor="w")
+    prepare_only = tk.BooleanVar(value=False)
+    ttk.Checkbutton(frame, text="仅准备文件和依赖服务（不安装到 Codex）", variable=prepare_only).pack(anchor="w")
     controls = ttk.Frame(frame)
     controls.pack(fill="x", pady=10)
     output = tk.Text(frame, wrap="word", font=("Consolas", 10), state="disabled")
@@ -58,7 +58,7 @@ def launch(repo=None, home=None):
         status.set("正在执行，请稍候…")
         # Capture every Tk value before the worker starts.
         chosen_repo, chosen_home = repo_var.get(), home_var.get()
-        plugin, native = selection.get(), register.get()
+        plugin, native = selection.get(), not prepare_only.get()
         def worker():
             try:
                 manager = Manager(chosen_repo or None, chosen_home)
@@ -68,7 +68,7 @@ def launch(repo=None, home=None):
                 elif action == "plan": result = manager.plan(plugin)
                 elif action == "install": result = manager.install(plugin, native)
                 elif action == "verify": result = manager.verify(plugin)
-                elif action == "rollback": result = manager.rollback(plugin, native)
+                elif action == "rollback": result = manager.rollback(plugin)
                 elif action in {"start", "stop"}:
                     ids = list(manager.state()["plugins"].get(plugin, {}).get("requires", {}))
                     result = {"services": [manager.service(action, key) for key in ids]}
@@ -79,7 +79,7 @@ def launch(repo=None, home=None):
 
     for title, action in [("查询目录", "list"), ("环境检查", "doctor"), ("安装计划", "plan"),
                           ("安装 / 更新", "install"), ("启动服务", "start"), ("停止服务", "stop"),
-                          ("验证", "verify"), ("状态", "status"), ("回滚", "rollback")]:
+                          ("验证", "verify"), ("状态", "status"), ("本地文件回滚", "rollback")]:
         button = ttk.Button(controls, text=title, command=lambda a=action: run(a))
         button.pack(side="left", padx=2)
         buttons.append(button)
