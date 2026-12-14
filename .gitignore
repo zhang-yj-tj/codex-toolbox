@@ -11,3 +11,6 @@ runtime.json
 state.json
 transaction.json
 .DS_Store
+
+# Encrypted user credentials are local state, never marketplace content.
+*.dpapi

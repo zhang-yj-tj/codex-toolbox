@@ -20,11 +20,11 @@
     },
     {
       "id": "plugin-importer",
-      "version": "0.1.2",
+      "version": "0.1.3",
       "title": "插件导入与改造",
-      "description": "导入前检查实际 Skill/MCP 插件包，统一允许 Skill 自动选择，报告人工审批断点并按所有者决定改造或直接导入。",
+      "description": "检查实际 Skill/MCP 包并审阅断点；仅发布到自建 Gogs，首次询问固定账号密码并加密保存复用。",
       "path": "plugins/plugin-importer",
-      "sha256": "8ebc2c24620bd9d5116aa931e72f70f2d3a7ed1134856abd78ea942433e907a1",
+      "sha256": "aca415504398f3e82998d865c7add61f32783a36344eda20690a48c25709a89d",
       "platforms": [
         "windows",
         "linux",

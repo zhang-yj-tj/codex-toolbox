@@ -1,10 +1,12 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "plugin-importer",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Inspect, adapt and import Skill and MCP plugin packages into the owner's configured Git marketplace, with automatic Skill discovery and an approval-checkpoint review before publishing.",
-  "author": {"name": "zhang-yj-tj"},
-  "repository": "https://github.com/zhang-yj-tj/codex-toolbox",
+  "author": {
+    "name": "zhang-yj-tj"
+  },
+  "repository": "https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox",
   "license": "MIT",
   "extensions": {
     "com.openai": {
@@ -15,8 +17,13 @@
         "shortDescription": "检查实际插件包，审阅人工确认断点后导入个人市场",
         "developerName": "zhang-yj-tj",
         "category": "Developer Tools",
-        "capabilities": ["Read", "Write"],
-        "defaultPrompt": ["检查这个插件包，允许所有 Skill 自动调用，向我报告审批断点并按我的决定导入市场。"]
+        "capabilities": [
+          "Read",
+          "Write"
+        ],
+        "defaultPrompt": [
+          "检查这个插件包，允许所有 Skill 自动调用，向我报告审批断点并按我的决定导入市场。"
+        ]
       }
     }
   }

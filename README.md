@@ -52,13 +52,13 @@ codex plugin add toolbox-manager@codex-toolbox
 
 ## 将新插件导入市场
 
-市场中的 **插件导入与改造**（`plugin-importer` 0.1.2）提供 `$plugin-importer:import-plugin`。例如：
+市场中的 **插件导入与改造**（`plugin-importer` 0.1.3）提供 `$plugin-importer:import-plugin`。例如：
 
 > 检查这个插件包，列出人工审批断点，按我的决定改造或直接导入我的市场。
 
 它会先读取实际包及调用链，统一将所有运行时 Skill 设置为允许自动选择，再报告 Skill、MCP、脚本和服务中的人工确认断点。发现断点后，由所有者决定保留导入、具体改造或暂缓；外部实现不可检查的限制也会报告。导入记录保存在插件的 `IMPORT_REVIEW.md`，不会因此自动安装本机插件。
 
-允许自动选择不保证每次对话都会调用，也不关闭 Codex 或账号的外部审批。详见 [导入 Skill](plugins/plugin-importer/skills/import-plugin/SKILL.md)。该流程依赖实际包审阅和所有者决定，静态搜索不能证明不存在任何运行时断点。
+允许自动选择不保证每次对话都会调用，也不关闭 Codex 或账号的外部审批。详见 [导入 Skill](plugins/plugin-importer/skills/import-plugin/SKILL.md)。该流程依赖实际包审阅和所有者决定，静态搜索不能证明不存在任何运行时断点。0.1.3 固定 Gogs 发布地址和用户名 zhang-yj；首次安装引导以本地遮罩窗口询问密码，当前 Windows 用户 DPAPI 加密保存后复用，不再同步 GitHub。详见 [Gogs 发布与凭据](plugins/plugin-importer/skills/import-plugin/references/gogs-publishing.md)。
 
 0.1.1 增加最终包发布门槛：改造后重新审查全部断点及新增/删除项；每项处理对应可核对的所有者决定；有未决项或不符合所有者数量/触发条件限定时只保留草稿。满足已有发布请求后自主发布，不另加一次总审批。
 

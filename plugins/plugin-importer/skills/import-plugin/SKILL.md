@@ -5,7 +5,15 @@ description: Inspect actual Skill/MCP plugin packages before importing or updati
 
 # 插件导入与改造
 
-目标市场使用所有者明确指定的 Git 地址，或已审阅的 `catalog/catalog.json` 中的 `marketplace_source`，原生市场名保持 `codex-toolbox`。旧目录未设置来源时才兼容原 GitHub 地址。发布前核对推送 remote 指向该既定来源，不盲目推送到可能属于其他地址的 origin；镜像同步仅在既有明确范围内执行。来源已确定且已有发布请求时不增加一次来源审批；不匹配则报告准备未完成，不擅自改客户端配置。本 Skill 负责检查、改造和导入；导入市场不等于在本机安装。遵守仓库已有结构和用户限定的提交方式，不创建第二个本地市场。
+本工具库唯一更新地址为 **Gogs（所有者称 dogs）`https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox.git`**，分支 `main`，原生市场名 `codex-toolbox`，发布用户名固定为 **`zhang-yj`**。后续导入、修改、更新只发布到此 Gogs，不推送 GitHub、不创建 GitHub PR/Release、不继续镜像；旧 GitHub 仅保留历史。`catalog/catalog.json.marketplace_source` 及 checkout 的 origin fetch/push 地址应与上述来源一致；不匹配时报告未完成，不静默改目标或客户端配置。本 Skill 负责检查、改造和入库，不因市场导入安装本机插件，不创建第二个本地市场。
+
+## 首次安装与发布凭据
+
+本插件通过 manifest 的 onboardingSkill 指向本 Skill。**首次安装的引导流程必须执行插件根 `main.py setup`，向用户询问上述固定账号的密码并保存，后续直接读取复用。** 密码通过本机遮罩窗口输入，不能要求用户写入聊天、命令参数、Skill 或仓库。若客户端未执行安装引导，在首次使用/首次发布前补做同一 setup；不能声称仅靠 Skill 文本可保证安装界面自动弹窗。
+
+Windows 执行 `python -B <插件根>/main.py setup`；也可直接双击该 main.py，默认进入同一引导。脚本先检查已有加密凭据；有效时不询问密码，缺失或认证已失效时询问，验证 Gogs 返回的账号确为 `zhang-yj` 后使用当前 Windows 用户的 DPAPI 加密保存到 `%LOCALAPPDATA%/CodexToolbox/credentials/plugin-importer-gogs.dpapi`。取消、认证失败或网络失败不覆盖已有凭据；网络故障不误判为需要换密码。升级不清除已有文件。凭据只用于固定 Gogs 地址，不用于 GitHub、SSH root 或其他账号。
+
+发布方法、命令及平台限制见 [Gogs 发布与凭据](references/gogs-publishing.md)。此初始化是所有者本次明确要求的认证输入，不新增一次总发布审批；原有逐项断点报告规则仍然有效。
 
 ## 所有者的导入规则
 
@@ -52,6 +60,7 @@ description: Inspect actual Skill/MCP plugin packages before importing or updati
 - 按市场现有 portable `plugin.json`、`skills/`、`mcp.json`、服务契约适配；服务所需路径/凭据使用公开支持的配置机制，不改 Codex 缓存。缺少必要信息时如实列出。
 - 在插件包保存 `IMPORT_REVIEW.md`（模板生成的事实报告，去掉说明占位文字），记录检查覆盖、自动调用变更、逐项决定、实际改造和验证结果。不要写入密钥、用户私有路径或对话原文。无断点也要记录检查范围及“在该范围内未发现”。
 - 更新 `.agents/plugins/marketplace.json` 与 `catalog/catalog.json`，提升变更插件的版本并保留原包许可。遵守实际目录规范，不用修改同名本机插件代替发布。
+- 检查/测试通过且最终断点无未决项后，在市场 checkout 提交本次已审阅文件，再运行插件根 `main.py publish --repo <市场根目录>`。脚本从本机加密存储复用固定用户凭据，仅快进推送 Gogs main 并读回远端提交；禁止 force、GitHub 镜像和无关 refs。超时先查远端提交，不能因返回超时重复推送或报告失败。
 - 运行根 `main.py lock-catalog`、`main.py validate`、相关 Skill 结构校验和仓库要求的测试。按实际改动验证允许自动选择的配置、所有运行时 Skill、保留/改造断点、服务失败和重复操作。测试使用临时 HOME/CODEX_HOME；未经安装请求不操作用户真实配置。
 - 发布前执行上面的最终包门槛，不能用“所有断点已覆盖”的总括结论替代逐项依据。所有运行时 Skill 明确允许自动选择；审批断点/无法审查项的适用决定与最终包、依赖、版本相符；未决项为零并符合所有者限定后才发布。用户只要检查或草稿时不发布。
 

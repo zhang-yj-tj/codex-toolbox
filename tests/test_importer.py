@@ -1,0 +1,121 @@
+from pathlib import Path
+import importlib.util
+import json
+import os
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("importer_entry",ROOT / "plugins/plugin-importer/main.py")
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+
+class MemoryStore:
+    def __init__(self,password=None):
+        self.password = password
+        self.saved = 0
+
+    def load(self):
+        return self.password
+
+    def save(self,value):
+        self.password = value
+        self.saved += 1
+
+
+class ImporterTests(unittest.TestCase):
+    def test_first_setup_prompts_once_and_following_setup_reuses(self):
+        store = MemoryStore()
+        calls = []
+        def prompt():
+            calls.append("prompt")
+            return "synthetic-test-only-password"
+        def verify(value):
+            self.assertEqual(value,"synthetic-test-only-password")
+        self.assertFalse(module.setup(store,prompt,verify)["reused"])
+        self.assertTrue(module.setup(store,prompt,verify)["reused"])
+        self.assertEqual(calls,["prompt"])
+        self.assertEqual(store.saved,1)
+
+    def test_cancel_auth_failure_and_network_failure_preserve_existing_password(self):
+        store = MemoryStore("previous-synthetic-secret")
+        def bad_network(value):
+            raise ValueError("network unavailable")
+        def must_not_prompt():
+            self.fail("Network errors must not trigger password replacement")
+        with self.assertRaises(ValueError):
+            module.setup(store,must_not_prompt,bad_network)
+        def rejected(value):
+            raise module.AuthenticationFailed("rejected")
+        for prompt in [lambda:"new-synthetic-secret",lambda:(_ for _ in ()).throw(ValueError("cancelled"))]:
+            with self.assertRaises(ValueError):
+                module.setup(store,prompt,rejected)
+        self.assertEqual(store.password,"previous-synthetic-secret")
+        self.assertEqual(store.saved,0)
+
+    @unittest.skipUnless(os.name == "nt","Current-user DPAPI requires Windows")
+    def test_real_dpapi_roundtrip_temporary_file_never_plaintext(self):
+        secret = "synthetic-only-密碼-for-dpapi"
+        with tempfile.TemporaryDirectory(prefix="importer-dpapi-") as directory:
+            store = module.Store(Path(directory) / "credential.dpapi")
+            self.assertIsNone(store.load())
+            store.save(secret)
+            self.assertNotIn(secret.encode(),store.path.read_bytes())
+            self.assertEqual(store.load(),secret)
+            store.save(secret + "-updated")
+            self.assertEqual(store.load(),secret + "-updated")
+            self.assertEqual(len(list(Path(directory).iterdir())),1)
+
+    def test_git_environment_is_scoped_and_trace_free(self):
+        with patch.dict(os.environ,{"GIT_TRACE":"1","GIT_CURL_VERBOSE":"1","GIT_CONFIG_PARAMETERS":"unsafe","GCM_TRACE":"1"}):
+            env = module.safe_environment("synthetic-not-real")
+        for key in ["GIT_TRACE","GIT_CURL_VERBOSE","GIT_CONFIG_PARAMETERS","GCM_TRACE"]:
+            self.assertNotIn(key,env)
+        self.assertEqual(env["GIT_CONFIG_GLOBAL"],os.devnull)
+        self.assertEqual(env["GIT_CONFIG_KEY_2"],"http." + module.SOURCE + ".extraHeader")
+        self.assertNotIn("synthetic-not-real",json.dumps(env))
+
+    def test_github_destination_rejected_before_credentials(self):
+        with tempfile.TemporaryDirectory(prefix="importer-publish-") as directory:
+            repo = Path(directory)
+            (repo / "catalog").mkdir()
+            (repo / "catalog/catalog.json").write_text(json.dumps({"marketplace":"codex-toolbox","marketplace_source":module.SOURCE}))
+            calls = []
+            def fake_git(path,*args,**kwargs):
+                calls.append(args)
+                if args == ("rev-parse","--show-toplevel"):
+                    return str(repo)
+                return "https://github.com/owner/market.git"
+            with patch.object(module,"git",fake_git),patch.object(module.Store,"load",side_effect=AssertionError("credential must not be read")):
+                with self.assertRaisesRegex(ValueError,"Gogs URL"):
+                    module.publish(repo,module.Store(repo / "unused"))
+            self.assertFalse(any(args[0] == "push" for args in calls))
+
+    def test_publish_lost_response_reconciles_and_repeat_is_noop(self):
+        with tempfile.TemporaryDirectory(prefix="importer-publish-") as directory:
+            repo = Path(directory)
+            (repo / "catalog").mkdir()
+            (repo / "catalog/catalog.json").write_text(json.dumps({"marketplace":"codex-toolbox","marketplace_source":module.SOURCE}))
+            remote = ["a"*40]
+            pushes = []
+            def fake_git(path,*args,**kwargs):
+                if args == ("rev-parse","--show-toplevel"): return str(repo)
+                if args[0] == "remote": return module.SOURCE
+                if args[0] == "status": return ""
+                if args[0] == "branch": return "main"
+                if args == ("rev-parse","HEAD"): return "b"*40
+                if args[0] == "ls-remote": return remote[0] + "\trefs/heads/main"
+                if args[0] == "push":
+                    self.assertEqual(args,("push",module.SOURCE,"HEAD:refs/heads/main"))
+                    self.assertEqual(kwargs["password"],"synthetic-password")
+                    pushes.append(args)
+                    remote[0] = "b"*40
+                    raise module.subprocess.TimeoutExpired("git",120)
+                raise AssertionError(args)
+            with patch.object(module,"git",fake_git),patch.object(module,"check_password",lambda value:None):
+                result = module.publish(repo,MemoryStore("synthetic-password"))
+                self.assertTrue(result["reconciled_after_transport_error"])
+                self.assertFalse(module.publish(repo,MemoryStore())["changed"])
+            self.assertEqual(len(pushes),1)
