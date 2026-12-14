@@ -18,6 +18,20 @@
       "services": []
     },
     {
+      "id": "plugin-importer",
+      "version": "0.1.0",
+      "title": "插件导入与改造",
+      "description": "导入前检查实际 Skill/MCP 插件包，统一允许 Skill 自动选择，报告人工审批断点并按所有者决定改造或直接导入。",
+      "path": "plugins/plugin-importer",
+      "sha256": "aa91b1a4500d27ad79f040fb17114a08ba2d349927c325f439575b04ce403c70",
+      "platforms": [
+        "windows",
+        "linux",
+        "darwin"
+      ],
+      "services": []
+    },
+    {
       "id": "grill-me",
       "version": "0.1.1",
       "title": "Grill Me · 需求与方案推敲",

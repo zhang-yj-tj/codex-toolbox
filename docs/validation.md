@@ -8,7 +8,7 @@
 
 自动测试覆盖：
 
-- 公开市场仅保留管理器和 Grill Me，下架示例仅在临时测试 catalog 中加入。
+- 公开市场收录管理器、插件导入 Skill 和 Grill Me，下架示例仅在临时测试 catalog 中加入。
 - 默认 install/update 发起原生安装，`--prepare-only` 明确跳过；缺少 CLI 返回 pending 和退出码 3。
 - 原生安装只使用固定 GitHub `codex-toolbox` 来源，刷新市场并安装指定插件；不生成本地市场。
 - 来源不符、市场刷新失败、发布内容漂移、错误版本/未启用回执均不得报成功。

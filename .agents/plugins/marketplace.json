@@ -17,6 +17,18 @@
       "category": "Developer Tools"
     },
     {
+      "name": "plugin-importer",
+      "source": {
+        "source": "local",
+        "path": "./plugins/plugin-importer"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Developer Tools"
+    },
+    {
       "name": "grill-me",
       "source": {
         "source": "local",

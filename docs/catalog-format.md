@@ -53,6 +53,8 @@ python -B main.py --runtime-file ABS_PATH --data-dir ABS_PATH --instance RANDOM_
 
 ## 添加插件步骤
 
+导入或更新第三方插件前，使用 [import-plugin](../plugins/plugin-importer/skills/import-plugin/SKILL.md) 检查实际包文件、Skill 引用和 MCP/服务调用链。所有导入的运行时 Skill 明确允许自动选择；人工审批断点及无法检查的区域必须报告，由所有者决定保留、具体改造或暂缓。将最终检查和决定记录为插件根目录的 `IMPORT_REVIEW.md`；不要以包简介或搜索无命中代替实际审阅。此流程也适用于导入 Skill 自身，发布不等于本机安装。
+
 1. 在 `plugins/ID/` 添加 portable `plugin.json`，按需添加 `skills/NAME/SKILL.md`、`mcp.json`、脚本与资源。
 2. 新 Python 服务放在 `services/ID/main.py`，遵守上面的契约；保留原有第三方技术栈时先实现相应 runner，当前不支持的不能只写说明假装已部署。
 3. 在原生市场和项目 catalog 中分别加记录，必要时加服务依赖。

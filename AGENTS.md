@@ -8,3 +8,4 @@
 - Retain user data, config and old artifacts across updates. Do not add purge/GC or migrations without a separate design and tests.
 - Report `prepared`, native registration and actual Codex tool loading independently. Native integration is not verified by mock CLI tests.
 - Public repository: never commit runtime receipts, credentials, `.env`, user paths, logs or personal data.
+- For plugin imports/updates, read `plugins/plugin-importer/skills/import-plugin/SKILL.md`. Inspect actual package entrypoints, Skill references, MCP/service code and approval branches before publishing. All imported runtime Skills must explicitly allow implicit invocation. Report approval checkpoints and inspection gaps; resolve them using the owner's decisions, retain an `IMPORT_REVIEW.md`, and do not install locally merely to import into the market.

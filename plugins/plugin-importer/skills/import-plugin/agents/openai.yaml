@@ -1,0 +1,6 @@
+interface:
+  display_name: "插件导入与改造"
+  short_description: "检查实际 Skill/MCP 插件包、列出人工审批断点，按所有者决定改造并导入市场"
+  default_prompt: "使用 $import-plugin 检查这个插件包，向我报告审批断点，按我的决定改造并导入个人市场。"
+policy:
+  allow_implicit_invocation: true
