@@ -58,3 +58,13 @@ class ResourceTests(unittest.TestCase):
    with patch.object(client.urllib.request,'build_opener',return_value=opener):
     with self.assertRaisesRegex(ValueError,'bound pages'):client.dispatch(home,'teacher','list_pages',{})
    self.assertEqual(len(opener.requests),1);self.assertEqual(opener.requests[0].get_method(),'GET')
+ def test_new_client_refuses_composited_image_service_before_post(self):
+  with tempfile.TemporaryDirectory() as directory:
+   home=Path(directory);runtime=home/'run/chaoxing-browser/runtime.json';runtime.parent.mkdir(parents=True)
+   runtime.write_text(json.dumps({'service':'chaoxing-browser','port':1234,'instance':'fixture','token':'synthetic'}))
+   health={'service':'chaoxing-browser','instance':'fixture','account_scope':'shared','background_browser':True,'automatic_background':True,'page_resources':True}
+   with patch.object(client.urllib.request,'build_opener') as build:
+    build.return_value.open.return_value=io.BytesIO(json.dumps(health).encode())
+    with self.assertRaisesRegex(ValueError,'complete source-image'):client.dispatch(home,'teacher','read_resource',{'page_id':'p','resource_id':'r'})
+    build.return_value.open.assert_called_once()
+    self.assertEqual(build.return_value.open.call_args.args[0].get_method(),'GET')

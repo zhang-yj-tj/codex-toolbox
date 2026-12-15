@@ -7,7 +7,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 
 
@@ -53,6 +53,8 @@ def call(home, role, operation, arguments):
         raise ValueError("Update chaoxing-browser to 0.3.1+ and restart it; this MCP requires automatic return to background after authentication")
     if health.get("page_resources") is not True:
         raise ValueError("Update chaoxing-browser to 0.4.0+ and restart it; this MCP requires bound pages and resource reads")
+    if health.get("source_images") is not True:
+        raise ValueError("Update chaoxing-browser to 0.4.1+ and restart it; this MCP requires complete source-image reads")
     if operation == "health":
         return health
     return request("/call",{"role":role,"operation":operation,"arguments":arguments})["result"]
@@ -93,7 +95,7 @@ def tools(role):
              {"page_id":STRING,"url":STRING,"view":{"type":"string","enum":["chapters","assignments"] + (["classes","submissions"] if role == "teacher" else [])}}),
         tool("inspect_page","Read a selected/current role page with text, media/resource IDs and a bound snapshot_id. Use page_id from list_pages when multiple tabs exist.",{"page_id":STRING},readonly=True),
         tool("screenshot","Capture selected/current page without waiting indefinitely for fonts. Returns rendering diagnostics with the image.",{"page_id":STRING},readonly=True),
-        tool("read_resource","Read an image or attachment discovered by inspect_page on the same page/account. No caller URL, JavaScript, file overwrite or final submission.",
+        tool("read_resource","Read original image bytes or an attachment discovered on this page/account; never substitutes a composited page crop. No caller URL, JavaScript, file overwrite or final submission.",
              {"page_id":STRING,"resource_id":STRING},["page_id","resource_id"],True),
         tool("execute_plan","Execute a prepared plan once. Teacher: only within an explicit requested write scope. Student final submit requires real user approval after preview.",
              {"operation_id":STRING,"confirmation":{"type":"string","enum":["user-approved-final-submission"]}},["operation_id"]),
@@ -185,7 +187,7 @@ def main():
         body = json.loads(args.request.read_text(encoding="utf-8"))
         print(json.dumps(dispatch(args.home,args.role,body["name"],body.get("arguments",{})),ensure_ascii=False))
         return
-    print("超星融合插件 0.4.0（实验版，共享账号、后台页面与附件读取）\n通过 Codex 的教师/学生 MCP 使用。请由工具库管理器准备并启动 chaoxing-browser。")
+    print("超星融合插件 0.4.1（实验版，共享账号、后台页面与完整源图读取）\n通过 Codex 的教师/学生 MCP 使用。请由工具库管理器准备并启动 chaoxing-browser。")
     print(json.dumps(call(args.home,args.role,"health",{}),ensure_ascii=False))
 
 

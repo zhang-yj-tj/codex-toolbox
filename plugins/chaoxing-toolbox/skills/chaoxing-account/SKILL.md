@@ -9,7 +9,7 @@ description: Manage the single shared Chaoxing/Xuexitong account used by teacher
 
 ## 状态与首次使用
 
-1. 使用当前可用的 chaoxing-teacher 或 chaoxing-student MCP 调用 health，再调用 account_status。服务需 0.4.0+、health.page_resources=true，health.account_scope 必须为 shared、background_browser 与 automatic_background 均为 true；旧服务不支持时由管理器按已授权更新任务更新并重启，不能把旧服务说成已有后台能力。
+1. 使用当前可用的 chaoxing-teacher 或 chaoxing-student MCP 调用 health，再调用 account_status。服务需 0.4.1+、health.page_resources=true及source_images=true，health.account_scope 必须为 shared、background_browser 与 automatic_background 均为 true；旧服务不支持时由管理器按已授权更新任务更新并重启，不能把旧服务说成已有后台能力。
 2. 共享账号首次使用仍按所有者决定**不采用旧 teacher/student 登录资料**。没有当前共享配置、明确需要登录或平台返回 LOGIN_REQUIRED 时调用 login，用户在临时可见的共享窗口登录。已有 can_resume_background=true 的当前账号，不因 browser_running=false 就要求重新登录，先继续只读任务，让服务后台恢复。不要复制旧角色 Cookie、合并旧账号或读取日常浏览器资料；导入市场或安装插件本身不触发账号登录。
 3. login 重复调用复用同一共享窗口，不要求两端各登录一次。验证码、扫码、二次认证在窗口由用户完成，密码和 Cookie 不进入聊天、命令行或公开仓库。平台登录失效时仍可能需要重新认证，不承诺永不失效。
 4. page_selection_required=true 表示当前共享账号存在但活动业务标签不明确。用 list_pages 列出受管页，再给业务读取传入 page_id；这不是要求人工登录，不调用 relogin，不为此切到前台。真实认证页/验证码仍保留原人工输入与自动后台规则。

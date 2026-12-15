@@ -68,7 +68,8 @@ async function capture(page,clip){
  }finally{await bounded(cdp.detach(),2000,'RENDER_TIMEOUT').catch(()=>{});}
 }
 async function sameOriginGet(frame,raw,limit=LIMIT){
- if(!owned(raw)||new URL(raw).origin!==new URL(frame.url()).origin)throw new ReadError('RESOURCE_ORIGIN_UNSUPPORTED','The resource is outside this frame read origin');
+ const u=new URL(raw);
+ if((!owned(raw)&&u.protocol!=='blob:')||u.origin!==new URL(frame.url()).origin)throw new ReadError('RESOURCE_ORIGIN_UNSUPPORTED','The resource is outside this frame read origin');
  const result=await frame.evaluate(async({url,limit})=>{
   const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),15000);
   try{
@@ -125,9 +126,30 @@ async function readResource(page,role,id,download=anonymousGet){
  if(!item)throw new ReadError('RESOURCE_NOT_FOUND','The resource is not on this page/account anymore; inspect again');
  if(item.kind==='image'){
   if(!item.loaded)throw new ReadError('IMAGE_NOT_LOADED','The image has not loaded; inspect the page network/template rather than inventing its content');
-  const box=await item.frame.locator('img').nth(item.index).boundingBox();
-  if(!box)throw new ReadError('RESOURCE_NOT_FOUND','Image disappeared before capture');
-  return {...await capture(page,box),resource_id:id,label:item.label};
+  if(!Number.isSafeInteger(item.width)||!Number.isSafeInteger(item.height)||item.width<1||item.height<1||item.width*item.height>16000000)throw new ReadError('RESOURCE_TOO_LARGE','Source image dimensions exceed the bounded read limit');
+  let result;
+  if(item.source.startsWith('data:')){
+   if(item.source.length>Math.ceil(LIMIT/3)*4+256)throw new ReadError('RESOURCE_TOO_LARGE','Embedded image exceeds the four MiB read limit');
+   const match=/^data:image\/(?:png|jpeg|gif|webp);base64,([A-Za-z0-9+/\r\n]*={0,2})$/i.exec(item.source);
+   if(!match)throw new ReadError('IMAGE_FORMAT_UNSUPPORTED','The source image format is not supported; no page crop was substituted');
+   result={bytes:Buffer.from(match[1],'base64')};
+  }else{
+   const u=new URL(item.source);
+   result=u.origin===new URL(item.frame.url()).origin?await sameOriginGet(item.frame,item.source):await download(cdnURL(item.source).href,LIMIT);
+  }
+  if(!Buffer.isBuffer(result.bytes)||!result.bytes.length||result.bytes.length>LIMIT)throw new ReadError('RESOURCE_TOO_LARGE','Image exceeds the bounded source-byte read limit');
+  const bytes=result.bytes;
+  const mime=bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))?'image/png':
+   bytes.length>=3&&bytes[0]===255&&bytes[1]===216&&bytes[2]===255?'image/jpeg':
+   /^(?:GIF87a|GIF89a)$/.test(bytes.subarray(0,6).toString('ascii'))?'image/gif':
+   bytes.length>=12&&bytes.subarray(0,4).toString('ascii')==='RIFF'&&bytes.subarray(8,12).toString('ascii')==='WEBP'?'image/webp':null;
+  if(!mime)throw new ReadError('IMAGE_FORMAT_UNSUPPORTED','The endpoint did not return a supported source image; no page crop was substituted');
+  if(!(await resources(page,role)).some(r=>r.resource_id===id))throw new ReadError('RESOURCE_NOT_FOUND','Page, account or source image changed during the read; inspect again');
+  // A page-region screenshot composites fixed/sticky overlays and neighbours.
+  // Return the bounded original bytes instead; never silently fall back to it.
+  return {mimeType:mime,data:bytes.toString('base64'),page_id:item.page_id,resource_id:id,label:item.label,
+   width:item.width,height:item.height,bytes:bytes.length,sha256:crypto.createHash('sha256').update(bytes).digest('hex'),
+   diagnostics:{method:'source-bytes',page_composited:false}};
  }
  let result,label=item.label;
  if(item.kind==='attachment'){

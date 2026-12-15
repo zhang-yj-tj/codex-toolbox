@@ -406,6 +406,7 @@ class Browser:
                 "PAGE_NOT_FOUND":"Selected page is no longer present; list owned pages again",
                 "RENDER_TIMEOUT":"Selected page rendering timed out; fonts or renderer may be pending, login expiry is not assumed",
                 "IMAGE_NOT_LOADED":"Observed image has not loaded; no image content was invented",
+                "IMAGE_FORMAT_UNSUPPORTED":"Source bytes are not a supported image; no potentially occluded page crop was substituted",
                 "RESOURCE_NOT_FOUND":"Resource is no longer on the selected page/account; inspect again",
                 "RESOURCE_TOO_LARGE":"Observed resource exceeds the bounded read/capture limit",
                 "RESOURCE_ORIGIN_UNSUPPORTED":"Resource origin is outside the inspected HTTPS provider scope",

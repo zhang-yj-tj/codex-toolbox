@@ -4,14 +4,14 @@ const {chromium}=require(process.argv[2]);const bridge=require('../../services/c
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1cAAAAASUVORK5CYII=','base64');
 (async()=>{
  const context=await chromium.launchPersistentContext(process.argv[4],{executablePath:process.argv[3],headless:true,args:['--remote-debugging-port=0','--remote-debugging-address=127.0.0.1']});
- let writes=0,unsafe=false,tooLarge=false;const seen=[];
+ let writes=0,unsafe=false,tooLarge=false,invalidImage=false;const seen=[];
  try{
   await context.addCookies([{name:'_uid',value:'synthetic-account',domain:'.chaoxing.com',path:'/',secure:true}]);
   await context.route('**/*',route=>{
    const r=route.request();seen.push(r.url());if(r.method()!=='GET')writes++;
    const u=new URL(r.url());
    if(u.pathname==='/never.woff')return; // Simulate a font that never settles.
-   if(u.pathname==='/static/question.png')return route.fulfill({contentType:'image/png',body:png});
+   if(u.pathname==='/static/question.png'||u.pathname==='/source.png')return route.fulfill({contentType:'image/png',body:invalidImage?Buffer.from('<html>not an image</html>'):png});
    if(u.pathname==='/ananas/status/fixture-object-123')return route.fulfill({contentType:'application/json',body:JSON.stringify({objectid:'fixture-object-123',filename:'scores.txt',length:tooLarge?5*1024*1024:14,download:unsafe?'https://outside.invalid/secret':'http://d0.cldisk.com/download/fixture?signature=secret-signature'})});
    if(u.pathname==='/resource/scores.txt')return route.fulfill({contentType:'text/plain; charset=utf-8',body:'A 10 20\nB 30 40\n'});
    if(u.pathname==='/broken.png')return route.fulfill({status:404,body:''});
@@ -28,8 +28,19 @@ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42
   const snap=await bridge.inspect(preview,context,'teacher');assert.equal(snap.page_id,id);assert.ok(snap.frames.some(f=>f.text.includes('题目一')));
   assert.equal(JSON.stringify(snap).includes('secret-signature'),false);
   assert.equal(snap.resources.filter(r=>r.kind==='image').length,1);assert.equal(snap.resources.filter(r=>r.kind==='attachment').length,1);assert.equal(snap.resources.filter(r=>r.kind==='file').length,1);
-  const image=await readers.readResource(preview,'teacher',snap.resources.find(r=>r.kind==='image').resource_id);
-  assert.equal(Buffer.from(image.data,'base64').readUInt32BE(16),80);
+  await preview.evaluate(()=>{document.images[0].style.transform='scale(.5)';const cover=document.createElement('div');cover.id='fixed-occluder';cover.style.cssText='position:fixed;inset:0;background:#000;z-index:2147483647';document.body.append(cover);});
+  const sourceImage=snap.resources.find(r=>r.kind==='image');
+  const image=await readers.readResource(preview,'teacher',sourceImage.resource_id);
+  assert.deepEqual(Buffer.from(image.data,'base64'),png);assert.equal(image.diagnostics.method,'source-bytes');assert.equal(image.diagnostics.page_composited,false);
+  const repeated=await readers.readResource(preview,'teacher',sourceImage.resource_id);assert.equal(repeated.sha256,image.sha256);
+  assert.equal(await preview.locator('#fixed-occluder').count(),1);assert.equal(await preview.locator('img').evaluate(el=>el.style.transform),'scale(0.5)');
+  invalidImage=true;await assert.rejects(readers.readResource(preview,'teacher',sourceImage.resource_id),e=>e.code==='IMAGE_FORMAT_UNSUPPORTED');invalidImage=false;
+  // Cross-origin image bytes use the same credential-free bounded transport.
+  await preview.evaluate(()=>{const el=new Image();el.alt='CDN image';el.style.cssText='width:80px;height:50px';el.src='https://p.ananas.chaoxing.com/source.png?signature=secret-signature';document.body.append(el);});
+  await preview.waitForFunction(()=>document.images[1].complete);
+  const cross=(await readers.resources(preview,'teacher')).find(r=>r.kind==='image'&&r.index===1);
+  let crossReads=0;const crossImage=await readers.readResource(preview,'teacher',cross.resource_id,async(url,limit)=>{crossReads++;assert.equal(new URL(url).hostname,'p.ananas.chaoxing.com');assert.equal(limit,4*1024*1024);return {bytes:png,mime:'application/octet-stream'};});
+  assert.deepEqual(Buffer.from(crossImage.data,'base64'),png);assert.equal(crossReads,1);
   const started=Date.now();const screenshot=await readers.capture(preview);assert.ok(Date.now()-started<6000);assert.equal(screenshot.diagnostics.method,'cdp');assert.equal(screenshot.diagnostics.fonts_status,'loading');
   const direct=snap.resources.find(r=>r.kind==='file');assert.equal((await readers.readResource(preview,'teacher',direct.resource_id)).text,'A 10 20\nB 30 40\n');
   const attachment=snap.resources.find(r=>r.kind==='attachment');let downloads=0;
