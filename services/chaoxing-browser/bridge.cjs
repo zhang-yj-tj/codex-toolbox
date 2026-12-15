@@ -10,6 +10,7 @@ class BridgeError extends Error {
   constructor(code, message) { super(message); this.code = code; }
 }
 const transientFrame = error => /Execution context was destroyed|Frame was detached|frame has been detached|Cannot find context/i.test(String(error?.message));
+async function bounded(promise,ms,code){let timer;try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new BridgeError(code,'Native response did not complete within its read limit')),ms);})]);}finally{clearTimeout(timer);}}
 function loginPage(page) {
   try {
     const url = new URL(page.url());
@@ -59,7 +60,7 @@ function readURL(raw) {
   if (!allowed(raw)) return false;
   const u = new URL(raw);
   if (/delete|remove|submit|save|update|logout|markscore|returnwork|publish/i.test(u.pathname + u.search)) return false;
-  if (u.pathname === '/mooc2-ans/work/library/view-work' || u.pathname === '/mooc2-ans/work/library/view-work/') return true;
+  if (/^\/mooc2-ans\/work\/library\/(?:view-work|review-work)\/?$/.test(u.pathname)) return true;
   return /^\/(?:base|course\/isNewCourse|visit\/stucoursemiddle|mycourse\/|mooc2-ans\/(?:visit\/|mycourse\/|coursedata\/)|mooc2\/work\/|work\/|workmark\/)/.test(u.pathname);
 }
 async function session(context) {
@@ -79,6 +80,8 @@ async function inspectOnce(page, context, role) {
     const data = await frame.evaluate(({index, role}) => {
       const text = s => String(s || '').replace(/\s+/g, ' ').trim();
       const visible = el => !!el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
+      const teacherReview = role === 'teacher' && /^\/mooc2-ans\/work\/library\/review-work\/?$/.test(location.pathname);
+      const numeric = value => /^(?:\d+(?:\.\d+)?|\.\d+)$/.test(String(value || '').trim()) ? String(value).trim() : null;
       const fields = [...document.querySelectorAll('input,textarea,[contenteditable="true"]')]
         .filter(el => visible(el) && !/^(password|hidden|file|button|submit|reset)$/i.test(el.type || ''));
       const controls = fields.map((el, n) => {
@@ -86,9 +89,16 @@ async function inspectOnce(page, context, role) {
         const label = text([labels, el.getAttribute('aria-label'), el.placeholder, el.name, el.id].filter(Boolean).join(' '));
         const purpose = role === 'teacher' ? (/comment|remark|评语|批语|评阅意见/i.test(label) ? 'comment' :
           /score|(?:^|\W)mark(?:\d|\W|$)|得分|评分|分数/i.test(label) ? 'score' : 'other') : 'answer';
+        let maximum = el.max || null;
+        if (teacherReview && el.matches('.questionScore')) {
+          const rule = /^\s*markScoreItem\s*\(\s*this\s*,\s*(\d+(?:\.\d+)?)\s*\)\s*;?\s*$/.exec(el.getAttribute('onblur') || '');
+          maximum = maximum || (rule ? rule[1] : null);
+        }
+        if (teacherReview && el.id === 'tmpscore') maximum = maximum || numeric(document.getElementById('fullScore')?.value);
         return {key: `f${index}:c${n}`, label, tag: el.tagName, type: el.type || 'richtext',
-          value: el.isContentEditable ? el.innerText : /^(radio|checkbox)$/i.test(el.type) ? String(el.checked) : el.value, max: el.max || null, purpose,
-          writable: !el.disabled && !el.readOnly && (role !== 'student' || !!el.closest('.questionLi,.TiMu,.singleQuesId'))};
+          value: el.isContentEditable ? el.innerText : /^(radio|checkbox)$/i.test(el.type) ? String(el.checked) : el.value, max: maximum, purpose,
+          ...(teacherReview ? {binding:{id:el.id || null,name:el.name || null},review_total:el.id === 'tmpscore',counts_toward_total:el.matches('.totalScore input[type="text"]')} : {}),
+          writable: !el.disabled && !el.readOnly && (!teacherReview || purpose !== 'score' || !!maximum) && (role !== 'student' || !!el.closest('.questionLi,.TiMu,.singleQuesId'))};
       });
       if (role === 'student' && window.UE?.instants) {
         Object.values(window.UE.instants).forEach((ed,n) => {
@@ -97,25 +107,53 @@ async function inspectOnce(page, context, role) {
             tag:'UEditor',type:'richtext',value:ed.getContentTxt(),max:null,purpose:'answer',writable:true});
         });
       }
+      if (teacherReview && window.UE?.instants) {
+        Object.values(window.UE.instants).forEach((ed,n) => {
+          const source = document.getElementById(ed.key);
+          if (source?.tagName !== 'TEXTAREA' || !ed.isReady || !ed.container || !/^(?:answer|comment)\d+$/.test(ed.key)) return;
+          let scope = ed.container.parentElement, preview = null;
+          for (let depth=0; scope && depth<5; depth++,scope=scope.parentElement) {
+            const candidate = scope.querySelector('.kark_comment_text');
+            if (candidate && visible(candidate) && scope.querySelectorAll('.edui-editor').length === 1 && scope.contains(source)) { preview=candidate;break; }
+          }
+          if (!preview || (!ed.key.startsWith('comment') && !ed.container.closest('.kark_comment_box'))) return;
+          controls.push({key:`f${index}:e${n}`,label:`${ed.key.startsWith('comment')?'作业批语':'题目批语'} ${ed.key}`,
+            tag:'UEditor',type:'richtext',value:ed.getContentTxt(),max:null,purpose:'comment',
+            writable:!source.disabled && !source.readOnly,binding:{id:source.id,name:source.name,editor_key:ed.key,teacher_comment:true}});
+        });
+      }
       const actions = [...document.querySelectorAll('button,input[type="button"],input[type="submit"],a')]
         .filter(visible).map((el, n) => {
           const label = text(el.innerText || el.value).replace(/\s/g, '');
           let kind = null;
+          let native = null;
           if (role === 'teacher') {
             if (/^(保存批阅|保存评分|保存|提交批阅|提交评分|批阅完成|完成批阅)$/.test(label)) kind = 'grade';
             if (/^(退回重做|打回重做|退回)$/.test(label)) kind = 'return';
+            const submit = teacherReview && /^\s*(?:return\s+)?markAction\s*\(\s*([01])\s*\)\s*;?\s*$/.exec(el.getAttribute('onclick') || '');
+            if (submit && !el.closest('.mark_item1,.questionLi,.TiMu,.singleQuesId,.kark_comment_box,.edui-editor') && label === (submit[1] === '1' ? '提交' : '提交并进入下一份')) {
+              const form=document.getElementById('form1');
+              let target=null;try {target=new URL(form?.getAttribute('action')||'',location.href);}catch{}
+              if (form && target?.origin===location.origin) {
+                kind='grade';native={handler:'markAction',mode:Number(submit[1]),after_submit:submit[1] === '1' ? 'stay' : 'next',submit_origin:target.origin,submit_path:target.pathname};
+              }
+            }
           } else {
             if (/^(暂存|暂时保存|保存草稿)$/.test(label)) kind = 'draft';
             if (/^(提交|提交作业|确认提交)$/.test(label)) kind = 'submit';
           }
-          return {key: `f${index}:a${n}`, label, kind};
+          if (el.disabled || el.getAttribute('aria-disabled') === 'true' || el.classList.contains('disabled')) kind=null;
+          return {key: `f${index}:a${n}`, label, kind,...(native ? {native} : {})};
         }).filter(a => a.kind);
       const links = [...document.querySelectorAll('a[href]')].filter(visible)
         .map(a => ({label: text(a.innerText || a.title), url: a.href})).filter(a => a.label).slice(0, 1000);
       const images = [...document.querySelectorAll('.questionLi img,.TiMu img,.singleQuesId img')]
         .filter(visible).map(i => ({alt: i.alt, url: i.src})).slice(0, 200);
       const code_blocks=[...document.querySelectorAll('pre,code')].filter(el=>visible(el)&&!(el.tagName==='CODE'&&el.closest('pre'))).map(el=>(el.innerText||el.textContent||'').slice(0,50000)).slice(0,100);
-      return {index, title: document.title, text: text(document.body?.innerText).slice(0,120000), code_blocks, controls, actions, links, images};
+      return {index, title: document.title, text: text(document.body?.innerText).slice(0,120000), code_blocks, controls, actions, links, images,
+        ...(teacherReview ? {review_limits:{full_score:numeric(document.getElementById('fullScore')?.value),passing_score:numeric(document.getElementById('passingStandard')?.value),total_score:document.getElementById('tmpscore')?.value,
+          total_terms:[...document.querySelectorAll('.totalScore input[type="text"]')].map(el=>({id:el.id,name:el.name,value:el.value})),
+          required_scores:[...document.querySelectorAll('.mark_answer_score .questionScore')].map(el=>({id:el.id,name:el.name,value:el.value}))},review_status:document.getElementById('status')?.value || null} : {})};
     }, {index, role});
     data.url = frame.url();
     data.links = data.links.filter(l => readURL(l.url));
@@ -137,7 +175,7 @@ async function inspectOnce(page, context, role) {
   // Include visible text and exact writable/action structure: stale evidence must fail closed.
   result.fingerprint = hash({url: result.url, page_id:result.page_id, session: identity,
     resources:result.resources.map(r=>r.resource_id),
-    frames: frames.map(f => ({index:f.index,text:f.text,code_blocks:f.code_blocks,controls:f.controls,actions:f.actions}))});
+    frames: frames.map(f => ({index:f.index,text:f.text,code_blocks:f.code_blocks,controls:f.controls,actions:f.actions,...(f.review_limits ? {review_limits:f.review_limits,review_status:f.review_status} : {})}))});
   return result;
 }
 async function inspect(page, context, role) {
@@ -252,13 +290,26 @@ async function browse(page, role, args) {
   }
 }
 async function setFields(page, plan) {
-  for (const change of plan.changes) {
+  const bindings = new Map(plan.expected.map(e=>[e.control_id,e.binding]));
+  const changes=[...plan.changes].sort((a,b)=>Number(bindings.get(a.control_id)?.id === 'tmpscore')-Number(bindings.get(b.control_id)?.id === 'tmpscore'));
+  for (const change of changes) {
     const m = /^f(\d+):([ce])(\d+)$/.exec(change.control_id);
     const frame = page.frames()[Number(m[1])];
-    await frame.evaluate(({n,type,value}) => {
+    await frame.evaluate(({n,type,value,binding}) => {
       if (type === 'e') {
-        const ed = Object.values(window.UE?.instants || {})[n];
-        if (!ed?.container?.closest('.questionLi,.TiMu,.singleQuesId')) throw new Error('Rich editor unavailable');
+        const ed = binding?.editor_key ? Object.values(window.UE?.instants || {}).find(e=>e.key === binding.editor_key) : Object.values(window.UE?.instants || {})[n];
+        if (binding?.teacher_comment) {
+          const source=document.getElementById(binding.id);
+          if (!/^\/mooc2-ans\/work\/library\/review-work\/?$/.test(location.pathname) || !/^(?:answer|comment)\d+$/.test(binding.editor_key) || !ed?.isReady || !ed.container ||
+              source?.tagName !== 'TEXTAREA' || source.name !== binding.name || source.disabled || source.readOnly || ed.key !== source.id) throw new Error('Teacher comment editor binding changed');
+          const visible=el=>!!el.getClientRects().length&&getComputedStyle(el).visibility!=='hidden';
+          let scope=ed.container.parentElement,found=false;
+          for (let depth=0;scope&&depth<5;depth++,scope=scope.parentElement) {
+            const preview=scope.querySelector('.kark_comment_text');
+            if (preview&&visible(preview)&&scope.querySelectorAll('.edui-editor').length===1&&scope.contains(source)) {found=true;break;}
+          }
+          if (!found || (!ed.key.startsWith('comment')&&!ed.container.closest('.kark_comment_box'))) throw new Error('Teacher comment preview disappeared');
+        } else if (!ed?.container?.closest('.questionLi,.TiMu,.singleQuesId')) throw new Error('Rich editor unavailable');
         ed.setContent('<p>' + value.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\n/g,'<br>') + '</p>');
         ed.sync?.();
         return;
@@ -267,6 +318,7 @@ async function setFields(page, plan) {
       const el = [...document.querySelectorAll('input,textarea,[contenteditable="true"]')]
         .filter(el => visible(el) && !/^(password|hidden|file|button|submit|reset)$/i.test(el.type || ''))[n];
       if (!el || el.disabled || el.readOnly) throw new Error('Control no longer writable');
+      if (binding && ((binding.id||null)!==(el.id||null)||(binding.name||null)!==(el.name||null))) throw new Error('Control binding changed');
       if (el.isContentEditable) el.innerText = value;
       else if (/^(radio|checkbox)$/i.test(el.type)) {
         if (!['true','false'].includes(value)) throw new Error('Radio/checkbox values must be true or false');
@@ -278,7 +330,7 @@ async function setFields(page, plan) {
       el.dispatchEvent(new Event('input',{bubbles:true}));
       el.dispatchEvent(new Event('change',{bubbles:true}));
       el.dispatchEvent(new Event('blur',{bubbles:true}));
-    }, {n:Number(m[3]),type:m[2],value:change.value});
+    }, {n:Number(m[3]),type:m[2],value:change.value,binding:bindings.get(change.control_id)});
   }
 }
 async function verify(page, context, role, plan) {
@@ -286,12 +338,27 @@ async function verify(page, context, role, plan) {
   await page.goto(plan.url, {waitUntil:'domcontentloaded'});
   await page.waitForTimeout(1200);
   const current = await inspect(page, context, role);
+  if(current.session!==plan.session)return {verified:false,reason:'Session changed during readback'};
   if (current.url !== plan.url) return {verified:false,reason:'Review page redirected; inspect the platform status manually'};
+  const evidence = current.frames.map(f => f.text).join(' ');
+  const contextMatched = Object.values(plan.context).every(v => evidence.includes(v));
+  if (!contextMatched) return {verified:false,reason:'Target identifiers did not match on the reloaded original page'};
   const controls = new Map(current.frames.flatMap(f => f.controls).map(c => [c.key,c]));
-  const matched = plan.expected.map(e => ({control_id:e.control_id,matched:controls.get(e.control_id)?.value === e.after}));
+  const bindingEqual=(a,b)=>a&&b&&Object.keys(a).length===Object.keys(b).length&&Object.keys(a).every(k=>a[k]===b[k]);
+  const matched = plan.expected.map(e => {
+    const frameIndex=Number(/^f(\d+):/.exec(e.control_id)?.[1]);
+    const candidates=e.binding?current.frames.filter(f=>f.index===frameIndex).flatMap(f=>f.controls).filter(c=>bindingEqual(c.binding,e.binding)):[controls.get(e.control_id)].filter(Boolean);
+    const score=e.purpose==='score'&&candidates[0]?.purpose==='score';
+    const matches=score?String(candidates[0].value).trim()!==''&&Number.isFinite(Number(candidates[0].value))&&Number(candidates[0].value)===Number(e.after):candidates[0]?.value===e.after;
+    return {control_id:e.control_id,matched:candidates.length===1&&matches};
+  });
+  if(role==='teacher'&&plan.action.native?.handler==='markAction'){
+    if(plan.native_submit_acknowledged!==true)return {verified:false,readback:matched,reason:'Native submit acknowledgement unavailable; persisted fields alone cannot prove grading submission'};
+    const index=Number(/^f(\d+):/.exec(plan.action.key)?.[1]);
+    const total=current.frames.find(f=>f.index===index)?.review_limits?.total_score;
+    if(!String(total??'').trim()||Number(total)!==Number(plan.review_policy.final_score))return {verified:false,readback:matched,reason:'Persisted native total does not match the grading preview'};
+  }
   if (['submit','return'].includes(plan.kind)) {
-    const evidence = current.frames.map(f => f.text).join(' ');
-    const contextMatched = Object.values(plan.context).every(v => evidence.includes(v));
     const status = plan.kind === 'submit' ? /已提交|提交成功|待批阅|待批改/ : /已退回|待重做|重做中|退回成功/;
     return {verified:contextMatched && status.test(evidence),readback:matched,
       reason:'Requires target identifiers and an explicit terminal status on the reloaded platform page'};
@@ -299,24 +366,61 @@ async function verify(page, context, role, plan) {
   return {verified:matched.length > 0 && matched.every(e => e.matched), readback:matched,
     reason:'Reloaded original page and compared persisted values'};
 }
+async function teacherModal(frame, policy, seen) {
+  return frame.evaluate(({policy,seen})=>{
+    const visible=el=>!!el?.getClientRects().length&&getComputedStyle(el).visibility!=='hidden';
+    const root=document.getElementById('confirmPop2');if(!visible(root))return {};
+    const button=root.querySelector('.confirmHref'),tip=String(root.querySelector('.checkAnswerTip')?.textContent||'').replace(/\s+/g,' ').trim();
+    const label=String(button?.textContent||'').trim(),callback=String(button?.getAttribute('onclick')||'').trim();
+    if(/还未批阅完成/.test(tip))return {blocked:'Incomplete questions must be graded before submission'};
+    let kind;
+    if(/^总分为0[，,].*确认.*提交批阅结果/.test(tip)&&label==='提交'&&/^checkPass\(\)\s*;?$/.test(callback))kind='zero';
+    else if(/未达及格线.*打回重做.*是否确认/.test(tip)&&label==='确认并打回'&&/^comfirmMark\(\)\s*;?$/.test(callback))kind='return';
+    else return {blocked:'Unrecognized native grading confirmation; no dialog action was taken'};
+    if(seen.includes(kind))return {};
+    if(kind==='zero'&&!policy.allow_zero||kind==='return'&&!policy.allow_return)return {blocked:'Native grading effect lacks explicit authorization'};
+    if(!visible(button))return {blocked:'Native confirmation control unavailable'};
+    button.click();return {clicked:kind};
+  },{policy,seen});
+}
 async function execute(page, context, role, plan) {
   const current = await inspect(page, context, role);
   if (current.fingerprint !== plan.fingerprint || current.session !== plan.session || current.url !== plan.url) throw new Error('Stale page');
   await setFields(page, plan);
   const ready = await inspect(page,context,role);
   const actionNow = ready.frames.flatMap(f => f.actions).find(a => a.key === plan.action.key);
-  if (!actionNow || actionNow.label !== plan.action.label || actionNow.kind !== plan.kind || ready.session !== plan.session) throw new Error('Native action changed while filling');
+  const nativeEqual=(a,b)=>!a&&!b||a&&b&&Object.keys(a).length===Object.keys(b).length&&Object.keys(a).every(k=>a[k]===b[k]);
+  if (!actionNow || actionNow.label !== plan.action.label || actionNow.kind !== plan.kind || !nativeEqual(actionNow.native,plan.action.native) || ready.session !== plan.session) throw new Error('Native action changed while filling');
   const m = /^f(\d+):a(\d+)$/.exec(plan.action.key);
   const frame = page.frames()[Number(m[1])];
+  const nativeReview=role==='teacher'&&plan.action.native?.handler==='markAction';
+  if(nativeReview){
+    const limits=ready.frames.find(f=>f.index===Number(m[1]))?.review_limits,policy=plan.review_policy;
+    if(!limits||!policy)throw Error('Native teacher review policy unavailable');
+    if(limits.required_scores.some(s=>!String(s.value).trim()||!Number.isFinite(Number(s.value))))throw Error('Incomplete questions; complete grading first');
+    if(!String(limits.total_score).trim()||!Number.isFinite(Number(limits.total_score))||Number(limits.total_score)!==Number(policy.final_score)||Number(limits.passing_score)!==Number(policy.passing_score))throw Error('Native computed score or passing boundary changed');
+    if(Number(limits.total_score)===0&&!policy.allow_zero||Number(limits.total_score)<Number(limits.passing_score)&&!policy.allow_return)throw Error('Native grading effect lacks explicit authorization');
+  }
   let dialogs = 0;
   // Handle only this authorized action's native JS confirmation; other dialog types stop the action.
   const handler = async d => {
     dialogs++;
     const expected = plan.kind === 'return' ? /退回|重做/ : /保存|提交|批阅|评分|上交/;
-    if (d.type() === 'confirm' && dialogs === 1 && expected.test(d.message())) await d.accept();
+    const returnScope=plan.kind==='return'||plan.review_policy?.allow_return||!/退回|打回|重做/.test(d.message());
+    if (d.type() === 'confirm' && dialogs === 1 && expected.test(d.message())&&returnScope) await d.accept();
     else await d.dismiss();
   };
   page.on('dialog',handler);
+  let acknowledgement;
+  const responseHandler=async response=>{
+    try{
+      const url=new URL(response.url());
+      if(!nativeReview||response.request().method()!=='POST'||url.origin!==plan.action.native.submit_origin||url.pathname!==plan.action.native.submit_path||response.request().frame()!==frame)return;
+      const value=await bounded(response.json(),3000,'NATIVE_RESPONSE_TIMEOUT');
+      acknowledgement={accepted:response.ok()&&(value.status===true||value.status===1),returned:value.backWork===true};
+    }catch{acknowledgement={accepted:false};}
+  };
+  if(nativeReview)page.on('response',responseHandler);
   try {
     await frame.evaluate(n => {
       const visible = el => !!el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
@@ -324,9 +428,20 @@ async function execute(page, context, role, plan) {
       if (!el) throw new Error('Native action disappeared');
       el.click();
     }, Number(m[2]));
-    await page.waitForTimeout(1800);
-  } finally { page.off('dialog',handler); }
-  return verify(page, context, role, plan);
+    if(nativeReview){
+      const deadline=Date.now()+18000,seen=[];
+      while(Date.now()<deadline&&!acknowledgement){
+        let modal={};try{modal=await teacherModal(frame,plan.review_policy,seen);}catch(error){if(!transientFrame(error))throw error;}
+        if(modal.blocked)return {verified:false,reason:modal.blocked,native_submit_acknowledged:false};
+        if(modal.clicked)seen.push(modal.clicked);
+        await page.waitForTimeout(100);
+      }
+      if(!acknowledgement?.accepted)return {verified:false,reason:'Native grading submission was not acknowledged; never resubmit automatically',native_submit_acknowledged:false};
+      if(acknowledgement.returned&&!plan.review_policy.allow_return)return {verified:false,reason:'Platform returned work beyond the authorized preview',native_submit_acknowledged:true,unexpected_platform_return:true};
+      await page.waitForTimeout(1200);
+    }else await page.waitForTimeout(1800);
+  } finally { page.off('dialog',handler);if(nativeReview)page.off('response',responseHandler); }
+  return {...await verify(page, context, role, nativeReview?{...plan,native_submit_acknowledged:true}:plan),...(nativeReview?{native_submit_acknowledged:true,platform_returned:!!acknowledgement.returned}:{})};
 }
 async function main() {
   const request = JSON.parse(fs.readFileSync(0,'utf8'));

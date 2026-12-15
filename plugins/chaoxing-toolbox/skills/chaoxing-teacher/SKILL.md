@@ -13,7 +13,7 @@ list_courses 获取课程页；browse 按原生“章节 / 作业 / 班级 / 批
 
 ## 作业预览、图片与附件
 
-服务需 0.4.1+，health.page_resources=true、source_images=true。多标签、原生题名打开新页，或 PAGE_SELECTION_REQUIRED 时，先 list_pages 按标题/路径选择 page_id，再把它传给 inspect_page、browse、screenshot；不按页面数组顺序猜，不因歧义要求重登。合法教师预览 /mooc2-ans/work/library/view-work 已支持。
+服务需 0.4.2+，health.page_resources=true、source_images=true、native_teacher_review=true。多标签、原生题名打开新页，或 PAGE_SELECTION_REQUIRED 时，先 list_pages 按标题/路径选择 page_id，再把它传给 inspect_page、browse、screenshot；不按页面数组顺序猜，不因歧义要求重登。教师预览 view-work 与批阅 review-work 已支持。
 
 inspect_page 的 resources 列出页面实际发现的图片/附件，code_blocks 保留代码换行与缩进。使用同一 page_id/resource_id 调用 read_resource：图片返回完整源图字节和摘要，UTF-8 文本附件返回内容，其他已支持小文件返回二进制资源；无需额外安装、上传或人工批准。编号绑定页面、角色与账号，过期后重新读取，不能自己构造 URL 或运行附件脚本。文件读取上限4MiB；未知来源、超限、非UTF-8或不支持的控件明确报告，不猜下载接口、不改成 HTTP、不外传 Cookie。
 
@@ -29,6 +29,8 @@ screenshot 返回渲染方式、字体与图片加载诊断；选页成功不代
 
 prepare_plan 返回可审阅预览。如果用户已明确要求批改并提交，展示结果后直接 execute_plan，不再增加人工总审批；如果当前任务只要求建议/预览，停在预览。退回重做仅在用户要求该操作的范围内，用 kind=return 及对应原生按钮生成计划并执行。
 
-execute_plan 的 completed 只表示重新访问原页面后的读回验证通过；报告 operation_id。unknown 表示未确认结果，先 operation_status 只读核验；不得新建计划、重点击或换 ID 自动补交。页面、账号或目标变化导致 stale 时，重新读取并核对目标后准备，不能绕过绑定。不能用同页输入值或按钮消失证明保存成功。
+原生review-work使用actions中已识别的“提交 / 提交并进入下一份”，不能自行拼onclick。prepare_plan会按平台及格线预览低分自动打回和零分效果；仅当用户已明确授权这份作业退回或明确要求提交零分时，分别传allow_platform_return=true、allow_zero_grade=true，不由“批改”推断退回或零分批准。缺少适用授权时展示required_teacher_approvals及目标/分数/影响，等用户决定后在同一operation_id使用相应confirmation；具体值见工作流。已有明确授权不重复询问。未批完的题目先完成可靠评分，不确认跳过；无法可靠评分时呈现缺失。
+
+execute_plan 的 completed 表示重新访问原页面后的读回验证通过；原生教师提交还必须有本次平台成功回执。报告 operation_id。unknown 表示未确认结果，先 operation_status 只读核验；若成功回执丢失，仅持久字段相同也不足以证明提交，保持unknown并说明需人工核实平台状态。不得新建计划、重点击或换 ID 自动补交。页面、账号或目标变化导致 stale 时，重新读取并核对目标后准备，不能绕过绑定。不能用同页输入值或按钮消失证明保存成功。
 
 这是一份实验版适配：当前已验证特定学生账号的只读导航，不能外推全部学校或教师写回。真实验证流程与输入格式见 [工作流](references/workflow.md)。

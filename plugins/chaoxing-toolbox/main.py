@@ -7,7 +7,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VERSION = "0.4.1"
+VERSION = "0.4.2"
 VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 
 
@@ -55,6 +55,8 @@ def call(home, role, operation, arguments):
         raise ValueError("Update chaoxing-browser to 0.4.0+ and restart it; this MCP requires bound pages and resource reads")
     if health.get("source_images") is not True:
         raise ValueError("Update chaoxing-browser to 0.4.1+ and restart it; this MCP requires complete source-image reads")
+    if health.get("native_teacher_review") is not True:
+        raise ValueError("Update chaoxing-browser to 0.4.2+ and restart it; this MCP requires native teacher review actions and bound grading policy")
     if operation == "health":
         return health
     return request("/call",{"role":role,"operation":operation,"arguments":arguments})["result"]
@@ -98,7 +100,7 @@ def tools(role):
         tool("read_resource","Read original image bytes or an attachment discovered on this page/account; never substitutes a composited page crop. No caller URL, JavaScript, file overwrite or final submission.",
              {"page_id":STRING,"resource_id":STRING},["page_id","resource_id"],True),
         tool("execute_plan","Execute a prepared plan once. Teacher: only within an explicit requested write scope. Student final submit requires real user approval after preview.",
-             {"operation_id":STRING,"confirmation":{"type":"string","enum":["user-approved-final-submission"]}},["operation_id"]),
+             {"operation_id":STRING,"confirmation":{"type":"string","enum":["user-approved-final-submission"] + (["user-approved-teacher-return","user-approved-zero-grade","user-approved-zero-grade-and-return"] if role == "teacher" else [])}},["operation_id"]),
         tool("operation_status","Read/reconcile an operation with a fresh platform readback; never clicks a submission button.",
              {"operation_id":STRING},["operation_id"]),
     ]
@@ -108,6 +110,7 @@ def tools(role):
              "context":context,"action_id":STRING,"changes":{"type":"array","maxItems":200,
              "items":schema({"control_id":STRING,"value":STRING},["control_id","value"])},
              "max_score":{"type":"number","minimum":0},"rationale":STRING}
+    if role=='teacher':props.update({"allow_platform_return":{"type":"boolean","description":"True only if this user explicitly authorized returning this work; never infer it from grading alone."},"allow_zero_grade":{"type":"boolean","description":"True only if this user explicitly requested submitting zero for this target; otherwise preview and obtain zero-grade authorization."}})
     result.append(tool("prepare_plan","Create a durable preview from visible IDs and native form controls. Never writes to Chaoxing. Teacher scores require rubric max_score.",
                        props,["snapshot_id","kind","context","action_id","changes"]))
     return result
@@ -187,7 +190,7 @@ def main():
         body = json.loads(args.request.read_text(encoding="utf-8"))
         print(json.dumps(dispatch(args.home,args.role,body["name"],body.get("arguments",{})),ensure_ascii=False))
         return
-    print("超星融合插件 0.4.1（实验版，共享账号、后台页面与完整源图读取）\n通过 Codex 的教师/学生 MCP 使用。请由工具库管理器准备并启动 chaoxing-browser。")
+    print("超星融合插件 0.4.2（实验版，共享账号、完整源图与教师原生批阅）\n通过 Codex 的教师/学生 MCP 使用。请由工具库管理器准备并启动 chaoxing-browser。")
     print(json.dumps(call(args.home,args.role,"health",{}),ensure_ascii=False))
 
 

@@ -1,0 +1,96 @@
+'use strict';
+// Complete interception: synthetic teacher review, no real school requests.
+const assert=require('node:assert/strict');const {chromium}=require(process.argv[2]);
+const bridge=require('../../services/chaoxing-browser/bridge.cjs');
+(async()=>{
+ const context=await chromium.launchPersistentContext(process.argv[4],{executablePath:process.argv[3],headless:true});
+ let writes=0,dialogs=0,alterHandler=false,loseIdentity=false,includeSpoofs=true,fixedScore=80,passingScore=60,nativeJS=true,spoofModal=false,rejectWrite=false;
+ const saved={alpha:{q1:'0',q2:'0',comment1:'',comment2:'',comment:'',total:'80'},beta:{q1:'0',q2:'0',comment1:'',comment2:'',comment:'',total:'80'}};
+ const review='/mooc2-ans/work/library/review-work';
+ const html=(student)=>{
+  const data=saved[student],reloaded=writes>0;
+  const editor=(key,value,total=false)=>`<div class="${total?'workComment':'kark_comment kark_comment_box'}"><span>${total?'作业批语':'题目批语'}</span><div class="kark_comment_text">${value}</div><div style="display:none"><textarea id="${key}" name="${total?'comment':key}">${value}</textarea><div class="edui-editor" data-key="${key}"></div></div></div>`;
+  return `<!doctype html><h1>测试课程 作业一 ${loseIdentity?'学生乙':student==='alpha'?'学生甲':'学生乙'}</h1>
+   <form id="form1" action="/fixture/review-write"><input id="fullScore" type="hidden" value="100"><input id="passingStandard" type="hidden" value="${passingScore}"><input id="status" type="hidden" value="3">
+   ${reloaded?'<label>导航筛选<input id="new-filter" value=""></label>':''}
+   <div class="mark_answer_score"><div class="totalScore"><label>客观题评分<input type="text" id="obj_score100" name="obj_score100" readonly value="${fixedScore}"></label>
+   <label>第一题评分<input type="text" class="questionScore" id="score101" name="score101" value="${data.q1}" onblur="markScoreItem(this, 7.5);"></label>
+   <label>第二题评分<input type="text" class="questionScore" id="score102" name="score102" value="${data.q2}" onblur="markScoreItem(this, 7.5);"></label></div></div>
+   ${editor('answer101',data.comment1)}${editor('answer102',data.comment2)}${editor('comment999',data.comment,true)}
+   <label>总分<input type="text" id="tmpscore" name="tmpscore" value="${data.total}"></label>
+   <a onclick="viewRework()">打回重做</a><a onclick="markAction(0)">提交并进入下一份</a><a onclick="${alterHandler?'markAction(0)':'markAction(1)'}">提交</a>
+   ${includeSpoofs?'<a onclick="markAction(2)">提交</a><a onclick="markAction(1);otherAction()">提交</a><a>提交</a><a aria-disabled="true" onclick="markAction(1)">提交</a><div class="mark_item1"><a onclick="markAction(1)">提交</a></div>':''}
+   </form><div id="confirmPop2" style="display:none"><p class="checkAnswerTip"></p><a class="confirmHref"></a><a class="cancelHref">取消</a></div><script>
+    const student=${JSON.stringify(student)};
+    window.UE={instants:{}};
+    for(const el of document.querySelectorAll('.edui-editor')){
+     const key=el.dataset.key,source=document.getElementById(key);
+     window.UE.instants[key]={key,container:el,textarea:source,isReady:1,getContentTxt(){return source.value},setContent(html){const d=document.createElement('div');d.innerHTML=html;this.pending=d.textContent},sync(){source.value=this.pending}};
+    }
+    function markScoreItem(){document.getElementById('tmpscore').value=String([...document.querySelectorAll('.totalScore input')].reduce((n,e)=>n+Number(e.value||0),0));}
+    let nextMode;
+    function showNative(tip,label,callback){const root=document.getElementById('confirmPop2');root.style.display='block';root.querySelector('.checkAnswerTip').textContent=tip;const button=root.querySelector('.confirmHref');button.textContent=label;button.setAttribute('onclick',callback);}
+    function markAction(mode){nextMode=mode;if(Number(document.getElementById('tmpscore').value)===0){showNative('总分为0，确认要提交批阅结果吗？','提交',${JSON.stringify(spoofModal?'checkPass();otherAction()':'checkPass()')});return;}checkPass();}
+    function checkPass(){if(Number(document.getElementById('tmpscore').value)<${passingScore}){showNative('本次作业及格标准为 ${passingScore}分，该学生未达及格线，将被打回重做。是否确认？','确认并打回','comfirmMark()');return;}comfirmMark();}
+    async function comfirmMark(){
+     document.getElementById('confirmPop2').style.display='none';
+     if(${nativeJS}&&!confirm('确定提交评分？'))return;
+     const response=await fetch('/fixture/review-write',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({student,q1:document.getElementById('score101').value,q2:document.getElementById('score102').value,comment1:document.getElementById('answer101').value,comment2:document.getElementById('answer102').value,comment:document.getElementById('comment999').value,total:document.getElementById('tmpscore').value})});
+     await response.json();if(nextMode===0)setTimeout(()=>location.href='${review}?student=beta',1000);
+    }
+   </script>`;
+ };
+ try{
+  await context.addCookies([{name:'_uid',value:'synthetic-teacher',domain:'.chaoxing.com',path:'/',secure:true}]);
+  await context.route('**/*',async route=>{
+   const request=route.request(),url=new URL(request.url());
+   if(url.pathname==='/fixture/review-write'){
+    assert.equal(request.method(),'POST');const data=request.postDataJSON();writes++;if(rejectWrite)return route.fulfill({contentType:'application/json',body:JSON.stringify({status:false})});saved[data.student]={...data,q1:String(Number(data.q1)),q2:String(Number(data.q2))};
+    return route.fulfill({contentType:'application/json',body:JSON.stringify({status:true,backWork:Number(data.total)<passingScore})});
+   }
+   assert.equal(request.method(),'GET');return route.fulfill({contentType:'text/html; charset=utf-8',body:html(url.searchParams.get('student')||'alpha')});
+  });
+  const page=await context.newPage();page.on('dialog',()=>{dialogs++;});
+  const original='https://mooc2-ans.chaoxing.com'+review+'?student=alpha';await page.goto(original);
+  const snap=await bridge.inspect(page,context,'teacher'),controls=snap.frames[0].controls;
+  const grades=snap.frames[0].actions.filter(a=>a.kind==='grade');assert.equal(grades.length,2);
+  assert.equal(grades.find(a=>a.label==='提交').native.mode,1);assert.equal(grades.find(a=>a.label==='提交并进入下一份').native.mode,0);
+  assert.equal(controls.find(c=>c.binding?.id==='score101').max,'7.5');assert.equal(controls.find(c=>c.binding?.id==='tmpscore').max,'100');
+  assert.equal(controls.filter(c=>c.purpose==='comment').length,3);assert.equal(writes,0);
+  const makePlan=(snapshot,mode,values)=>{
+   const all=snapshot.frames.flatMap(f=>f.controls);const changes=Object.entries(values).map(([id,value])=>({control_id:all.find(c=>c.binding?.id===id).key,value}));
+   const action=snapshot.frames[0].actions.find(a=>a.native?.mode===mode);
+   const get=id=>values[id]??all.find(c=>c.binding?.id===id).value;
+   const total=Number(values.tmpscore??(Number(fixedScore)+Number(get('score101')||0)+Number(get('score102')||0)));
+   return {...snapshot,kind:'grade',context:{course:'测试课程',assignment:'作业一',student:'学生甲'},action:{...action,native:Object.fromEntries(Object.entries(action.native).sort())},changes,
+    review_policy:{final_score:String(total),passing_score:String(passingScore),return_possible:total<passingScore,zero_score:total===0,allow_return:false,allow_zero:false},
+    expected:changes.map(change=>{const control=all.find(c=>c.key===change.control_id);return {...change,after:change.value,binding:control.binding,purpose:control.purpose}})};
+  };
+  let plan=makePlan(snap,0,{score101:'7.0',score102:'6',answer101:'第一题评语',answer102:'第二题评语',comment999:'作业总评'});
+  const result=await bridge.execute(page,context,'teacher',plan);assert.equal(result.verified,true,JSON.stringify(result));assert.equal(saved.alpha.total,'93');assert.equal(saved.alpha.comment,'作业总评');assert.equal(writes,1);assert.equal(page.url(),original);
+  await assert.rejects(bridge.execute(page,context,'teacher',plan),/Stale/);assert.equal(writes,1);
+  let current=await bridge.inspect(page,context,'teacher');plan=makePlan(current,1,{score101:'6',comment999:'复核总评'});
+  assert.equal((await bridge.execute(page,context,'teacher',plan)).verified,true);assert.equal(writes,2);assert.equal(dialogs,2);
+  current=await bridge.inspect(page,context,'teacher');plan=makePlan(current,1,{score102:'5'});alterHandler=true;await page.reload();
+  await assert.rejects(bridge.execute(page,context,'teacher',plan),/Stale/);assert.equal(writes,2);alterHandler=false;await page.reload();
+  current=await bridge.inspect(page,context,'teacher');plan=makePlan(current,1,{score102:'5'});loseIdentity=true;
+  assert.equal((await bridge.execute(page,context,'teacher',plan)).verified,false);assert.equal(writes,3);
+  loseIdentity=false;nativeJS=false;fixedScore=0;passingScore=0;saved.alpha={q1:'0',q2:'0',comment1:'',comment2:'',comment:'',total:'0'};await page.goto(original);
+  current=await bridge.inspect(page,context,'teacher');plan=makePlan(current,1,{score101:'0',score102:'0'});
+  await assert.rejects(bridge.execute(page,context,'teacher',plan),/authorization/);assert.equal(writes,3);
+  plan.review_policy.allow_zero=true;assert.equal((await bridge.execute(page,context,'teacher',plan)).verified,true);assert.equal(writes,4);
+  passingScore=60;await page.reload();current=await bridge.inspect(page,context,'teacher');plan=makePlan(current,1,{score101:'0',score102:'0'});plan.review_policy.allow_zero=true;
+  await assert.rejects(bridge.execute(page,context,'teacher',plan),/authorization/);assert.equal(writes,4);
+  plan.review_policy.allow_return=true;const returned=await bridge.execute(page,context,'teacher',plan);assert.equal(returned.verified,true);assert.equal(returned.platform_returned,true);assert.equal(writes,5);
+  saved.alpha.q2='';await page.reload();current=await bridge.inspect(page,context,'teacher');plan=makePlan(current,1,{score101:'0'});plan.review_policy.allow_zero=true;plan.review_policy.allow_return=true;
+  await assert.rejects(bridge.execute(page,context,'teacher',plan),/Incomplete/);assert.equal(writes,5);
+  saved.alpha.q2='0';passingScore=0;spoofModal=true;await page.reload();current=await bridge.inspect(page,context,'teacher');plan=makePlan(current,1,{score101:'0'});plan.review_policy.allow_zero=true;
+  const spoofed=await bridge.execute(page,context,'teacher',plan);assert.equal(spoofed.verified,false);assert.equal(spoofed.native_submit_acknowledged,false);assert.equal(writes,5);
+  assert.equal((await bridge.verify(page,context,'teacher',plan)).verified,false);assert.equal(writes,5);
+  spoofModal=false;rejectWrite=true;await page.reload();current=await bridge.inspect(page,context,'teacher');plan=makePlan(current,1,{score101:'1'});
+  const rejected=await bridge.execute(page,context,'teacher',plan);assert.equal(rejected.verified,false);assert.equal(rejected.native_submit_acknowledged,false);assert.equal(writes,6);
+  const student=await bridge.inspect(page,context,'student');assert.equal(student.frames[0].actions.some(a=>a.kind==='grade'),false);
+  assert.equal(bridge.readURL(original),true);assert.equal(bridge.readURL(original+'&action=delete'),false);
+  process.stdout.write(JSON.stringify({native_writes:writes,grade_actions:grades.length,comments:3,independent_readback:true,stale_rejected:true,identity_mismatch_rejected:true,zero_and_return_modals:true,incomplete_and_spoofed_modal_rejected:true,negative_or_missing_acknowledgement_rejected:true}));
+ }finally{await context.close();}
+})().catch(error=>{process.stderr.write(error.stack);process.exitCode=1;});

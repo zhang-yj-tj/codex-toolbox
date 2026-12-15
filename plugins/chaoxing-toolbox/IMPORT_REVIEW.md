@@ -1,4 +1,29 @@
-# chaoxing-toolbox 0.4.1 最终导入审查
+# chaoxing-toolbox 0.4.2 最终导入审查
+
+## 0.4.2：Issue #6 原生教师批阅
+
+读取真实Gogs Issue #6并在现有受管后台账号只读复现：原生“提交 / 提交并进入下一份”分别调用markAction(1/0)，旧分类器未识别。已追踪真实页面markAction、pigai、checkPass、comfirmMark、formSubmit及confirmPop2；平台低于及格线会自动打回，零分和未批完另有HTML确认。原始页面、账号和学生数据不入库。
+
+最终入口复核：三份Skill/agents与教师workflow → 两角色mcp.json → 插件main.py工具schema及native_teacher_review门槛 → 服务main.py/Core.prepare/execute/reconcile → Browser.call/bridge.cjs的inspect/setFields/teacherModal/execute/verify。依赖和网络来源未增加；review-work是精确只读导航入口，写入仍只点击已绑定的原生动作。分题/总分限制、UEditor及textarea绑定、原页独立读回、成功回执和幂等均在实际代码与隔离Chrome覆盖。
+
+### 最终完整断点与决定
+
+| ID | 最终状态及实际位置 | 触发与处理 | 所有者明确决定依据 |
+|---|---|---|---|
+| CX-TEACHER-WRITE-01 | 修改后保留授权边界；teacher/SKILL.md、core.prepare/execute | 明确批改提交范围内预览后执行；仅查看/建议不写。新增原生按钮不扩大任务范围 | 既有明确批改提交不重复总审批，保留预览、幂等、读回 |
+| CX-TEACHER-PASSING-01 | 本次新增条件审批；teacher_review_policy、Engine.execute、bridge.execute/teacherModal | 最终总分低于平台及格线可能自动打回；已明确授权退回直接处理，否则展示具体影响等待本次决定，同一operation_id继续 | 本次逐项报告后所有者“好的，就按此调整”：未授权退回需先确认，已有明确授权不重复问 |
+| CX-TEACHER-MODAL-01 | 本次新增零分范围审批；同上 | 已明确要求提交零分则处理匹配HTML确认；未授权零分先展示预览等待决定。未批完先补齐，不能确认跳过 | 同次明确同意推荐：零分已明确要求不重复确认，未批完先补齐；不把总发布请求当零分批准 |
+| CX-STUDENT-SUBMIT-01 | 既有保留；student/SKILL.md、Engine.execute | 学生最终提交前展示预览，等待本次人工确认；草稿不加确认 | 既有最终提交决定不变；教师确认枚举不向学生开放 |
+| CX-NATIVE-DIALOG-01 | 修改后保留；bridge.execute/teacherModal | 原有一次匹配JS confirm；HTML仅精确零分或低分提示、标签、原生回调，分别受上两项授权；未知/未批完拒绝 | 既有仅处理已授权动作原生确认及本次两项决定；不批准无关弹窗 |
+| CX-ACCOUNT-CHANGE-01 | 既有边界保留；account Skill/Engine.account/Browser | 仅明确退出或换号时执行，不重复总确认；旧计划失效 | 既有共享账号与手动切换决定不变 |
+| CX-MANUAL-UI-01 | 既有边界保留；account Skill/set_browser_mode | 仅明确要求人工导航/调试才手动前台；正常后台，必要认证临时可见 | 既有仅必要输入显示前台及保留人工模式决定 |
+| CX-SIGNIN-OUT-01 | 既有排除保持；无对应工具 | 不提供签到、刷课及证据绕过，审批不可达 | 原课程/作业范围不扩大 |
+
+最终包内条件人工审批3类：学生最终提交、未获授权的低分自动打回、未获授权的零分提交。明确授权范围内不重复询问；没有本次删除项，待决ID为空。未批完、未知弹窗、旧服务能力、响应及读回不足属于自动拒绝/unknown，无确认绕过入口。认证、验证码、DPAPI与宿主权限仍为外部事实；三份Skill明确allow_implicit_invocation=true。
+
+真实只读复验识别两个grade动作、分题上限、总分及三处评语，临时读页已关闭；没有真实评分提交。隔离Chromium覆盖零分/低分确认、正常/下一份提交、评论持久化、原页身份和总分读回、伪造动作/弹窗及失败回执、未批完拒绝。源码与完整回归证据见docs/validation.md；不能宣称所有租户或真实写回均验收完成。只发布Gogs main，插件/服务均0.4.2，不改本机安装、账号或配置，Issue关闭另行确认。
+
+以下为历史版本审查，当前完整断点表以上节为准。
 
 ## 0.4.1：Issue #5 单图固定栏遮挡
 

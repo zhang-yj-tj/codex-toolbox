@@ -7,8 +7,9 @@ import math
 import sqlite3
 import threading
 import time
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
-VERSION = "0.4.1"
+VERSION = "0.4.2"
 KINDS = {"teacher": {"grade", "return"}, "student": {"draft", "submit"}}
 
 
@@ -18,6 +19,38 @@ def encode(value):
 
 def digest(value):
     return hashlib.sha256(encode(value).encode()).hexdigest()
+
+
+def teacher_review_policy(snap, action, controls, changes, args):
+    """Derive native effects before writes; approvals stay bound to this preview."""
+    index=int(action['key'].split(':',1)[0][1:])
+    frame=next((f for f in snap['frames'] if f['index']==index),None)
+    limits=frame.get('review_limits') if frame else None
+    if not limits or not all(k in limits for k in ('full_score','passing_score','total_score','total_terms','required_scores')):
+        raise ValueError('Native teacher review limits unavailable; inspect the paired updated service')
+    for name in ('allow_platform_return','allow_zero_grade'):
+        if name in args and type(args[name]) is not bool:raise ValueError('Teacher authorizations must be explicit booleans')
+    values={controls[c['control_id']].get('binding',{}).get('id'):c['value'] for c in changes}
+    def number(value):
+        try:
+            if not str(value).strip():raise InvalidOperation()
+            result=Decimal(str(value).strip())
+            if not result.is_finite():raise InvalidOperation()
+            return result
+        except (InvalidOperation,ValueError):raise ValueError('Native review has an empty or invalid score; complete the missing grading first') from None
+    for item in limits['required_scores']:
+        number(values.get(item['id'],item['value']))
+    total_change=next((c['value'] for c in changes if controls[c['control_id']].get('review_total')),None)
+    if total_change is not None:total=number(total_change)
+    elif any(controls[c['control_id']].get('counts_toward_total') for c in changes):
+        if not limits['total_terms']:raise ValueError('Native total cannot be derived; inspect the page again')
+        total=sum((number(values.get(t['id'],t['value']) or '0') for t in limits['total_terms']),Decimal(0)).quantize(Decimal('.1'),rounding=ROUND_HALF_UP)
+    else:total=number(limits['total_score'])
+    maximum,passing=number(limits['full_score']),number(limits['passing_score'])
+    if not 0<=total<=maximum or passing<0:raise ValueError('Native review score outside platform limits')
+    return {'final_score':str(total),'passing_score':str(passing),'return_possible':total<passing,'zero_score':total==0,
+            'allow_return':args.get('allow_platform_return') is True,'allow_zero':args.get('allow_zero_grade') is True,
+            'incomplete_policy':'complete-missing-grading-first'}
 
 
 class Engine:
@@ -100,22 +133,30 @@ class Engine:
                     raise ValueError("Score outside the rubric or platform range")
         if args["kind"] == "grade" and not changes:
             raise ValueError("A grade plan must contain a score/comment change")
+        review_policy=teacher_review_policy(snap,action,controls,changes,args) if role=='teacher' and action.get('native',{}).get('handler')=='markAction' else None
         # Fingerprint excludes capture time; repeat preparation of the same intent reuses its journal row.
         plan = {"kind": args["kind"], "url": snap["url"], "session": snap["session"],
                 "account_generation":snap["account_generation"],
                 "fingerprint": snap["fingerprint"], "context": context,
                 "changes": sorted(changes, key=lambda c: c["control_id"]),
                 "expected": [{"control_id": c["control_id"], "before": controls[c["control_id"]]["value"],
-                              "after": c["value"]} for c in sorted(changes, key=lambda c: c["control_id"])],
+                              "after": c["value"],"purpose":controls[c["control_id"]]["purpose"],**({"binding":controls[c["control_id"]]["binding"]} if controls[c["control_id"]].get("binding") else {})}
+                             for c in sorted(changes, key=lambda c: c["control_id"])],
                 "action": action, "evidence": args.get("rationale", "")[:20000]}
+        if review_policy:plan['review_policy']=review_policy
         if snap.get("page_id"):
             plan["page_id"] = snap["page_id"]
         op = digest({"role": role, "plan": {k:v for k,v in plan.items() if k != "evidence"}})
         with self.db() as db:
             db.execute("INSERT OR IGNORE INTO operations VALUES (?,?,?,'prepared',NULL)", (op, role, encode(plan)))
             state = db.execute("SELECT state FROM operations WHERE id=?", (op,)).fetchone()[0]
+        approvals=[]
+        if review_policy:
+            if review_policy['return_possible'] and not review_policy['allow_return']:approvals.append('teacher-return')
+            if review_policy['zero_score'] and not review_policy['allow_zero']:approvals.append('teacher-zero-grade')
         return {"operation_id": op, "state": state, "preview": plan,
-                "requires_user_confirmation": role == "student" and plan["kind"] == "submit"}
+                "requires_user_confirmation":bool(approvals) or role == "student" and plan["kind"] == "submit",
+                **({'required_teacher_approvals':approvals} if review_policy else {})}
 
     def get(self, role, op):
         with self.db() as db:
@@ -147,6 +188,14 @@ class Engine:
                 raise ValueError("Plan belongs to an old account session; inspect and prepare again")
             if role == "student" and plan["kind"] == "submit" and args.get("confirmation") != "user-approved-final-submission":
                 raise ValueError("Show the full preview and obtain the user's final-submission approval first")
+            execution_plan=plan
+            if plan.get('review_policy'):
+                policy=dict(plan['review_policy']);confirmation=args.get('confirmation')
+                return_ok=policy['allow_return'] or confirmation in ('user-approved-teacher-return','user-approved-zero-grade-and-return')
+                zero_ok=policy['allow_zero'] or confirmation in ('user-approved-zero-grade','user-approved-zero-grade-and-return')
+                if policy['return_possible'] and not return_ok:raise ValueError('This grading may return work below the passing score; show the preview and obtain explicit return authorization first')
+                if policy['zero_score'] and not zero_ok:raise ValueError('Show the zero-grade preview and obtain explicit zero-grade submission authorization first')
+                policy.update(allow_return=return_ok,allow_zero=zero_ok);execution_plan={**plan,'review_policy':policy}
             # No write occurs until the complete original page and session are checked again.
             current = self.browser.call(role, "inspect", {"page_id":plan["page_id"]} if plan.get("page_id") else {})
             if current["url"] != plan["url"] or current["session"] != plan["session"] or current["fingerprint"] != plan["fingerprint"]:
@@ -157,7 +206,7 @@ class Engine:
                 _, state, result = self.get(role, op)
                 return {"operation_id":op,"state":state,"result":result,"replayed":True}
             try:
-                result = self.browser.call(role, "execute", plan)
+                result = self.browser.call(role, "execute", execution_plan)
                 state = "completed" if result.get("verified") is True else "unknown"
             except Exception:
                 # Intentionally suppress browser exception text: URLs may contain session tokens.
@@ -171,10 +220,14 @@ class Engine:
             op = args["operation_id"]
             plan, state, result = self.get(role, op)
             if state in {"unknown", "executing"}:
+                if result and result.get('unexpected_platform_return') is True:
+                    return {'operation_id':op,'state':state,'result':result}
                 if plan.get("account_generation") != self.browser.account_generation():
                     return {"operation_id":op,"state":state,"result":{
                         "verified":False,"reason":"Account session changed; do not verify this operation using another login"}}
-                result = self.browser.call(role, "verify", plan)
+                verify_plan={**plan,'native_submit_acknowledged':True} if result and result.get('native_submit_acknowledged') is True else plan
+                result = self.browser.call(role, "verify", verify_plan)
+                if verify_plan.get('native_submit_acknowledged') is True:result={**result,'native_submit_acknowledged':True}
                 if result.get("verified") is True:
                     state = "completed"
                     with self.db() as db:

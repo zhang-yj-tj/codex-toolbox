@@ -4,7 +4,7 @@ Issue #4 指向教师预览路由未被只读白名单接受、多标签选择�
 
 ## 使用流程
 
-1. 同时更新 chaoxing-toolbox 与 chaoxing-browser 到0.4.1并重启服务；health.page_resources及source_images 必须为true。保存当前共享账号和历史，不自动切号。市场发布不等于本机已更新。
+1. 同时更新 chaoxing-toolbox 与 chaoxing-browser 到0.4.2并重启服务；health.page_resources、source_images及native_teacher_review 必须为true。保存当前共享账号和历史，不自动切号。市场发布不等于本机已更新。
 2. list_pages 列出当前受管标签的 page_id、标题和不含查询串的路径。根据用户指定课程/作业选择编号；无需打开前台或猜标签数组顺序。
 3. inspect_page(page_id) 返回正文、保留缩进的 code_blocks、资源编号及绑定快照。browse/screenshot 可使用同一页面编号，真实教师 view-work 只读路径已支持。
 4. read_resource(page_id,resource_id) 读取实际DOM中的图片、原生对象附件或已支持的文件链接。图片返回完整源文件字节和SHA-256，UTF-8附件返回原文和字节摘要；二进制小附件返回MCP嵌入资源，不自动保存/覆盖文件或执行内容。
