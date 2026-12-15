@@ -95,7 +95,7 @@ def main(argv=None):
             if self.path != "/health":
                 return self.send_json(404, {"error":"not_found"})
             self.send_json(200, {"service":SERVICE,"version":VERSION,"instance":instance,"ok":True,
-                                 "account_scope":"shared","background_browser":True,"automatic_background":True})
+                                 "account_scope":"shared","background_browser":True,"automatic_background":True,"page_resources":True})
 
         def do_POST(self):
             if not self.authorized():
@@ -125,10 +125,10 @@ def main(argv=None):
                     elif operation in {"logout","relogin"}:
                         result = engine.account(role,operation,arguments)
                     elif operation == "inspect":
-                        result = engine.snapshot(role)
+                        result = engine.snapshot(role,arguments)
                     elif operation in {"prepare", "execute", "reconcile"}:
                         result = getattr(engine, operation)(role, arguments)
-                    elif operation in {"browse", "screenshot"}:
+                    elif operation in {"browse", "screenshot", "list_pages", "read_resource"}:
                         result = engine.browser.call(role, operation, arguments)
                     else:
                         raise ValueError("Unknown operation")

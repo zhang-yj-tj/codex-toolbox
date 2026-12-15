@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "chaoxing-toolbox",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Chaoxing teacher/student MCP with one shared login, headless background access and recovery, explicit account switching, bound write plans and automatically discoverable skills.",
   "author": {
     "name": "zhang-yj and contributors"
@@ -14,7 +14,7 @@
       "onboardingSkill": "./skills/chaoxing-account/SKILL.md",
       "interface": {
         "displayName": "超星融合工具箱（实验版）",
-        "shortDescription": "共享账号；必要认证前台并自动回后台，课程作业与批阅",
+        "shortDescription": "共享账号后台读取课程作业、指定标签页、图片附件及评分提交",
         "developerName": "zhang-yj",
         "category": "Productivity",
         "capabilities": [

@@ -1,0 +1,54 @@
+'use strict';
+const assert=require('node:assert/strict'),fs=require('fs');const {spawn}=require('node:child_process');
+const {chromium}=require(process.argv[2]);const bridge=require('../../services/chaoxing-browser/bridge.cjs');const readers=require('../../services/chaoxing-browser/readers.cjs');
+const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1cAAAAASUVORK5CYII=','base64');
+(async()=>{
+ const context=await chromium.launchPersistentContext(process.argv[4],{executablePath:process.argv[3],headless:true,args:['--remote-debugging-port=0','--remote-debugging-address=127.0.0.1']});
+ let writes=0,unsafe=false,tooLarge=false;const seen=[];
+ try{
+  await context.addCookies([{name:'_uid',value:'synthetic-account',domain:'.chaoxing.com',path:'/',secure:true}]);
+  await context.route('**/*',route=>{
+   const r=route.request();seen.push(r.url());if(r.method()!=='GET')writes++;
+   const u=new URL(r.url());
+   if(u.pathname==='/never.woff')return; // Simulate a font that never settles.
+   if(u.pathname==='/static/question.png')return route.fulfill({contentType:'image/png',body:png});
+   if(u.pathname==='/ananas/status/fixture-object-123')return route.fulfill({contentType:'application/json',body:JSON.stringify({objectid:'fixture-object-123',filename:'scores.txt',length:tooLarge?5*1024*1024:14,download:unsafe?'https://outside.invalid/secret':'http://d0.cldisk.com/download/fixture?signature=secret-signature'})});
+   if(u.pathname==='/resource/scores.txt')return route.fulfill({contentType:'text/plain; charset=utf-8',body:'A 10 20\nB 30 40\n'});
+   if(u.pathname==='/broken.png')return route.fulfill({status:404,body:''});
+   if(u.pathname==='/mooc2-ans/work/library/view-work')return route.fulfill({contentType:'text/html; charset=utf-8',body:`<!doctype html><title>预览详情</title><style>@font-face{font-family:pending;src:url('/never.woff')}body{font-family:pending}</style><h1>课程 作业预览</h1><div class="questionLi">题目一<img alt="题图" src="/static/question.png?signature=secret-signature" style="width:80px;height:50px"></div><a download href="/resource/scores.txt?signature=secret-signature">scores.txt</a><a href="/work/delete?id=fixture">bad.pdf</a><iframe src="/ananas/common-modules/attachment/insertCloud.html" style="width:500px;height:130px"></iframe>`});
+   if(u.pathname==='/ananas/common-modules/attachment/insertCloud.html')return route.fulfill({contentType:'text/html; charset=utf-8',body:'<div class="attach" data="fixture-object-123">scores.txt</div>'});
+   return route.fulfill({contentType:'text/html; charset=utf-8',body:'<title>作业列表</title><p>另一个课程页面</p>'});
+  });
+  const preview=await context.newPage();await bridge.browse(preview,'teacher',{url:'https://mooc1.chaoxing.com/mooc2-ans/work/library/view-work?workId=fixture'});
+  await preview.locator('img').waitFor();await preview.waitForFunction(()=>document.images[0].complete);
+  const other=await context.newPage();await other.goto('https://mooc1.chaoxing.com/mycourse/other');
+  const id=await readers.pageId(preview);
+  assert.equal(await readers.selectById([other,preview],id),preview);
+  const listing=await readers.listPages([other,preview],other);assert.equal(listing.pages.find(p=>p.page_id===id).url.includes('?'),false);
+  const snap=await bridge.inspect(preview,context,'teacher');assert.equal(snap.page_id,id);assert.ok(snap.frames.some(f=>f.text.includes('题目一')));
+  assert.equal(JSON.stringify(snap).includes('secret-signature'),false);
+  assert.equal(snap.resources.filter(r=>r.kind==='image').length,1);assert.equal(snap.resources.filter(r=>r.kind==='attachment').length,1);assert.equal(snap.resources.filter(r=>r.kind==='file').length,1);
+  const image=await readers.readResource(preview,'teacher',snap.resources.find(r=>r.kind==='image').resource_id);
+  assert.equal(Buffer.from(image.data,'base64').readUInt32BE(16),80);
+  const started=Date.now();const screenshot=await readers.capture(preview);assert.ok(Date.now()-started<6000);assert.equal(screenshot.diagnostics.method,'cdp');assert.equal(screenshot.diagnostics.fonts_status,'loading');
+  const direct=snap.resources.find(r=>r.kind==='file');assert.equal((await readers.readResource(preview,'teacher',direct.resource_id)).text,'A 10 20\nB 30 40\n');
+  const attachment=snap.resources.find(r=>r.kind==='attachment');let downloads=0;
+  const fetchFixture=async(url,limit)=>{downloads++;assert.ok(url.startsWith('https://d0.cldisk.com/'));assert.equal(limit,4*1024*1024);return {bytes:Buffer.from('A 10 20\n'),mime:'text/plain'};};
+  assert.equal((await readers.readResource(preview,'teacher',attachment.resource_id,fetchFixture)).text,'A 10 20\n');
+  unsafe=true;await assert.rejects(readers.readResource(preview,'teacher',attachment.resource_id,fetchFixture),e=>e.code==='RESOURCE_ORIGIN_UNSUPPORTED');unsafe=false;
+  tooLarge=true;await assert.rejects(readers.readResource(preview,'teacher',attachment.resource_id,fetchFixture),e=>e.code==='RESOURCE_TOO_LARGE');tooLarge=false;assert.equal(downloads,1);
+  assert.throws(()=>readers.cdnURL('http://127.0.0.1/file'),e=>e.code==='RESOURCE_ORIGIN_UNSUPPORTED');
+  const count=seen.length;await assert.rejects(readers.readResource(preview,'teacher','https://outside.invalid/file'),e=>e.code==='RESOURCE_NOT_FOUND');assert.equal(seen.length,count);
+  assert.equal(bridge.readURL('https://mooc1.chaoxing.com/mooc2-ans/work/library/delete'),false);
+  assert.equal(bridge.readURL('https://mooc1.chaoxing.com/mooc2-ans/work/library/view-work-evil'),false);
+  const port=fs.readFileSync(process.argv[4]+'/DevToolsActivePort','utf8').split(/\r?\n/)[0];
+  const child=async(operation,args)=>new Promise((resolve,reject)=>{const p=spawn(process.execPath,[require.resolve('../../services/chaoxing-browser/bridge.cjs'),process.argv[2]],{stdio:['pipe','pipe','pipe']});let out='';p.stdout.on('data',v=>out+=v);p.on('error',reject);p.on('close',()=>{try{resolve(JSON.parse(out));}catch{reject(new Error('Invalid fixture bridge response'));}});p.stdin.end(JSON.stringify({endpoint:'http://127.0.0.1:'+port,role:'teacher',operation,args}));});
+  const fresh=await child('inspect',{page_id:id});assert.equal(fresh.ok,true);assert.equal(fresh.result.page_id,id);assert.ok(fresh.result.frames.some(f=>f.text.includes('题目一')));
+  const shot=await child('screenshot',{page_id:id});assert.equal(shot.ok,true);assert.equal(shot.result.diagnostics.method,'cdp');
+  const read=await child('read_resource',{page_id:id,resource_id:direct.resource_id});assert.equal(read.ok,true);assert.equal(read.result.text,direct.text||'A 10 20\nB 30 40\n');
+  assert.equal((await child('inspect',{page_id:'nonexistent-page-id'})).code,'PAGE_NOT_FOUND');
+  await context.addCookies([{name:'_uid',value:'different-account',domain:'.chaoxing.com',path:'/',secure:true}]);
+  await assert.rejects(readers.readResource(preview,'teacher',direct.resource_id),e=>e.code==='RESOURCE_NOT_FOUND');
+  assert.equal(writes,0);console.log(JSON.stringify({ok:true,explicit_tab:true,resources:true,screenshot_without_font_wait:true,stale_resource_refused:true,unsafe_origin_refused:true,writes}));
+ }finally{await context.close();}
+})().catch(e=>{console.error(e.stack);process.exitCode=1;});

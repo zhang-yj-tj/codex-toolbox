@@ -165,8 +165,8 @@ class Browser:
             if Path(temporary).exists():
                 Path(temporary).unlink()
 
-    def _checkpoint(self, generation, endpoint):
-        session = self._bridge({"role":"student","operation":"capture_session","args":{},"endpoint":endpoint})
+    def _checkpoint(self, generation, endpoint, page_id=None):
+        session = self._bridge({"role":"student","operation":"capture_session","args":{"page_id":page_id} if page_id else {},"endpoint":endpoint})
         _sessions.SessionStore(self.data,generation).save(session)
 
     def _wait_closed(self, generation):
@@ -379,7 +379,7 @@ class Browser:
             result["account_generation"] = generation
             if operation in {"inspect","browse","verify"}:
                 try:
-                    self._checkpoint(generation,request["endpoint"])
+                    self._checkpoint(generation,request["endpoint"],result.get("page_id"))
                     result["session_checkpoint_saved"] = True
                 except (OSError,ValueError):
                     result["session_checkpoint_saved"] = False
@@ -402,6 +402,16 @@ class Browser:
                 "LOGIN_REQUIRED":"Role browser is on a login page; complete login there",
                 "PAGE_NOT_READY":"Frames are still navigating; retry the read after the page settles",
                 "PAGE_TIMEOUT":"Page/navigation timed out; login expiry is not assumed",
+                "PAGE_SELECTION_REQUIRED":"Multiple owned tabs are present; use list_pages then pass page_id",
+                "PAGE_NOT_FOUND":"Selected page is no longer present; list owned pages again",
+                "RENDER_TIMEOUT":"Selected page rendering timed out; fonts or renderer may be pending, login expiry is not assumed",
+                "IMAGE_NOT_LOADED":"Observed image has not loaded; no image content was invented",
+                "RESOURCE_NOT_FOUND":"Resource is no longer on the selected page/account; inspect again",
+                "RESOURCE_TOO_LARGE":"Observed resource exceeds the bounded read/capture limit",
+                "RESOURCE_ORIGIN_UNSUPPORTED":"Resource origin is outside the inspected HTTPS provider scope",
+                "RESOURCE_METADATA_INVALID":"Native attachment metadata did not match the observed object",
+                "RESOURCE_HTTP_ERROR":"Observed resource could not be read; redirects, TLS, status or network require inspection",
+                "RESOURCE_ENCODING_UNSUPPORTED":"Text resource is not UTF-8; no text encoding was guessed",
                 "NAVIGATION_NOT_FOUND":"Native course navigation was not found; inspect the page or provide its read-page URL",
                 "NAVIGATION_AMBIGUOUS":"Multiple native navigation targets match; inspect the page instead of guessing",
                 "NAVIGATION_NOT_READY":"Requested list did not become readable; inspect the page, login expiry is not assumed",

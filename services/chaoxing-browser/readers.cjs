@@ -1,0 +1,149 @@
+'use strict';
+// Read only resources observed in this owned page; no caller-provided URLs or JS.
+const crypto=require('node:crypto');
+const https=require('node:https');
+const dns=require('node:dns');
+const LIMIT=4*1024*1024;
+class ReadError extends Error {constructor(code,message){super(message);this.code=code;}}
+const hash=v=>crypto.createHash('sha256').update(JSON.stringify(v)).digest('hex');
+const owned=raw=>{try{const u=new URL(raw);return u.protocol==='https:'&&!u.username&&!u.password&&(!u.port||u.port==='443')&&(u.hostname==='chaoxing.com'||u.hostname.endsWith('.chaoxing.com'));}catch{return false;}};
+const publicURL=raw=>{const u=new URL(raw);return u.origin+u.pathname;};
+function directFileURL(raw){
+ if(!owned(raw))return false;
+ const u=new URL(raw);
+ return /^\/(?:resources?|downloads?|files?|ananas\/(?:download|file|origin)|star\/origin|ueditorupload\/download)(?:\/|$)/i.test(u.pathname)&&!/delete|remove|submit|save|update|logout|markscore|returnwork|publish/i.test(u.pathname+u.search);
+}
+const ids=new WeakMap();
+async function pageId(page){
+ if(ids.has(page))return ids.get(page);
+ const cdp=await page.context().newCDPSession(page);
+ try{const r=await cdp.send('Target.getTargetInfo');ids.set(page,r.targetInfo.targetId);return r.targetInfo.targetId;}finally{await cdp.detach();}
+}
+async function selectById(pages,id){
+ if(typeof id!=='string'||!/^[a-zA-Z0-9_-]{8,128}$/.test(id))throw new ReadError('PAGE_NOT_FOUND','Use a page_id returned by list_pages');
+ for(const page of pages)if(await pageId(page)===id)return page;
+ throw new ReadError('PAGE_NOT_FOUND','The selected owned page no longer exists; list pages again');
+}
+async function listPages(pages,active){
+ return {pages:await Promise.all(pages.map(async p=>({page_id:await pageId(p),url:publicURL(p.url()),title:(await p.title()).slice(0,300),active:p===active}))),selection_required:!active&&pages.length>1};
+}
+async function resources(page,role){
+ const pid=await pageId(page);const cookies=(await page.context().cookies()).filter(c=>/^_?uid$/i.test(c.name));
+ const identity=hash(cookies.map(c=>[c.domain,c.name,c.value]).sort());const result=[];
+ for(const [frame_index,frame] of page.frames().entries()){
+  if(!owned(frame.url()))continue;
+  const rows=await frame.evaluate(()=>{
+   const visible=el=>!!el.getClientRects().length&&getComputedStyle(el).visibility!=='hidden';const out=[];
+   [...document.images].forEach((el,index)=>{const r=el.getBoundingClientRect();if(visible(el)&&r.width>=32&&r.height>=20)out.push({kind:'image',index,source:el.currentSrc||el.src,label:el.alt||'图片',loaded:el.complete&&el.naturalWidth>0,width:el.naturalWidth,height:el.naturalHeight});});
+   [...document.querySelectorAll('.attach[data],.attachNew span[data],.attachment-generate-div .attach-item[data]')].forEach((el,index)=>{
+    const object_id=el.getAttribute('data');if(visible(el)&&/^[a-zA-Z0-9_-]{8,128}$/.test(object_id||''))out.push({kind:'attachment',index,object_id,label:(el.innerText||el.textContent||el.getAttribute('title')||'附件').trim().slice(0,250)});
+   });
+   [...document.querySelectorAll('a[href]')].forEach((el,index)=>{if(visible(el)&&(el.hasAttribute('download')||/\.(txt|csv|json|pdf|docx?|xlsx?|pptx?|zip)(?:$|[?#])/i.test(el.textContent||'')||/attachment|download/i.test(el.className)))out.push({kind:'file',index,source:el.href,label:(el.innerText||el.getAttribute('download')||'附件').trim().slice(0,250)});});
+   return out.slice(0,200);
+  });
+  for(const row of rows){
+   if(row.kind==='image'&&new URL(frame.url()).pathname.startsWith('/ananas/common-modules/attachment/'))continue;
+   if(row.kind==='file'&&!directFileURL(row.source))continue;
+   row.resource_id=hash([pid,role,identity,frame.url(),row.kind,row.index,row.source||row.object_id]);
+   result.push({...row,frame,frame_index,page_id:pid});
+  }
+ }
+ return result;
+}
+function publicResources(rows){return rows.map(r=>({resource_id:r.resource_id,page_id:r.page_id,frame_index:r.frame_index,kind:r.kind,label:r.label,...(r.kind==='image'?{loaded:r.loaded,width:r.width,height:r.height}:{})}));}
+async function bounded(promise,ms,code){let timer;try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new ReadError(code,'The selected page render did not respond in time; no operation was retried')),ms);})]);}finally{clearTimeout(timer);}}
+async function capture(page,clip){
+ if(page.isClosed())throw new ReadError('PAGE_NOT_FOUND','The selected page was closed');
+ const state=await bounded(page.evaluate(()=>({fonts:document.fonts?.status||'unknown',scrollX,scrollY,images:[...document.images].filter(i=>i.getClientRects().length).map(i=>({loaded:i.complete&&i.naturalWidth>0})),viewport:{width:innerWidth,height:innerHeight}})),5000,'RENDER_TIMEOUT');
+ if(clip){clip={x:Math.max(0,clip.x+state.scrollX),y:Math.max(0,clip.y+state.scrollY),width:clip.width,height:clip.height,scale:1};}
+ else clip={x:state.scrollX,y:state.scrollY,width:state.viewport.width,height:state.viewport.height,scale:1};
+ if(!Number.isFinite(clip.width)||!Number.isFinite(clip.height)||clip.width<1||clip.height<1||clip.width*clip.height>16000000)throw new ReadError('RESOURCE_TOO_LARGE','Image capture exceeds the bounded viewport size');
+ const cdp=await page.context().newCDPSession(page);
+ try{
+  // Direct CDP avoids waiting indefinitely for document.fonts.ready. Do not
+  // disable fonts, mutate styles, bring visible windows forward, or click UI.
+  const shot=await bounded(cdp.send('Page.captureScreenshot',{format:'png',captureBeyondViewport:true,fromSurface:true,clip}),15000,'RENDER_TIMEOUT');
+  if(shot.data.length>8*1024*1024)throw new ReadError('RESOURCE_TOO_LARGE','Screenshot exceeds the response limit');
+  return {mimeType:'image/png',data:shot.data,page_id:await pageId(page),diagnostics:{method:'cdp',fonts_status:state.fonts,loaded_images:state.images.filter(i=>i.loaded).length,unloaded_images:state.images.filter(i=>!i.loaded).length}};
+ }finally{await bounded(cdp.detach(),2000,'RENDER_TIMEOUT').catch(()=>{});}
+}
+async function sameOriginGet(frame,raw,limit=LIMIT){
+ if(!owned(raw)||new URL(raw).origin!==new URL(frame.url()).origin)throw new ReadError('RESOURCE_ORIGIN_UNSUPPORTED','The resource is outside this frame read origin');
+ const result=await frame.evaluate(async({url,limit})=>{
+  const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),15000);
+  try{
+   const r=await fetch(url,{credentials:'same-origin',redirect:'error',signal:controller.signal});
+   if(!r.ok)return {error:'RESOURCE_HTTP_ERROR'};
+   if(Number(r.headers.get('content-length'))>limit)return {error:'RESOURCE_TOO_LARGE'};
+   const reader=r.body.getReader();const chunks=[];let size=0;
+   while(true){const chunk=await reader.read();if(chunk.done)break;size+=chunk.value.length;if(size>limit){await reader.cancel();return {error:'RESOURCE_TOO_LARGE'};}chunks.push(chunk.value);}
+   const bytes=new Uint8Array(size);let at=0;for(const chunk of chunks){bytes.set(chunk,at);at+=chunk.length;}
+   let text='';for(let n=0;n<bytes.length;n+=8192)text+=String.fromCharCode(...bytes.subarray(n,n+8192));
+   return {data:btoa(text),mime:r.headers.get('content-type')||'application/octet-stream'};
+  }catch{return {error:'RESOURCE_HTTP_ERROR'};}finally{clearTimeout(timer);}
+ },{url:raw,limit});
+ if(result.error)throw new ReadError(result.error,'The observed resource could not be read within its origin and size limits');
+ return {bytes:Buffer.from(result.data,'base64'),mime:result.mime};
+}
+function cdnURL(raw){
+ const u=new URL(raw);
+ if(u.protocol==='http:'&&u.hostname==='d0.cldisk.com')u.protocol='https:';
+ if(u.protocol!=='https:'||u.username||u.password||(u.port&&u.port!=='443')||!(u.hostname==='d0.cldisk.com'||u.hostname==='chaoxing.com'||u.hostname.endsWith('.chaoxing.com')))throw new ReadError('RESOURCE_ORIGIN_UNSUPPORTED','The download origin is not an inspected HTTPS Chaoxing resource provider');
+ return u;
+}
+function privateAddress(address){
+ return /^(?:127\.|10\.|0\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(address)||/^(?:::1$|::$|f[cd]|fe[89ab]|::ffff:(?:127\.|10\.|192\.168\.))/i.test(address);
+}
+function anonymousGet(raw,limit=LIMIT,redirects=0){
+ const u=cdnURL(raw);
+ return new Promise((resolve,reject)=>{
+  const fail=code=>reject(new ReadError(code,'The observed HTTPS download failed; credentials and signed URLs were not exposed'));
+  // The observed CDN enforces browser-compatible UA/origin hotlink checks.
+  // Send only a public platform origin, never account cookies or signed Referer.
+  const request=https.get(u,{headers:{'User-Agent':'Mozilla/5.0','Referer':'https://mooc1.chaoxing.com/'},lookup:(name,options,callback)=>dns.lookup(name,{all:true},(error,addresses)=>{
+   if(error)return callback(error);
+   if(!addresses.length||addresses.some(a=>privateAddress(a.address)))return callback(new Error('Private resource address refused'));
+   if(options.all)callback(null,addresses);else callback(null,addresses[0].address,addresses[0].family);
+  })},response=>{
+   if([301,302,303,307,308].includes(response.statusCode)){
+    response.resume();if(redirects>=3)return fail('RESOURCE_HTTP_ERROR');
+    try{const next=cdnURL(new URL(response.headers.location,u).href);anonymousGet(next.href,limit,redirects+1).then(resolve,reject);}catch(error){reject(error);}return;
+   }
+   if(response.statusCode!==200){response.resume();return fail('RESOURCE_HTTP_ERROR');}
+   if(Number(response.headers['content-length'])>limit){response.destroy();return fail('RESOURCE_TOO_LARGE');}
+   const chunks=[];let count=0;
+   response.on('data',chunk=>{count+=chunk.length;if(count>limit){response.destroy();fail('RESOURCE_TOO_LARGE');}else chunks.push(chunk);});
+   response.on('end',()=>resolve({bytes:Buffer.concat(chunks),mime:response.headers['content-type']||'application/octet-stream'}));
+   response.on('error',()=>fail('RESOURCE_HTTP_ERROR'));
+  });
+  const timer=setTimeout(()=>{request.destroy();fail('RESOURCE_HTTP_ERROR');},15000);
+  request.on('close',()=>clearTimeout(timer));request.on('error',()=>fail('RESOURCE_HTTP_ERROR'));
+ });
+}
+async function readResource(page,role,id,download=anonymousGet){
+ const item=(await resources(page,role)).find(r=>r.resource_id===id);
+ if(!item)throw new ReadError('RESOURCE_NOT_FOUND','The resource is not on this page/account anymore; inspect again');
+ if(item.kind==='image'){
+  if(!item.loaded)throw new ReadError('IMAGE_NOT_LOADED','The image has not loaded; inspect the page network/template rather than inventing its content');
+  const box=await item.frame.locator('img').nth(item.index).boundingBox();
+  if(!box)throw new ReadError('RESOURCE_NOT_FOUND','Image disappeared before capture');
+  return {...await capture(page,box),resource_id:id,label:item.label};
+ }
+ let result,label=item.label;
+ if(item.kind==='attachment'){
+  const metadata=await sameOriginGet(item.frame,new URL('/ananas/status/'+encodeURIComponent(item.object_id),item.frame.url()).href,65536);
+  let data;try{data=JSON.parse(metadata.bytes.toString('utf8'));}catch{throw new ReadError('RESOURCE_METADATA_INVALID','Native attachment metadata was not recognized');}
+  if(data.objectid!==item.object_id||typeof data.download!=='string')throw new ReadError('RESOURCE_METADATA_INVALID','Native attachment metadata did not match the observed object');
+  if(Number(data.length)>LIMIT)throw new ReadError('RESOURCE_TOO_LARGE','Attachment exceeds the four MiB read limit');
+  label=String(data.filename||label).slice(0,250);
+  result=await download(cdnURL(data.download).href,LIMIT);
+ }else result=await sameOriginGet(item.frame,item.source);
+ if(/text\/html|javascript/i.test(result.mime))throw new ReadError('RESOURCE_HTTP_ERROR','The file endpoint returned an HTML or script page instead of an attachment');
+ const base={page_id:item.page_id,resource_id:id,label,bytes:result.bytes.length,sha256:crypto.createHash('sha256').update(result.bytes).digest('hex'),mimeType:result.mime.split(';')[0].trim()};
+ if(/^text\//.test(result.mime)||/\.(txt|csv|json|md)$/i.test(label)){
+  let text;try{text=new TextDecoder('utf-8',{fatal:true}).decode(result.bytes);}catch{throw new ReadError('RESOURCE_ENCODING_UNSUPPORTED','The attachment is not UTF-8; preserve the original bytes instead of guessing text');}
+  return {...base,text,encoding:'utf-8'};
+ }
+ return {...base,data:result.bytes.toString('base64')};
+}
+module.exports={ReadError,pageId,selectById,listPages,resources,publicResources,capture,readResource,cdnURL,privateAddress,anonymousGet};

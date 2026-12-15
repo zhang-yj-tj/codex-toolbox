@@ -12,3 +12,5 @@ DanMo661/xuexitong-cli、Imccark/ai-xuexitong-grader 仅参与能力方案比较
 https://github.com/Han-maker-wp/xuexitong-cli-skill/tree/5d3cc47baff692ab67f4cc84c8e85c5730bfbc2e
 https://github.com/wearemy008/chaoxing-course-automation/tree/0542c0b429952dad4522bdba5051a4c369499383
 https://registry.npmjs.org/playwright-core/-/playwright-core-1.66.0.tgz
+
+0.4.0 的 readers.cjs 为原创 MIT 接入。附件对象元数据和下载方法依据实际页面引用的 /mooc2-ans/js/questionbank/preview-attach.js（只读检查，未分发脚本）及现有DOM：GET /ananas/status/{objectid} →对象匹配的下载地址。未运行页面提供的附件脚本或通用 onclick，没有新增第三方依赖。

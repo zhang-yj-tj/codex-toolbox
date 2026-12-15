@@ -2,6 +2,7 @@
 // Fixed operations only: no remote code, shell commands or caller-provided JavaScript.
 const fs = require('node:fs');
 const crypto = require('node:crypto');
+const readers = require('./readers.cjs');
 const { chromium } = require(process.argv[2]);
 const hash = v => crypto.createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const clean = s => String(s || '').replace(/\s+/g, ' ').trim();
@@ -58,6 +59,7 @@ function readURL(raw) {
   if (!allowed(raw)) return false;
   const u = new URL(raw);
   if (/delete|remove|submit|save|update|logout|markscore|returnwork|publish/i.test(u.pathname + u.search)) return false;
+  if (u.pathname === '/mooc2-ans/work/library/view-work' || u.pathname === '/mooc2-ans/work/library/view-work/') return true;
   return /^\/(?:base|course\/isNewCourse|visit\/stucoursemiddle|mycourse\/|mooc2-ans\/(?:visit\/|mycourse\/|coursedata\/)|mooc2\/work\/|work\/|workmark\/)/.test(u.pathname);
 }
 async function session(context) {
@@ -112,10 +114,12 @@ async function inspectOnce(page, context, role) {
         .map(a => ({label: text(a.innerText || a.title), url: a.href})).filter(a => a.label).slice(0, 1000);
       const images = [...document.querySelectorAll('.questionLi img,.TiMu img,.singleQuesId img')]
         .filter(visible).map(i => ({alt: i.alt, url: i.src})).slice(0, 200);
-      return {index, title: document.title, text: text(document.body?.innerText).slice(0,120000), controls, actions, links, images};
+      const code_blocks=[...document.querySelectorAll('pre,code')].filter(el=>visible(el)&&!(el.tagName==='CODE'&&el.closest('pre'))).map(el=>(el.innerText||el.textContent||'').slice(0,50000)).slice(0,100);
+      return {index, title: document.title, text: text(document.body?.innerText).slice(0,120000), code_blocks, controls, actions, links, images};
     }, {index, role});
     data.url = frame.url();
     data.links = data.links.filter(l => readURL(l.url));
+    data.images = data.images.map(image => {try {const u=new URL(image.url);return {...image,url:u.origin+u.pathname};}catch{return {alt:image.alt};}});
     if (role === 'student') {
       const source = fs.readFileSync(__dirname + '/upstream/extract_questions.js', 'utf8');
       data.questions = await frame.evaluate(new Function('return (' + source + ')')());
@@ -127,11 +131,13 @@ async function inspectOnce(page, context, role) {
     throw new BridgeError('PAGE_NOT_READY', 'Frames changed while reading; no write was attempted');
   }
   const identity = await session(context);
-  const result = {url: page.url(), role, session: identity, frames};
+  const result = {url: page.url(), page_id:await readers.pageId(page), role, session: identity, frames,
+    resources:readers.publicResources(await readers.resources(page,role))};
   // Exclude signed URLs and navigation text that can include unrelated dynamic notices.
   // Include visible text and exact writable/action structure: stale evidence must fail closed.
-  result.fingerprint = hash({url: result.url, session: identity,
-    frames: frames.map(f => ({index:f.index,text:f.text,controls:f.controls,actions:f.actions}))});
+  result.fingerprint = hash({url: result.url, page_id:result.page_id, session: identity,
+    resources:result.resources.map(r=>r.resource_id),
+    frames: frames.map(f => ({index:f.index,text:f.text,code_blocks:f.code_blocks,controls:f.controls,actions:f.actions}))});
   return result;
 }
 async function inspect(page, context, role) {
@@ -331,10 +337,10 @@ async function main() {
   if (request.operation === 'capture_session') {
     const cookies = (await context.cookies()).filter(c => /(^|\.)chaoxing\.com$/.test(c.domain));
     const tabs = [];
-    const selected = await selectPage(pages,context);
-    if (selected.ambiguous) throw new BridgeError('PAGE_NOT_READY','Cannot checkpoint an ambiguous active tab; browser was preserved');
+    const selected = request.args?.page_id ? {page:await readers.selectById(pages,request.args.page_id)} : await selectPage(pages,context);
     const reads = pages.filter(p => readURL(p.url()));
-    // The last checkpoint is the actual active tab, independent of CDP order.
+    // Prefer the explicitly read/uniquely active tab. Ambiguous array order is
+    // never used to dispatch an operation; normal reads must supply page_id.
     reads.sort((a,b) => Number(a === selected.page) - Number(b === selected.page));
     for (const page of reads) {
       const storage = await page.evaluate(() => Object.entries(sessionStorage));
@@ -368,11 +374,12 @@ async function main() {
     const selected = await selectPage(pages,context);
     const current = selected.page;
     const present = !!await session(context);
-    const humanInput = selected.ambiguous || await humanAuthentication(current);
+    const humanInput = !present || (selected.ambiguous ? (await Promise.all(pages.map(humanAuthentication))).some(Boolean) : await humanAuthentication(current));
     process.stdout.write(JSON.stringify({ok:true,result:{account_scope:'shared',
       active_tab_state:selected.ambiguous ? 'ambiguous' : current ? 'identified' : 'none',
+      page_selection_required:selected.ambiguous && present && !humanInput,
       human_input_required:humanInput,
-      login_state:present && current && !humanInput ? 'session_present' : 'login_required'}}));
+      login_state:present && !humanInput ? 'session_present' : 'login_required'}}));
     process.exit(0);
   }
   if (['close_shared_browser','suspend_shared_browser'].includes(request.operation)) {
@@ -385,8 +392,12 @@ async function main() {
     process.stdout.write(JSON.stringify({ok:true,result:{disconnected:true}}));
     process.exit(0);
   }
-  const selected = await selectPage(pages,context);
-  if (selected.ambiguous) throw new BridgeError('PAGE_NOT_READY', 'Cannot identify the active shared tab; no operation was dispatched');
+  if (request.operation === 'list_pages') {
+    const selected=await selectPage(pages,context);
+    process.stdout.write(JSON.stringify({ok:true,result:await readers.listPages(pages,selected.page)}));process.exit(0);
+  }
+  const selected = request.args?.page_id ? {page:await readers.selectById(pages,request.args.page_id),ambiguous:false} : await selectPage(pages,context);
+  if (selected.ambiguous) throw new BridgeError('PAGE_SELECTION_REQUIRED', 'List owned pages and pass its page_id; no operation was dispatched');
   const page = selected.page;
   if (!page) throw new Error('No Chaoxing tab; log in in the isolated role browser');
   if (request.operation !== 'screenshot' && await humanAuthentication(page)) {
@@ -398,14 +409,15 @@ async function main() {
   else if (request.operation === 'browse') { await browse(page,request.role,request.args); result = await inspect(page,context,request.role); }
   else if (request.operation === 'execute') result = await execute(page,context,request.role,request.args);
   else if (request.operation === 'verify') result = await verify(page,context,request.role,request.args);
-  else if (request.operation === 'screenshot') result = {mimeType:'image/png',data:(await page.screenshot({type:'png'})).toString('base64')};
+  else if (request.operation === 'screenshot') result = await readers.capture(page);
+  else if (request.operation === 'read_resource') result = await readers.readResource(page,request.role,request.args.resource_id);
   else throw new Error('Unknown fixed operation');
   process.stdout.write(JSON.stringify({ok:true,result}));
   // Do not close the owned browser: the user may be completing login in it.
   process.exit(0);
 }
 function failure(error) {
-  if (error instanceof BridgeError) return {ok:false,code:error.code,error:error.message};
+  if (error instanceof BridgeError || error instanceof readers.ReadError) return {ok:false,code:error.code,error:error.message};
   if (error?.name === 'TimeoutError') return {ok:false,code:'PAGE_TIMEOUT',error:'The browser page or navigation timed out; login expiry is not assumed'};
   if (transientFrame(error)) return {ok:false,code:'PAGE_NOT_READY',error:'A frame navigated while being read; no automatic write retry'};
   return {ok:false,code:'UNSUPPORTED_PAGE',error:'The browser operation failed on the current page; inspect the template and role browser'};

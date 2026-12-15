@@ -7,7 +7,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VERSION = "0.3.1"
+VERSION = "0.4.0"
 VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 
 
@@ -51,6 +51,8 @@ def call(home, role, operation, arguments):
         raise ValueError("Update chaoxing-browser to 0.3.0+ and restart it; this MCP requires background browser support")
     if health.get("automatic_background") is not True:
         raise ValueError("Update chaoxing-browser to 0.3.1+ and restart it; this MCP requires automatic return to background after authentication")
+    if health.get("page_resources") is not True:
+        raise ValueError("Update chaoxing-browser to 0.4.0+ and restart it; this MCP requires bound pages and resource reads")
     if operation == "health":
         return health
     return request("/call",{"role":role,"operation":operation,"arguments":arguments})["result"]
@@ -86,10 +88,13 @@ def tools(role):
         tool("relogin","Only on the user's explicit account-switch/relogin request: disconnect both roles and open a clean shared login window. Reuse request_id on retry.",
              {"request_id":STRING},["request_id"]),
         tool("list_courses","Read role courses using the native Chaoxing course page."),
+        tool("list_pages","List owned Chaoxing pages with stable page_id values; does not focus, close or navigate tabs.",readonly=True),
         tool("browse","Open a recognized read-page URL or click a native course section. Returns chapters, homework, links and material text.",
-             {"url":STRING,"view":{"type":"string","enum":["chapters","assignments"] + (["classes","submissions"] if role == "teacher" else [])}}),
-        tool("inspect_page","Read the current role page, questions, answers, links, form controls and native actions. Returns a bound snapshot_id.",readonly=True),
-        tool("screenshot","Read a screenshot of the current role page for formulas/images/secret fonts.",readonly=True),
+             {"page_id":STRING,"url":STRING,"view":{"type":"string","enum":["chapters","assignments"] + (["classes","submissions"] if role == "teacher" else [])}}),
+        tool("inspect_page","Read a selected/current role page with text, media/resource IDs and a bound snapshot_id. Use page_id from list_pages when multiple tabs exist.",{"page_id":STRING},readonly=True),
+        tool("screenshot","Capture selected/current page without waiting indefinitely for fonts. Returns rendering diagnostics with the image.",{"page_id":STRING},readonly=True),
+        tool("read_resource","Read an image or attachment discovered by inspect_page on the same page/account. No caller URL, JavaScript, file overwrite or final submission.",
+             {"page_id":STRING,"resource_id":STRING},["page_id","resource_id"],True),
         tool("execute_plan","Execute a prepared plan once. Teacher: only within an explicit requested write scope. Student final submit requires real user approval after preview.",
              {"operation_id":STRING,"confirmation":{"type":"string","enum":["user-approved-final-submission"]}},["operation_id"]),
         tool("operation_status","Read/reconcile an operation with a fresh platform readback; never clicks a submission button.",
@@ -147,7 +152,12 @@ def serve(home, role):
                 try:
                     params = request.get("params",{})
                     data = dispatch(home,role,params.get("name"),params.get("arguments",{}))
-                    content = [{"type":"image","mimeType":data["mimeType"],"data":data["data"]}] if params["name"] == "screenshot" else [{"type":"text","text":json.dumps(data,ensure_ascii=False)}]
+                    content = [{"type":"text","text":json.dumps({k:v for k,v in data.items() if k!='data'},ensure_ascii=False)}]
+                    if "data" in data and params["name"] in {"screenshot","read_resource"}:
+                        if data["mimeType"].startswith("image/"):
+                            content.append({"type":"image","mimeType":data["mimeType"],"data":data["data"]})
+                        else:
+                            content.append({"type":"resource","resource":{"uri":"chaoxing-resource://"+data["page_id"]+"/"+data["resource_id"],"mimeType":data["mimeType"],"blob":data["data"]}})
                     result = {"content":content,"isError":False}
                 except (OSError, ValueError, KeyError, TypeError) as exc:
                     result = {"content":[{"type":"text","text":str(exc)[:500]}],"isError":True}
@@ -175,7 +185,7 @@ def main():
         body = json.loads(args.request.read_text(encoding="utf-8"))
         print(json.dumps(dispatch(args.home,args.role,body["name"],body.get("arguments",{})),ensure_ascii=False))
         return
-    print("超星融合插件 0.3.1（实验版，共享账号、认证后自动无头后台）\n通过 Codex 的教师/学生 MCP 使用。请由工具库管理器准备并启动 chaoxing-browser。")
+    print("超星融合插件 0.4.0（实验版，共享账号、后台页面与附件读取）\n通过 Codex 的教师/学生 MCP 使用。请由工具库管理器准备并启动 chaoxing-browser。")
     print(json.dumps(call(args.home,args.role,"health",{}),ensure_ascii=False))
 
 

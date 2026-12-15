@@ -8,7 +8,7 @@ import sqlite3
 import threading
 import time
 
-VERSION = "0.3.1"
+VERSION = "0.4.0"
 KINDS = {"teacher": {"grade", "return"}, "student": {"draft", "submit"}}
 
 
@@ -40,8 +40,8 @@ class Engine:
         finally:
             connection.close()
 
-    def snapshot(self, role):
-        body = self.browser.call(role, "inspect", {})
+    def snapshot(self, role, args=None):
+        body = self.browser.call(role, "inspect", args or {})
         body["captured_at"] = time.time()
         sid = digest({"role": role, "body": body})
         with self.db() as db:
@@ -108,6 +108,8 @@ class Engine:
                 "expected": [{"control_id": c["control_id"], "before": controls[c["control_id"]]["value"],
                               "after": c["value"]} for c in sorted(changes, key=lambda c: c["control_id"])],
                 "action": action, "evidence": args.get("rationale", "")[:20000]}
+        if snap.get("page_id"):
+            plan["page_id"] = snap["page_id"]
         op = digest({"role": role, "plan": {k:v for k,v in plan.items() if k != "evidence"}})
         with self.db() as db:
             db.execute("INSERT OR IGNORE INTO operations VALUES (?,?,?,'prepared',NULL)", (op, role, encode(plan)))
@@ -146,7 +148,7 @@ class Engine:
             if role == "student" and plan["kind"] == "submit" and args.get("confirmation") != "user-approved-final-submission":
                 raise ValueError("Show the full preview and obtain the user's final-submission approval first")
             # No write occurs until the complete original page and session are checked again.
-            current = self.browser.call(role, "inspect", {})
+            current = self.browser.call(role, "inspect", {"page_id":plan["page_id"]} if plan.get("page_id") else {})
             if current["url"] != plan["url"] or current["session"] != plan["session"] or current["fingerprint"] != plan["fingerprint"]:
                 raise ValueError("Stale page/session; inspect and prepare a fresh plan")
             with self.db() as db:
