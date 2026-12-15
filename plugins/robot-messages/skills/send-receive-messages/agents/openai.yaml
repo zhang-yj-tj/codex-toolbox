@@ -1,0 +1,5 @@
+interface:
+  display_name: "我的消息机器人"
+  short_description: "使用自建邮件与短信接口发送、查询消息，并复用加密保存的公网登录会话"
+policy:
+  allow_implicit_invocation: true

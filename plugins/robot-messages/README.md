@@ -1,0 +1,15 @@
+# 我的消息机器人 0.1.0
+
+Windows 本地 MCP 与自动调用 Skill，接入所有者现有邮件中心和 OpenWrt 短信服务；市场更新仅发布自建 Gogs。本包不包含 SMTP/路由器密码或个人消息，不新建通知服务器。
+
+支持显式收件人的邮件/短信发送、邮件附件（总计20MiB）、短信筛选及缓存邮件查询。明确要求发送后直接执行，计划快照和哈希校验不增加人工总审批；只写草稿不发送。既有短信查询可能清理7天未活跃的路由器短信会话、触发已配置邮件通知，所有者选择保留这项服务行为。没有新增标已读/删除/改设置入口。
+
+默认优先内网 `mail.lhome.zhangyjfile.top` / `sms.lhome.zhangyjfile.top`；网络不可达可转公网 `mail.home.zhangyjfile.top:8088` / `sms.home.zhangyjfile.top:8088`。公网需要真实管理员 SSO 时自动打开独立登录窗口，完成后自动关闭；邮件与短信共用当前 Windows 用户 DPAPI 加密会话，有效期内直接 HTTP 调用。没有从其他应用复制 Cookie；服务端有效期仍决定是否重新认证。仅本地 logout 不撤销身份提供方会话。
+
+运行需要 Python3.11+；公网登录窗口另需 Node20+ 和系统Chrome/Edge。固定Playwright Core随包离线提取，不运行npm安装器、不下载浏览器，不依赖超星服务。双击本目录 main.py 打开登录/状态窗口；Codex使用 mcp.json 的stdio入口。环境不足会明确报错，不自动改全局配置或安装运行时。正常安装通过市场管理器；本次发布不代表当前客户端已经安装或加载。
+
+消息内容和附件快照加密后写入本机SQLite；稳定request_id、唯一约束及发送前原子claim避免跨MCP进程重复提交。已发送复用回执，POST响应不确定记unknown并停止重放；原接口没有经检查的只读发送状态API，message_status只报告本地记录，不假称已确认送达。发送操作不跟随HTTP重定向，不因登录过期将POST重放到SSO。
+
+默认数据位于当前用户 LOCALAPPDATA/CodexToolbox/robot-messages，升级保留会话与回执；ROBOT_MESSAGES_HOME可指定隔离目录。无参数为GUI，`main.py --home DIR status`只读本地认证状态，`main.py --home DIR call --input REQUEST.json`调用与MCP相同的命名工具，`main.py mcp`启动协议。附带SSO工作进程最多运行约10分钟，非开机或常驻服务。
+
+审查和逐项决定见 [IMPORT_REVIEW.md](IMPORT_REVIEW.md)；能力细节见 [接口与状态](skills/send-receive-messages/references/contracts.md)，验收边界见仓库 docs/robot-messages.md。未给实际邮箱或号码发测试消息，真实送达仍需所有者指定测试目标和内容。
