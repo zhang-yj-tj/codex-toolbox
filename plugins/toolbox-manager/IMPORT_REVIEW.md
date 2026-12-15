@@ -1,4 +1,16 @@
-# toolbox-manager 0.2.4 最终包审查
+# toolbox-manager 0.2.5 最终包审查
+
+## 0.2.5 定向安装超时与缓存连带失败修复
+
+复核最终 plugin.json → Skill / references，以及 main.py → cli.py → Manager._register/_codex/_git/_refresh_market_source/_verified_native_install → Git 源码与原生 plugin add。未限定市场的 plugin list 会触发无关远端目录请求；marketplace upgrade 还会刷新同市场已安装缓存，其他缓存备份失败会阻断当前安装。这些是注册编排缺陷，不能推断相关 MCP 业务失效。
+
+最终改为限定目标与旧市场查询；通过 CLI 读回并核对既有 Git 来源和根目录，仅 fetch main、快进更新干净的市场源码及其原生 revision 元数据。保留来源/分支/本地修改/历史分歧自动拒绝、原生元数据字段、已发布摘要/依赖核对、精确缓存复用和单次安装后读回。不运行 marketplace upgrade，不 reset/force，不删缓存或改权限，不创建第二个市场，不编辑已安装插件文件。Git safe.directory 仅对当前命令的确切根目录生效，没有全局信任变更。超时转换为明确错误，仍不自动重复写入。
+
+最终完整人工断点只有原 MANAGE-MIGRATION-01，触发条件与既有明确决定不变。源码本地改动、origin/ref 漂移、分歧或并发元数据变化属于自动完整性拒绝，不新增“人确认后继续”的分支。新增/修改/删除人工审批均为零，待决项为零，自动选择 true 保持。用户本次明确要求修复安装问题，故发布后仅更新本机管理器；学习通只做 Issue/架构分析，不借此更新、切号、提交或关闭 Issue。
+
+已实测源码版连续两次注册既有插件，每次约 1.9 秒，均为 reused_verified_installation；全部原有插件缓存摘要、版本及开关前后相同。原生 Git 源更新另用真实本地 Git 覆盖快进、重复、保留元数据、脏目录拒绝、分歧拒绝和来源/ref 拒绝；不把模拟 CLI 当成原生客户端验收。最终完整回归和本机更新验收见 docs/validation.md。
+
+以下为历史版本审查，不代表本次仍使用其全市场刷新步骤。
 
 ## 0.2.4 重复安装幂等修复
 

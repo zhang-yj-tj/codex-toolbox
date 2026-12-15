@@ -192,14 +192,71 @@ class Manager:
             if not node or not script.is_file() or read_json(package / "package.json").get("name") != "@openai/codex":
                 raise ToolboxError("Unrecognized Codex shell shim. Use the official npm installation with Node on PATH, a native codex.exe, or the desktop UI.")
             prefix = [node, str(script)]
-        result = subprocess.run([*prefix, *arguments], text=True, encoding="utf-8", errors="replace",
-                                capture_output=True, timeout=120)
+        try:
+            result = subprocess.run([*prefix, *arguments], text=True, encoding="utf-8", errors="replace",
+                                    capture_output=True, timeout=120)
+        except subprocess.TimeoutExpired as exc:
+            raise ToolboxError("Codex command timed out; no mutation was repeated. Inspect the selected marketplace and installation state.") from exc
         if result.returncode:
             raise ToolboxError("Codex command failed. Local packages remain prepared; inspect Codex CLI directly and retry registration.")
         try:
             return json.loads(result.stdout)
         except ValueError as exc:
             raise ToolboxError("Codex did not return JSON; update the CLI and retry") from exc
+
+    def _git(self, root, arguments):
+        git = shutil.which("git")
+        if not git:
+            raise ToolboxError("Git is required to refresh the selected marketplace source")
+        root = Path(root).resolve()
+        env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+        try:
+            result = subprocess.run([git, "-c", f"safe.directory={root.as_posix()}",
+                                     "-c", "core.fsmonitor=false", "-C", str(root), *arguments],
+                                    capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                    timeout=60, env=env)
+        except subprocess.TimeoutExpired as exc:
+            raise ToolboxError("Selected marketplace Git request timed out; no plugin install was repeated") from exc
+        if result.returncode:
+            raise ToolboxError("Selected marketplace Git operation failed (" + arguments[0] +
+                               "); preserve its checkout and inspect access, source and branch state")
+        return result.stdout.strip()
+
+    def _refresh_market_source(self, root, source):
+        """Fast-forward only the CLI-confirmed Git source, never installed caches."""
+        root = Path(root).resolve()
+        if Path(self._git(root, ["rev-parse", "--show-toplevel"])).resolve() != root:
+            raise ToolboxError("Marketplace root is not its own Git checkout")
+        if self._git(root, ["config", "--get", "remote.origin.url"]) != source:
+            raise ToolboxError("Marketplace Git origin differs from its configured source")
+        if self._git(root, ["symbolic-ref", "--short", "HEAD"]) != MARKET_REF:
+            raise ToolboxError("Marketplace is not on the configured main branch; no branch was changed")
+        metadata = root / ".codex-marketplace-install.json"
+        before = metadata.read_bytes() if metadata.exists() else None
+        details = json.loads(before) if before else None
+        if details and (details.get("source_type") != "git" or details.get("source") != source
+                        or details.get("ref_name") not in (None, MARKET_REF)):
+            raise ToolboxError("Native marketplace source metadata differs from the requested source/ref")
+        def clean():
+            status = self._git(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"])
+            if any(row and row != "?? .codex-marketplace-install.json" for row in status.split("\0")):
+                raise ToolboxError("Marketplace checkout contains local changes; nothing was overwritten")
+        clean()
+        self._git(root, ["fetch", "--no-tags", "--", source, "refs/heads/" + MARKET_REF])
+        revision = self._git(root, ["rev-parse", "FETCH_HEAD^{commit}"])
+        self._git(root, ["merge-base", "--is-ancestor", "HEAD", revision])
+        clean()
+        self._git(root, ["-c", "core.hooksPath=" + os.devnull, "merge", "--ff-only", "--no-edit", revision])
+        if self._git(root, ["rev-parse", "HEAD"]) != revision:
+            raise ToolboxError("Marketplace source changed concurrently; no plugin was installed")
+        clean()
+        if details is not None:
+            if metadata.read_bytes() != before:
+                raise ToolboxError("Native marketplace metadata changed concurrently; no plugin was installed")
+            if details.get("revision") != revision:
+                details["revision"] = revision
+                atomic_json(metadata, details)
+        return revision
 
     def _check_market_package(self, root, plugin_id, prepared):
         """Never install different code/dependencies than the reviewed preparation."""
@@ -262,7 +319,7 @@ class Manager:
                 raise ToolboxError("Prepared service no longer matches the plugin's pinned dependency")
             self._verify_installed(service)
         try:
-            current = self._codex(["plugin", "list", "--json"])
+            current = self._codex(["plugin", "list", "--marketplace", LEGACY_MARKET, "--json"])
             if any(x.get("name") == plugin_id and x.get("marketplaceName") == LEGACY_MARKET
                    for x in current.get("installed", [])):
                 raise ToolboxError("Legacy installation detected in codex-toolbox-managed. Explicitly migrate that plugin before installing from Git; no plugin or marketplace was removed.")
@@ -283,9 +340,7 @@ class Manager:
                 raise ToolboxError("codex-toolbox is configured with a different source; inspect it before retrying")
             if not configured.get("root"):
                 raise ToolboxError("Codex did not confirm the Git marketplace root")
-            upgraded = self._codex(["plugin", "marketplace", "upgrade", MARKET, "--json"])
-            if upgraded.get("errors"):
-                raise ToolboxError("Git marketplace refresh failed; retry when the source is available")
+            self._refresh_market_source(configured["root"], source)
             prepared = state["plugins"][plugin_id]
             self._check_market_package(configured["root"], plugin_id, prepared)
             path = self._verified_native_install(plugin_id, prepared, source)
@@ -424,11 +479,7 @@ class Manager:
         if not git:
             raise ToolboxError("Git is required to refresh")
         def run(args):
-            result = subprocess.run([git, "-C", str(self.repo), *args], capture_output=True,
-                                    text=True, encoding="utf-8", errors="replace", timeout=120)
-            if result.returncode:
-                raise ToolboxError("Git refresh failed; check configured source access and the requested ref")
-            return result.stdout.strip()
+            return self._git(self.repo, args)
         with mutation_lock(self.home):
             run(["fetch", self.catalog().marketplace_source, ref])
             commit = run(["rev-parse", "FETCH_HEAD^{commit}"])

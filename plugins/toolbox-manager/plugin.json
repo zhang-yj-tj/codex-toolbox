@@ -1,10 +1,12 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "toolbox-manager",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "description": "Discover, install, configure, verify and update a personal Codex toolbox and its companion services.",
-  "author": {"name": "zhang-yj-tj"},
-  "repository": "https://github.com/zhang-yj-tj/codex-toolbox",
+  "author": {
+    "name": "zhang-yj-tj"
+  },
+  "repository": "https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox",
   "license": "MIT",
   "extensions": {
     "com.openai": {
@@ -15,8 +17,13 @@
         "shortDescription": "通过对话管理个人插件、MCP 和配套服务",
         "developerName": "zhang-yj-tj",
         "category": "Developer Tools",
-        "capabilities": ["Read", "Write"],
-        "defaultPrompt": ["查询我的工具库，根据需求安装插件和配套服务，并验证结果。"]
+        "capabilities": [
+          "Read",
+          "Write"
+        ],
+        "defaultPrompt": [
+          "查询我的工具库，根据需求安装插件和配套服务，并验证结果。"
+        ]
       }
     }
   }

@@ -1,5 +1,15 @@
 # 验证范围与已知限制
 
+## 2026-12-15：管理器 0.2.5 定向安装
+
+- 原故障实测：未限定市场的 plugin list 超过120秒；限定目标市场立即返回。原生 marketplace upgrade 尝试刷新其他已安装缓存，两个备份因 Windows access denied 失败，导致新插件注册被连带阻断。缓存备份错误不证明这些插件的业务 MCP 已失效。
+- 修复后源码版两次真实登记既有插件，各约1.9秒，结果均为 reused_verified_installation；所有既有插件完整缓存摘要、版本、开关前后相同。没有重新提交安装、删除缓存或变更权限。
+- 五项真实本地 Git 测试覆盖来源快进、重复不重写元数据、保留其他缓存与未知元数据字段、脏工作区和分歧拒绝、origin/ref 拒绝以及超时分类；原注册测试检查不再出现全市场 plugin list 或 marketplace upgrade。CLI 单次安装丢响应仍只读核验。
+- 最终完整 Windows 回归152项：151通过，1项默认原生安装集成跳过；另外执行了上述本机真实复用验收。市场内容锁、validate、Skill结构校验通过，未在测试期间继续修改插件内容。
+- 当前 native Git 市场 revision 元数据按已检查格式更新；不支持的来源、分支或目录结构明确失败，不静默迁移或全盘刷新。本机升级与最终仓库完整回归单独验收。
+- 原因核对依据：[官方 CLI 列表](https://github.com/openai/codex/blob/main/codex-rs/cli/src/plugin_cmd.rs)、[市场升级](https://github.com/openai/codex/blob/main/codex-rs/cli/src/marketplace_cmd.rs)、[缓存刷新实现](https://github.com/openai/codex/blob/main/codex-rs/core-plugins/src/loader.rs)。采用本版真实 CLI/受管 Git 目录验证，不能仅由上游 main 推断所有已发布 CLI 行为。
+
+
 ## 2026-12-15：五个 Adobe 0.1.0 接入与超星 0.3.1 自动后台
 
 - 最终 Windows 完整回归126项：125通过、1项真实Codex安装集成按边界跳过。内容锁与validate通过，目录12插件、2服务；8份相关Skill UTF-8结构校验、Python/JavaScript语法和变更检查通过。便携包可复现与运行检查在完整回归中通过。

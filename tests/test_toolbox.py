@@ -47,6 +47,9 @@ class ToolboxTests(unittest.TestCase):
         self.addCleanup(environment.stop)
         copy_test_repository(self.repo)
         self.manager = Manager(self.repo, self.home)
+        refresh = patch.object(Manager, "_refresh_market_source", return_value="a" * 40)
+        refresh.start()
+        self.addCleanup(refresh.stop)
 
     def tearDown(self):
         try:
@@ -174,7 +177,7 @@ class ToolboxTests(unittest.TestCase):
                 "version": package["version"], "pluginId": f"{plugin}@{MARKET}"}
         return [{"installed": []}, {"marketplaces": []}, {"marketplaceName": MARKET, "installedRoot": str(self.repo)},
                 {"marketplaces": [{"name": MARKET, "root": str(self.repo), "marketplaceSource": {"sourceType": "git", "source": Catalog(self.repo).marketplace_source}}]},
-                {"errors": []}, {"installed": []}, {**item, "installedPath": str(self.repo / package["path"])},
+                {"installed": []}, {**item, "installedPath": str(self.repo / package["path"])},
                 {"installed": [item]}]
 
     def existing_native_install(self, plugin="grill-me"):
@@ -193,7 +196,7 @@ class ToolboxTests(unittest.TestCase):
         responses = self.native_results()
         responses[1] = responses[3]  # Already registered Git market: no second add.
         responses.pop(2)
-        responses[4:] = [installed, installed]
+        responses[3:] = [installed, installed]
         with patch.object(self.manager, "_codex", side_effect=responses * 2) as native:
             for _ in range(2):
                 result = self.manager.register("grill-me")
@@ -201,7 +204,8 @@ class ToolboxTests(unittest.TestCase):
                 self.assertEqual(result["native_action"], "reused_verified_installation")
         commands = [call.args[0] for call in native.call_args_list]
         self.assertFalse(any("add" in command for command in commands))
-        self.assertIn(["plugin", "marketplace", "upgrade", MARKET, "--json"], commands)
+        self.assertFalse(any("upgrade" in command for command in commands))
+        self.assertNotIn(["plugin", "list", "--json"], commands)
         receipt = self.manager.state()["plugins"]["grill-me"]
         self.assertTrue(receipt["native_registered"])
         self.assertEqual(receipt["native_installed_path"], str(cache))
@@ -217,7 +221,7 @@ class ToolboxTests(unittest.TestCase):
                 changed = deepcopy(installed)
                 changed["installed"][0][field] = value
                 responses = self.native_results()
-                responses[5] = changed
+                responses[4] = changed
                 with patch.object(self.manager, "_codex", side_effect=responses) as native:
                     result = self.manager.register("grill-me")
                 self.assertEqual(result["native_action"], "installed")
@@ -230,7 +234,7 @@ class ToolboxTests(unittest.TestCase):
                 else:
                     cache.rename(cache.with_name("unrelated-version"))
                 responses = self.native_results()
-                responses[5] = installed
+                responses[4] = installed
                 with patch.object(self.manager, "_codex", side_effect=responses):
                     self.assertEqual(self.manager.register("grill-me")["native_action"], "installed")
 
@@ -239,7 +243,7 @@ class ToolboxTests(unittest.TestCase):
         cache, installed = self.existing_native_install()
         for error in [ToolboxError("cache backup access denied"), subprocess.TimeoutExpired("codex", 120)]:
             with self.subTest(error=type(error).__name__):
-                responses = self.native_results()[:6] + [error, installed, installed]
+                responses = self.native_results()[:5] + [error, installed, installed]
                 with patch.object(self.manager, "_codex", side_effect=responses) as native:
                     result = self.manager.register("grill-me")
                 self.assertEqual(result["status"], "registered")
@@ -247,7 +251,7 @@ class ToolboxTests(unittest.TestCase):
                 self.assertEqual(sum(call.args[0][:2] == ["plugin", "add"]
                                      for call in native.call_args_list), 1)
         (cache / "README.md").write_text("damaged", encoding="utf-8")
-        responses = self.native_results()[:6] + [ToolboxError("cache backup access denied"), installed]
+        responses = self.native_results()[:5] + [ToolboxError("cache backup access denied"), installed]
         with patch.object(self.manager, "_codex", side_effect=responses):
             self.assertEqual(self.manager.register("grill-me")["status"], "pending")
         self.assertFalse(self.manager.state()["plugins"]["grill-me"]["native_registered"])
@@ -260,7 +264,7 @@ class ToolboxTests(unittest.TestCase):
             self.assertEqual(self.manager.register("grill-me")["status"], "registered")
         calls = [call.args[0] for call in native.call_args_list]
         self.assertEqual(calls[2], ["plugin", "marketplace", "add", Catalog(self.repo).marketplace_source, "--ref", "main", "--json"])
-        self.assertIn(["plugin", "marketplace", "upgrade", MARKET, "--json"], calls)
+        self.assertFalse(any("upgrade" in command for command in calls))
         self.assertIn(["plugin", "add", "grill-me@codex-toolbox", "--json"], calls)
         self.assertFalse((self.home / "marketplace").exists())
 
@@ -340,10 +344,10 @@ class ToolboxTests(unittest.TestCase):
     def test_git_refresh_failure_does_not_install(self):
         self.manager.install("grill-me", register=False)
         responses = self.native_results()
-        responses[4]["errors"] = ["offline"]
-        with patch.object(self.manager, "_codex", side_effect=responses) as native:
+        with patch.object(self.manager, "_codex", side_effect=responses) as native, patch.object(self.manager, "_refresh_market_source", side_effect=ToolboxError("source unavailable")):
             self.assertEqual(self.manager.register("grill-me")["status"], "pending")
-        self.assertEqual(native.call_count, 5)
+        self.assertEqual(native.call_count, 4)
+        self.assertNotIn(["plugin", "add", "grill-me@codex-toolbox", "--json"], [call.args[0] for call in native.call_args_list])
 
     def test_git_release_drift_stops_before_native_install(self):
         self.manager.install("grill-me", register=False)
@@ -353,12 +357,12 @@ class ToolboxTests(unittest.TestCase):
             result = self.manager.register("grill-me")
         self.assertEqual(result["status"], "pending")
         self.assertIn("differs from the prepared version", result["reason"])
-        self.assertEqual(native.call_count, 5)
+        self.assertEqual(native.call_count, 4)
 
     def test_wrong_native_receipt_is_not_success(self):
         self.manager.install("grill-me", register=False)
         responses = self.native_results()
-        responses[6]["version"] = "9.9.9"
+        responses[5]["version"] = "9.9.9"
         with patch.object(self.manager, "_codex", side_effect=responses):
             self.assertEqual(self.manager.register("grill-me")["status"], "pending")
         self.assertFalse(self.manager.state()["plugins"]["grill-me"]["native_registered"])
@@ -369,7 +373,7 @@ class ToolboxTests(unittest.TestCase):
         shutil.copytree(self.repo / "plugins/grill-me", damaged)
         (damaged / "README.md").write_text("unexpected content", encoding="utf-8")
         responses = self.native_results()
-        responses[6]["installedPath"] = str(damaged)
+        responses[5]["installedPath"] = str(damaged)
         with patch.object(self.manager, "_codex", side_effect=responses):
             result = self.manager.register("grill-me")
         self.assertEqual(result["status"], "pending")

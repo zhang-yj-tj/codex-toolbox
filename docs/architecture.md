@@ -93,3 +93,5 @@ state 提交保留 journal 以兼容旧版中断恢复；下一次变更操作�
 v1 只实现 `python-http` 服务契约。容器、Windows Services、独立可执行程序和数据库迁移应各自增加明确的 runner、生命周期和测试，不能直接把任意 shell 命令当作万能安装配方。
 
 参考：[OpenAI 插件打包](https://developers.openai.com/plugins/build/plugins)、[Codex 插件 CLI](https://learn.chatgpt.com/docs/developer-commands)、[MCP 生命周期](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle)。
+
+管理器 0.2.5 将查询限定到目标和旧市场，避免无关远端目录阻塞。原生 marketplace upgrade 会刷新已安装缓存，因此定向安装改为核对 CLI 确认的既有 Git 来源、main、干净工作区与原生元数据，只 fetch/快进市场源码并更新 revision，再使用官方 plugin add 安装目标。保留元数据其他字段，不重置分歧或覆盖本地修改，不更换市场，不触碰其他插件缓存。发布内容核对、完整缓存复用和实际客户端加载的分离规则不变。
