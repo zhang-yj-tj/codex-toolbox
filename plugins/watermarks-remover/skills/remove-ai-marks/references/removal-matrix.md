@@ -32,10 +32,10 @@ Relationships to removed or missing parts are pruned.
 ## Default pipeline
 
 1. **Inspect** (`inspect_file.py` or specific inspect_*).
-2. **Deterministic clean** — Layer A text and/or container/image metadata; for images, optionally add pixel removal (`--remove-pixel ctrlregen`) after the metadata strip.
-3. Run a Codex prose rewrite only when the current task requests it; character/metadata-only cleanup does not add a rewrite or an approval step.
-4. This build uses Codex for requested rewriting and never silently sends prose to another model endpoint.
-5. Layer A again after rewrite.
+2. **Requested prose rewrite first** — use Humanizer for English or Humanizer-zh for Chinese, applying rules per passage in mixed content. Save a rewritten working file while preserving format and protected spans. Character/metadata-only cleanup skips this step without adding a rewrite or an approval.
+3. **Deterministic clean downstream** — feed the rewritten file into Layer A text and/or container/image metadata cleanup; use the original only when rewriting was not requested. For images without a prose rewrite, optionally add pixel removal (`--remove-pixel ctrlregen`) after the metadata strip.
+4. This build uses Codex for requested rewriting and never silently sends prose to another model endpoint. A direct cleaning CLI/HTTP call performs deterministic cleanup only; the Skill coordinates the upstream rewrite.
+5. Re-inspect the cleaned result. Read-only original inspection can precede rewriting, but no modifying clean pass precedes it.
 6. Report: Layer B is best-effort; residual risk remains.
 7. **Upstream research reference, not installed by this plugin:** `rewrite_text.py --markllm-scheme kgw|synthid` runs a MarkLLM before/after detection (external `detect_text_watermark.py` harness) to show a specific scheme config clears. Same-config-only; not a vendor-detector oracle.
 

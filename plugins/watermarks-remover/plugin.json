@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "watermarks-remover",
-  "version": "0.2.0",
-  "description": "Watermarks cleanup plus bundled Humanizer English/Chinese prose editing, automatic skill discovery and task-scoped rewriting.",
+  "version": "0.2.1",
+  "description": "Humanizer English/Chinese rewriting upstream of deterministic watermark cleanup, with automatic skill discovery and task-scoped rewriting.",
   "author": {
     "name": "Guillaume Meyer, Siqi Chen, 歸藏 and contributors"
   },
@@ -14,7 +14,7 @@
       "requires_local_executor": true,
       "interface": {
         "displayName": "Watermarks Remover · 来源标记清理",
-        "shortDescription": "字符与元数据清理，融合 Humanizer 英文和中文润色",
+        "shortDescription": "先按中英 Humanizer 改写，再清理字符与元数据",
         "developerName": "zhang-yj · upstream Guillaume Meyer",
         "category": "Developer Tools",
         "capabilities": [

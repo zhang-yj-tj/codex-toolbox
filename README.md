@@ -86,7 +86,7 @@ codex plugin add toolbox-manager@codex-toolbox
 
 ## Watermarks Remover
 
-`watermarks-remover` 0.2.0 包含四份允许自动选择的 Skill：`remove-ai-marks`、`clean-user-facing-text`、英文 `humanizer` 与中文 `humanizer-zh`。配套 `watermarks-service` 0.1.0 的源码随市场分发，由管理器准备和启停；不会因入库而安装本机服务。普通清理不强制调用改写模型，文本/代码改写按当前请求执行；保留激进 Unicode 清理前的影响确认。详见 [使用说明](docs/watermarks-remover.md) 和 [最终导入审查](plugins/watermarks-remover/IMPORT_REVIEW.md)。
+`watermarks-remover` 0.2.1 包含四份允许自动选择的 Skill：`remove-ai-marks`、`clean-user-facing-text`、英文 `humanizer` 与中文 `humanizer-zh`。配套 `watermarks-service` 0.1.0 的源码随市场分发，由管理器准备和启停；不会因入库而安装本机服务。含文本改写的任务先按中英 Humanizer 改写，再清理改写产物并复检；普通清理不强制调用改写模型，文本/代码改写按当前请求执行；保留激进 Unicode 清理前的影响确认。详见 [使用说明](docs/watermarks-remover.md) 和 [最终导入审查](plugins/watermarks-remover/IMPORT_REVIEW.md)。
 
 ## 命令行接口
 

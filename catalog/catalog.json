@@ -74,11 +74,11 @@
     },
     {
       "id": "watermarks-remover",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "title": "Watermarks Remover · 来源标记清理",
-      "description": "字符/元数据清理与 Humanizer 中英改写融合；四份自动选择 Skill，已要求改写不重复确认，激进 Unicode 清理保留确认。",
+      "description": "含改写的任务先按中英 Humanizer 改写，再清理改写产物并复检；纯字符或元数据清理不额外改写，激进 Unicode 清理保留确认。",
       "path": "plugins/watermarks-remover",
-      "sha256": "f9594fd3ddb93f57f31858d64c5eb84b9a2766dbf5a79ad78d0858a22ae05b67",
+      "sha256": "73228ab7ee04f118ce114c6603d57ab85a96a148bfee4e9992d1bb4dd35065a9",
       "platforms": [
         "windows",
         "linux",
