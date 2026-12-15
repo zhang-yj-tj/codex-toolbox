@@ -1,5 +1,7 @@
 # 验证范围与已知限制
 
+Git发布器0.2.2默认公开、明确私有及最终241项回归见[公开默认值验证](git-publisher-public-default.md)。
+
 2026-12-15个人账号迁移与本次验证见[owner-migration.md](owner-migration.md)。历史版本验收记录保留如下。
 
 ## 2026-12-15：git-publisher 0.1.0 独立发布与镜像

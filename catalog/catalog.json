@@ -6,11 +6,11 @@
   "plugins": [
     {
       "id": "git-publisher",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "title": "我的 Git 发布器",
       "description": "独立GitHub/Gogs发布与仓库查重，搜索、Issue自动编辑/补充/验证关闭、PR、分支、Release及CI。",
       "path": "plugins/git-publisher",
-      "sha256": "7bdba56f87246869636b089e45a642c26c603208c28d31d3629e67ad06f37ab2",
+      "sha256": "2607ac6778b5941de1ec5fe4cb6003a6c8b2d06a35a44889c9a4b10a97ee8a2e",
       "platforms": [
         "windows"
       ],

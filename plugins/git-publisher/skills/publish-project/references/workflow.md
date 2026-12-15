@@ -1,5 +1,7 @@
 # 工具与安装验收
 
+新登记项目默认公开；enroll_project省略private或传false时，各平台创建体private=false。只有用户明确要求私有时传true；首次预览展示实际可见性并沿用原建仓确认，后续同步复用登记值。没有将私有仓库改为公开的自动操作，也不因默认值变更重写既有项目登记。
+
 Windows、Python3.11+、Git for Windows。运行时只用 Python 标准库。无 gh、OpenAI GitHub 插件、浏览器自动化服务、pip/npm 或常驻进程依赖。可选 gh 仅从其已登录账号读取令牌到内存，经平台验证后保存本插件加密库。
 
 双击插件根 main.py 进入原生账号管理窗口；安装引导执行同一 main.py setup。平台支持 GitHub.com、GitHub Enterprise、HTTPS 根地址的 Gogs/Gitea。当前不支持 SSH 私钥认证、子路径部署或任意 Git 托管商的未知 API；不能把一个 Git URL 假当所有厂商 API 均兼容。

@@ -58,17 +58,29 @@ class PublisherTests(unittest.TestCase):
   self.store.save_accounts({'accounts':self.accounts,'active':{a['origin']:a['id'] for a in self.accounts.values()},'epoch':'fixture-epoch'})
   self.host=FakeHost(self.root/'remotes');self.engine=Engine(self.home,self.host.client,self.host)
  def tearDown(self):self.temp.cleanup()
- def enroll(self):return self.engine.enroll(str(self.project),'demo-project',False)
+ def enroll(self):return self.engine.enroll(str(self.project),'demo-project')
  def publish(self):
   self.enroll();plan=self.engine.prepare(str(self.project));return self.engine.execute(plan['operation_id'],plan['plan_hash'])
  def test_first_creation_requires_approval_then_all_platform_updates_are_automatic(self):
   self.enroll();plan=self.engine.prepare(str(self.project));self.assertTrue(plan['requires_confirmation']);self.assertEqual(self.host.creates,0)
+  self.assertIs(plan['preview']['private'],False)
   with self.assertRaisesRegex(ValueError,'APPROVAL_REQUIRED'):self.engine.execute(plan['operation_id'])
   first=self.engine.execute(plan['operation_id'],plan['plan_hash']);self.assertEqual(first['state'],'published');self.assertEqual(self.host.creates,2)
+  self.assertTrue(all(repo['private'] is False for repo in self.host.repos.values()))
   self.engine.execute(plan['operation_id'],plan['plan_hash']);self.assertEqual(self.host.pushes,2)
   write(self.project/'main.py','print("fixed")\n');updated=self.engine.sync(str(self.project));self.assertEqual(updated['state'],'published');self.assertFalse(updated['requires_confirmation']);self.assertEqual(self.host.creates,2)
   self.assertEqual(self.host.pushes,4);self.assertIn('sync_project',(self.project/'AGENTS.md').read_text())
   unchanged=self.engine.sync(str(self.project));self.assertEqual(unchanged['operation_id'],updated['operation_id']);self.assertEqual(self.host.pushes,4)
+ def test_explicit_private_is_previewed_and_preserved_on_every_platform(self):
+  self.engine.enroll(str(self.project),'demo-project',private=True)
+  plan=self.engine.prepare(str(self.project));self.assertIs(plan['preview']['private'],True)
+  with self.assertRaisesRegex(ValueError,'APPROVAL_REQUIRED'):self.engine.execute(plan['operation_id'])
+  self.assertEqual(self.host.creates,0)
+  result=self.engine.execute(plan['operation_id'],plan['plan_hash']);self.assertEqual(result['state'],'published')
+  self.assertEqual(len(self.host.repos),2);self.assertTrue(all(repo['private'] is True for repo in self.host.repos.values()))
+  write(self.project/'main.py','print("explicit private fix")\n')
+  self.assertEqual(self.engine.sync(str(self.project))['state'],'published')
+  self.assertTrue(all(repo['private'] is True for repo in self.host.repos.values()))
  def test_double_click_main_opens_settings_without_login_or_network(self):
   import tkinter as tk
   from publisher.ui import gui
@@ -192,3 +204,14 @@ class ScannerTests(unittest.TestCase):
    api.create('demo-owner','sample',False,'https://github.com/demo-owner/sample')
    self.assertEqual(request.call_args.args[0],'/user/repos');self.assertIn('此为镜像站',request.call_args.args[1]['description'])
   with self.assertRaises(ValueError):origin('https://user:password@host')
+ def test_create_payload_defaults_public_and_honors_explicit_private_on_all_providers(self):
+  for provider in ['github','gogs','gitea']:
+   api=Client({'provider':provider,'origin':'https://git.example.invalid','login':'demo-owner','token':'synthetic-token'})
+   with self.subTest(provider=provider),patch.object(api,'request',return_value={}) as request:
+    api.create('demo-owner','sample')
+    self.assertIs(request.call_args.args[1]['private'],False)
+    api.create('demo-owner','sample',private=True)
+    self.assertIs(request.call_args.args[1]['private'],True)
+    before=request.call_count
+    with self.assertRaises(ValueError):api.create('demo-owner','sample',private='false')
+    self.assertEqual(request.call_count,before)

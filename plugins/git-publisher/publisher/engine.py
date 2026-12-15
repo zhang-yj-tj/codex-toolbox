@@ -14,7 +14,7 @@ This project is enrolled in the owner's git-publisher plugin. After completing a
 
 Use the independent git-publisher MCP or its packaged main.py JSON CLI. If the MCP is not loaded, inspect plugin health and use its CLI; do not silently switch to the OpenAI GitHub connector or upload source through a browser. Browsers may be used for the user's own login only.
 
-The first publication/repository creation requires the user's approval of the exact sanitized preview, account, repository, platforms, and visibility. Later updates of already approved targets need no repeated approval. Never bypass scan failures, publish original Git history, delete the working database, force-push, overwrite someone else's commits, or claim a partial multi-platform update succeeded everywhere. Every omitted live database needs a runnable synthetic example. Unknown outcomes require readback, not a new publication operation.
+New repositories default to public on every platform; use private repositories only when the user explicitly requests them. Preserve the visibility of already enrolled projects and existing repositories. The first publication/repository creation requires the user's approval of the exact sanitized preview, account, repository, platforms, and visibility. Later updates of already approved targets need no repeated approval. Never bypass scan failures, publish original Git history, delete the working database, force-push, overwrite someone else's commits, or claim a partial multi-platform update succeeded everywhere. Every omitted live database needs a runnable synthetic example. Unknown outcomes require readback, not a new publication operation.
 <!-- git-publisher:end -->
 '''
 
@@ -28,7 +28,7 @@ class Engine:
         return root
     def ident(self,project):return hashlib.sha256(str(self.root(project)).casefold().encode()).hexdigest()[:24]
     def known_secrets(self):return self.store.secrets()
-    def enroll(self,project,name,private=True,github_source=None):
+    def enroll(self,project,name,private=False,github_source=None):
         slug(name)
         if type(private) is not bool:raise ValueError('Repository visibility must be explicit')
         root=self.root(project);ident=self.ident(project)

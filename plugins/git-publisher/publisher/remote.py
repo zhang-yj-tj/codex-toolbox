@@ -87,7 +87,8 @@ class Client:
         try:return base64.b64decode(value.get('content',''),validate=False).decode('utf-8')[:50000]
         except (ValueError,UnicodeDecodeError):raise ValueError('README_UNINSPECTABLE') from None
     def repository(self,owner,name):return self.request('/repos/'+slug(owner)+'/'+slug(name),missing=True)
-    def create(self,owner,name,private,github_source=None):
+    def create(self,owner,name,private=False,github_source=None):
+        if type(private) is not bool:raise ValueError('Repository visibility must be a boolean')
         path='/user/repos' if owner==self.account['login'] else '/orgs/'+slug(owner)+'/repos'
         body={'name':slug(name),'private':private,'auto_init':False}
         if self.provider!='github' and github_source:body['description']='此为镜像站；GitHub 原站：'+github_source
