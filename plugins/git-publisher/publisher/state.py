@@ -1,0 +1,69 @@
+"""Current-user credentials, atomic receipts and process serialization."""
+from contextlib import contextmanager
+from pathlib import Path
+import ctypes,hashlib,json,os,tempfile,uuid
+
+def default_home():
+    return Path(os.environ.get('GIT_PUBLISHER_HOME') or Path(os.environ.get('LOCALAPPDATA',Path.home()/'AppData/Local'))/'CodexToolbox/git-publisher').resolve()
+
+def digest(value):return hashlib.sha256(json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+
+def atomic(path,value):
+    path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
+    fd,name=tempfile.mkstemp(prefix='.publisher-',dir=path.parent)
+    try:
+        with os.fdopen(fd,'wb') as stream:
+            stream.write(value if isinstance(value,bytes) else (json.dumps(value,ensure_ascii=False,indent=2)+'\n').encode());stream.flush();os.fsync(stream.fileno())
+        os.replace(name,path)
+    finally:
+        if Path(name).exists():Path(name).unlink()
+
+@contextmanager
+def lock(home):
+    Path(home).mkdir(parents=True,exist_ok=True)
+    with (Path(home)/'operation.lock').open('a+b',buffering=0) as stream:
+        stream.seek(0)
+        if os.name=='nt':
+            import msvcrt
+            try:msvcrt.locking(stream.fileno(),msvcrt.LK_NBLCK,1)
+            except OSError:raise ValueError('BUSY: an operation is running; read its receipt, do not submit again') from None
+        else:
+            import fcntl
+            try:fcntl.flock(stream,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except OSError:raise ValueError('BUSY: an operation is running') from None
+        try:yield
+        finally:
+            stream.seek(0)
+            if os.name=='nt':msvcrt.locking(stream.fileno(),msvcrt.LK_UNLCK,1)
+            else:fcntl.flock(stream,fcntl.LOCK_UN)
+
+def protect(data,decrypt=False):
+    if os.name!='nt':raise ValueError('DPAPI_REQUIRED: this release supports Windows; no plaintext credential fallback')
+    from ctypes import wintypes
+    class Blob(ctypes.Structure):_fields_=[('size',wintypes.DWORD),('data',ctypes.POINTER(ctypes.c_ubyte))]
+    def blob(value):
+        buffer=ctypes.create_string_buffer(value);return buffer,Blob(len(value),ctypes.cast(buffer,ctypes.POINTER(ctypes.c_ubyte)))
+    source_buffer,source=blob(data);entropy_buffer,entropy=blob(b'codex-toolbox-git-publisher-v1');out=Blob()
+    crypt=ctypes.WinDLL('crypt32',use_last_error=True);fn=crypt.CryptUnprotectData if decrypt else crypt.CryptProtectData
+    fn.argtypes=[ctypes.POINTER(Blob),ctypes.c_void_p,ctypes.POINTER(Blob),ctypes.c_void_p,ctypes.c_void_p,wintypes.DWORD,ctypes.POINTER(Blob)];fn.restype=wintypes.BOOL
+    kernel=ctypes.WinDLL('kernel32',use_last_error=True);kernel.LocalFree.argtypes=[ctypes.c_void_p];kernel.LocalFree.restype=ctypes.c_void_p
+    if not fn(ctypes.byref(source),None,ctypes.byref(entropy),None,None,1,ctypes.byref(out)):raise ValueError('DPAPI_UNAVAILABLE: use the original Windows identity; saved credentials were not changed')
+    try:return ctypes.string_at(out.data,out.size)
+    finally:kernel.LocalFree(out.data)
+
+class Store:
+    def __init__(self,home):self.home=Path(home).resolve()
+    def load(self,name,default=None):
+        path=self.home/(name+'.json');return json.loads(path.read_text(encoding='utf-8')) if path.exists() else default
+    def save(self,name,value):atomic(self.home/(name+'.json'),value)
+    def accounts(self):
+        path=self.home/'accounts.dpapi'
+        return json.loads(protect(path.read_bytes(),True)) if path.exists() else {'accounts':{},'active':{},'epoch':uuid.uuid4().hex}
+    def save_accounts(self,value):atomic(self.home/'accounts.dpapi',protect(json.dumps(value).encode()))
+    def list_accounts(self):
+        value=self.accounts()
+        return {'accounts':[{k:v for k,v in account.items() if k!='token'} for account in value['accounts'].values()],'active':value['active']}
+    def account(self,ident):
+        account=self.accounts()['accounts'].get(ident)
+        if not account:raise ValueError('ACCOUNT_UNAVAILABLE: select a saved account; no browser publication fallback')
+        return account

@@ -5,6 +5,18 @@
   "marketplace_source": "https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox.git",
   "plugins": [
     {
+      "id": "git-publisher",
+      "version": "0.1.0",
+      "title": "我的 Git 发布器",
+      "description": "独立发布 GitHub 和自建 Gogs/Gitea：加密多账号、脱敏源码与SQLite示例、首次建仓确认、后续自动同步及镜像原站说明。",
+      "path": "plugins/git-publisher",
+      "sha256": "d457534575e402a64c54b69d95c253374a2aab48fae5e2325e3e45ff6e63df84",
+      "platforms": [
+        "windows"
+      ],
+      "services": []
+    },
+    {
       "id": "toolbox-manager",
       "version": "0.2.5",
       "title": "工具库管理器",

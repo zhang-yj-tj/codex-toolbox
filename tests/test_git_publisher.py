@@ -1,0 +1,191 @@
+"""Independent publisher: real local Git, encrypted login, synthetic data and recovery."""
+from pathlib import Path
+from contextlib import closing
+import hashlib,importlib.util,io,json,os,sqlite3,subprocess,sys,tempfile,unittest
+from unittest.mock import patch
+ROOT=Path(__file__).resolve().parents[1];PLUGIN=ROOT/'plugins/git-publisher'
+sys.path.insert(0,str(PLUGIN))
+from publisher.state import Store,protect,digest
+from publisher.remote import Client,git,origin
+from publisher.engine import Engine
+from publisher.sanitize import build,findings,check_sqlite
+from publisher.examples import create
+from publisher.ui import save_login
+spec=importlib.util.spec_from_file_location('git_publisher_entry',PLUGIN/'main.py');entry=importlib.util.module_from_spec(spec);spec.loader.exec_module(entry)
+
+def write(path,text):path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(text.encode())
+
+class FakeHost:
+ def __init__(self,root):self.root=Path(root);self.repos={};self.creates=0;self.pushes=0;self.fail_before=set();self.fail_after=set()
+ def client(self,account):
+  host=self
+  class API:
+   def identity(self):return account['login']
+   def key(self,owner,name):return (account['origin'],owner,name)
+   def repository(self,owner,name):return host.repos.get(self.key(owner,name))
+   def git_url(self,owner,name):return account['origin']+'/'+owner+'/'+name+'.git'
+   def create(self,owner,name,private,github_source=None):
+    key=self.key(owner,name);host.creates+=1
+    if key in host.repos:raise ValueError('DUPLICATE_CREATE')
+    directory=host.root/str(len(host.repos));directory.mkdir(parents=True);git(directory,'init','--bare','--quiet')
+    host.repos[key]={'private':private,'directory':str(directory),'description':'此为镜像站；GitHub 原站：'+github_source if account['provider']!='github' else ''}
+   def mirror_notice(self,owner,name,source,metadata):
+    if account['provider']=='github':return 'github-original'
+    metadata['description']='此为镜像站；GitHub 原站：'+source;return 'description-and-readme'
+  return API()
+ def target(self,account,url):
+  from urllib.parse import urlsplit
+  owner,name=urlsplit(url).path.strip('/').removesuffix('.git').split('/')
+  return self.repos[(account['origin'],owner,name)]['directory']
+ def head(self,repo,account,url,branch):
+  data=git(repo,'ls-remote','--heads',self.target(account,url),'refs/heads/'+branch).decode().strip();return data.split()[0] if data else None
+ def push(self,repo,account,url,branch,commit):
+  self.pushes+=1
+  if account['origin'] in self.fail_before:raise ValueError('GIT_TIMEOUT: synthetic network loss before ref update')
+  git(repo,'push',self.target(account,url),commit+':refs/heads/'+branch)
+  if account['origin'] in self.fail_after:raise ValueError('GIT_TIMEOUT: synthetic lost successful response')
+
+@unittest.skipUnless(os.name=='nt','Current-user encrypted credentials require Windows')
+class PublisherTests(unittest.TestCase):
+ def setUp(self):
+  self.temp=tempfile.TemporaryDirectory();self.root=Path(self.temp.name);self.project=self.root/'project';self.project.mkdir();write(self.project/'main.py','print("demo project")\n')
+  self.home=self.root/'private';self.store=Store(self.home);self.accounts={}
+  for name,provider,url in [('original','github','https://github.com'),('mirror','gogs','https://git.example.invalid')]:
+   self.accounts[name]={'id':name,'provider':provider,'origin':url,'login':'demo-owner','token':'synthetic-'+name+'-credential-value'}
+  self.store.save_accounts({'accounts':self.accounts,'active':{a['origin']:a['id'] for a in self.accounts.values()},'epoch':'fixture-epoch'})
+  self.host=FakeHost(self.root/'remotes');self.engine=Engine(self.home,self.host.client,self.host)
+ def tearDown(self):self.temp.cleanup()
+ def enroll(self):return self.engine.enroll(str(self.project),'demo-project',False)
+ def publish(self):
+  self.enroll();plan=self.engine.prepare(str(self.project));return self.engine.execute(plan['operation_id'],plan['plan_hash'])
+ def test_first_creation_requires_approval_then_all_platform_updates_are_automatic(self):
+  self.enroll();plan=self.engine.prepare(str(self.project));self.assertTrue(plan['requires_confirmation']);self.assertEqual(self.host.creates,0)
+  with self.assertRaisesRegex(ValueError,'APPROVAL_REQUIRED'):self.engine.execute(plan['operation_id'])
+  first=self.engine.execute(plan['operation_id'],plan['plan_hash']);self.assertEqual(first['state'],'published');self.assertEqual(self.host.creates,2)
+  self.engine.execute(plan['operation_id'],plan['plan_hash']);self.assertEqual(self.host.pushes,2)
+  write(self.project/'main.py','print("fixed")\n');updated=self.engine.sync(str(self.project));self.assertEqual(updated['state'],'published');self.assertFalse(updated['requires_confirmation']);self.assertEqual(self.host.creates,2)
+  self.assertEqual(self.host.pushes,4);self.assertIn('sync_project',(self.project/'AGENTS.md').read_text())
+  unchanged=self.engine.sync(str(self.project));self.assertEqual(unchanged['operation_id'],updated['operation_id']);self.assertEqual(self.host.pushes,4)
+ def test_double_click_main_opens_settings_without_login_or_network(self):
+  import tkinter as tk
+  from publisher.ui import gui
+  original=tk.Tk;observed=[]
+  def factory():
+   root=original();root.withdraw();return root
+  def finish(root):
+   root.update_idletasks();observed.append(root.title());root.destroy()
+  with patch.object(original,'mainloop',finish),patch.object(tk,'Tk',factory):gui(self.home)
+  self.assertTrue(observed);self.assertIn('多平台登录',observed[0])
+ def test_live_schema_defaults_do_not_become_public_credentials(self):
+  database=self.project/'app.db'
+  with closing(sqlite3.connect(database)) as db:db.execute("CREATE TABLE users(id INTEGER PRIMARY KEY, password TEXT DEFAULT 'private-default-secret')");db.commit()
+  result=create(self.project,'app.db');schema=(self.project/result['example']/'schema.sql').read_text();self.assertNotIn('private-default-secret',schema);self.assertIn('DEFAULT NULL',schema)
+ def test_live_wal_is_not_checkpointed_or_modified_for_example_generation(self):
+  database=self.project/'busy.db';database.write_bytes(b'synthetic-db-snapshot');wal=Path(str(database)+'-wal');wal.write_bytes(b'synthetic-active-wal')
+  with self.assertRaisesRegex(ValueError,'DATABASE_SNAPSHOT_REQUIRED'):create(self.project,'busy.db')
+  self.assertEqual(wal.read_bytes(),b'synthetic-active-wal');self.assertFalse((self.project/'.git-publisher.json').exists())
+ def test_mirrors_have_visible_original_notice_and_same_sanitized_code(self):
+  result=self.publish();heads=[]
+  for key,metadata in self.host.repos.items():
+   head=git(metadata['directory'],'rev-parse','refs/heads/main').decode().strip();heads.append(head)
+   readme=git(metadata['directory'],'show',head+':README.md').decode();self.assertIn('此为镜像站',readme);self.assertIn('https://github.com/demo-owner/demo-project',readme)
+   if key[0]!='https://github.com':self.assertIn('此为镜像站',metadata['description']);self.assertIn('https://github.com/demo-owner/demo-project',metadata['description'])
+  self.assertEqual(len(set(heads)),1)
+ def test_explicit_single_platform_update_does_not_silently_skip_later_all_platform_sync(self):
+  self.publish();write(self.project/'main.py','print("platform scoped fix")\n')
+  result=self.engine.sync(str(self.project),['gogs']);self.assertEqual(result['state'],'published');self.assertEqual(self.host.pushes,3)
+  result=self.engine.sync(str(self.project));self.assertEqual(result['state'],'published');self.assertEqual(self.host.pushes,5)
+  targets=self.engine.project_status(str(self.project))['targets'];self.assertEqual(targets[0]['expected'],targets[1]['expected'])
+ def test_live_sqlite_needs_runnable_synthetic_replacement_and_original_is_preserved(self):
+  database=self.project/'data/app.db';database.parent.mkdir()
+  with closing(sqlite3.connect(database)) as db:
+   db.execute('CREATE TABLE users(id INTEGER PRIMARY KEY, username TEXT NOT NULL, password TEXT, email TEXT)');db.execute('INSERT INTO users VALUES(1,?,?,?)',('private-person','private-password','private@example.invalid'));db.commit()
+  before=database.read_bytes();self.enroll()
+  with self.assertRaisesRegex(ValueError,'DATABASE_EXAMPLE_REQUIRED'):self.engine.prepare(str(self.project))
+  result=create(self.project,'data/app.db');self.assertTrue(result['synthetic_only']);self.assertEqual(database.read_bytes(),before)
+  self.assertNotIn('private-person',(self.project/result['example']/'seed.sql').read_text())
+  demo=self.project/result['example'];process=subprocess.run([sys.executable,'-B',str(demo/'main.py')],cwd=self.root,capture_output=True,timeout=20);self.assertEqual(process.returncode,0,process.stderr)
+  with closing(sqlite3.connect(demo/'demo.sqlite3')) as db:self.assertEqual(db.execute('SELECT username FROM users').fetchone()[0],'demo-username')
+  # The generated demonstration DB is covered by the same example declaration.
+  plan=self.engine.prepare(str(self.project));self.assertEqual(plan['state'],'prepared');self.assertNotIn('data/app.db',self.engine.plan(plan['operation_id'])['manifest']);self.assertEqual(database.read_bytes(),before)
+ def test_lost_local_commit_receipt_is_repaired_without_forking_history(self):
+  self.enroll();preview=self.engine.prepare(str(self.project));plan=self.engine.plan(preview['operation_id']);commit=self.engine.commit(plan)
+  registry=self.engine.registry();registry['projects'][plan['project_id']]['last_commit']=None;self.store.save('projects',registry)
+  self.assertEqual(self.engine.commit(plan),commit);self.assertEqual(self.engine.registry()['projects'][plan['project_id']]['last_commit'],commit)
+ def test_old_git_history_and_environment_never_enter_publication(self):
+  secret='private-historical-password';write(self.project/'.env','PASSWORD='+secret+'\nDATABASE_URL=private-connection\n')
+  git(self.project,'init','--quiet');git(self.project,'add','--','.env','main.py');git(self.project,'-c','user.name=Demo','-c','user.email=demo@example.invalid','commit','--quiet','-m','private history')
+  result=self.publish();metadata=next(iter(self.host.repos.values()));directory=metadata['directory'];head=git(directory,'rev-parse','main').decode().strip()
+  self.assertEqual(git(directory,'rev-list','--count','main').strip(),b'1');names=git(directory,'ls-tree','-r','--name-only',head).decode().splitlines();self.assertNotIn('.env',names);self.assertIn('.env.example',names)
+  for name in names:self.assertNotIn(secret.encode(),git(directory,'show',head+':'+name))
+  self.assertTrue((self.project/'.env').exists())
+ def test_secret_source_and_tampered_export_fail_before_network_mutation(self):
+  self.enroll();write(self.project/'config.py','password = "private-hardcoded-value"\n')
+  plan=self.engine.prepare(str(self.project));self.assertFalse(plan['safe']);self.assertNotIn('private-hardcoded-value',json.dumps(plan));self.assertEqual(self.host.creates,0)
+  (self.project/'config.py').unlink();plan=self.engine.prepare(str(self.project));write(self.home/'exports'/plan['operation_id']/'main.py','print("tampered")\n')
+  with self.assertRaisesRegex(ValueError,'EXPORT_CHANGED'):self.engine.execute(plan['operation_id'],plan['plan_hash'])
+  self.assertEqual(self.host.creates,0)
+ def test_partial_network_failure_resumes_same_commit_without_duplicate_creation(self):
+  self.host.fail_before.add('https://git.example.invalid');first=self.publish();self.assertEqual(first['state'],'partial');self.assertEqual(self.host.creates,2)
+  before=self.engine.plan(first['operation_id'])['commit'];self.host.fail_before.clear();second=self.engine.sync(str(self.project));self.assertEqual(second['state'],'published');self.assertEqual(self.host.creates,2);self.assertEqual(self.engine.plan(first['operation_id'])['commit'],before)
+ def test_lost_successful_push_response_is_read_back_not_pushed_again(self):
+  self.host.fail_after.add('https://git.example.invalid');result=self.publish();self.assertEqual(result['state'],'published');self.assertEqual(self.host.pushes,2)
+  self.engine.status(result['operation_id']);self.assertEqual(self.host.pushes,2)
+ def test_concurrent_duplicate_approval_does_not_create_or_push_twice(self):
+  from concurrent.futures import ThreadPoolExecutor
+  self.enroll();plan=self.engine.prepare(str(self.project))
+  def run():
+   try:return self.engine.execute(plan['operation_id'],plan['plan_hash'])['state']
+   except ValueError as error:return str(error).split(':')[0]
+  with ThreadPoolExecutor(max_workers=2) as pool:results=list(pool.map(lambda unused:run(),range(2)))
+  self.assertIn('published',results);self.assertEqual(self.host.creates,2);self.assertEqual(self.host.pushes,2)
+ def test_external_commits_block_update_without_force(self):
+  self.publish();metadata=list(self.host.repos.values())[0];directory=metadata['directory'];parent=git(directory,'rev-parse','main').decode().strip();tree=git(directory,'rev-parse',parent+'^{tree}').decode().strip()
+  other=git(directory,'-c','user.name=Demo','-c','user.email=demo@example.invalid','commit-tree',tree,'-p',parent,'-m','External change').decode().strip();git(directory,'update-ref','refs/heads/main',other)
+  write(self.project/'main.py','print("fix")\n')
+  with self.assertRaisesRegex(ValueError,'REMOTE_DIVERGED'):self.engine.sync(str(self.project))
+  self.assertEqual(self.host.pushes,2)
+ def test_switch_preserves_other_accounts_and_repository_owner_but_invalidates_preview(self):
+  self.enroll();plan=self.engine.prepare(str(self.project));value=self.store.accounts();value['accounts']['alternate']={**self.accounts['original'],'id':'alternate','login':'demo-second'};self.store.save_accounts(value)
+  self.engine.switch('alternate',str(self.project));self.assertEqual(len(self.store.accounts()['accounts']),3)
+  target=self.engine.project_status(str(self.project))['targets'][0];self.assertEqual(target['owner'],'demo-owner');self.assertEqual(target['account_id'],'alternate')
+  with self.assertRaisesRegex(ValueError,'ACCOUNT_CHANGED'):self.engine.execute(plan['operation_id'],plan['plan_hash'])
+  self.assertEqual(self.host.creates,0)
+ def test_credentials_are_encrypted_and_login_failure_never_replaces_them(self):
+  data=(self.home/'accounts.dpapi').read_bytes();self.assertNotIn(self.accounts['original']['token'].encode(),data)
+  with patch('publisher.ui.Client') as api:
+   api.return_value.identity.side_effect=ValueError('API_UNAVAILABLE')
+   with self.assertRaises(ValueError):save_login(self.home,'github','https://github.com','synthetic-new-token')
+  self.assertEqual((self.home/'accounts.dpapi').read_bytes(),data);self.assertNotIn('token',json.dumps(self.store.list_accounts()))
+ def test_mcp_discovery_and_health_need_no_connector_credential_or_state_write(self):
+  home=self.root/'unconfigured';messages=[{'jsonrpc':'2.0','id':1,'method':'initialize','params':{}},{'jsonrpc':'2.0','id':2,'method':'tools/list'},{'jsonrpc':'2.0','id':3,'method':'tools/call','params':{'name':'health','arguments':{}}}]
+  result=subprocess.run([sys.executable,'-B',str(PLUGIN/'main.py'),'--home',str(home),'--stdio'],input='\n'.join(json.dumps(x) for x in messages)+'\n',text=True,capture_output=True,timeout=20)
+  self.assertEqual(result.returncode,0,result.stderr);responses=[json.loads(line) for line in result.stdout.splitlines()];self.assertEqual(len(responses[1]['result']['tools']),14)
+  health=json.loads(responses[2]['result']['content'][0]['text']);self.assertFalse(health['openai_github_required']);self.assertFalse(health['browser_publication_fallback']);self.assertFalse(home.exists())
+
+class ScannerTests(unittest.TestCase):
+ def test_git_credentials_use_only_scoped_ephemeral_environment(self):
+  account={'origin':'https://github.com','login':'demo-owner','token':'synthetic-only-credential'}
+  with tempfile.TemporaryDirectory() as temporary,patch('publisher.remote.subprocess.run',return_value=subprocess.CompletedProcess([],0,b'',b'')) as run:
+   git(temporary,'ls-remote','https://github.com/demo-owner/project.git',account=account,remote='https://github.com/demo-owner/project.git')
+   args=run.call_args;self.assertNotIn(account['token'],repr(args.args));self.assertIn('GIT_CONFIG_COUNT',args.kwargs['env']);self.assertEqual(args.kwargs['env']['GIT_TERMINAL_PROMPT'],'0')
+ def test_credential_patterns_do_not_echo_values(self):
+  for text in ['DB_PASSWORD=RealPrivateValue','GOGS_TOKEN=RealPrivateValue','username="private-user"','token="private-token-value"','url="https://user:private@host/path"','key="-----BEGIN PRIVATE KEY-----"']:
+   with self.subTest(text=text):self.assertTrue(findings(text,'config.txt'));self.assertNotIn('RealPrivateValue',json.dumps(findings(text,'config.txt')))
+  self.assertFalse(findings('password="${DB_PASSWORD}"\nusername="demo-user"','config.py'))
+ def test_unknown_binary_and_links_are_not_silently_uploaded(self):
+  with tempfile.TemporaryDirectory() as temporary:
+   root=Path(temporary)/'project';root.mkdir();(root/'picture.png').write_bytes(b'\x89PNG\x00private')
+   with self.assertRaisesRegex(ValueError,'UNINSPECTABLE'):build(root,Path(temporary)/'export')
+ def test_sql_fixture_cannot_attach_or_read_external_files(self):
+  with self.assertRaises(ValueError):check_sqlite('CREATE TABLE demo(id INTEGER);',"ATTACH DATABASE 'private.db' AS source;INSERT INTO demo VALUES(1);")
+  check_sqlite('CREATE TABLE demo(id INTEGER PRIMARY KEY);','INSERT INTO demo VALUES(1);')
+ def test_redirect_cannot_forward_token(self):
+  from publisher.remote import NoRedirect
+  with self.assertRaisesRegex(ValueError,'REDIRECT_REFUSED'):NoRedirect().redirect_request(None,None,307,'redirect',{},'https://outside.invalid')
+ def test_provider_adapter_uses_own_token_api_and_mirror_description(self):
+  api=Client({'provider':'gogs','origin':'https://git.example.invalid','login':'demo-owner','token':'synthetic-token'})
+  with patch.object(api,'request',return_value={}) as request:
+   api.create('demo-owner','sample',False,'https://github.com/demo-owner/sample')
+   self.assertEqual(request.call_args.args[0],'/user/repos');self.assertIn('此为镜像站',request.call_args.args[1]['description'])
+  with self.assertRaises(ValueError):origin('https://user:password@host')

@@ -1,0 +1,119 @@
+"""Double-click login manager, deterministic JSON CLI and independent stdio MCP."""
+from pathlib import Path
+import argparse,json,os,shutil,sys,tempfile,uuid
+ROOT=Path(__file__).resolve().parent
+sys.path.insert(0,str(ROOT))
+from publisher import VERSION
+from publisher.state import Store,default_home,lock
+
+def tools():
+    s={'type':'string'};boolean={'type':'boolean'};platforms={'type':'array','items':s,'minItems':1,'maxItems':20}
+    def tool(name,description,properties=None,required=None,read=False):
+        return {'name':name,'description':description,'inputSchema':{'type':'object','properties':properties or {},'required':required or [],'additionalProperties':False},'annotations':{'readOnlyHint':read,'destructiveHint':False,'idempotentHint':True,'openWorldHint':not read}}
+    return [
+      tool('health','Check this independent MCP, local Git and credential-store availability. Never requires the OpenAI GitHub app or opens a browser.',read=True),
+      tool('accounts','List saved account identities and defaults without secrets. probe=true verifies each identity through its own provider API.',{'probe':boolean},read=True),
+      tool('login','Open/reuse the native multi-platform login window. Enter tokens only there; never send passwords/tokens through chat or tool arguments.'),
+      tool('switch_account','On explicit account-switch request, select a saved identity. Optional project switches its credentials for this origin, preserving its exact repository owner; adding a new origin requires first-publication approval.',{'account_id':s,'project':s},['account_id']),
+      tool('logout','Only on explicit logout request: remove this one saved account, retaining every other platform/account. Does not revoke the server token.',{'account_id':s},['account_id']),
+      tool('enroll_project','On first explicit publication request, register this project and every currently active platform. Persist an AGENTS.md rule for automatic updates after future verified fixes. Non-GitHub targets need an exact GitHub original URL; derive it from the GitHub target or supply github_source. No remote write.',{'project':s,'name':s,'private':boolean,'github_source':s},['project','name']),
+      tool('project_status','Read project targets and continuous-publication enrollment.',{'project':s},['project'],True),
+      tool('scan_project','Build and scan a temporary source-only export; no upload, original database deletion, Git history copy or browser.',{'project':s},['project'],True),
+      tool('create_database_example','Read only SQLite table metadata, generate new synthetic rows and a double-click main.py example, validate it in memory, and register its paths. Never reads/copies live application rows or overwrites an existing example.',{'project':s,'database':s,'output':s},['project','database']),
+      tool('prepare_publish','Scan/freeze source and verify every bound target by default. Only use platforms (provider names or exact origins) if the user explicitly limits this publication. No remote mutation.',{'project':s,'platforms':platforms},['project']),
+      tool('publish_project','Execute the exact sanitized plan. First publication/repository creation needs real user approval of its full preview, expressed by that plan_hash; never invent this approval. Subsequent approved-target code updates do not need confirmation.',{'operation_id':s,'confirmation_digest':s},['operation_id']),
+      tool('sync_project','After completing authorized project fixes and checks, update every bound platform by default. platforms may restrict this call only on explicit user instruction. First publication returns a human-approval preview.',{'project':s,'platforms':platforms},['project']),
+      tool('publication_status','Read back existing remote refs without publishing or creating another repository.',{'operation_id':s},['operation_id'],True),
+      tool('resume_publication','Read the existing target first, then resume only the same approved commit/repository unique owner-name key. Never creates a differently named retry repository, changes identity, or force-pushes.',{'operation_id':s},['operation_id'])]
+
+def validate(args,definition):
+    if not isinstance(args,dict) or set(args)-set(definition['properties']) or set(definition['required'])-set(args):raise ValueError('Unexpected or missing tool arguments')
+    for name,value in args.items():
+        kind=definition['properties'][name]['type']
+        if kind=='string' and (not isinstance(value,str) or not value or len(value)>8192):raise ValueError('Use bounded nonempty strings')
+        if kind=='boolean' and type(value) is not bool:raise ValueError('Use boolean values')
+        if kind=='array' and (not isinstance(value,list) or not 1<=len(value)<=20 or any(not isinstance(item,str) or not item or len(item)>1024 for item in value)):raise ValueError('Use a bounded nonempty platform list')
+
+def dispatch(home,name,args):
+    from publisher.engine import Engine
+    definitions={t['name']:t['inputSchema'] for t in tools()}
+    if name not in definitions:raise ValueError('Unknown tool')
+    validate(args,definitions[name]);store=Store(home)
+    if name=='health':return {'plugin':'git-publisher','version':VERSION,'git_available':bool(shutil.which('git')),'credential_encryption':'Windows current-user DPAPI','accounts':len(store.accounts()['accounts']),'openai_github_required':False,'browser_publication_fallback':False,'source_only':True,'automatic_sync':'enrolled-projects-after-verified-fixes'}
+    if name=='accounts':
+        result=store.list_accounts()
+        if args.get('probe'):
+            from publisher.remote import Client
+            for account in result['accounts']:
+                try:account['connection']='verified' if Client(store.account(account['id'])).identity()==account['login'] else 'identity_mismatch'
+                except ValueError as error:account['connection']=str(error).split(':')[0]
+        return result
+    if name=='login':
+        from publisher.ui import open_login
+        return open_login(home)
+    if name=='logout':
+        with lock(home):
+            value=store.accounts();account=value['accounts'].pop(args['account_id'],None)
+            if account and value['active'].get(account['origin'])==account['id']:value['active'].pop(account['origin'])
+            value['epoch']=uuid.uuid4().hex;store.save_accounts(value)
+            return {'logged_out':bool(account),'other_accounts_preserved':True}
+    engine=Engine(home)
+    if name=='scan_project':
+        from publisher.sanitize import build
+        with tempfile.TemporaryDirectory(prefix='publisher-inspect-') as temporary:
+            result=build(engine.root(args['project']),Path(temporary)/'export',engine.known_secrets());result.pop('manifest',None);return result
+    if name=='create_database_example':
+        from publisher.examples import create
+        with lock(home):return create(engine.root(args['project']),args['database'],args.get('output'),engine.known_secrets())
+    methods={'switch_account':engine.switch,'enroll_project':engine.enroll,'project_status':engine.project_status,'prepare_publish':engine.prepare,'publish_project':engine.execute,'sync_project':engine.sync,'publication_status':engine.status,'resume_publication':engine.resume}
+    return methods[name](**args)
+
+def serve(home):
+    initialized=False
+    while True:
+        raw=sys.stdin.buffer.readline(1024*1024+1)
+        if not raw:return
+        ident=None
+        try:
+            if len(raw)>1024*1024:raise ValueError('Request too large')
+            request=json.loads(raw)
+            if not isinstance(request,dict) or request.get('jsonrpc')!='2.0':raise ValueError('Invalid JSON-RPC')
+            ident=request.get('id');method=request.get('method')
+            if ident is None:continue
+            if method=='initialize':
+                requested=request.get('params',{}).get('protocolVersion');supported={'2024-11-05','2025-03-26','2025-06-18','2025-11-25'}
+                value={'protocolVersion':requested if requested in supported else '2025-11-25','capabilities':{'tools':{}},'serverInfo':{'name':'git-publisher','version':VERSION}};initialized=True
+            elif not initialized:
+                print(json.dumps({'jsonrpc':'2.0','id':ident,'error':{'code':-32002,'message':'Initialize first'}}),flush=True);continue
+            elif method=='ping':value={}
+            elif method=='tools/list':value={'tools':tools()}
+            elif method=='tools/call':
+                params=request.get('params',{})
+                try:value={'content':[{'type':'text','text':json.dumps(dispatch(home,params.get('name'),params.get('arguments',{})),ensure_ascii=False)}]}
+                except ValueError as error:value={'isError':True,'content':[{'type':'text','text':str(error)}]}
+                except Exception:value={'isError':True,'content':[{'type':'text','text':'Publisher operation failed. Inspect its existing receipt; do not switch to browser upload or repeat repository creation.'}]}
+            else:
+                print(json.dumps({'jsonrpc':'2.0','id':ident,'error':{'code':-32601,'message':'Unknown method'}}),flush=True);continue
+            print(json.dumps({'jsonrpc':'2.0','id':ident,'result':value},ensure_ascii=False),flush=True)
+        except Exception:print(json.dumps({'jsonrpc':'2.0','id':ident,'error':{'code':-32700,'message':'Invalid or oversized request'}}),flush=True)
+
+def main():
+    if hasattr(sys.stdout,'reconfigure'):sys.stdout.reconfigure(encoding='utf-8')
+    parser=argparse.ArgumentParser(description='Independent GitHub/Gogs/Gitea publisher')
+    parser.add_argument('--home',type=Path,default=default_home());parser.add_argument('--stdio',action='store_true');parser.add_argument('--request',type=Path);parser.add_argument('command',nargs='?',choices=['setup','health'])
+    args=parser.parse_args()
+    if args.stdio:return serve(args.home)
+    if args.request:
+        request=json.loads(args.request.read_text(encoding='utf-8'));print(json.dumps(dispatch(args.home,request['name'],request.get('arguments',{})),ensure_ascii=False));return
+    if args.command=='health':print(json.dumps(dispatch(args.home,'health',{}),ensure_ascii=False));return
+    from publisher.ui import gui
+    gui(args.home)
+
+if __name__=='__main__':
+    try:main()
+    except Exception as error:
+        print(json.dumps({'ok':False,'error':str(error) if isinstance(error,ValueError) else 'Publisher startup failed; check Python/Git, token permission and Windows identity.'},ensure_ascii=False))
+        if len(sys.argv)==1:
+            try:input('Press Enter to close...')
+            except EOFError:pass
+        raise SystemExit(1)

@@ -5,6 +5,12 @@
   },
   "plugins": [
     {
+      "name": "git-publisher",
+      "source": {"source": "local", "path": "./plugins/git-publisher"},
+      "policy": {"installation": "AVAILABLE", "authentication": "ON_USE"},
+      "category": "Developer Tools"
+    },
+    {
       "name": "toolbox-manager",
       "source": {
         "source": "local",

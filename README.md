@@ -1,5 +1,7 @@
 # Codex Toolbox · 我的个人工具库
 
+新增 [我的 Git 发布器](plugins/git-publisher/README.md) 0.1.0：独立GitHub/Gogs/Gitea MCP、多账号加密复用、脱敏历史与SQLite虚构示例，首次建仓确认，已登记项目修复后自动同步所有绑定平台；非GitHub明显提供镜像标示及原站链接。不依赖OpenAI GitHub插件，不回退网页上传。第一版Windows、可检查文本源码，其他数据库/二进制需适配后才发布。
+
 把个人常用的 **Skill、MCP 插件和配套服务**放在自建 Gogs 的公开 Git 仓库，通过 Codex 对话按需发现、安装、配置、验证、更新和回滚。
 
 **管理器 v0.2.5，Windows 本机优先。** Python 3.11+，管理器运行时只使用标准库。管理器从 catalog 中配置的 `codex-toolbox` Git 市场安装插件，不再生成第二个本地市场。市场列表展示 ChatGPT 插件名称、版本和功能简介，保留 ID 供命令调用；名称和简介取自 manifest，缺失时回退目录信息。安装会复用已核实来源、版本、启用状态及完整缓存摘要的现有插件，避免同版本重复安装引发缓存备份错误。提供双击启动的桌面管理器、JSON CLI 和管理 Skill。当前支持用户级 Python HTTP 服务，Docker、系统服务和数据库迁移尚未实现。

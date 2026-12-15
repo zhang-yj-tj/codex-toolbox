@@ -1,0 +1,5 @@
+interface:
+  display_name: "安全发布与持续同步"
+  short_description: "发布前脱敏、准备可运行示例，并在已登记项目修复后自动同步 GitHub 和自建 Git"
+policy:
+  allow_implicit_invocation: true
