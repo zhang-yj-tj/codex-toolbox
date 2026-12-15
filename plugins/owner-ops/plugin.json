@@ -1,0 +1,30 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "owner-ops",
+  "version": "0.1.0",
+  "description": "Personal infrastructure operations with shared encrypted credentials, pinned SSH, router and paired proxy plans, and approved iframe maintenance.",
+  "author": {
+    "name": "zhang-yj"
+  },
+  "repository": "https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox",
+  "license": "MIT",
+  "extensions": {
+    "com.openai": {
+      "requires_local_executor": true,
+      "onboardingSkill": "./skills/manage-operations/SKILL.md",
+      "interface": {
+        "displayName": "我的运维工具箱（实验版）",
+        "shortDescription": "设备与服务盘点、SSH 运维、路由转发、双入口代理及 iframe 检查",
+        "developerName": "zhang-yj",
+        "category": "Developer Tools",
+        "capabilities": [
+          "Read",
+          "Write"
+        ],
+        "defaultPrompt": [
+          "检查我的设备与服务，按明确需求维护并核验实际结果。"
+        ]
+      }
+    }
+  }
+}

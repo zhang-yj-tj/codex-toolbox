@@ -10,6 +10,8 @@ plugin-importer 0.2.1 修复 Gogs Basic 校验接口，所有内部 Skill 共用
 
 chaoxing-toolbox / chaoxing-browser **0.3.1** 支持共享账号的无头后台：临时可见窗口完成认证后转后台，两端读取课程作业；后台退出或服务重启后恢复当前会话。保留 0.2.0 的当前 shared 配置，支持显式退出换号、模式请求去重及旧计划失效；平台角色权限和学生提交确认不变。Windows 会话恢复检查点使用当前用户 DPAPI；仍需 Chrome/Edge，真实平台无头兼容性需分别验收。更新时需同时更新插件与服务。见[共享账号与后台设计](docs/chaoxing-shared-account.md)。
 
+新增 [我的运维工具箱（实验版）](plugins/owner-ops/README.md) 0.1.0：四份自动选择 Skill 与 11 个本地 MCP 工具，使用独立私有清单和共享 DPAPI 凭据管理路由、旁路由、Windows 主机及远端节点。支持分流监控、SSH 计划与读回、成对内外网代理、逐服务公网 SSO 和既定 iframe 链路维护。固定离线 SSH 环境，市场不包含设备地址、账号或私钥。见[设计与验证](docs/owner-ops-validation.md)。
+
 ## 想获得的使用体验
 
 首次添加市场并安装管理插件后，在 Codex 本地任务中说：

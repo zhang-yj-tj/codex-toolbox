@@ -163,6 +163,18 @@
         "windows"
       ],
       "services": []
+    },
+    {
+      "id": "owner-ops",
+      "version": "0.1.0",
+      "title": "我的运维工具箱（实验版）",
+      "description": "个人设备与服务盘点、共享加密凭据、SSH 运维、原生分流监控/转发、双入口代理、SSO 及 iframe 维护。",
+      "path": "plugins/owner-ops",
+      "sha256": "03c26f5d8be32a5eaffa6193bcb96f8b219a55389d1b4f07e268a1e19fcca137",
+      "platforms": [
+        "windows"
+      ],
+      "services": []
     }
   ],
   "services": [

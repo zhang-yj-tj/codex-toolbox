@@ -1,0 +1,5 @@
+interface:
+  display_name: "我的设备与运维"
+  short_description: "Inspect the owner private infrastructure inventory and route o"
+policy:
+  allow_implicit_invocation: true

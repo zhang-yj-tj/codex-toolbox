@@ -1,0 +1,5 @@
+interface:
+  display_name: "主路由与网络运维"
+  short_description: "Read the owner router routing/system logs, policy rules, port "
+policy:
+  allow_implicit_invocation: true

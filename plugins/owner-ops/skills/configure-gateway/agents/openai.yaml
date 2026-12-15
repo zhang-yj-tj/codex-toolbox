@@ -1,0 +1,5 @@
+interface:
+  display_name: "代理、SSO 与 iframe 运维"
+  short_description: "Configure paired internal/public routes in the owner actual We"
+policy:
+  allow_implicit_invocation: true

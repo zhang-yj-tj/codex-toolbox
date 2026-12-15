@@ -1,0 +1,5 @@
+interface:
+  display_name: "主机、项目与服务维护"
+  short_description: "Maintain the owner Windows server, OpenWrt, DHU and US over th"
+policy:
+  allow_implicit_invocation: true

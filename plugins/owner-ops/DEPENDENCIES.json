@@ -1,0 +1,65 @@
+[
+  {
+    "name": "bcrypt",
+    "version": "5.1.0",
+    "sha256": "d9e79c79748f58817e1b74dcf9b6d838b6079e4b6a5065bb8a2dd8dcc4e62629",
+    "wheel": "bcrypt-5.1.0-cp39-abi3-win_amd64.whl",
+    "license_files_inside_wheel": [
+      "bcrypt-5.1.0.dist-info/licenses/LICENSE"
+    ],
+    "source": "https://pypi.org/project/bcrypt/5.1.0/"
+  },
+  {
+    "name": "cffi",
+    "version": "2.1.1",
+    "sha256": "f53e442b08449d42821fa4a4fba000095af9f62742a500f978a9f557ec44339a",
+    "wheel": "cffi-2.1.1-cp312-cp312-win_amd64.whl",
+    "license_files_inside_wheel": [
+      "cffi-2.1.1.dist-info/licenses/LICENSE"
+    ],
+    "source": "https://pypi.org/project/cffi/2.1.1/"
+  },
+  {
+    "name": "cryptography",
+    "version": "51.0.1",
+    "sha256": "4cff43c6fde29acf0466adca952a9be5832e08fc4486d2e2bc500578b15c4854",
+    "wheel": "cryptography-51.0.1-cp311-abi3-win_amd64.whl",
+    "license_files_inside_wheel": [
+      "cryptography-51.0.1.dist-info/licenses/LICENSE",
+      "cryptography-51.0.1.dist-info/licenses/LICENSE.APACHE",
+      "cryptography-51.0.1.dist-info/licenses/LICENSE.BSD"
+    ],
+    "source": "https://pypi.org/project/cryptography/51.0.1/"
+  },
+  {
+    "name": "paramiko",
+    "version": "3.5.1",
+    "sha256": "43b9a0501fc2b5e70680388d9346cf252cfb7d00b0667c39e80eb43a408b8f61",
+    "wheel": "paramiko-3.5.1-py3-none-any.whl",
+    "license_files_inside_wheel": [
+      "paramiko-3.5.1.dist-info/LICENSE"
+    ],
+    "source": "https://pypi.org/project/paramiko/3.5.1/"
+  },
+  {
+    "name": "pycparser",
+    "version": "3.12",
+    "sha256": "a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e",
+    "wheel": "pycparser-3.12-py3-none-any.whl",
+    "license_files_inside_wheel": [
+      "pycparser-3.12.dist-info/licenses/LICENSE"
+    ],
+    "source": "https://pypi.org/project/pycparser/3.12/"
+  },
+  {
+    "name": "PyNaCl",
+    "version": "1.6.2",
+    "sha256": "62985f233210dee6548c223301b6c25440852e13d59a8b81490203c3227c5ba0",
+    "wheel": "pynacl-1.6.2-cp38-abi3-win_amd64.whl",
+    "license_files_inside_wheel": [
+      "pynacl-1.6.2.dist-info/licenses/LICENSE",
+      "pynacl-1.6.2.dist-info/licenses/licenses/LICENSE.libsodium.txt"
+    ],
+    "source": "https://pypi.org/project/PyNaCl/1.6.2/"
+  }
+]

@@ -1,0 +1,161 @@
+import base64,copy,json,os,subprocess,sys,tempfile,unittest
+from pathlib import Path
+from contextlib import contextmanager
+from unittest.mock import patch,Mock
+
+ROOT=Path(__file__).resolve().parents[1]
+PLUGIN=ROOT if (ROOT/'ownerops').is_dir() else ROOT/'plugins/owner-ops'
+sys.path.insert(0,str(PLUGIN))
+from ownerops.state import Store,Journal,atomic,digest,profile
+from ownerops.operations import Ops
+from ownerops import transport,frames
+import importlib.util
+spec=importlib.util.spec_from_file_location('owner_ops_entry',PLUGIN/'main.py');entry=importlib.util.module_from_spec(spec);spec.loader.exec_module(entry)
+
+class OperationsTests(unittest.TestCase):
+ def setUp(self):
+  self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup);self.home=Path(self.temp.name)/'ops'
+  self.p={'schema_version':1,'devices':{'server':{'host':'192.0.2.10','port':22,'username':'fixture','os':'windows','project_root':r'D:\myproject','credential_ref':'server-ssh'}},'gateway':{'device':'server','host':'127.0.0.1','port':16601,'lan_listener_id':'lan','public_listener_id':'pub'},'policy':{'lan_suffix':'lan.example.test','public_suffix':'home.example.test','public_sso_decisions':{},'allowed_web_origins':['https://www.example.test','https://home.example.test']}}
+  atomic(self.home/'inventory.json',self.p);self.ops=Ops(self.home)
+  self.cfg={'auth':{'otp':{'password':'fixture-backup-secret'}},'certificate':{'unchanged':True},'listeners':[{'id':'lan','port':443,'tls':True,'routes':[]},{'id':'pub','port':8088,'tls':True,'routes':[]}]}
+  self.sent=0;self.lose_response=False
+  def gateway(p,store,method='GET',body=None,operation_id=None):
+   if method=='PUT':
+    self.assertTrue(operation_id);self.sent+=1;self.cfg=copy.deepcopy(body)
+    if self.lose_response:raise TimeoutError('response lost after save')
+    return {'success':True}
+   return copy.deepcopy(self.cfg)
+  self.patch=patch('ownerops.operations.transport.gateway',side_effect=gateway);self.patch.start();self.addCleanup(self.patch.stop)
+ def test_public_sso_missing_stops_before_any_write(self):
+  with self.assertRaisesRegex(ValueError,'PUBLIC_SSO_CHOICE_REQUIRED'):self.ops.prepare_gateway('demo','http://192.0.2.11:8000')
+  self.assertEqual(self.sent,0)
+ def test_pair_preserves_unrelated_config_and_explicit_no_sso(self):
+  before=copy.deepcopy(self.cfg)
+  preview=self.ops.prepare_gateway('demo','http://192.0.2.11:8000',False)
+  self.assertEqual([r['auth_provider'] for r in preview['preview']['changes']],['none','none'])
+  result=self.ops.apply(preview['operation_id'],preview['plan_hash'])
+  self.assertEqual(result['state'],'completed');self.assertEqual(self.sent,1)
+  self.assertEqual(self.cfg['auth'],before['auth']);self.assertEqual(self.cfg['certificate'],before['certificate'])
+  self.assertTrue(list((self.home/'backups').glob('*.dpapi')))
+  self.assertFalse(any(b'fixture-backup-secret' in f.read_bytes() for f in (self.home/'backups').glob('*')))
+  self.ops.apply(preview['operation_id'],preview['plan_hash']);self.assertEqual(self.sent,1)
+ def test_sso_only_public_and_internal_only_disables_existing_public(self):
+  first=self.ops.prepare_gateway('demo','http://192.0.2.11:8000',True);self.ops.apply(first['operation_id'],first['plan_hash'])
+  self.assertEqual(self.cfg['listeners'][0]['routes'][0]['auth_provider'],'none')
+  self.assertEqual(self.cfg['listeners'][1]['routes'][0]['auth_provider'],'builtin_otp')
+  second=self.ops.prepare_gateway('demo','http://192.0.2.11:8001',internal_only=True);self.ops.apply(second['operation_id'],second['plan_hash'])
+  self.assertFalse(self.cfg['listeners'][1]['routes'][0]['enabled']);self.assertTrue(self.cfg['listeners'][0]['routes'][0]['enabled'])
+ def test_verified_public_sso_choice_is_reused_across_new_instances(self):
+  first=self.ops.prepare_gateway('demo','http://192.0.2.11',False)
+  self.assertEqual(self.ops.profile()['policy']['public_sso_decisions'],{})
+  self.ops.apply(first['operation_id'],first['plan_hash'])
+  later=Ops(self.home).prepare_gateway('demo','http://192.0.2.11:8001')
+  self.assertIs(later['preview']['public_sso'],False)
+  with self.assertRaisesRegex(ValueError,'PUBLIC_SSO_CHOICE_REQUIRED'):Ops(self.home).prepare_gateway('other','http://192.0.2.11')
+ def test_gateway_drift_refuses_overwrite(self):
+  p=self.ops.prepare_gateway('demo','http://192.0.2.11:8000',False);self.cfg['certificate']['changed_by_other_operator']=True
+  with self.assertRaisesRegex(ValueError,'changed since preview'):self.ops.apply(p['operation_id'],p['plan_hash'])
+  self.assertEqual(self.sent,0);self.assertEqual(self.ops.operation_status(p['operation_id'])['state'],'unknown')
+ def test_response_lost_reconciles_without_second_put(self):
+  p=self.ops.prepare_gateway('demo','http://192.0.2.11:8000',False);self.lose_response=True
+  with self.assertRaises(TimeoutError):self.ops.apply(p['operation_id'],p['plan_hash'])
+  self.assertEqual(self.ops.journal.get(p['operation_id'])['state'],'unknown')
+  self.assertEqual(self.ops.operation_status(p['operation_id'])['state'],'completed')
+  self.assertEqual(self.ops.profile()['policy']['public_sso_decisions'],{'demo':False})
+  self.ops.apply(p['operation_id'],p['plan_hash']);self.assertEqual(self.sent,1)
+ def test_ambiguous_route_selection_is_reported_without_edit(self):
+  self.cfg['listeners'][0]['routes']=[{'id':'one','patterns':['demo.*']},{'id':'two','patterns':['*.lan.example.test']}]
+  with self.assertRaisesRegex(ValueError,'SELECTION_REQUIRED'):self.ops.prepare_gateway('demo','http://192.0.2.11',False)
+  self.assertEqual(self.sent,0)
+ def test_hash_and_inventory_binding_rejects_changed_target(self):
+  p=self.ops.prepare_gateway('demo','http://192.0.2.11',False)
+  with self.assertRaisesRegex(ValueError,'hash mismatch'):self.ops.apply(p['operation_id'],'wrong')
+  self.p['devices']['server']['host']='192.0.2.12';atomic(self.home/'inventory.json',self.p)
+  with self.assertRaisesRegex(ValueError,'Inventory changed'):self.ops.apply(p['operation_id'],p['plan_hash'])
+  self.assertEqual(self.sent,0)
+ def test_command_once_windows_root_and_separate_readback(self):
+  @contextmanager
+  def ssh(*args):yield object()
+  with patch('ownerops.operations.transport.ssh',ssh),patch('ownerops.operations.transport.fingerprint',return_value='fixture-pin'),patch('ownerops.operations.transport.run',side_effect=[{'exit_code':0,'stdout':'effect','stderr':''},{'exit_code':0,'stdout':'verified-result','stderr':''}]) as run:
+   p=self.ops.prepare_command('server',"Write-Output 'effect'",'explicit fixture task',"Write-Output 'verified-result'",'verified-result')
+   result=self.ops.apply(p['operation_id'],p['plan_hash']);self.assertEqual(result['state'],'completed')
+   command=run.call_args_list[0].args[1];decoded=base64.b64decode(command.rsplit(' ',1)[1]).decode('utf-16-le')
+   self.assertIn("$ErrorActionPreference='Stop'",decoded);self.assertIn("Set-Location -LiteralPath 'D:\\myproject'",decoded)
+   self.ops.apply(p['operation_id'],p['plan_hash']);self.assertEqual(run.call_count,2)
+ def test_changed_command_host_identity_never_dispatches(self):
+  @contextmanager
+  def ssh(*args):yield object()
+  with patch('ownerops.operations.transport.ssh',ssh),patch('ownerops.operations.transport.fingerprint',side_effect=['old','new']),patch('ownerops.operations.transport.run') as run:
+   p=self.ops.prepare_command('server','Write-Output ok','explicit fixture task','Write-Output ok')
+   with self.assertRaisesRegex(ValueError,'fingerprint changed'):self.ops.apply(p['operation_id'],p['plan_hash'])
+   run.assert_not_called()
+ def test_unknown_command_is_not_replayed(self):
+  @contextmanager
+  def ssh(*args):yield object()
+  with patch('ownerops.operations.transport.ssh',ssh),patch('ownerops.operations.transport.fingerprint',return_value='fixture-pin'),patch('ownerops.operations.transport.run',side_effect=TimeoutError('fixture timeout')) as run:
+   p=self.ops.prepare_command('server','Write-Output effect','explicit fixture task','Write-Output result')
+   with self.assertRaises(TimeoutError):self.ops.apply(p['operation_id'],p['plan_hash'])
+   self.ops.apply(p['operation_id'],p['plan_hash']);self.assertEqual(run.call_count,1)
+ def test_forward_fields_validate_without_mutation(self):
+  with patch.object(self.ops,'router_read',return_value={'results':{'data':[]}}):
+   with self.assertRaisesRegex(ValueError,'Invalid single port'):self.ops.prepare_forward('add',{'wan_port':70000})
+   p=self.ops.prepare_forward('add',{'wan_port':'8000-8002','lan_port':'8000-8002','lan_addr':'192.0.2.11','protocol':'tcp','tagname':'fixture'})
+   self.assertEqual(p['preview']['action'],'add');self.assertEqual(self.sent,0)
+ def test_inventory_import_rejects_credentials_before_replacement(self):
+  candidate=copy.deepcopy(self.p);candidate['devices']['server']['password']='not-real-fixture'
+  source=self.home/'bad.json';atomic(source,candidate);before=(self.home/'inventory.json').read_bytes()
+  with self.assertRaisesRegex(ValueError,'Credentials do not belong'):entry.install_profile(self.home,source)
+  self.assertEqual((self.home/'inventory.json').read_bytes(),before)
+ def test_flow_monitoring_uses_observed_native_read_contract(self):
+  with patch('ownerops.operations.transport.Router') as router:
+   self.ops.router_read('cflow')
+   router.return_value.call.assert_called_once_with('cflow',{'TYPE':'data','KEYWORDS':''})
+   router.return_value.close.assert_called_once()
+ def test_forward_delete_uses_native_del_and_reads_back(self):
+  rows=[{'id':9,'tagname':'fixture','protocol':'tcp','wan_port':'8000','lan_addr':'192.0.2.11','lan_port':'8000'}]
+  with patch.object(self.ops,'router_read',side_effect=[{'results':{'data':rows}},{'results':{'data':rows}},{'results':{'data':[]}}]),patch('ownerops.operations.transport.Router') as router:
+   router.return_value.call.return_value={'Result':30000}
+   plan=self.ops.prepare_forward('delete',rule_id=9)
+   result=self.ops.apply(plan['operation_id'],plan['plan_hash'])
+   self.assertEqual(result['state'],'completed')
+   router.return_value.call.assert_called_once_with('dnat',{'id':9},'del')
+
+@unittest.skipUnless(os.name=='nt','Current-user Windows DPAPI')
+class SharedCredentialTests(unittest.TestCase):
+ def test_shared_namespace_encryption_redaction_and_no_plaintext_fallback(self):
+  with tempfile.TemporaryDirectory() as directory:
+   home=Path(directory)/'isolated';a=Store(home);b=Store(home)
+   a.save('device-ssh',{'username':'fixture-user','password':'synthetic-private-password','login_payload':{'username':'admin','passwd':'synthetic-hash','pass':'synthetic-encoded-secret'}})
+   self.assertEqual(b.load('device-ssh')['username'],'fixture-user')
+   self.assertNotIn(b'synthetic-private-password',a.path('device-ssh').read_bytes())
+   value=a.redact({'message':'admin synthetic-private-password synthetic-hash synthetic-encoded-secret','password':'anything'})
+   self.assertEqual(value['password'],'[REDACTED]');self.assertIn('admin',value['message']);self.assertNotIn('synthetic-',value['message'])
+   a.path('device-ssh').write_bytes(b'corrupted')
+   with self.assertRaises(ValueError):b.load('device-ssh')
+   self.assertEqual(a.path('device-ssh').read_bytes(),b'corrupted')
+
+class FramingTests(unittest.TestCase):
+ def test_outer_ancestry_does_not_block_its_children(self):
+  self.assertTrue(frames.allows("frame-ancestors 'none'; frame-src https:",'frame-src','https://home.example.test','https://www.example.test'))
+  self.assertFalse(frames.allows("frame-ancestors 'none'",'frame-ancestors','https://www.example.test','https://home.example.test'))
+  self.assertTrue(frames.allows("frame-ancestors 'self' https://www.example.test",'frame-ancestors','https://www.example.test','https://home.example.test'))
+ def test_first_duplicate_directive_is_effective_and_multiple_policies_intersect(self):
+  self.assertFalse(frames.allows("frame-ancestors 'none'; frame-ancestors *",'frame-ancestors','https://www.example.test','https://home.example.test'))
+ def test_unconfigured_external_origin_refused_without_request(self):
+  with patch('ownerops.frames.urllib.request.build_opener') as opener:
+   with self.assertRaisesRegex(ValueError,'not a configured'):frames.audit({'policy':{'allowed_web_origins':['https://www.example.test']}},'https://outside.invalid')
+   opener.assert_not_called()
+
+class PackagingTests(unittest.TestCase):
+ def test_unprepared_mcp_never_installs_or_creates_home(self):
+  with tempfile.TemporaryDirectory() as directory:
+   home=Path(directory)/'unprepared'
+   process=subprocess.run([sys.executable,'-X','utf8','-B',str(PLUGIN/'main.py'),'--home',str(home),'mcp'],input='',capture_output=True,text=True,encoding='utf-8',timeout=15)
+   self.assertNotEqual(process.returncode,0);self.assertFalse(home.exists());self.assertIn('does not install',process.stderr)
+ def test_four_automatic_skills_and_pinned_wheels(self):
+  import hashlib
+  rows=json.loads((PLUGIN/'DEPENDENCIES.json').read_text(encoding='utf-8'));self.assertEqual(len(rows),6)
+  for row in rows:
+   self.assertEqual(hashlib.sha256((PLUGIN/'vendor/wheels'/row['wheel']).read_bytes()).hexdigest(),row['sha256']);self.assertTrue(row['license_files_inside_wheel'])
+  skills=list((PLUGIN/'skills').glob('*/agents/openai.yaml'));self.assertEqual(len(skills),4)
+  for path in skills:self.assertIn('allow_implicit_invocation: true',path.read_text(encoding='utf-8'))
