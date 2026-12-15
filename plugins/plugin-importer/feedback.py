@@ -16,7 +16,7 @@ import urllib.parse
 import urllib.request
 
 ORIGIN = "https://git.home.zhangyjfile.top:8088"
-REPO = "/toolbox/codex-toolbox"
+REPO = "/zhang-yj/codex-toolbox"
 SOURCE = ORIGIN + REPO + ".git"
 USERNAME = "zhang-yj"
 

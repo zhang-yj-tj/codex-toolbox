@@ -212,6 +212,6 @@ class ProtocolTests(unittest.TestCase):
             requests=[{'jsonrpc':'2.0','id':1,'method':'initialize','params':{'protocolVersion':'2025-11-25'}},{'jsonrpc':'2.0','id':2,'method':'tools/list'},{'jsonrpc':'2.0','id':3,'method':'tools/call','params':{'name':'session_status','arguments':{}}}]
             process=subprocess.run([sys.executable,'-X','utf8','-B',str(PLUGIN/'main.py'),'--home',directory,'mcp'],input=''.join(json.dumps(v)+'\n' for v in requests),text=True,capture_output=True,timeout=15)
             self.assertEqual(process.returncode,0,process.stderr);rows=[json.loads(x) for x in process.stdout.splitlines()]
-            self.assertEqual(rows[0]['result']['serverInfo']['version'],'0.1.1');self.assertEqual(len(rows[1]['result']['tools']),9)
+            self.assertEqual(rows[0]['result']['serverInfo']['version'],json.loads((PLUGIN/'plugin.json').read_text(encoding='utf-8'))['version']);self.assertEqual(len(rows[1]['result']['tools']),9)
             self.assertFalse(json.loads(rows[2]['result']['content'][0]['text'])['saved_session'])
             self.assertFalse((Path(directory)/'session.dpapi').exists())

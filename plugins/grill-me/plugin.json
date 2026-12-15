@@ -1,14 +1,14 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "grill-me",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Matt Pocock's grill-me and grilling workflows, packaged together with a Codex-compatible entry point.",
   "author": {
     "name": "Matt Pocock",
     "url": "https://github.com/mattpocock"
   },
   "homepage": "https://github.com/mattpocock/skills",
-  "repository": "https://github.com/zhang-yj-tj/codex-toolbox",
+  "repository": "https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox",
   "license": "MIT",
   "keywords": ["planning", "requirements", "interview", "design"],
   "extensions": {

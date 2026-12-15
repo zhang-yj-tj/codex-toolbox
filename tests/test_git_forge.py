@@ -205,7 +205,7 @@ class BridgeTests(unittest.TestCase):
   self.assertEqual(publisher_bridge.tree(PLUGIN),tree_digest(PLUGIN));self.assertEqual(publisher_bridge.verify_root(PLUGIN,tree_digest(PLUGIN)),PLUGIN.resolve())
   with tempfile.TemporaryDirectory() as temporary,patch.dict(os.environ,{'GIT_PUBLISHER_HOME':temporary}):
    result=publisher_bridge.invoke('health',{},publisher_root=PLUGIN)
-  self.assertFalse(result['openai_github_required']);self.assertEqual(result['version'],'0.2.0')
+  self.assertFalse(result['openai_github_required']);self.assertEqual(result['version'],json.loads((PLUGIN/'plugin.json').read_text(encoding='utf-8'))['version'])
  def test_dependency_bootstrap_prepares_only_inside_explicit_isolated_home(self):
   with tempfile.TemporaryDirectory() as temporary:
    value=publisher_bridge.bootstrap(ROOT,temporary,register=False)

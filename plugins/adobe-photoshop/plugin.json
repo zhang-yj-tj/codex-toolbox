@@ -1,13 +1,13 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "adobe-photoshop",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "图层、选区、蒙版、滤镜、图像处理及保存导出；UXP 面板实验接入",
   "author": {
     "name": "zhang-yj"
   },
   "homepage": "https://github.com/drmedia/photoshop-mcp",
-  "repository": "https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox",
+  "repository": "https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox",
   "license": "MIT",
   "extensions": {
     "com.openai": {

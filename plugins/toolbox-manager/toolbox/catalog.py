@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 
 from .storage import ToolboxError, identifier, inside, read_json, tree_digest
 
-DEFAULT_MARKET_SOURCE = "https://github.com/zhang-yj-tj/codex-toolbox.git"
+DEFAULT_MARKET_SOURCE = "https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox.git"
 
 
 def validate_market_source(value):

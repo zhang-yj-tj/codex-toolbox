@@ -1,5 +1,7 @@
 # 验证范围与已知限制
 
+2026-12-15个人账号迁移与本次验证见[owner-migration.md](owner-migration.md)。历史版本验收记录保留如下。
+
 ## 2026-12-15：git-publisher 0.1.0 独立发布与镜像
 
 新增原创独立stdio MCP、14工具、1份自动选择Skill及本机多账号登录窗口。实际安装清单/缓存表明旧GitHub插件要求OpenAI连接器，本版没有该依赖；独立Git路径直接读取GitHub公共仓库refs通过，没有用浏览器或OpenAI连接器。某一次旧连接失败的完整现场未取得，不能声称已修好OpenAI托管后端本身。

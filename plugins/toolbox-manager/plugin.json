@@ -1,12 +1,12 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "toolbox-manager",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "description": "Discover, install, configure, verify and update a personal Codex toolbox and its companion services.",
   "author": {
     "name": "zhang-yj-tj"
   },
-  "repository": "https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox",
+  "repository": "https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox",
   "license": "MIT",
   "extensions": {
     "com.openai": {

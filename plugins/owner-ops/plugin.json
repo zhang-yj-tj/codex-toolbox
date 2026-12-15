@@ -1,12 +1,12 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "owner-ops",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Personal infrastructure operations with shared encrypted credentials, pinned SSH, router and paired proxy plans, and approved iframe maintenance.",
   "author": {
     "name": "zhang-yj"
   },
-  "repository": "https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox",
+  "repository": "https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox",
   "license": "MIT",
   "extensions": {
     "com.openai": {

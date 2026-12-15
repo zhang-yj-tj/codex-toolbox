@@ -12,7 +12,9 @@ import tempfile
 import urllib.error
 import urllib.request
 
-SOURCE = "https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox.git"
+SOURCE = "https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox.git"
+# Historical DPAPI entropy/receipt identity only; never a request destination.
+LEGACY_CREDENTIAL_SOURCE = "https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox.git"
 USERNAME = "zhang-yj"
 API = "https://git.home.zhangyjfile.top:8088/api/v1/users/" + USERNAME + "/tokens"
 BRANCH = "main"
@@ -22,7 +24,7 @@ class AuthenticationFailed(ValueError):
     pass
 
 
-def protect(data, decrypt=False):
+def protect(data, decrypt=False, source=SOURCE):
     if os.name != "nt":
         raise ValueError("Encrypted credential setup requires Windows; use the existing OS keychain on other platforms, never plaintext files")
     from ctypes import wintypes
@@ -31,8 +33,8 @@ def protect(data, decrypt=False):
     def blob(value):
         buffer = ctypes.create_string_buffer(value)
         return buffer,Blob(len(value),ctypes.cast(buffer,ctypes.POINTER(ctypes.c_ubyte)))
-    buffer,source = blob(data)
-    entropy_buffer,entropy = blob((SOURCE + "|" + USERNAME).encode())
+    buffer,input_blob = blob(data)
+    entropy_buffer,entropy = blob((source + "|" + USERNAME).encode())
     output = Blob()
     crypt = ctypes.WinDLL("crypt32",use_last_error=True)
     function = crypt.CryptUnprotectData if decrypt else crypt.CryptProtectData
@@ -42,7 +44,7 @@ def protect(data, decrypt=False):
     kernel.LocalFree.argtypes = [ctypes.c_void_p]
     kernel.LocalFree.restype = ctypes.c_void_p
     # Current-user DPAPI, not machine-wide. No DPAPI UI or deprecated prompt structure.
-    if not function(ctypes.byref(source),None,ctypes.byref(entropy),None,None,1,ctypes.byref(output)):
+    if not function(ctypes.byref(input_blob),None,ctypes.byref(entropy),None,None,1,ctypes.byref(output)):
         raise ValueError(f"Windows could not unlock/protect this user's Gogs credential (DPAPI error {ctypes.get_last_error()})")
     try:
         return ctypes.string_at(output.data,output.size)
@@ -66,10 +68,15 @@ class Store:
         data = self.path.read_bytes()
         if not data.startswith(b"CTB1"):
             raise ValueError("Invalid credential receipt; preserve it and run setup with a new credential path")
-        body = json.loads(protect(data[4:],decrypt=True))
-        if body.get("source") != SOURCE or body.get("username") != USERNAME or not body.get("password"):
-            raise ValueError("Credential belongs to another destination/account")
-        return body["password"]
+        for source in (SOURCE, LEGACY_CREDENTIAL_SOURCE):
+            try:
+                body = json.loads(protect(data[4:],decrypt=True,source=source))
+            except (ValueError, UnicodeDecodeError):
+                continue
+            if body.get("source") != source or body.get("username") != USERNAME or not body.get("password"):
+                raise ValueError("Credential belongs to another destination/account")
+            return body["password"]
+        raise ValueError("Could not unlock this account's Gogs credential; the existing file was preserved")
 
     def save(self,password):
         data = b"CTB1" + protect(json.dumps({"source":SOURCE,"username":USERNAME,"password":password}).encode())

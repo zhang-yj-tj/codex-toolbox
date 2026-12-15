@@ -5,7 +5,7 @@ ROOT=Path(__file__).resolve().parent
 sys.path.insert(0,str(ROOT))
 from messages.state import default_home
 
-VERSION='0.1.1'
+VERSION='0.1.2'
 SUPPORTED={'2024-11-05','2025-03-26','2025-06-18','2025-11-25'}
 def tools():
     s={'type':'string'};channel={'type':'string','enum':['mail','sms']};mode={'type':'string','enum':['auto','lan','public']};limit={'type':'integer','minimum':1,'maximum':100}

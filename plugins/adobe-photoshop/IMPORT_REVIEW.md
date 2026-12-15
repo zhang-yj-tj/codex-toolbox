@@ -1,3 +1,9 @@
+# adobe-photoshop 0.1.1：仓库所有者地址修正
+
+所有者已将项目转入个人账号zhang-yj，本版本将本包仓库/市场/Issue的可执行地址改为该账号名下；不创建仓库、不改认证权限或既定人工断点、不安装本机。固定第三方来源与原始证据保留，历史加密标识仅用于读取原凭据，不能成为网络目标。所有运行Skill的主动选择策略与既定确认条件保持。
+
+ADDR-OWNER-01：地址变更由本次明确迁移要求授权；最终没有新增/删除人工审批。入口仍为既有Skill/MCP/脚本，仅Git发布器与导入器增加同账号旧凭据的只读兼容。版本与内容摘要同步更新；迁移验证见仓库docs/owner-migration.md。
+
 # Photoshop · 图像与图层控制 0.1.0 最终导入检查
 
 来源 https://github.com/drmedia/photoshop-mcp/tree/c9e4ed0ee98e02536c221a57b1f4967788cddecd，上游 0.1.0，MIT。原包 vendor/source.zip 未修改；摘要和运行包见 UPSTREAM.json。仅发布 Gogs，不安装本机。

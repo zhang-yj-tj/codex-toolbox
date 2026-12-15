@@ -1,13 +1,13 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "adobe-animate",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "文档、时间轴、帧、矢量绘图、元件和导出；CEP/JSFL 实验接入",
   "author": {
     "name": "zhang-yj"
   },
   "homepage": "https://github.com/vanhock/adobe-animate-mcp",
-  "repository": "https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox",
+  "repository": "https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox",
   "license": "MIT",
   "extensions": {
     "com.openai": {

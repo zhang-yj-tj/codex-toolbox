@@ -1,12 +1,12 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "chaoxing-toolbox",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "Chaoxing teacher/student MCP with one shared login, headless background access and recovery, explicit account switching, bound write plans and automatically discoverable skills.",
   "author": {
     "name": "zhang-yj and contributors"
   },
-  "repository": "https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox",
+  "repository": "https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox",
   "license": "MIT AND Apache-2.0",
   "extensions": {
     "com.openai": {

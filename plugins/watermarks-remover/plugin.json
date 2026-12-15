@@ -1,13 +1,13 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "watermarks-remover",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Humanizer English/Chinese rewriting upstream of deterministic watermark cleanup, with automatic skill discovery and task-scoped rewriting.",
   "author": {
     "name": "Guillaume Meyer, Siqi Chen, 歸藏 and contributors"
   },
   "homepage": "https://github.com/guillaumemeyer/watermarks-remover",
-  "repository": "https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox",
+  "repository": "https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox",
   "license": "MIT",
   "extensions": {
     "com.openai": {

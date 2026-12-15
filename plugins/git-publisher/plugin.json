@@ -1,12 +1,12 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "git-publisher",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Independent GitHub/Gogs/Gitea publishing with encrypted multi-account login, sanitized source-only history, runnable synthetic database examples, approved first publication and persistent automatic updates.",
   "author": {
     "name": "zhang-yj"
   },
-  "repository": "https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox",
+  "repository": "https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox",
   "license": "MIT",
   "extensions": {
     "com.openai": {

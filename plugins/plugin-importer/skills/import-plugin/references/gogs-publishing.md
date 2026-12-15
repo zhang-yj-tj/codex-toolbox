@@ -1,8 +1,8 @@
 # 统一Git发布依赖与Gogs凭据
 
-唯一市场来源为https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox.git，main；固定用户zhang-yj。此市场后续只更新Gogs，不向旧GitHub推送、建PR或Release；不是新项目建仓流程，不给旧市场增加虚构GitHub原站。
+唯一市场来源为https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox.git，main；固定用户zhang-yj。此市场后续只更新Gogs，不向旧GitHub推送、建PR或Release；不是新项目建仓流程，不给旧市场增加虚构GitHub原站。
 
-首次引导：选择已存在的该市场checkout，经工具库管理器安装/核实git-publisher 0.2.0+，再运行：
+首次引导：选择已存在的该市场checkout，经工具库管理器安装/核实git-publisher 0.2.1+，再运行：
 
 ```text
 python ENTRY setup --repo REPO

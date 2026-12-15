@@ -2,15 +2,15 @@
   "$schema": "../schemas/catalog.schema.json",
   "schema_version": 1,
   "marketplace": "codex-toolbox",
-  "marketplace_source": "https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox.git",
+  "marketplace_source": "https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox.git",
   "plugins": [
     {
       "id": "git-publisher",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "title": "我的 Git 发布器",
       "description": "独立GitHub/Gogs发布与仓库查重，搜索、Issue自动编辑/补充/验证关闭、PR、分支、Release及CI。",
       "path": "plugins/git-publisher",
-      "sha256": "7d91045e9681690786ab52863f42f594bdc9693b5393039b97a45413d53e500f",
+      "sha256": "7bdba56f87246869636b089e45a642c26c603208c28d31d3629e67ad06f37ab2",
       "platforms": [
         "windows"
       ],
@@ -18,11 +18,11 @@
     },
     {
       "id": "toolbox-manager",
-      "version": "0.2.5",
+      "version": "0.2.6",
       "title": "工具库管理器",
       "description": "通过自然语言查询、安装、更新和验证个人工具库。",
       "path": "plugins/toolbox-manager",
-      "sha256": "842e185ebf068c2421d1e0c0c45e64d6f345c8035eadbf3affb715896f899031",
+      "sha256": "1225a1fa66051bb57e960dbc9301b34851cc2023dfd8779247c2c38c359f98d3",
       "platforms": [
         "windows",
         "linux",
@@ -32,11 +32,11 @@
     },
     {
       "id": "plugin-importer",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "title": "插件导入与改造",
       "description": "首次引导安装Git发布器；审查导入插件，自动维护详细可复现Issue，实际复验后补充修复思路并关闭。",
       "path": "plugins/plugin-importer",
-      "sha256": "a75d2d61460e2297e26c0acda101dc05cd8d45190d817470f8f5b84f8dfd3484",
+      "sha256": "89097322494920b082140e52915ea5bb02105710b172f77c56f6c6f337dceb42",
       "platforms": [
         "windows",
         "linux",
@@ -46,11 +46,11 @@
     },
     {
       "id": "find-skills",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "title": "Find Skills · 技能发现",
       "description": "Vercel Labs find-skills 适配：搜索并列出候选，等待用户明确批准具体安装哪个；允许自动搜索，不自动安装。",
       "path": "plugins/find-skills",
-      "sha256": "f367369c7532ee057c0c2dd4f54a1520bf81f3549a4640e4d2f6dc4c3a05c184",
+      "sha256": "f3de0c446b0e523e66f060bb5bab5ae512309e69d60cd8f7cf039585e3f03d12",
       "platforms": [
         "windows",
         "linux",
@@ -60,11 +60,11 @@
     },
     {
       "id": "grill-me",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "title": "Grill Me · 需求与方案推敲",
       "description": "Matt Pocock 的 grill-me 入口与 grilling 工作流；通过追问澄清需求、挑战假设和推敲方案。纯 Skill，无额外服务。",
       "path": "plugins/grill-me",
-      "sha256": "6c3ea22ec45d868dc045be78ec2690e3df63ed3e61574558a4b61af456e29059",
+      "sha256": "589675e0ba30357e241e44828386a9e74c796f6bf557836ce60bc18ec20bac9d",
       "platforms": [
         "windows",
         "linux",
@@ -74,11 +74,11 @@
     },
     {
       "id": "watermarks-remover",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "title": "Watermarks Remover · 来源标记清理",
       "description": "含改写的任务先按中英 Humanizer 改写，再清理改写产物并复检；纯字符或元数据清理不额外改写，激进 Unicode 清理保留确认。",
       "path": "plugins/watermarks-remover",
-      "sha256": "73228ab7ee04f118ce114c6603d57ab85a96a148bfee4e9992d1bb4dd35065a9",
+      "sha256": "9e48c0cec2a5caedb2c967834b19a921e34baf652650f23f85696878abf06b4a",
       "platforms": [
         "windows",
         "linux",
@@ -90,11 +90,11 @@
     },
     {
       "id": "chaoxing-toolbox",
-      "version": "0.4.2",
+      "version": "0.4.3",
       "title": "超星融合工具箱（实验版）",
       "description": "教师/学生共享账号；仅必要认证前台，完成后服务自动无头；课程作业批阅、草稿和确认后提交，手动退出换号。",
       "path": "plugins/chaoxing-toolbox",
-      "sha256": "0abddd1ca69451499a88904b8381f095f82676518cc4342591c8794a35bdbe1d",
+      "sha256": "9088427c8e8f3d13610335b0545cf217cd2685744ca374f4e346924322b963f4",
       "platforms": [
         "windows",
         "linux",
@@ -106,11 +106,11 @@
     },
     {
       "id": "mifblender",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "title": "MifBlender · Blender 参数控制",
       "description": "官方 MifBlender 1.5.5 原包接入：建模、材质、节点、动画和渲染；Windows x64/Python 3.12，独立环境，固定禁用生成式。",
       "path": "plugins/mifblender",
-      "sha256": "c386fc865ed79c9971dc3d50c4f40fc824adc65d03903e9a81c6ba985e119767",
+      "sha256": "e92bff8ee37b66c5192165bab702be32bcc1c93ad9717e6cf3e2d7c25407f5e8",
       "platforms": [
         "windows"
       ],
@@ -118,11 +118,11 @@
     },
     {
       "id": "adobe-photoshop",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "title": "Photoshop · 图像与图层控制（实验版）",
       "description": "图层、选区、蒙版、滤镜、图像处理及保存导出；UXP 面板实验接入",
       "path": "plugins/adobe-photoshop",
-      "sha256": "da31f7c4f0236f557d66c9d8f706d60d98efe00482e657c9c97775b90849209d",
+      "sha256": "fe9692e5b248fa0ca80f00f2a1d99bbb1bba442de9397c69749dd25858f12191",
       "platforms": [
         "windows"
       ],
@@ -130,11 +130,11 @@
     },
     {
       "id": "adobe-after-effects",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "title": "After Effects · 合成与动画控制（实验版）",
       "description": "合成、图层、关键帧、表达式、预检与渲染；Surehand CEP 面板实验接入",
       "path": "plugins/adobe-after-effects",
-      "sha256": "b606ac67ef59525b88bbdaad740dcbe057a752aaa44dce86cce490347353faf4",
+      "sha256": "5d143adfbe2ba9208713969320994aa06e6eebf4594ed38d14ebf023adfede2a",
       "platforms": [
         "windows"
       ],
@@ -142,11 +142,11 @@
     },
     {
       "id": "adobe-animate",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "title": "Animate · 时间轴与绘图控制（实验版）",
       "description": "文档、时间轴、帧、矢量绘图、元件和导出；CEP/JSFL 实验接入",
       "path": "plugins/adobe-animate",
-      "sha256": "8e4550766e56161a471cadb3ec4f5a307809f70f9263178e650c35bb2313eb1b",
+      "sha256": "ca657ec8b7e81ba3491c674c4844a46ec726527f8b495eb694bee9eda46a9b4f",
       "platforms": [
         "windows"
       ],
@@ -154,11 +154,11 @@
     },
     {
       "id": "adobe-illustrator",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "title": "Illustrator · 矢量与画板控制（实验版）",
       "description": "矢量路径、对象、文字、画板、颜色和导出；CEP 面板实验接入",
       "path": "plugins/adobe-illustrator",
-      "sha256": "e90a75d72819bf3fc4757aa697ecd0ba242fc60b84f31417f91272217716f9ea",
+      "sha256": "943e269fe30ce2233a269dd96cc8a2f7c3afd3a358c6f7527fcffc8b765697ac",
       "platforms": [
         "windows"
       ],
@@ -166,11 +166,11 @@
     },
     {
       "id": "adobe-premiere",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "title": "Premiere Pro · 剪辑与导出控制（实验版）",
       "description": "项目、素材、序列、轨道、字幕、剪辑计划和导出；CEP 面板实验接入",
       "path": "plugins/adobe-premiere",
-      "sha256": "c12c865a6b4b88992a5e7fc31a3a7028f2ddc6bca55aac0951c31ec4a1fb1c76",
+      "sha256": "90e6a04a1e46e23448938cd07c41dd02bbea8bbb74d9fef48de471260de3a3b0",
       "platforms": [
         "windows"
       ],
@@ -178,11 +178,11 @@
     },
     {
       "id": "owner-ops",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "title": "我的运维工具箱（实验版）",
       "description": "个人设备与服务盘点、共享加密凭据、SSH 运维、原生分流监控/转发、双入口代理、SSO 及 iframe 维护。",
       "path": "plugins/owner-ops",
-      "sha256": "03c26f5d8be32a5eaffa6193bcb96f8b219a55389d1b4f07e268a1e19fcca137",
+      "sha256": "88eaa8bcdc71dad1916186b0ddbad4d9e97c3cab1583d9796644122f29a6585c",
       "platforms": [
         "windows"
       ],
@@ -190,11 +190,11 @@
     },
     {
       "id": "robot-messages",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "title": "我的消息机器人",
       "description": "自建邮件附件与短信发送、消息查询、共享加密SSO登录及发送去重；公网按需认证。",
       "path": "plugins/robot-messages",
-      "sha256": "f2c0d2c7a4c4e0955b084d247453c60781b3c8ebd05d529cd5f8de8e309517dd",
+      "sha256": "8493ad944c508d1f02e1e6fdd0696c3848a99c6688fc71b5fc5299d03c34ea21",
       "platforms": [
         "windows"
       ],

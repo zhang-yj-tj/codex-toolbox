@@ -59,7 +59,7 @@ class ImporterTests(unittest.TestCase):
                 return Response()
         with patch.object(module.urllib.request,"build_opener",return_value=Opener()):
             module.check_password("synthetic-only")
-        self.assertEqual(requests[0].full_url,module.SOURCE.split("/toolbox/")[0] + "/api/v1/users/zhang-yj/tokens")
+        self.assertEqual(requests[0].full_url,module.API)
         self.assertEqual(requests[0].get_method(),"GET")
         self.assertTrue(requests[0].get_header("Authorization").startswith("Basic "))
 

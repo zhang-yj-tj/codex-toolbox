@@ -216,7 +216,7 @@ class ToolboxTests(unittest.TestCase):
         from copy import deepcopy
         for field, value in [("enabled", False), ("installed", False), ("version", "9.9.9"),
                              ("pluginId", "other@codex-toolbox"), ("marketplaceName", LEGACY_MARKET),
-                             ("marketplaceSource", {"sourceType": "git", "source": MARKET_SOURCE})]:
+                             ("marketplaceSource", {"sourceType": "git", "source": "https://another.example.invalid/toolbox.git"})]:
             with self.subTest(field=field):
                 changed = deepcopy(installed)
                 changed["installed"][0][field] = value
@@ -325,7 +325,7 @@ class ToolboxTests(unittest.TestCase):
         self.manager.install("grill-me", register=False)
         responses = self.native_results()
         responses[1] = {"marketplaces": [{"name": MARKET, "marketplaceSource": {
-            "sourceType": "git", "source": MARKET_SOURCE}}]}
+            "sourceType": "git", "source": "https://another.example.invalid/toolbox.git"}}]}
         with patch.object(self.manager, "_codex", side_effect=responses) as native:
             result = self.manager.register("grill-me")
         self.assertEqual(result["status"], "pending")

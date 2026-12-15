@@ -1,22 +1,24 @@
 # Codex Toolbox · 我的个人工具库
 
-[我的 Git 发布器](plugins/git-publisher/README.md) 0.2.0：独立GitHub/Gogs/Gitea连接，补齐搜索、Issue编辑补充/验证关闭、PR/分支/Release/CI与快进拉取；个人仓库查重纳入首次建仓确认，后续修复自动同步；保留脱敏历史、SQLite虚构示例及镜像原站说明。不依赖OpenAI GitHub插件，不回退网页上传。第一版Windows、可检查文本源码，其他数据库/二进制需适配后才发布。
+仓库已转至个人账号 **zhang-yj**：[当前仓库](https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox)。本次全部上架插件已更新地址与补丁版本，见[迁移与版本记录](docs/owner-migration.md)。已安装旧副本需要按新主源更新；发布本身不修改客户端配置。
+
+[我的 Git 发布器](plugins/git-publisher/README.md) 0.2.1：独立GitHub/Gogs/Gitea连接，补齐搜索、Issue编辑补充/验证关闭、PR/分支/Release/CI与快进拉取；个人仓库查重纳入首次建仓确认，后续修复自动同步；保留脱敏历史、SQLite虚构示例及镜像原站说明。不依赖OpenAI GitHub插件，不回退网页上传。第一版Windows、可检查文本源码，其他数据库/二进制需适配后才发布。
 
 把个人常用的 **Skill、MCP 插件和配套服务**放在自建 Gogs 的公开 Git 仓库，通过 Codex 对话按需发现、安装、配置、验证、更新和回滚。
 
-**管理器 v0.2.5，Windows 本机优先。** Python 3.11+，管理器运行时只使用标准库。管理器从 catalog 中配置的 `codex-toolbox` Git 市场安装插件，不再生成第二个本地市场。市场列表展示 ChatGPT 插件名称、版本和功能简介，保留 ID 供命令调用；名称和简介取自 manifest，缺失时回退目录信息。安装会复用已核实来源、版本、启用状态及完整缓存摘要的现有插件，避免同版本重复安装引发缓存备份错误。提供双击启动的桌面管理器、JSON CLI 和管理 Skill。当前支持用户级 Python HTTP 服务，Docker、系统服务和数据库迁移尚未实现。
+**管理器 v0.2.6，Windows 本机优先。** Python 3.11+，管理器运行时只使用标准库。管理器从 catalog 中配置的 `codex-toolbox` Git 市场安装插件，不再生成第二个本地市场。市场列表展示 ChatGPT 插件名称、版本和功能简介，保留 ID 供命令调用；名称和简介取自 manifest，缺失时回退目录信息。安装会复用已核实来源、版本、启用状态及完整缓存摘要的现有插件，避免同版本重复安装引发缓存备份错误。提供双击启动的桌面管理器、JSON CLI 和管理 Skill。当前支持用户级 Python HTTP 服务，Docker、系统服务和数据库迁移尚未实现。
 
-新增 [MifBlender · Blender 参数控制](plugins/mifblender/README.md) 0.1.0：独立接入官方 1.5.5 原包，覆盖建模、材质、节点、动画和渲染。固定关闭生成式，不分发修改版服务端；其 Windows x64/Python 3.12 配套环境由插件安装引导准备，不是管理器 python-http 服务。仅发布市场包不等于安装或 Blender 实测完成。
+新增 [MifBlender · Blender 参数控制](plugins/mifblender/README.md) 0.1.1：独立接入官方 1.5.5 原包，覆盖建模、材质、节点、动画和渲染。固定关闭生成式，不分发修改版服务端；其 Windows x64/Python 3.12 配套环境由插件安装引导准备，不是管理器 python-http 服务。仅发布市场包不等于安装或 Blender 实测完成。
 
-plugin-importer 0.3.0 首次引导安装Git发布器，发布和Issue统一代理；复用原DPAPI密码文件。Issue提出、关闭的人工断点已取消，自动维护详细可复现报告，实际复验后记录修复思路并关闭。chaoxing-toolbox / chaoxing-browser 0.1.1 修复登录后课程菜单、作业导航和瞬时 iframe 读取错误；仍保留学生最终提交确认，真实学校租户兼容性需测试账号复验。
+plugin-importer 0.3.1 首次引导安装Git发布器，发布和Issue统一代理；复用原DPAPI密码文件。Issue提出、关闭的人工断点已取消，自动维护详细可复现报告，实际复验后记录修复思路并关闭。chaoxing-toolbox / chaoxing-browser 0.1.1 修复登录后课程菜单、作业导航和瞬时 iframe 读取错误；仍保留学生最终提交确认，真实学校租户兼容性需测试账号复验。
 
 chaoxing-toolbox / chaoxing-browser **0.3.1** 支持共享账号的无头后台：临时可见窗口完成认证后转后台，两端读取课程作业；后台退出或服务重启后恢复当前会话。保留 0.2.0 的当前 shared 配置，支持显式退出换号、模式请求去重及旧计划失效；平台角色权限和学生提交确认不变。Windows 会话恢复检查点使用当前用户 DPAPI；仍需 Chrome/Edge，真实平台无头兼容性需分别验收。更新时需同时更新插件与服务。见[共享账号与后台设计](docs/chaoxing-shared-account.md)。
 
-新增 [我的运维工具箱（实验版）](plugins/owner-ops/README.md) 0.1.0：四份自动选择 Skill 与 11 个本地 MCP 工具，使用独立私有清单和共享 DPAPI 凭据管理路由、旁路由、Windows 主机及远端节点。支持分流监控、SSH 计划与读回、成对内外网代理、逐服务公网 SSO 和既定 iframe 链路维护。固定离线 SSH 环境，市场不包含设备地址、账号或私钥。见[设计与验证](docs/owner-ops-validation.md)。
+新增 [我的运维工具箱（实验版）](plugins/owner-ops/README.md) 0.1.1：四份自动选择 Skill 与 11 个本地 MCP 工具，使用独立私有清单和共享 DPAPI 凭据管理路由、旁路由、Windows 主机及远端节点。支持分流监控、SSH 计划与读回、成对内外网代理、逐服务公网 SSO 和既定 iframe 链路维护。固定离线 SSH 环境，市场不包含设备地址、账号或私钥。见[设计与验证](docs/owner-ops-validation.md)。
 
-超星融合工具箱 / 浏览器服务 **0.4.2** 支持教师原生提交、分题评分和评语，核对平台响应及原作业持久结果；低分打回需授权，明确零分不重复询问，未批完先补齐。保留完整源图读取、共享账号、后台模式与学生最终提交确认。见[教师批阅设计](docs/chaoxing-teacher-review.md)与[页面资源](docs/chaoxing-page-resources.md)。
+超星融合工具箱 **0.4.3** / 浏览器服务 **0.4.2** 支持教师原生提交、分题评分和评语，核对平台响应及原作业持久结果；低分打回需授权，明确零分不重复询问，未批完先补齐。保留完整源图读取、共享账号、后台模式与学生最终提交确认。见[教师批阅设计](docs/chaoxing-teacher-review.md)与[页面资源](docs/chaoxing-page-resources.md)。
 
-新增 [我的消息机器人](plugins/robot-messages/README.md) 0.1.1：自建邮件/附件与短信发送、后台短信只读查询、共享加密公网SSO与持久发送去重。内网直接调用，公网按需打开登录窗口；明确发送任务不重复审批。适配独立后台收取，查询不触发清理/通知，流量首次采集未就绪不再阻塞短信业务。见[设计与验收](docs/robot-messages.md)。
+新增 [我的消息机器人](plugins/robot-messages/README.md) 0.1.2：自建邮件/附件与短信发送、后台短信只读查询、共享加密公网SSO与持久发送去重。内网直接调用，公网按需打开登录窗口；明确发送任务不重复审批。适配独立后台收取，查询不触发清理/通知，流量首次采集未就绪不再阻塞短信业务。见[设计与验收](docs/robot-messages.md)。
 
 ## 想获得的使用体验
 
@@ -46,7 +48,7 @@ chaoxing-toolbox / chaoxing-browser **0.3.1** 支持共享账号的无头后台�
 在 Codex 的“添加插件市场”中填仓库地址：
 
 ```text
-https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox.git
+https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox.git
 ```
 
 Git ref 填 `main`，Sparse paths 留空（管理器还要读取 catalog 和 services）。先安装 `toolbox-manager`，新建本地任务后说：
@@ -56,7 +58,7 @@ Git ref 填 `main`，Sparse paths 留空（管理器还要读取 catalog 和 ser
 也可用官方 CLI 添加并安装管理插件：
 
 ```powershell
-codex plugin marketplace add https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox.git --ref main
+codex plugin marketplace add https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox.git --ref main
 codex plugin add toolbox-manager@codex-toolbox
 ```
 
@@ -176,7 +178,7 @@ MIT License。
 
 ## 自建 Git 主源
 
-唯一更新与发布地址为 https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox.git 。所有者于 2026-12-14 停止 GitHub 镜像同步；GitHub 仅保留已有历史，后续插件导入、修改、版本和发布均只进入自建 Gogs。`catalog/catalog.json` 的 `marketplace_source` 可配置为其他 HTTP(S)/SSH Git 地址；不在 URL 中存密码或 token。管理器 0.2.1 将来源保存到准备记录，register 使用相同来源；refresh 从配置来源 fetch，不依赖 checkout 的 origin。插件仍只有一个逻辑市场，不生成本地市场。
+唯一更新与发布地址为 https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox.git 。所有者于 2026-12-14 停止 GitHub 镜像同步；GitHub 仅保留已有历史，后续插件导入、修改、版本和发布均只进入自建 Gogs。`catalog/catalog.json` 的 `marketplace_source` 可配置为其他 HTTP(S)/SSH Git 地址；不在 URL 中存密码或 token。管理器 0.2.1 将来源保存到准备记录，register 使用相同来源；refresh 从配置来源 fetch，不依赖 checkout 的 origin。插件仍只有一个逻辑市场，不生成本地市场。
 
 已注册 GitHub 来源的客户端不会在这次服务器部署中被修改。以后切换同名市场来源需单独执行客户端迁移；不要把两个地址当成两套市场同时安装同名插件。
 

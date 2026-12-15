@@ -30,7 +30,7 @@ flowchart TD
 | 仓库 `.agents/plugins/marketplace.json` | Codex | 发现并安装管理器及业务插件 |
 | `catalog/catalog.json` | 本项目管理器 | 固定插件版本、服务依赖、平台和内容摘要 |
 
-安装来源由 `catalog/catalog.json.marketplace_source` 配置，当前主源为自建 Gogs，ref 为 `main`，市场名为 `codex-toolbox`；旧目录缺省时使用原 GitHub 地址。准备记录保留来源，注册验证同一 URL，refresh 从配置来源获取快照；不会改用户现有的客户端来源注册。管理器通过官方 CLI 添加/刷新该市场、检查发布内容，再安装 `PLUGIN@codex-toolbox`。不创建本地市场，不修改插件包。插件实际缓存、登记和启用由 Codex 管理。
+安装来源由 `catalog/catalog.json.marketplace_source` 配置，当前主源为自建 Gogs，ref 为 `main`，市场名为 `codex-toolbox`；旧目录缺省时也使用当前个人账号 Gogs 地址。准备记录保留来源，注册验证同一 URL，refresh 从配置来源获取快照；不会改用户现有的客户端来源注册。管理器通过官方 CLI 添加/刷新该市场、检查发布内容，再安装 `PLUGIN@codex-toolbox`。不创建本地市场，不修改插件包。插件实际缓存、登记和启用由 Codex 管理。
 
 HOME 的 `packages/plugins` 仅保存已校验备份。旧版 `codex-toolbox-managed` 的记录与目录保持可读取；检测到同名旧安装时返回 pending，迁移和卸载必须单独授权。更新管理器本身后需要新会话。
 

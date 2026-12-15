@@ -5,13 +5,13 @@ description: Inspect actual Skill/MCP plugin packages before importing or updati
 
 # 插件导入与改造
 
-本工具库唯一更新地址为 **Gogs（所有者称 dogs）`https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox.git`**，分支 `main`，原生市场名 `codex-toolbox`，发布用户名固定为 **`zhang-yj`**。后续导入、修改、更新只发布到此 Gogs，不推送 GitHub、不创建 GitHub PR/Release、不继续镜像；旧 GitHub 仅保留历史。`catalog/catalog.json.marketplace_source` 及 checkout 的 origin fetch/push 地址应与上述来源一致；不匹配时报告未完成，不静默改目标或客户端配置。本 Skill 负责检查、改造和入库，不因普通导入安装被导入插件；所有者明确要求的例外是本导入器首次引导安装 git-publisher 依赖。不创建第二个本地市场。
+本工具库唯一更新地址为 **Gogs（所有者称 dogs）`https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox.git`**，分支 `main`，原生市场名 `codex-toolbox`，发布用户名固定为 **`zhang-yj`**。后续导入、修改、更新只发布到此 Gogs，不推送 GitHub、不创建 GitHub PR/Release、不继续镜像；旧 GitHub 仅保留历史。`catalog/catalog.json.marketplace_source` 及 checkout 的 origin fetch/push 地址应与上述来源一致；不匹配时报告未完成，不静默改目标或客户端配置。本 Skill 负责检查、改造和入库，不因普通导入安装被导入插件；所有者明确要求的例外是本导入器首次引导安装 git-publisher 依赖。不创建第二个本地市场。
 
 用户反馈市场插件故障，或当前任务遇到插件失败时，使用同包的 [问题反馈与修复跟踪](../report-plugin-problem/SKILL.md) 自动整理本地脱敏草稿；所有者已明确改用 Gogs Issue，不创建反馈分支或 PR，代码修改直接在 main 原源码进行。所有者最新决定取消 Issue 提出、关闭两个人工断点：可自动提出、编辑和补充真实问题；实际复验修复后记录修复思路和证据再关闭。未复验只补充进展、不关闭，不把提版本当修复。
 
 ## 首次安装、Git 依赖与凭据
 
-本插件 onboardingSkill 指向本 Skill。首次安装引导必须先选定现有 Gogs 市场 checkout，调用工具库管理器安装/复用 **git-publisher 0.2.0+**，核对版本、内容摘要、原生登记与实际工具加载；不能把 prepared 说成已加载。然后运行本插件根 `main.py setup --repo <市场根>`。setup 的依赖引导会通过管理器注册 Git 插件，不另建市场；已匹配的安装复用，不反复安装。宿主未执行 onboarding 时首次使用补做，不声称靠 manifest 即可强制安装窗口自动出现。当前任务仅更新市场时，不为测试触发真实安装。
+本插件 onboardingSkill 指向本 Skill。首次安装引导必须先选定现有 Gogs 市场 checkout，调用工具库管理器安装/复用 **git-publisher 0.2.1+**，核对版本、内容摘要、原生登记与实际工具加载；不能把 prepared 说成已加载。然后运行本插件根 `main.py setup --repo <市场根>`。setup 的依赖引导会通过管理器注册 Git 插件，不另建市场；已匹配的安装复用，不反复安装。宿主未执行 onboarding 时首次使用补做，不声称靠 manifest 即可强制安装窗口自动出现。当前任务仅更新市场时，不为测试触发真实安装。
 
 `publisher_bridge.py` 从明确选定的市场 catalog 或管理器真实回执发现 Git 插件，并校验内容摘要和最低版本；不猜缓存路径、不编辑缓存。MCP 尚未加载时调用同一个已校验插件的 JSON stdin CLI，不回退浏览器或 OpenAI GitHub 插件。缺少市场 checkout 时先按 manage-toolbox 选择/取得既有 Gogs 主源，再继续安装；不静默采用 GitHub 或第二个本地市场。
 

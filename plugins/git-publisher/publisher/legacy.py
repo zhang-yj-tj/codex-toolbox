@@ -5,16 +5,21 @@ from .state import Store,protect,lock,digest
 from .remote import NoRedirect
 
 ORIGIN='https://git.home.zhangyjfile.top:8088'
-SOURCE=ORIGIN+'/toolbox/codex-toolbox.git';USERNAME='zhang-yj'
+SOURCE=ORIGIN+'/zhang-yj/codex-toolbox.git';USERNAME='zhang-yj'
+# Historical DPAPI entropy/receipt identity only; never a request destination.
+LEGACY_CREDENTIAL_SOURCE=ORIGIN+'/toolbox/codex-toolbox.git'
 
 def password(path=None):
     path=Path(path) if path else Path(os.environ.get('LOCALAPPDATA',Path.home()/'AppData/Local'))/'CodexToolbox/credentials/plugin-importer-gogs.dpapi'
     if not path.is_file():raise ValueError('LEGACY_LOGIN_MISSING: run importer setup once; do not put a password in chat')
     data=path.read_bytes()
     if not data.startswith(b'CTB1'):raise ValueError('Invalid legacy credential; preserve the original file')
-    value=json.loads(protect(data[4:],True,(SOURCE+'|'+USERNAME).encode()))
-    if value.get('source')!=SOURCE or value.get('username')!=USERNAME or not value.get('password'):raise ValueError('Legacy credential identity mismatch')
-    return value['password']
+    for source in (SOURCE,LEGACY_CREDENTIAL_SOURCE):
+        try:value=json.loads(protect(data[4:],True,(source+'|'+USERNAME).encode()))
+        except (ValueError,UnicodeDecodeError):continue
+        if value.get('source')!=source or value.get('username')!=USERNAME or not value.get('password'):raise ValueError('Legacy credential identity mismatch')
+        return value['password']
+    raise ValueError('Could not unlock shared Gogs credential; preserve the existing file')
 
 def verify(account):
     if account['origin']!=ORIGIN or account['login']!=USERNAME:raise ValueError('Legacy credential destination mismatch')

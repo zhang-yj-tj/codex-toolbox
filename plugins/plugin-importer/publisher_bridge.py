@@ -2,7 +2,7 @@
 from pathlib import Path
 import hashlib,json,os,re,subprocess,sys
 ROOT=Path(__file__).resolve().parent
-SOURCE='https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox.git'
+SOURCE='https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox.git'
 
 def home():return Path(os.environ.get('TOOLBOX_HOME') or Path(os.environ.get('LOCALAPPDATA',Path.home()/'AppData/Local'))/'CodexToolbox').resolve()
 
@@ -29,7 +29,7 @@ def checkout(repo=None):
 
 def verify_root(root,expected):
     root=Path(root).resolve();manifest=json.loads((root/'plugin.json').read_text(encoding='utf-8'))
-    if manifest.get('name')!='git-publisher' or not re.fullmatch(r'\d+\.\d+\.\d+',manifest.get('version','')) or tuple(map(int,manifest['version'].split('.')))<(0,2,0):raise ValueError('Git publisher 0.2.0+ is required')
+    if manifest.get('name')!='git-publisher' or not re.fullmatch(r'\d+\.\d+\.\d+',manifest.get('version','')) or tuple(map(int,manifest['version'].split('.')))<(0,2,1):raise ValueError('Git publisher 0.2.1+ is required')
     if tree(root)!=expected:raise ValueError('Git publisher content differs from its verified catalog/receipt')
     return root
 

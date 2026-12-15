@@ -1,12 +1,12 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "plugin-importer",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Inspect marketplace plugins, bootstrap the independent Git publisher, and automatically maintain detailed reproducible Gogs Issues with editing, supplements and verified closure.",
   "author": {
     "name": "zhang-yj-tj"
   },
-  "repository": "https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox",
+  "repository": "https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox",
   "license": "MIT",
   "extensions": {
     "com.openai": {

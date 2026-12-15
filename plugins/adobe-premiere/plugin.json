@@ -1,13 +1,13 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "adobe-premiere",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "项目、素材、序列、轨道、字幕、剪辑计划和导出；CEP 面板实验接入",
   "author": {
     "name": "zhang-yj"
   },
   "homepage": "https://github.com/leancoderkavy/premiere-pro-mcp",
-  "repository": "https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox",
+  "repository": "https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox",
   "license": "MIT",
   "extensions": {
     "com.openai": {
