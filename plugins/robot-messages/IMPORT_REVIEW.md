@@ -1,4 +1,28 @@
-# robot-messages 0.1.0 最终导入审查
+# robot-messages 0.1.1 最终导入审查
+
+## 0.1.1：适配独立后台收取
+
+本次重新读取实际SMS server.go → current.go Messages/Traffic → store.go Snapshot，以及service.go monitorOnce/syncSMS/SendSMSIdempotent、gateway.go、对应后台只读回归。OpenWrt正在运行的二进制与上述源码产物SHA-256一致；实际重复GET返回原结构和源更新时间，观察窗口内历史/去重文件均未变。仅核验既有服务，不重新部署、重启或改网关/配置。
+
+最终入口再次追踪：manifest/mcp/main.py → engine.resolve/list_sms/status/send → HTTP.PROBE/valid_probe，以及auth.open/worker → login.cjs。查询/发送预检/SSO改为只读GET /api/sms，空列表可用；不依赖首次流量采集，查询直接复用这一次GET的数据。status只输出短信计数和源时间，不暴露正文、不当成CPE健康。没有新增手动同步、消息缓存或后台服务，没有依赖/域名/账号文件变化。
+
+### 本次最终完整断点表
+
+| ID | 最终状态、位置与变化 | 明确决定依据 |
+|---|---|---|
+| MSG-SEND-01 | 既有保持：Skill发送段/main.send_message/engine.send；明确任务直接执行，不重复确认；预览、哈希和幂等保持 | 所有者既有明确发送后直接执行决定 |
+| MSG-AUTH-01 | 外部认证保持：Auth.open/worker及login.cjs；必要SSO人工输入与会话复用保持，仅换只读探针 | 所有者既有公网SSO决定；不扩大认证范围、不打开真实测试登录 |
+| MSG-LOGOUT-01 | 既有保持：仅明确要求退出/切号才清共享本地会话，无额外确认 | 所有者既有账号复用/手动切换决定 |
+| MSG-SMS-QUERY-01 | 旧副作用警告删除：当前服务查询已只读，main.list_sms标readOnly/idempotent且非destructive；Skill/contract不再称查询触发清理通知 | 所有者已更改接口并要求同步检查；最终实际实现/部署与测试支持，不把旧接受副作用决定当成永远保留错误说明的要求 |
+| MSG-PUBLIC-SSO-01 | 既有部署策略保持：公网管理员SSO、内网直连；本次不改配置 | 所有者既有逐服务明确选择 |
+
+新增人工审批零、既有人为确认规则不变，待决ID为空；本次只删除已不成立的副作用说明，没有绕过或删除人工批准。唯一必要人工输入仍为真实外部SSO；正常查询与明确发送不增加确认。三十秒为后台名义周期，不声称每个查询都是实时收取。固定Skill仍allow_implicit_invocation=true，依赖、认证、宿主权限、unknown不重发及真实投递验收边界不变。
+
+专项覆盖流量503时查询/发送/SSO可用、空历史、仅一次GET、状态不含正文、去重和账号边界；实际重复只读GET与二进制身份核验通过。完整结果见docs/robot-messages.md。本次不安装本机插件、不发送真实消息、不新增同步或关闭Issue。
+
+以下0.1.0审查为历史；其“查询触发清理/通知”描述已由0.1.1实际只读契约替代。
+
+## 0.1.0 历史审查
 
 ## 来源和实际入口
 

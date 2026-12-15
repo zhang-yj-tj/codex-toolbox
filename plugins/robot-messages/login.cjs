@@ -8,7 +8,7 @@ async function authenticate(chromium,input){
  try{
   const context=await browser.newContext({storageState:input.state});
   const page=await context.newPage();
-  const path=input.channel==='mail'?'/api/health':'/api/traffic';
+  const path=input.channel==='mail'?'/api/health':'/api/sms';
   const target=input.origin+path;
   await page.goto(target,{waitUntil:'domcontentloaded',timeout:45000});
   const deadline=Date.now()+600000;
@@ -17,7 +17,7 @@ async function authenticate(chromium,input){
     const response=await context.request.get(target,{maxRedirects:0,timeout:8000});
     if(response.status()===200&&response.headers()['content-type']?.includes('application/json')){
      const value=await response.json();
-     const valid=input.channel==='mail'?value.status==='ok'&&'accounts' in value:['CurrentMonthTotalBytes','CurrentConnectTime','CurrentMonthTotal'].some(k=>k in value);
+     const valid=input.channel==='mail'?value.status==='ok'&&'accounts' in value:Number.isInteger(value.count)&&value.count>=0&&Array.isArray(value.messages);
      if(valid){
       const state=await context.storageState();
       const hosts=input.origins.map(raw=>new URL(raw).hostname);

@@ -5,7 +5,7 @@ ROOT=Path(__file__).resolve().parent
 sys.path.insert(0,str(ROOT))
 from messages.state import default_home
 
-VERSION='0.1.0'
+VERSION='0.1.1'
 SUPPORTED={'2024-11-05','2025-03-26','2025-06-18','2025-11-25'}
 def tools():
     s={'type':'string'};channel={'type':'string','enum':['mail','sms']};mode={'type':'string','enum':['auto','lan','public']};limit={'type':'integer','minimum':1,'maximum':100}
@@ -19,7 +19,7 @@ def tools():
       t('prepare_message','Snapshot explicit recipients, content and chosen attachment files into an encrypted immutable plan. No network send. Reuse request_id for the same intent; a new ID is a new send.',{'channel':channel,'request_id':s,'recipients':{'type':'array','items':s,'minItems':1,'maxItems':100},'content':s,'subject':s,'attachments':{'type':'array','items':s,'maxItems':50},'mode':mode},['channel','request_id','recipients','content'],idempotent=True),
       t('send_message','Execute a matching prepared message once, only for an explicit send request. Return sent/sending/unknown or login_required. Never automatically retries an unconfirmed POST; no extra human approval if the exact send is already requested.',{'operation_id':s,'plan_hash':s},['operation_id','plan_hash'],idempotent=True),
       t('message_status','Read the local durable receipt only; no inspected remote status endpoint exists. An unknown send is not resubmitted.',{'operation_id':s},['operation_id'],read=True,idempotent=True),
-      t('list_sms','Query owner SMS. IMPORTANT: existing GET /api/sms sync also cleans router conversations inactive for 7 days and can send configured email notifications; owner explicitly chose to retain these effects. Does not explicitly mark read/delete or submit SMS.',{'limit':limit,'phone':s,'contains':s,'mode':mode},destructive=True),
+      t('list_sms','Read background-maintained SMS history with its updated_at timestamp. One GET, no CPE connection, manual sync, cleanup, notifications, read marking or deletion; background service updates independently every 30 seconds.',{'limit':limit,'phone':s,'contains':s,'mode':mode},read=True,idempotent=True),
       t('list_emails','Read cached owner mail and attachment metadata, filter subject/body. Does not mark read, delete, download or send.',{'limit':limit,'contains':s,'mode':mode},read=True)]
 
 def dispatch(home,name,args):

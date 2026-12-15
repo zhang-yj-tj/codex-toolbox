@@ -3,7 +3,7 @@ from pathlib import Path
 from email.utils import parseaddr
 import base64,hashlib,mimetypes,re
 from .state import Journal,Vault,lock
-from .http import HTTP,LoginRequired,NetworkUnavailable,PROBE
+from .http import HTTP,LoginRequired,NetworkUnavailable
 from .auth import Auth
 
 class Engine:
@@ -18,6 +18,7 @@ class Engine:
     def status(self,channel='mail',mode='auto'):
         try:
             selected,data=self.resolve(channel,mode)
+            if channel=='sms':data={'count':data['count'],'updated_at':data.get('updated_at'),'source':'background-history','update_interval_seconds':30,'read_only':True}
             return {'channel':channel,'transport':selected,'reachable':True,'api':data,'session':self.auth.status()}
         except LoginRequired:return {**self.auth.open(channel),'channel':channel,'transport':'public','reachable':False}
     def prepare(self,channel,request_id,recipients,content,subject='',attachments=None,mode='auto'):
@@ -79,11 +80,10 @@ class Engine:
     def list_sms(self,limit=20,phone='',contains='',mode='auto'):
         if type(limit)is not int or not 1<=limit<=100:raise ValueError('limit must be 1–100')
         try:
-            selected,_=self.resolve('sms',mode);status,data=self.http.request('sms',selected,'/api/sms')
+            selected,data=self.resolve('sms',mode)
         except LoginRequired:return self.auth.open('sms')
-        if status!=200 or not isinstance(data.get('messages'),list):raise ValueError('SMS response schema did not match')
         rows=[m for m in data['messages'] if phone in str(m.get('phone','')) and contains in str(m.get('content',''))]
-        return {'transport':selected,'updated_at':data.get('updated_at'),'total_matching':len(rows),'messages':rows[:limit],'service_side_effects':'Existing sync may clean router SMS conversations inactive for 7 days and trigger configured email notifications; owner chose to preserve this behavior'}
+        return {'transport':selected,'updated_at':data.get('updated_at'),'total_matching':len(rows),'messages':rows[:limit],'source':'background-history','update_interval_seconds':30,'read_only':True}
     def list_emails(self,limit=20,contains='',mode='auto'):
         if type(limit)is not int or not 1<=limit<=100:raise ValueError('limit must be 1–100')
         try:

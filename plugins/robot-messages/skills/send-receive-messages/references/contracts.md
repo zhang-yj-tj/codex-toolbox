@@ -7,9 +7,11 @@
 | 邮件 | GET /api/health | status=ok，accounts、同步与清理状态；不发信 |
 | 邮件 | POST /api/send?request_id=ID | JSON recipients显式地址列表、subject、body、attachments；每附件filename/content_type/content_base64；合计20MiB；success=true为API确认 |
 | 邮件 | GET /api/emails | emails缓存列表；不标记已读；发送副本不等于对方收件/已读 |
-| 短信 | GET /api/traffic | 状态预检，实际流量字段；不查短信或清理会话 |
+| 短信 | GET /api/traffic | 后台最近流量统计；首次采集前可503，0.1.1不再将其作为查询/发送/SSO探针 |
 | 短信 | POST /api/send | JSON phone/content/request_id；同时带Idempotency-Key。uHTTPd可能不转发自定义头，因此正文也保留相同ID |
-| 短信 | GET /api/sms | messages/count/updated_at；同步可能清理7天未活跃会话、触发已配置通知，所有者已选择沿用 |
+| 短信 | GET /api/sms | 只读后台历史messages/count/updated_at；本插件统一的短信业务及SSO探针。空列表正常，不触发收取/清理/通知 |
+
+新版后台通常每30秒独立收取、清理、通知和采集流量。list_sms只发一次GET并直接过滤返回，附源接口更新时间和后台来源说明；不维护另一个短信缓存、不手动同步、不推进通知游标。service_status仅显示后台历史计数/更新时间，读历史可用不等于CPE在线或收取刚成功。查询副作用的0.1.0说明已失效；服务回退到旧实现时需要重新检查语义，JSON结构相同不是只读能力证明。
 
 邮件CGI通过查询参数传入稳定request_id，后台既有去重保存7天；短信正文request_id既有持久去重24小时。本插件SQLite唯一ID+原子claim在本机永久保留回执，跨MCP进程只发送一次；未确认请求不重放、不因超过服务去重期限而再发。消息正文、附件快照、发送结果和SSO凭据以DPAPI加密保存，不在仓库或stdout日志落明文凭据；实际工具回复按当前任务显示消息预览/查询内容。
 

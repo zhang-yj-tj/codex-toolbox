@@ -6,7 +6,7 @@ from .state import Vault,lock
 ENDPOINTS={
  'mail':{'lan':'https://mail.lhome.zhangyjfile.top','public':'https://mail.home.zhangyjfile.top:8088'},
  'sms':{'lan':'https://sms.lhome.zhangyjfile.top','public':'https://sms.home.zhangyjfile.top:8088'}}
-PROBE={'mail':'/api/health','sms':'/api/traffic'}
+PROBE={'mail':'/api/health','sms':'/api/sms'}
 ALLOWED={'GET':{'/api/health','/api/traffic','/api/sms','/api/emails'},'POST':{'/api/send'}}
 MAX_RESPONSE=8*1024*1024
 
@@ -17,7 +17,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def valid_probe(channel,value):
     if not isinstance(value,dict):return False
-    return value.get('status')=='ok' and 'accounts' in value if channel=='mail' else any(k in value for k in ('CurrentMonthTotalBytes','CurrentConnectTime','CurrentMonthTotal'))
+    if channel=='mail':return value.get('status')=='ok' and 'accounts' in value
+    return type(value.get('count')) is int and value['count']>=0 and isinstance(value.get('messages'),list)
 
 def cookiejar(state):
     jar=CookieJar()
@@ -41,7 +42,7 @@ class HTTP:
         if request_id:
             from urllib.parse import urlencode
             url+='?'+urlencode({'request_id':request_id})
-        headers={'Accept':'application/json','Origin':origin,'User-Agent':session.get('user_agent','CodexToolbox-RobotMessages/0.1.0')}
+        headers={'Accept':'application/json','Origin':origin,'User-Agent':session.get('user_agent','CodexToolbox-RobotMessages/0.1.1')}
         data=None
         if payload is not None:data=json.dumps(payload,ensure_ascii=False,separators=(',',':')).encode();headers['Content-Type']='application/json'
         if request_id:headers['Idempotency-Key']=request_id

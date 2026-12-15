@@ -178,11 +178,11 @@
     },
     {
       "id": "robot-messages",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "title": "我的消息机器人",
       "description": "自建邮件附件与短信发送、消息查询、共享加密SSO登录及发送去重；公网按需认证。",
       "path": "plugins/robot-messages",
-      "sha256": "15e8253d7f14912f40168bfcb3ce15071686b3b724f1ff7b16c74df916412a74",
+      "sha256": "f2c0d2c7a4c4e0955b084d247453c60781b3c8ebd05d529cd5f8de8e309517dd",
       "platforms": [
         "windows"
       ],

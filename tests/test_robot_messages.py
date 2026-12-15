@@ -15,7 +15,7 @@ class FakeHTTP:
     def probe(self,channel,mode):
         self.calls.append(('probe',channel,mode))
         if self.need_login:raise http.LoginRequired('LOGIN_REQUIRED')
-        return {'status':'ok','accounts':1} if channel=='mail' else {'CurrentMonthTotalBytes':0}
+        return {'status':'ok','accounts':1} if channel=='mail' else {'count':1,'messages':[{'phone':'1234','content':'synthetic','date':'2026-01-01'}],'updated_at':'2026-01-01 00:00:00'}
     def request(self,channel,mode,path,method='GET',payload=None,request_id=None):
         self.calls.append((method,channel,mode,path,payload,request_id))
         if self.fail:raise http.NetworkUnavailable('lost response after effect')
@@ -81,12 +81,13 @@ class RobotTests(unittest.TestCase):
         wire.probe=probe;self.assertEqual(engine.resolve('mail','auto')[0],'public')
         wire.probe=lambda *args:(_ for _ in ()).throw(ValueError('protocol mismatch'))
         with self.assertRaisesRegex(ValueError,'protocol mismatch'):engine.resolve('mail','auto')
-    def test_sms_query_discloses_existing_effects_and_never_posts(self):
+    def test_sms_query_is_readonly_uses_one_probe_and_returns_background_time(self):
         wire=FakeHTTP();engine=self.engine(wire);result=engine.list_sms(phone='1234')
-        self.assertEqual(len(result['messages']),1);self.assertIn('7 days',result['service_side_effects'])
-        self.assertTrue(any(c[0]=='GET' and c[3]=='/api/sms' for c in wire.calls));self.assertFalse(any(c[0]=='POST' for c in wire.calls))
+        self.assertEqual(len(result['messages']),1);self.assertTrue(result['read_only']);self.assertEqual(result['updated_at'],'2026-01-01 00:00:00')
+        self.assertNotIn('service_side_effects',result);self.assertEqual(wire.calls,[('probe','sms','lan')])
         spec=importlib.util.spec_from_file_location('robot_entry',PLUGIN/'main.py');entry=importlib.util.module_from_spec(spec);spec.loader.exec_module(entry)
-        query=next(x for x in entry.tools() if x['name']=='list_sms');self.assertFalse(query['annotations']['readOnlyHint']);self.assertTrue(query['annotations']['destructiveHint'])
+        query=next(x for x in entry.tools() if x['name']=='list_sms');self.assertTrue(query['annotations']['readOnlyHint']);self.assertFalse(query['annotations']['destructiveHint']);self.assertTrue(query['annotations']['idempotentHint'])
+        status=engine.status(channel='sms',mode='lan');self.assertNotIn('synthetic',json.dumps(status));self.assertNotIn('messages',status['api'])
     def test_validation_rejects_implicit_recipient_and_attachment_overflow(self):
         engine=self.engine()
         with self.assertRaisesRegex(ValueError,'recipients'):engine.prepare('mail','test-1234',[],'text')
@@ -126,6 +127,8 @@ class HTTPTests(unittest.TestCase):
             def log_message(self,*args):pass
             def do_GET(self):
                 test.received.append(('GET',self.path,self.headers, b''));body=b'{"status":"ok","accounts":1}'
+                if self.path=='/api/traffic':self.send_response(503);self.send_header('Content-Type','application/json');self.end_headers();self.wfile.write(b'{"success":false,"error":"waiting for background update"}');return
+                if self.path=='/api/sms':body=b'{"count":0,"messages":[],"updated_at":"service-time"}'
                 self.send_response(200);self.send_header('Content-Type','application/json');self.end_headers();self.wfile.write(body)
             def do_POST(self):
                 data=self.rfile.read(int(self.headers.get('Content-Length',0)));test.received.append(('POST',self.path,self.headers,data))
@@ -133,7 +136,8 @@ class HTTPTests(unittest.TestCase):
                     self.send_response(test.redirect);self.send_header('Location','/must-not-follow');self.end_headers();return
                 self.send_response(200);self.send_header('Content-Type','application/json');self.end_headers();self.wfile.write(b'{"success":true}')
         self.server=ThreadingHTTPServer(('127.0.0.1',0),Handler);threading.Thread(target=self.server.serve_forever,daemon=True).start()
-        self.endpoints=patch.dict(http.ENDPOINTS,{'mail':{'lan':'http://127.0.0.1:'+str(self.server.server_port),'public':'http://127.0.0.1:'+str(self.server.server_port)}});self.endpoints.start()
+        origin='http://127.0.0.1:'+str(self.server.server_port)
+        self.endpoints=patch.dict(http.ENDPOINTS,{c:{'lan':origin,'public':origin} for c in ('mail','sms')});self.endpoints.start()
     def tearDown(self):self.server.shutdown();self.server.server_close();self.endpoints.stop();self.temp.cleanup()
     def test_actual_http_mutation_never_follows_any_redirect(self):
         for status in (301,302,303,307,308):
@@ -152,6 +156,22 @@ class HTTPTests(unittest.TestCase):
         attrs={cookie.name:cookie.has_nonstandard_attr('HttpOnly') for cookie in jar}
         self.assertEqual(attrs,{'readable':False,'private':True})
         self.assertEqual({c.name:c.get_nonstandard_attr('SameSite') for c in jar},{'readable':'None','private':'Strict'})
+    def test_empty_sms_history_does_not_wait_for_traffic_warmup(self):
+        engine=Engine(self.home)
+        listed=engine.list_sms(mode='lan');self.assertEqual(listed['messages'],[]);self.assertEqual(listed['updated_at'],'service-time')
+        self.assertEqual([(r[0],r[1]) for r in self.received],[('GET','/api/sms')])
+        self.received.clear();status=engine.status('sms','lan');self.assertTrue(status['reachable']);self.assertEqual(status['api']['count'],0)
+        self.assertEqual([(r[0],r[1]) for r in self.received],[('GET','/api/sms')])
+    @unittest.skipUnless(os.name=='nt','send payloads use current-user DPAPI')
+    def test_sms_send_not_blocked_by_traffic_warmup_and_keeps_id(self):
+        engine=Engine(self.home);plan=engine.prepare('sms','warmup-test-001',['1234'],'synthetic',mode='lan')
+        result=engine.send(plan['operation_id'],plan['plan_hash']);self.assertEqual(result['state'],'sent')
+        self.assertEqual([(r[0],r[1].split('?')[0]) for r in self.received],[('GET','/api/sms'),('POST','/api/send')])
+        self.assertEqual(json.loads(self.received[1][3])['request_id'],'robot-warmup-test-001')
+        engine.send(plan['operation_id'],plan['plan_hash']);self.assertEqual(sum(r[0]=='POST' for r in self.received),1)
+    def test_sms_probe_rejects_old_traffic_or_invalid_history_payload(self):
+        for bad in ({'CurrentMonthTotalBytes':0},{'count':True,'messages':[]},{'count':0,'messages':None},{'count':-1,'messages':[]}):self.assertFalse(http.valid_probe('sms',bad))
+        self.assertTrue(http.valid_probe('sms',{'count':0,'messages':[]}))
     @unittest.skipUnless(os.name=='nt','send payloads use current-user DPAPI')
     def test_independent_processes_do_not_duplicate_effect(self):
         engine=Engine(self.home);plan=engine.prepare('mail','cross-process-001',['owner@example.test'],'synthetic',mode='lan')
@@ -192,6 +212,6 @@ class ProtocolTests(unittest.TestCase):
             requests=[{'jsonrpc':'2.0','id':1,'method':'initialize','params':{'protocolVersion':'2025-11-25'}},{'jsonrpc':'2.0','id':2,'method':'tools/list'},{'jsonrpc':'2.0','id':3,'method':'tools/call','params':{'name':'session_status','arguments':{}}}]
             process=subprocess.run([sys.executable,'-X','utf8','-B',str(PLUGIN/'main.py'),'--home',directory,'mcp'],input=''.join(json.dumps(v)+'\n' for v in requests),text=True,capture_output=True,timeout=15)
             self.assertEqual(process.returncode,0,process.stderr);rows=[json.loads(x) for x in process.stdout.splitlines()]
-            self.assertEqual(rows[0]['result']['serverInfo']['version'],'0.1.0');self.assertEqual(len(rows[1]['result']['tools']),9)
+            self.assertEqual(rows[0]['result']['serverInfo']['version'],'0.1.1');self.assertEqual(len(rows[1]['result']['tools']),9)
             self.assertFalse(json.loads(rows[2]['result']['content'][0]['text'])['saved_session'])
             self.assertFalse((Path(directory)/'session.dpapi').exists())
