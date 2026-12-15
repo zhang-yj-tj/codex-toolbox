@@ -1,6 +1,7 @@
 from pathlib import Path
 import importlib.util
 import json
+import io
 import os
 import tempfile
 from types import SimpleNamespace
@@ -28,6 +29,23 @@ class MemoryStore:
 
 
 class ImporterTests(unittest.TestCase):
+    def test_cli_publication_delegates_to_git_publisher_without_old_transport(self):
+        sys_path=str(ROOT/'plugins/plugin-importer')
+        import sys
+        sys.path.insert(0,sys_path)
+        import publisher_bridge
+        with tempfile.TemporaryDirectory() as directory,patch.object(module.sys,'argv',['main.py','publish','--repo',directory]),patch.object(publisher_bridge,'invoke',return_value={'published':True,'transport':'git-publisher'}) as invoke,patch.object(module,'publish',side_effect=AssertionError('old transport must not run')),patch.object(module.sys,'stdout',io.StringIO()):
+            module.main()
+        self.assertEqual(invoke.call_args.args[0],'publish_marketplace')
+    def test_first_install_bootstrap_precedes_shared_login_and_never_uses_a_second_password(self):
+        import sys
+        sys.path.insert(0,str(ROOT/'plugins/plugin-importer'));import publisher_bridge
+        order=[]
+        def bootstrap(repo):order.append('bootstrap');return {'native_registered':True,'version':'0.2.0'}
+        def setup(store):order.append('original-shared-login');return {'configured':True,'reused':True}
+        def invoke(*args,**kwargs):order.append(args[0]);return {'reused':True}
+        with patch.object(module.sys,'argv',['main.py','setup','--repo',str(ROOT)]),patch.object(publisher_bridge,'bootstrap',side_effect=bootstrap),patch.object(module,'setup',side_effect=setup),patch.object(publisher_bridge,'invoke',side_effect=invoke),patch.object(module.sys,'stdout',io.StringIO()):module.main()
+        self.assertEqual(order,['bootstrap','original-shared-login','reuse_importer_login'])
     def test_basic_auth_probe_uses_supported_endpoint_without_reading_tokens(self):
         class Response:
             status = 200

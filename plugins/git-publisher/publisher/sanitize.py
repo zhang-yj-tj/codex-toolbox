@@ -8,11 +8,13 @@ SKIP_DIRS={'.git','.hg','.svn','.venv','venv','node_modules','__pycache__','.pyt
 DB_SUFFIXES={'.db','.sqlite','.sqlite3','.mdb','.accdb','.rdb','.dump','.bak'}
 PRIVATE_NAMES=re.compile(r'(?i)(?:^|[._-])(?:credentials?|secrets?|accounts?|cookies?|sessions?|tokens?)(?:[._-]|$)')
 TEXT_SUFFIXES={'.py','.pyi','.js','.mjs','.cjs','.jsx','.ts','.tsx','.json','.jsonc','.yaml','.yml','.toml','.ini','.cfg','.conf','.txt','.md','.rst','.html','.htm','.css','.scss','.svg','.xml','.sql','.sh','.ps1','.bat','.cmd','.go','.mod','.sum','.rs','.c','.h','.cpp','.hpp','.java','.kt','.cs','.fs','.vb','.php','.rb','.vue','.svelte','.lock','.csv','.tsv','.graphql','.proto','.ipynb','.gradle','.properties','.sample','.example'}
-PLACEHOLDER=re.compile(r'(?i)^(?:|\*+|<[^>]*>|\$\{[^}]*\}|(?:demo|example|synthetic|fixture|test|changeme|replace_me|redacted|your[_-]|disabled|not[_-]for[_-]login)[\w .@!:/-]*)$')
+PLACEHOLDER=re.compile(r'(?i)^(?:|\*+|<[^>]*>|\$\{[^}]*\}|\[(?:REDACTED(?: [A-Z_ ]+)?|LOCAL_PATH|USER_HOME)\]|(?:demo|example|synthetic|fixture|test|changeme|replace_me|redacted|your[_-]|disabled|not[_-]for[_-]login)[\w .@!:/-]*)$')
 PATTERNS=[('private-key',re.compile(r'-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----')),
  ('access-token',re.compile(r'\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[A-Z0-9]{16}|xox[baprs]-[A-Za-z0-9-]{12,})\b')),
  ('credential-url',re.compile(r'\b[a-z][a-z0-9+.-]*://[^\s/"\'<>]+@',re.I)),
  ('authorization-value',re.compile(r'\b(?:Bearer|Basic)\s+[A-Za-z0-9+/_.=-]{16,}')),
+ ('cookie-header',re.compile(r'\b(?:Cookie|Set-Cookie)\s*:\s*[A-Za-z0-9_.-]+=',re.I)),
+ ('token-header',re.compile(r'\bAuthorization\s*:\s*token\s+[A-Za-z0-9_-]{16,}',re.I)),
  ('jwt',re.compile(r'\beyJ[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}\b'))]
 ASSIGN=re.compile(r'''(?ix)["']?\b((?:[a-z0-9]+[_-])?(?:password|passwd|pwd|api[_-]?key|(?:access[_-])?token|client[_-]?secret|secret[_-]?key|private[_-]?key|authorization|cookie|username|user_name|user))\b["']?\s*[:=]\s*["']([^"'\r\n]*)["']''')
 ENV_ASSIGN=re.compile(r'(?im)^\s*([A-Z0-9_]*(?:PASSWORD|PASSWD|API_KEY|TOKEN|CLIENT_SECRET|SECRET_KEY|USERNAME|DB_USER)[A-Z0-9_]*)\s*=\s*([A-Za-z0-9_@.!/+:-]+)\s*(?:#.*)?$')

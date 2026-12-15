@@ -10,7 +10,7 @@ def tools():
     s={'type':'string'};boolean={'type':'boolean'};platforms={'type':'array','items':s,'minItems':1,'maxItems':20}
     def tool(name,description,properties=None,required=None,read=False):
         return {'name':name,'description':description,'inputSchema':{'type':'object','properties':properties or {},'required':required or [],'additionalProperties':False},'annotations':{'readOnlyHint':read,'destructiveHint':False,'idempotentHint':True,'openWorldHint':not read}}
-    return [
+    base=[
       tool('health','Check this independent MCP, local Git and credential-store availability. Never requires the OpenAI GitHub app or opens a browser.',read=True),
       tool('accounts','List saved account identities and defaults without secrets. probe=true verifies each identity through its own provider API.',{'probe':boolean},read=True),
       tool('login','Open/reuse the native multi-platform login window. Enter tokens only there; never send passwords/tokens through chat or tool arguments.'),
@@ -24,7 +24,15 @@ def tools():
       tool('publish_project','Execute the exact sanitized plan. First publication/repository creation needs real user approval of its full preview, expressed by that plan_hash; never invent this approval. Subsequent approved-target code updates do not need confirmation.',{'operation_id':s,'confirmation_digest':s},['operation_id']),
       tool('sync_project','After completing authorized project fixes and checks, update every bound platform by default. platforms may restrict this call only on explicit user instruction. First publication returns a human-approval preview.',{'project':s,'platforms':platforms},['project']),
       tool('publication_status','Read back existing remote refs without publishing or creating another repository.',{'operation_id':s},['operation_id'],True),
-      tool('resume_publication','Read the existing target first, then resume only the same approved commit/repository unique owner-name key. Never creates a differently named retry repository, changes identity, or force-pushes.',{'operation_id':s},['operation_id'])]
+      tool('resume_publication','Read the existing target first, then resume only the same approved commit/repository unique owner-name key. Never creates a differently named retry repository, changes identity, or force-pushes.',{'operation_id':s},['operation_id']),
+      tool('check_similar_repositories','Compare complete owned personal GitHub inventories including private visibility, project name/README and candidate READMEs. New repository confirmation must include this report.',{'project':s},['project'],True),
+      tool('bind_existing_repository','On explicit reuse choice, bind an existing repository using an empty sanitized branch. Preserves existing branches/history; first-publication preview is still required.',{'project':s,'account_id':s,'owner':s,'name':s,'branch':s},['project','account_id','owner','name']),
+      tool('reuse_importer_login','Reuse the original encrypted Gogs importer credential by reference, without asking or copying a password. Fixed owner marketplace only.'),
+      tool('publish_marketplace','Publish reviewed existing codex-toolbox main to its fixed Gogs origin using this Git plugin. Does not enroll, create, mirror to GitHub or upload unrelated source.',{'repository_root':s},['repository_root']),
+      tool('marketplace_feedback','Remote Issue transport for the importer: read/find/create/update/append/verified close in the fixed Gogs repository. Automatic Issue policy; no human confirmation. Requires original report ID markers, sanitized record and verification for closure.',{'action':{'type':'string','enum':['find','status','create','update','append','close']},'record':{'type':'object'}},['action','record']),
+      tool('pull_project','On explicit pull request, fetch the exact authenticated source and fast-forward the clean current branch. No stash/reset, merge commits, forced checkout, or source overwrite when dirty.',{'project':s,'account_id':s,'owner':s,'repository':s,'branch':s},['project','account_id','owner','repository'])]
+    from publisher.forge import tools as forge_tools
+    return base+forge_tools()
 
 def validate(args,definition):
     if not isinstance(args,dict) or set(args)-set(definition['properties']) or set(definition['required'])-set(args):raise ValueError('Unexpected or missing tool arguments')
@@ -32,6 +40,9 @@ def validate(args,definition):
         kind=definition['properties'][name]['type']
         if kind=='string' and (not isinstance(value,str) or not value or len(value)>8192):raise ValueError('Use bounded nonempty strings')
         if kind=='boolean' and type(value) is not bool:raise ValueError('Use boolean values')
+        if kind=='integer' and (type(value) is not int or not 1<=value<=10**12):raise ValueError('Use a bounded positive integer')
+        if kind=='object' and (not isinstance(value,dict) or len(json.dumps(value))>256*1024):raise ValueError('Use a bounded object')
+        if 'enum' in definition['properties'][name] and value not in definition['properties'][name]['enum']:raise ValueError('Unsupported argument value')
         if kind=='array' and (not isinstance(value,list) or not 1<=len(value)<=20 or any(not isinstance(item,str) or not item or len(item)>1024 for item in value)):raise ValueError('Use a bounded nonempty platform list')
 
 def dispatch(home,name,args):
@@ -58,6 +69,12 @@ def dispatch(home,name,args):
             value['epoch']=uuid.uuid4().hex;store.save_accounts(value)
             return {'logged_out':bool(account),'other_accounts_preserved':True}
     engine=Engine(home)
+    if name=='reuse_importer_login':
+        from publisher.legacy import reuse
+        return reuse(home)
+    if name in ('publish_marketplace','marketplace_feedback','pull_project'):
+        from publisher.marketplace import dispatch as market_dispatch
+        return market_dispatch(home,name,args)
     if name=='scan_project':
         from publisher.sanitize import build
         with tempfile.TemporaryDirectory(prefix='publisher-inspect-') as temporary:
@@ -65,8 +82,10 @@ def dispatch(home,name,args):
     if name=='create_database_example':
         from publisher.examples import create
         with lock(home):return create(engine.root(args['project']),args['database'],args.get('output'),engine.known_secrets())
-    methods={'switch_account':engine.switch,'enroll_project':engine.enroll,'project_status':engine.project_status,'prepare_publish':engine.prepare,'publish_project':engine.execute,'sync_project':engine.sync,'publication_status':engine.status,'resume_publication':engine.resume}
-    return methods[name](**args)
+    methods={'switch_account':engine.switch,'enroll_project':engine.enroll,'project_status':engine.project_status,'prepare_publish':engine.prepare,'publish_project':engine.execute,'sync_project':engine.sync,'publication_status':engine.status,'resume_publication':engine.resume,'check_similar_repositories':engine.duplicate_check,'bind_existing_repository':engine.bind_repository}
+    if name in methods:return methods[name](**args)
+    from publisher.forge import Forge
+    return Forge(home).dispatch(name,args)
 
 def serve(home):
     initialized=False
@@ -100,11 +119,13 @@ def serve(home):
 def main():
     if hasattr(sys.stdout,'reconfigure'):sys.stdout.reconfigure(encoding='utf-8')
     parser=argparse.ArgumentParser(description='Independent GitHub/Gogs/Gitea publisher')
-    parser.add_argument('--home',type=Path,default=default_home());parser.add_argument('--stdio',action='store_true');parser.add_argument('--request',type=Path);parser.add_argument('command',nargs='?',choices=['setup','health'])
+    parser.add_argument('--home',type=Path,default=default_home());parser.add_argument('--stdio',action='store_true');parser.add_argument('--request',type=Path);parser.add_argument('--request-stdin',action='store_true');parser.add_argument('command',nargs='?',choices=['setup','health'])
     args=parser.parse_args()
     if args.stdio:return serve(args.home)
-    if args.request:
-        request=json.loads(args.request.read_text(encoding='utf-8'));print(json.dumps(dispatch(args.home,request['name'],request.get('arguments',{})),ensure_ascii=False));return
+    if args.request or args.request_stdin:
+        data=sys.stdin.buffer.read(1024*1024+1) if args.request_stdin else args.request.read_bytes()
+        if len(data)>1024*1024:raise ValueError('Request too large')
+        request=json.loads(data);print(json.dumps(dispatch(args.home,request['name'],request.get('arguments',{})),ensure_ascii=False));return
     if args.command=='health':print(json.dumps(dispatch(args.home,'health',{}),ensure_ascii=False));return
     from publisher.ui import gui
     gui(args.home)

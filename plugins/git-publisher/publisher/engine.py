@@ -1,7 +1,7 @@
 """Project enrollment and safe multi-platform publication with durable receipts."""
 from pathlib import Path
-import hashlib,json,re,tempfile,uuid
-from urllib.parse import urlsplit
+import hashlib,json,re,tempfile,time,uuid
+from urllib.parse import urlsplit,quote
 from .state import Store,atomic,digest,lock
 from .remote import Client,Transport,git,slug
 from .sanitize import build,verify_export,findings
@@ -27,7 +27,7 @@ class Engine:
         if not root.is_dir() or root==Path(root.anchor) or self.home.is_relative_to(root) or root.is_relative_to(self.home):raise ValueError('Select a project directory separate from the private publisher state')
         return root
     def ident(self,project):return hashlib.sha256(str(self.root(project)).casefold().encode()).hexdigest()[:24]
-    def known_secrets(self):return [a['token'] for a in self.store.accounts()['accounts'].values()]
+    def known_secrets(self):return self.store.secrets()
     def enroll(self,project,name,private=True,github_source=None):
         slug(name)
         if type(private) is not bool:raise ValueError('Repository visibility must be explicit')
@@ -90,6 +90,30 @@ class Engine:
     def save_plan(self,plan):self.store.save('plans/'+plan['operation_id'],plan)
     def public_plan(self,plan):
         return {k:plan[k] for k in ('operation_id','plan_hash','project','state','requires_confirmation','preview','results')}
+    def duplicate_check(self,project):
+        from .repositories import audit
+        entry=self.registry()['projects'].get(self.ident(project))
+        if not entry:raise ValueError('Project is not enrolled')
+        return audit(self.home,project,entry['name'],self.client_factory)
+    def bind_repository(self,project,account_id,owner,name,branch='codex-published'):
+        """Reuse the chosen repository without touching its existing branches."""
+        slug(owner);slug(name)
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._/-]{0,99}',branch) or '..' in branch or branch.endswith(('/','.','.lock')):raise ValueError('Invalid branch')
+        with lock(self.home):
+            ident=self.ident(project);registry=self.registry();entry=registry['projects'].get(ident)
+            if not entry:raise ValueError('Project is not enrolled')
+            for path in (self.home/'plans').glob('*.json') if (self.home/'plans').exists() else []:
+                pending=json.loads(path.read_text(encoding='utf-8'))
+                if pending['project_id']==ident and pending['state'] in ('running','partial','unknown'):raise ValueError('Resolve the existing publication before rebinding its repository')
+            account=self.store.account(account_id);client=self.client_factory(account);metadata=client.repository(owner,name)
+            if not metadata:raise ValueError('EXISTING_REPOSITORY_REQUIRED: this operation never creates a repository')
+            if bool(metadata.get('private'))!=entry['private']:raise ValueError('Repository visibility does not match the project')
+            if self.transport.head(self.shadow(ident),account,client.git_url(owner,name),branch):raise ValueError('BRANCH_NOT_EMPTY: select a new sanitized branch; existing history is preserved')
+            replacement={'account_id':account_id,'origin':account['origin'],'owner':owner,'name':name,'branch':branch,'expected':None,'published':False}
+            targets=[t for t in entry['targets'] if t['origin']!=account['origin']];targets.append(replacement);entry['targets']=targets
+            if account['provider']=='github':entry['github_source']=client.git_url(owner,name).removesuffix('.git')+('/tree/'+quote(branch,safe='/') if branch!='main' else '')
+            entry['published']=False;self.store.save('projects',registry)
+            return self.project_status(project)
     def prepare(self,project,platforms=None):
         root=self.root(project);ident=self.ident(project)
         with lock(self.home):
@@ -105,7 +129,7 @@ class Engine:
                 if not scan['safe']:return {'safe':False,'state':'blocked','scan':scan}
                 targets=[]
                 for registry_index,target in enumerate(entry['targets']):
-                    account=accounts['accounts'].get(target['account_id'])
+                    account=self.store.account(target['account_id'])
                     if not account or account['origin']!=target['origin']:raise ValueError('Account binding changed; select the saved target identity')
                     if platforms and target['origin'] not in platforms and account['provider'] not in platforms:continue
                     client=self.client_factory(account)
@@ -114,14 +138,21 @@ class Engine:
                     if metadata and bool(metadata.get('private'))!=entry['private']:raise ValueError('REPOSITORY_VISIBILITY_CHANGED: do not publish to an unexpected audience')
                     head=self.transport.head(shadow,account,url,target['branch']) if metadata else None
                     if head!=target['expected']:raise ValueError('REMOTE_DIVERGED: use an empty first target or reconcile external commits; no overwrite or original-history upload')
-                    if not metadata and target['published']:raise ValueError('REMOTE_MISSING: an approved repository disappeared; no automatic recreation')
+                    if not metadata and target['published']:raise ValueError('REMOTE_MISSING_OR_INACCESSIBLE: check existence and token permissions; no automatic recreation')
+                    if not metadata and account.get('credential_source')=='plugin-importer-gogs':raise ValueError('API_TOKEN_REQUIRED: legacy Gogs login is reused for the existing market; add a Gogs API token before creating a new project repository')
                     targets.append({**target,'registry_index':registry_index,'url':url,'create':metadata is None})
                 if not targets or platforms and any(not any(value in (t['origin'],accounts['accounts'][t['account_id']]['provider']) for t in targets) for value in platforms):raise ValueError('PLATFORM_NOT_BOUND: select existing project origins/providers')
                 if entry.get('last_operation') and all(t['published'] and t.get('last_tree')==scan['tree_digest'] for t in targets):
                     old=self.public_plan(self.plan(entry['last_operation']));return {**old,'unchanged':True,'selected_platforms':[t['origin'] for t in targets]}
                 requires=any(t['create'] or not t['published'] for t in targets)
+                duplicate_audit=self.duplicate_check(project) if requires else None
                 preview={'name':entry['name'],'private':entry['private'],'github_source':entry['github_source'],'mirror_notice':'non-GitHub targets: 此为镜像站 + GitHub original URL','branch':'main','targets':[{k:v for k,v in t.items() if k!='expected'} for t in targets],'tree_digest':scan['tree_digest'],'file_count':scan['files'],'excluded':scan['excluded'],'database_examples':scan['databases'],'history':'sanitized-only','automatic_updates':True}
+                if duplicate_audit:preview['duplicate_check']=duplicate_audit
+                preview['branch']=targets[0]['branch'] if len({t['branch'] for t in targets})==1 else 'per-target'
                 body={'project_id':ident,'tree':scan['tree_digest'],'targets':targets,'epoch':accounts['epoch'],'private':entry['private'],'parent':entry['last_commit']}
+                if duplicate_audit:
+                    from .repositories import fingerprint
+                    body['duplicate_check']=fingerprint(duplicate_audit)
                 operation=digest(body);old=self.store.load('plans/'+operation)
                 if old:return self.public_plan(old)
                 directory=self.home/'exports'/operation
@@ -160,6 +191,13 @@ class Engine:
             if plan['state']!='prepared':return self.reconcile_locked(plan)
             if plan['requires_confirmation'] and confirmation_digest!=plan['plan_hash']:raise ValueError('FIRST_PUBLICATION_APPROVAL_REQUIRED: show the full preview and obtain explicit approval before creating repositories/publishing')
             if self.store.accounts()['epoch']!=plan['epoch']:raise ValueError('ACCOUNT_CHANGED: prepare a new preview with the selected identity')
+            active=self.registry()['projects'][plan['project_id']]['targets']
+            if any(t['registry_index']>=len(active) or any(active[t['registry_index']].get(k)!=t.get(k) for k in ('account_id','origin','owner','name','branch')) for t in plan['targets']):raise ValueError('PROJECT_TARGETS_CHANGED: prepare the selected reuse/new-repository targets again')
+            if plan['requires_confirmation']:
+                from .repositories import fingerprint
+                report=plan['preview'].get('duplicate_check')
+                if not report or not report.get('complete') or time.time()-report['checked_at']>1800:raise ValueError('DUPLICATE_CHECK_REQUIRED: refresh the complete personal repository comparison before approval')
+                if fingerprint(self.duplicate_check(plan['project']))!=fingerprint(report):raise ValueError('REPOSITORY_INVENTORY_CHANGED: recheck similar repositories and show a fresh first-publication preview')
             directory=self.home/'exports'/operation_id;verify_export(directory,plan['manifest'],self.known_secrets())
             with tempfile.TemporaryDirectory(prefix='publisher-recheck-') as temporary:
                 fresh=build(plan['project'],Path(temporary)/'export',self.known_secrets(),plan['preview']['github_source'])

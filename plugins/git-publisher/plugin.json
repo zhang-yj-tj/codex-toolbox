@@ -1,21 +1,30 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "git-publisher",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Independent GitHub/Gogs/Gitea publishing with encrypted multi-account login, sanitized source-only history, runnable synthetic database examples, approved first publication and persistent automatic updates.",
-  "author": {"name": "zhang-yj"},
+  "author": {
+    "name": "zhang-yj"
+  },
   "repository": "https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox",
   "license": "MIT",
-  "extensions": {"com.openai": {
-    "requires_local_executor": true,
-    "onboardingSkill": "./skills/publish-project/SKILL.md",
-    "interface": {
-      "displayName": "我的 Git 发布器",
-      "shortDescription": "脱敏发布 GitHub 和自建 Git，示例数据、多账号及后续自动同步",
-      "developerName": "zhang-yj",
-      "category": "Developer Tools",
-      "capabilities": ["Read", "Write"],
-      "defaultPrompt": ["检查这个项目是否适合公开发布，准备脱敏副本和示例数据，再同步所有绑定的 Git 平台。"]
+  "extensions": {
+    "com.openai": {
+      "requires_local_executor": true,
+      "onboardingSkill": "./skills/publish-project/SKILL.md",
+      "interface": {
+        "displayName": "我的 Git 发布器",
+        "shortDescription": "GitHub/Gogs发布、查重、搜索、Issue、PR、分支、Release与CI",
+        "developerName": "zhang-yj",
+        "category": "Developer Tools",
+        "capabilities": [
+          "Read",
+          "Write"
+        ],
+        "defaultPrompt": [
+          "检查这个项目是否适合公开发布，准备脱敏副本和示例数据，再同步所有绑定的 Git 平台。"
+        ]
+      }
     }
-  }}
+  }
 }

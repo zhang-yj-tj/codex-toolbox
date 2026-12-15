@@ -23,6 +23,7 @@ CATALOG = {"marketplace":"codex-toolbox","marketplace_source":feedback.SOURCE,
 REPORT = {"plugin_id":"watermarks-remover","plugin_version":"0.1.0","signature":"fixture-clean-failure",
           "summary":"合成的清理失败","steps":["运行隔离夹具"],"expected":"生成清理结果","actual":"返回错误",
           "error":"Authorization: Bearer synthetic-secret\nhttps://example.test/path?token=synthetic-token\nC:\\Users\\Test\\private.txt"}
+PROOF={'passed':True,'original_reproduction':'Synthetic original failure reproduced in the isolated fixture','after_fix':'The exact synthetic reproduction passes after the fix','method':'isolated integration fixture'}
 
 
 class FakeGogs:
@@ -32,6 +33,7 @@ class FakeGogs:
         self.closes = 0
         self.drop = False
         self.offline = False
+        self.edits=0;self.appends=0
 
     def find(self,report_id):
         if self.offline:
@@ -43,7 +45,7 @@ class FakeGogs:
 
     def create(self,record):
         self.posts += 1
-        self.issue = {"number":1,"url":feedback.ORIGIN + feedback.REPO + "/issues/1","state":"open","comments":[]}
+        self.issue = {"number":1,"url":feedback.ORIGIN + feedback.REPO + "/issues/1","state":"open","title":record['title'],'body':record['body'],"comments":[]}
         if self.drop:
             raise TimeoutError("response lost")
 
@@ -52,9 +54,25 @@ class FakeGogs:
         self.issue["state"] = "closed"
         if self.drop:
             raise TimeoutError("response lost")
+    def update(self,record):
+        if self.issue['body']!=record['body'] or self.issue['title']!=record['title']:self.edits+=1
+        self.issue.update(body=record['body'],title=record['title'])
+        if self.drop:raise TimeoutError('response lost')
+    def append(self,record):
+        marker='PLUGIN-FEEDBACK-UPDATE: '+record['update_digest']
+        if not any(marker in value for value in self.issue['comments']):self.appends+=1;self.issue['comments'].append(marker+'\n\n'+record['update_body'])
+        if self.drop:raise TimeoutError('response lost')
 
 
 class FeedbackTests(unittest.TestCase):
+    def test_detailed_issue_edits_and_supplements_do_not_create_duplicate_issues(self):
+        record=self.draft();self.engine.submit(record['id']);self.remote.drop=True
+        updated=self.engine.update(record['id'],{'sections':{'reproduction':{'reproduced':True,'steps':['isolated trigger'],'method':'fixture'},'root_cause':'Confirmed fixture cause','fix_plan':'Change the bound parser then replay the fixture'}})
+        self.assertEqual(updated['state'],'open');self.assertIn('Confirmed fixture cause',self.remote.issue['body'])
+        self.engine.update(record['id'],{'append':'Synthetic retest detail and remaining uncertainty'})
+        self.engine.update(record['id'],{'append':'Synthetic retest detail and remaining uncertainty'})
+        self.assertEqual((self.remote.posts,self.remote.edits,self.remote.appends),(1,1,1))
+        with self.assertRaisesRegex(ValueError,'FIX_NOT_VERIFIED'):self.engine.prepare_close(record['id'],{'resolution':'proposed fix','validation':'unit test only, original scenario not retested'})
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="toolbox-feedback-test-")
         self.home = Path(self.temp.name)
@@ -67,7 +85,7 @@ class FeedbackTests(unittest.TestCase):
     def draft(self):
         return self.engine.draft(copy.deepcopy(REPORT),CATALOG)
 
-    def test_draft_is_local_deduplicated_redacted_and_requires_confirmation(self):
+    def test_draft_is_local_deduplicated_redacted_then_submission_needs_no_approval(self):
         first = self.draft();second = self.draft()
         self.assertEqual(first["id"],second["id"])
         self.assertTrue(second["duplicate"])
@@ -75,8 +93,6 @@ class FeedbackTests(unittest.TestCase):
         for secret in ["synthetic-secret","synthetic-token","C:\\Users\\Test"]:
             self.assertNotIn(secret,content)
         self.assertNotIn("branch",first)
-        with self.assertRaises(ValueError):
-            self.engine.submit(first["id"],None)
         self.assertEqual(self.remote.posts,0)
         edited = copy.deepcopy(REPORT);edited["summary"] = "修正后的故障描述"
         revised = self.engine.draft(edited,CATALOG)
@@ -85,20 +101,21 @@ class FeedbackTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.engine.submit(first["id"],first["submit_digest"])
         self.assertEqual(self.remote.posts,0)
+        self.assertEqual(self.engine.submit(first['id'])['state'],'open');self.assertEqual(self.remote.posts,1)
 
-    def test_approved_submission_and_approved_close_each_execute_once(self):
+    def test_automatic_submission_and_verified_close_each_execute_once(self):
         record = self.draft()
-        opened = self.engine.submit(record["id"],record["submit_digest"])
+        opened = self.engine.submit(record["id"])
         self.assertEqual(opened["state"],"open")
         self.engine.submit(record["id"],record["submit_digest"])
         with self.assertRaises(ValueError):
             self.engine.prepare_close(record["id"],{"resolution":"looks fixed"})
-        plan = self.engine.prepare_close(record["id"],{"resolution":"修复了合成错误","validation":"隔离回归通过","fix_commit":"a"*40})
+        plan = self.engine.prepare_close(record["id"],{"resolution":"修复了合成错误","validation":"隔离回归通过","fix_commit":"a"*40,'verification':PROOF})
         self.assertEqual(self.engine.sync(record["id"])["state"],"close_prepared")
         with self.assertRaises(ValueError):
             self.engine.close(record["id"],record["submit_digest"])
         self.assertEqual(self.remote.closes,0)
-        self.assertEqual(self.engine.close(record["id"],plan["close_digest"])["state"],"closed")
+        self.assertEqual(self.engine.close(record["id"])["state"],"closed")
         self.engine.close(record["id"],plan["close_digest"])
         self.assertEqual((self.remote.posts,self.remote.closes),(1,1))
 
@@ -111,7 +128,7 @@ class FeedbackTests(unittest.TestCase):
             self.engine.submit(record["id"],record["submit_digest"])
         self.engine.save(record)
         self.engine.submit(record["id"],record["submit_digest"])
-        plan = self.engine.prepare_close(record["id"],{"resolution":"fixed","validation":"test passed"})
+        plan = self.engine.prepare_close(record["id"],{"resolution":"fixed","validation":"test passed",'verification':PROOF})
         changed = copy.deepcopy(plan);changed["close_body"] += "\nchanged"
         self.engine.save(changed)
         with self.assertRaises(ValueError):
@@ -123,7 +140,7 @@ class FeedbackTests(unittest.TestCase):
         self.assertEqual(self.engine.submit(record["id"],record["submit_digest"])["state"],"open")
         restarted = feedback.Feedback(self.home,self.remote)
         restarted.submit(record["id"],record["submit_digest"])
-        plan = restarted.prepare_close(record["id"],{"resolution":"fixed","validation":"test passed"})
+        plan = restarted.prepare_close(record["id"],{"resolution":"fixed","validation":"test passed",'verification':PROOF})
         self.assertEqual(restarted.close(record["id"],plan["close_digest"])["state"],"closed")
         self.assertEqual((self.remote.posts,self.remote.closes),(1,1))
 
@@ -147,7 +164,7 @@ class FeedbackTests(unittest.TestCase):
         pending = self.engine.check(updated)
         self.assertTrue(pending[0]["version_changed"])
         self.assertTrue(pending[0]["needs_actual_validation"])
-        self.assertTrue(pending[0]["close_requires_human_confirmation"])
+        self.assertFalse(pending[0]["close_requires_human_confirmation"])
         self.assertEqual(self.remote.closes,0)
 
     def test_cli_local_draft_and_missing_confirmation_do_not_require_real_credentials(self):
@@ -161,14 +178,14 @@ class FeedbackTests(unittest.TestCase):
         record = json.loads(result.stdout)
         result = subprocess.run(command + ["submit","--id",record["id"],"--feedback-home",str(data),"--credential-file",str(self.home / "not-created.dpapi")],capture_output=True,text=True,timeout=10)
         self.assertEqual(result.returncode,1)
-        self.assertIn("human approval",result.stdout)
+        self.assertIn("Isolated credential mode",result.stdout)
         self.assertFalse((self.home / "not-created.dpapi").exists())
 
 
 class NativeFormTests(unittest.TestCase):
     def test_real_http_cookie_csrf_redirect_create_close_protocol_and_duplicate_recovery(self):
         issues = {}
-        counts = {"create":0,"close":0}
+        counts = {"create":0,"close":0,'edit':0,'append':0}
         auth = "Basic " + base64.b64encode(b"zhang-yj:synthetic-only").decode()
         class Handler(BaseHTTPRequestHandler):
             def log_message(self,*unused):pass
@@ -193,30 +210,41 @@ class NativeFormTests(unittest.TestCase):
                 number = int(path.rsplit('/',1)[1]);item = issues[number]
                 content = ''.join('<div class="raw-content hide">'+html.escape(x)+'</div>' for x in [item['body'],*item['comments']])
                 value = "close" if item['state']=='open' else "reopen"
-                return self.reply(token+content+f'<div id="status-button" data-status-val="{value}"></div>')
+                edits=f'<span id="issue-title">{html.escape(item["title"])}</span><button id="save-edit-title" data-update-url="{feedback.REPO}/issues/{number}/title"></button><div class="edit-content-zone" data-update-url="{feedback.REPO}/issues/{number}/content"></div>'
+                return self.reply(token+content+edits+f'<div id="status-button" data-status-val="{value}"></div>')
             def do_POST(self):
                 data = parse_qs(self.rfile.read(int(self.headers['Content-Length'])).decode(),keep_blank_values=True)
                 if self.headers.get('Authorization')!=auth or 'fixture_csrf=1' not in self.headers.get('Cookie','') or data.get('_csrf')!=['fixture-token']:
                     return self.reply('csrf/auth',403)
                 if self.path == feedback.REPO + '/issues/new':
-                    number=len(issues)+1;issues[number]={'body':data['content'][0],'state':'open','comments':[]};counts['create']+=1
+                    number=len(issues)+1;issues[number]={'body':data['content'][0],'title':data['title'][0],'state':'open','comments':[]};counts['create']+=1
                 else:
                     number=int(self.path.split('/')[-2]);item=issues[number]
+                    if self.path.endswith('/content'):item['body']=data['content'][0];counts['edit']+=1;return self.reply('{}')
+                    if self.path.endswith('/title'):item['title']=data['title'][0];counts['edit']+=1;return self.reply('{}')
                     if data['content'][0]:item['comments'].append(data['content'][0])
-                    item['state']='closed';counts['close']+=1
+                    if data.get('status')==['close']:item['state']='closed';counts['close']+=1
+                    else:counts['append']+=1
                 return self.reply('',302,feedback.REPO+'/issues/'+str(number))
         server = ThreadingHTTPServer(('127.0.0.1',0),Handler)
         thread = threading.Thread(target=server.serve_forever,daemon=True);thread.start()
         try:
-            with tempfile.TemporaryDirectory(prefix='feedback-native-http-') as directory,patch.object(feedback,'ORIGIN',f'http://127.0.0.1:{server.server_address[1]}'):
-                engine=feedback.Feedback(directory,feedback.Gogs('synthetic-only'))
+            sys.path.insert(0,str(ROOT/'plugins/git-publisher'))
+            from publisher import native_gogs
+            with tempfile.TemporaryDirectory(prefix='feedback-native-http-') as directory,patch.object(native_gogs,'ORIGIN',f'http://127.0.0.1:{server.server_address[1]}'):
+                engine=feedback.Feedback(directory,native_gogs.Gogs('synthetic-only'))
                 record=engine.draft(copy.deepcopy(REPORT),CATALOG)
                 self.assertEqual(engine.submit(record['id'],record['submit_digest'])['state'],'open')
                 self.assertEqual(engine.sync(record['id'])['issue']['number'],1)
-                plan=engine.prepare_close(record['id'],{'resolution':'fixture fixed','validation':'offline fixture passed'})
+                self.assertEqual(engine.update(record['id'],{'title':'Synthetic detailed issue','sections':{'root_cause':'Synthetic parser cause','fix_plan':'Use the bound native action'}})['state'],'open')
+                self.assertEqual(engine.update(record['id'],{'append':'Synthetic post-fix replay observations'})['state'],'open')
+                plan=engine.prepare_close(record['id'],{'resolution':'fixture fixed','validation':'offline fixture passed','verification':PROOF})
+                title=issues[1]['title'];issues[1]['title']='Changed original scenario'
+                with self.assertRaisesRegex(ValueError,'ISSUE_CHANGED'):native_gogs.Gogs('synthetic-only').close(plan)
+                self.assertEqual(counts['close'],0);issues[1]['title']=title
                 self.assertEqual(engine.close(record['id'],plan['close_digest'])['state'],'closed')
                 engine.close(record['id'],plan['close_digest'])
-                self.assertEqual(counts,{'create':1,'close':1})
-                self.assertEqual(len(issues[1]['comments']),1)
+                self.assertEqual(counts,{'create':1,'close':1,'edit':2,'append':1})
+                self.assertEqual(len(issues[1]['comments']),2)
         finally:
             server.shutdown();server.server_close();thread.join(timeout=5)

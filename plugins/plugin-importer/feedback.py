@@ -1,4 +1,4 @@
-"""Human-confirmed problem-report Issues, with durable local drafts and reconciliation."""
+"""Automatic, detailed problem-report Issues with durable drafts and verified closure."""
 from contextlib import contextmanager
 from html.parser import HTMLParser
 import base64
@@ -6,6 +6,7 @@ import hashlib
 import http.cookiejar
 import json
 import os
+import platform
 from pathlib import Path
 import re
 import tempfile
@@ -254,7 +255,7 @@ class Feedback:
         if not isinstance(data,dict) or len(encode(data)) > 128*1024:
             raise ValueError("Invalid or oversized problem report")
         required = {"plugin_id","plugin_version","signature","summary","steps","expected","actual"}
-        if set(data) - (required | {"environment","error","occurrence"}) or required - set(data):
+        if set(data) - (required | {"environment","error","occurrence","reproduction","impact","frequency","root_cause","fix_plan","workaround","verification","limitations"}) or required - set(data):
             raise ValueError("Supply the documented report fields only")
         plugins = {p["id"] for p in catalog["plugins"]}
         if data["plugin_id"] not in plugins or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*",data["plugin_id"]):
@@ -266,6 +267,11 @@ class Feedback:
         if not isinstance(data["steps"],list) or not data["steps"] or any(not isinstance(x,str) for x in data["steps"]):
             raise ValueError("Provide reproduction steps as a non-empty string list")
         data = sanitize(data)
+        data.setdefault('environment',{'os':os.name,'python':platform.python_version(),'plugin_version':data['plugin_version']})
+        data.setdefault('reproduction',{'reproduced':False,'status':'Not yet independently reproduced; steps above are observations until actually replayed'})
+        data.setdefault('root_cause','Unconfirmed: distinguish hypotheses from causes established by actual tests')
+        data.setdefault('fix_plan','Investigate the exact failing path, preserve existing behavior and replay the original reproduction before claiming a fix')
+        data.setdefault('limitations','Do not attach credentials, original databases, cookies, personal records or unsanitized logs')
         identity = {k:data.get(k,"1") for k in ["plugin_id","plugin_version","signature","occurrence"]}
         report_id = digest(identity)[:32]
         title = "[plugin-feedback:" + report_id + "] " + data["plugin_id"] + ": " + data["summary"].replace("\n"," ")[:100]
@@ -295,7 +301,7 @@ class Feedback:
         return [{"id":r["id"],"plugin_id":r["plugin_id"],"reported_version":r["plugin_version"],
                  "current_version":versions.get(r["plugin_id"]),"state":r["state"],"issue":r.get("issue"),
                  "version_changed":versions.get(r["plugin_id"]) not in {None,r["plugin_version"]},
-                 "needs_actual_validation":True,"close_requires_human_confirmation":True}
+                 "needs_actual_validation":True,"close_requires_human_confirmation":False}
                 for r in self.list() if r["state"] != "closed"]
 
     def reconcile_record(self,record):
@@ -303,6 +309,13 @@ class Feedback:
         if issue:
             record["issue"] = {k:issue[k] for k in ["number","url","state"]}
             record["state"] = "closed" if issue["state"] == "closed" else "close_prepared" if record["state"] == "close_prepared" else "open"
+            pending=record.get('pending_update')
+            if pending:
+                matched=(issue.get('body')==pending['body'] and issue.get('title')==pending['title']) if pending['kind']=='edit' else any(pending['marker'] in value for value in issue.get('comments',[]))
+                if matched:
+                    if pending['kind']=='edit':record.update(body=pending['body'],title=pending['title'],submit_digest=pending['submit_digest'])
+                    record.pop('pending_update',None)
+                else:record['state']='update_unknown'
             self.save(record)
         return record
 
@@ -310,11 +323,11 @@ class Feedback:
         with lock(self.home):
             return self.reconcile_record(self.load(report_id))
 
-    def submit(self,report_id,confirmation):
+    def submit(self,report_id,confirmation=None):
         with lock(self.home):
             record = self.load(report_id)
-            if confirmation != record["submit_digest"] or confirmation != submission_digest(record):
-                raise ValueError("Show the complete report and obtain user approval for its submit_digest")
+            if record['submit_digest']!=submission_digest(record) or confirmation is not None and confirmation!=record['submit_digest']:
+                raise ValueError('Report content digest changed; regenerate the sanitized report, do not bypass integrity')
             if record["state"] != "draft":
                 return self.reconcile_record(record)
             existing = self.remote.find(report_id)
@@ -339,8 +352,10 @@ class Feedback:
             return result
 
     def prepare_close(self,report_id,evidence):
-        if not isinstance(evidence,dict) or set(evidence) - {"resolution","validation","fix_commit","fixed_version"} or not all(isinstance(evidence.get(k),str) and evidence[k].strip() for k in ["resolution","validation"]):
+        if not isinstance(evidence,dict) or set(evidence) - {"resolution","validation","fix_commit","fixed_version","root_cause","changes","regressions","limitations","verification"} or not all(isinstance(evidence.get(k),str) and evidence[k].strip() for k in ["resolution","validation"]):
             raise ValueError("Closing requires a resolution and actual validation evidence")
+        verification=evidence.get('verification')
+        if not isinstance(verification,dict) or verification.get('passed') is not True or any(not isinstance(verification.get(k),str) or not verification[k].strip() for k in ('original_reproduction','after_fix','method')):raise ValueError('FIX_NOT_VERIFIED: record original reproduction, actual post-fix observation and test method; supplement the open Issue instead of closing')
         evidence = sanitize(evidence)
         with lock(self.home):
             record = self.load(report_id)
@@ -348,20 +363,25 @@ class Feedback:
                 raise ValueError("Reconcile to an open recorded Issue before preparing closure")
             record["close_body"] = "# 修复验证\n\n" + "\n\n".join("## " + k + "\n\n" + str(v) for k,v in evidence.items())
             record["close_digest"] = closure_digest(record)
+            record['verification']=evidence['verification']
             record["state"] = "close_prepared"
             self.save(record)
             return record
 
-    def close(self,report_id,confirmation):
+    def close(self,report_id,confirmation=None):
         with lock(self.home):
             record = self.load(report_id)
-            if confirmation != record.get("close_digest") or not confirmation or confirmation != closure_digest(record):
-                raise ValueError("Show the fix/validation and obtain user approval for close_digest")
+            if record['state']=='closed':return self.reconcile_record(record)
+            if not record.get('close_body'):raise ValueError('Prepare actual fix evidence before automatic closure')
+            if record.get('close_digest')!=closure_digest(record) or confirmation is not None and confirmation!=record['close_digest']:raise ValueError('Fix-evidence digest changed; prepare verified closure again')
+            verification=record.get('verification')
+            if not isinstance(verification,dict) or verification.get('passed') is not True or any(not verification.get(k) for k in ('original_reproduction','after_fix','method')):raise ValueError('FIX_NOT_VERIFIED: keep the Issue open')
             if record["state"] != "close_prepared":
                 return self.reconcile_record(record)
             status = self.remote.status(record["issue"]["number"],report_id)
             if status["state"] == "closed":
                 return self.reconcile_record(record)
+            if 'body' in status and status['body'].rstrip()!=record['body'].rstrip():raise ValueError('ISSUE_CHANGED: refresh and actually retest the current report before closing')
             record["state"] = "closing"
             self.save(record)
             try:
@@ -378,3 +398,35 @@ class Feedback:
             record["state"] = "close_unknown"
             self.save(record)
             return record
+
+    def update(self,report_id,data):
+        if not isinstance(data,dict) or set(data)-{'title','sections','append'} or not data or len(encode(data))>128*1024:raise ValueError('Use title, detailed sections or append for a report update')
+        data=sanitize(data)
+        with lock(self.home):
+            record=self.load(report_id)
+            if record.get('pending_update'):return self.reconcile_record(record)
+            if not record.get('issue'):raise ValueError('Submit/reconcile the existing report before updating')
+            remote=self.remote.status(record['issue']['number'],report_id)
+            if data.get('append'):
+                if set(data)!={'append'} or not isinstance(data['append'],str):raise ValueError('append must be one sanitized text field')
+                record.update(update_body=data['append'],update_digest=digest({'report':report_id,'append':data['append']}))
+                record['pending_update']={'kind':'append','marker':'PLUGIN-FEEDBACK-UPDATE: '+record['update_digest']}
+                action=self.remote.append
+            else:
+                body=remote.get('body',record['body']);record['expected_body_hash']=digest(body)
+                sections=data.get('sections',{})
+                if not isinstance(sections,dict) or any(not re.fullmatch('[a-z][a-z_]{0,40}',name) for name in sections):raise ValueError('Use named structured report sections')
+                for name,value in sections.items():
+                    replacement='## '+name+'\n\n'+(value if isinstance(value,str) else encode(value))+'\n\n'
+                    pattern=r'(?ms)^## '+re.escape(name)+r'\n\n.*?(?=^## |\Z)'
+                    body=re.sub(pattern,lambda unused:replacement,body) if re.search(pattern,body) else body.rstrip()+'\n\n'+replacement
+                title=data.get('title',remote.get('title',record['title']))
+                if not isinstance(title,str) or not title.strip():raise ValueError('Nonempty title required')
+                pending={**record,'body':body.rstrip(),'title':title}
+                record['pending_update']={'kind':'edit','body':pending['body'],'title':title,'submit_digest':submission_digest(pending)}
+                action=lambda value:self.remote.update({**value,'body':pending['body'],'title':title})
+            record['state']='updating';self.save(record)
+            try:action(record)
+            except Exception:record['state']='update_unknown';self.save(record)
+            try:return self.reconcile_record(record)
+            except Exception:record['state']='update_unknown';self.save(record);return record

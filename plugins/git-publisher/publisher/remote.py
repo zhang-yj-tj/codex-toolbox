@@ -1,6 +1,6 @@
 """Fixed API adapters and bounded Git calls; credentials never enter argv or URLs."""
 from pathlib import Path
-from urllib.parse import urlsplit,quote
+from urllib.parse import urlsplit,quote,urlencode,parse_qs
 import base64,json,os,re,shutil,subprocess,tempfile,urllib.error,urllib.request
 
 def origin(value):
@@ -22,16 +22,21 @@ class Client:
         self.account=account;self.origin=origin(account['origin']);self.provider=account['provider']
         if self.provider not in ('github','gogs','gitea'):raise ValueError('Unsupported provider')
         self.api=('https://api.github.com' if self.origin=='https://github.com' else self.origin+'/api/v3') if self.provider=='github' else self.origin+'/api/v1'
-    def request(self,path,body=None,missing=False,method=None):
+    def request(self,path,body=None,missing=False,method=None,query=None,with_headers=False):
         if not path.startswith('/') or '?' in path or '\n' in path:raise ValueError('Invalid fixed API path')
-        token=self.account['token']
-        headers={'Authorization':('Bearer ' if self.provider=='github' else 'token ')+token,'Accept':'application/json','User-Agent':'codex-toolbox-git-publisher','Content-Type':'application/json'}
-        request=urllib.request.Request(self.api+path,headers=headers,data=json.dumps(body).encode() if body is not None else None,method=method)
+        legacy=self.account.get('credential_source')=='plugin-importer-gogs'
+        if legacy and (body is not None or method not in (None,'GET')):raise ValueError('API_TOKEN_REQUIRED: legacy password is reused for marketplace Git/Issue transport; use the login window for general API writes')
+        headers={'Accept':'application/json','User-Agent':'codex-toolbox-git-publisher','Content-Type':'application/json'}
+        if not legacy:headers['Authorization']=('Bearer ' if self.provider=='github' else 'token ')+self.account['token']
+        if query is not None and (not isinstance(query,dict) or any(not isinstance(k,str) or not isinstance(v,(str,int)) for k,v in query.items())):raise ValueError('Invalid fixed API query')
+        url=self.api+path+('?' + urlencode(query) if query else '')
+        request=urllib.request.Request(url,headers=headers,data=json.dumps(body).encode() if body is not None else None,method=method)
         try:
             with urllib.request.build_opener(NoRedirect()).open(request,timeout=25) as response:
                 data=response.read(2*1024*1024+1)
                 if len(data)>2*1024*1024:raise ValueError('API_RESPONSE_TOO_LARGE')
-                return json.loads(data) if data else None
+                value=json.loads(data) if data else None
+                return {'data':value,'headers':dict(response.headers)} if with_headers else value
         except urllib.error.HTTPError as error:
             if missing and error.code==404:return None
             if error.code==401:raise ValueError('AUTH_EXPIRED: reauthenticate this account; saved credentials were preserved') from None
@@ -40,7 +45,47 @@ class Client:
         except (urllib.error.URLError,TimeoutError,OSError):raise ValueError('API_UNAVAILABLE: retain login and inspect status; no browser publication fallback') from None
         except (json.JSONDecodeError,UnicodeDecodeError):raise ValueError('API_INVALID_RESPONSE: check the server endpoint') from None
     def identity(self):
+        if self.account.get('credential_source')=='plugin-importer-gogs':
+            from .legacy import verify
+            verify(self.account);return self.account['login']
         value=self.request('/user');return slug(value.get('login') or value.get('username'))
+    def pages(self,path,query=None,max_pages=100):
+        """Read every advertised page; partial inventories never authorize creation."""
+        params=dict(query or {});params.update(per_page=100,limit=100,page=1);items=[];seen=set()
+        for unused in range(max_pages):
+            marker=json.dumps(params,sort_keys=True)
+            if marker in seen:raise ValueError('PAGINATION_LOOP: inventory is incomplete')
+            seen.add(marker);result=self.request(path,query=params,with_headers=True);value=result['data']
+            rows=value.get('items',value.get('data',[])) if isinstance(value,dict) else value
+            if not isinstance(rows,list):raise ValueError('INVALID_LIST_RESPONSE')
+            items.extend(rows);headers={k.lower():v for k,v in result['headers'].items()};link=headers.get('link','')
+            next_url=next((m[0] for m in re.findall(r'<([^>]+)>\s*;\s*rel="(\w+)"',link) if m[1]=='next'),None)
+            if next_url:
+                parsed=urlsplit(next_url);base=urlsplit(self.api)
+                if parsed.scheme!=base.scheme or parsed.netloc!=base.netloc or parsed.path!=base.path+path or parsed.username or parsed.password or parsed.fragment:raise ValueError('PAGINATION_DESTINATION_REFUSED')
+                params={k:v[-1] for k,v in parse_qs(parsed.query).items()}
+            elif len(rows)>=100:params['page']=int(params.get('page',1))+1
+            else:return items
+        raise ValueError('PAGINATION_LIMIT: complete inventory unavailable; repository creation is blocked')
+    def owned_repositories(self):
+        repos=[r for r in self.pages('/user/repos',{'affiliation':'owner','sort':'full_name','visibility':'all'}) if (r.get('owner',{}).get('login') or r.get('owner',{}).get('username') or '').casefold()==self.account['login'].casefold()]
+        if self.provider=='github':
+            result=self.request('/user',with_headers=True);profile=result['data'];expected=profile.get('owned_private_repos')
+            headers={k.lower():v for k,v in result['headers'].items()}
+            scopes={scope.strip() for scope in headers.get('x-oauth-scopes','').split(',')}
+            public=profile.get('public_repos')
+            private_count=sum(bool(r.get('private')) for r in repos)
+            # Full classic/OAuth repo scope covers private repositories even
+            # without read:user, which controls private profile fields only.
+            private_verified=(private_count==expected if type(expected) is int else 'repo' in scopes)
+            if not private_verified or type(public) is not int or sum(not r.get('private') for r in repos)!=public:raise ValueError('PERSONAL_INVENTORY_VISIBILITY_UNVERIFIED: use a token that can enumerate all owned public/private repositories; do not infer absence from a restricted list')
+        return repos
+    def readme(self,owner,name):
+        value=self.request('/repos/'+slug(owner)+'/'+slug(name)+'/readme',missing=True)
+        if not value:return ''
+        if value.get('encoding')!='base64' or value.get('size',0)>128*1024:raise ValueError('README_UNINSPECTABLE')
+        try:return base64.b64decode(value.get('content',''),validate=False).decode('utf-8')[:50000]
+        except (ValueError,UnicodeDecodeError):raise ValueError('README_UNINSPECTABLE') from None
     def repository(self,owner,name):return self.request('/repos/'+slug(owner)+'/'+slug(name),missing=True)
     def create(self,owner,name,private,github_source=None):
         path='/user/repos' if owner==self.account['login'] else '/orgs/'+slug(owner)+'/repos'
@@ -51,6 +96,7 @@ class Client:
         if self.provider=='github':return 'github-original'
         notice='此为镜像站；GitHub 原站：'+github_source
         if metadata.get('description')==notice:return 'description-and-readme'
+        if self.account.get('credential_source')=='plugin-importer-gogs':return 'readme-legacy-api-unavailable'
         try:self.request('/repos/'+slug(owner)+'/'+slug(name),{'description':notice},method='PATCH')
         except ValueError as error:
             if str(error).startswith(('API_HTTP_404:','API_HTTP_405:','API_HTTP_501:')):return 'readme-api-edit-unavailable'

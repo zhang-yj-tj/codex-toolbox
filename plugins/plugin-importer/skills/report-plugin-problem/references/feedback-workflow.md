@@ -1,69 +1,80 @@
-# 问题记录命令与数据
+# 自动Issue命令与数据
 
-使用插件根 `main.py`，Python 3.11+。Windows 默认记录在 `%LOCALAPPDATA%/CodexToolbox/plugin-importer/feedback`，其他平台默认 `~/.local/share/codex-toolbox/plugin-importer/feedback`。可用 `--feedback-home DIR` 指定隔离数据目录。目录和加密凭据位于安装包之外，更新时保留。本地记录可以跨会话继续使用；跨电脑不自动同步本地记录。
+ENTRY是导入器根main.py。首次引导先由管理器安装git-publisher 0.2.0+；现有市场密码按引用复用，不复制或二次索要。全部远端操作由Git插件承担。报告保存在源码之外。
 
-## 报告格式
+## 报告
 
 ```json
 {
-  "plugin_id": "watermarks-remover",
-  "plugin_version": "0.1.0",
-  "signature": "clean/png/operation-error",
-  "summary": "清理 PNG 时返回错误",
-  "steps": ["输入最小测试文件", "执行清理并核对结果"],
-  "expected": "生成清理副本",
-  "actual": "未生成，返回错误",
-  "environment": {"os": "Windows", "python": "3.12"},
-  "error": "仅保留必要且已脱敏的错误摘要"
+  "plugin_id": "example-plugin",
+  "plugin_version": "1.0.0",
+  "signature": "component/native-action-not-recognized",
+  "summary": "特定页面的原生按钮未被识别",
+  "steps": ["准备合成测试页面与已登录角色", "调用指定读取工具", "观察动作列表缺少该按钮"],
+  "expected": "返回绑定目标的原生动作ID",
+  "actual": "页面存在按钮但动作列表不包含它",
+  "environment": {"os": "Windows", "role": "teacher", "mode": "background"},
+  "reproduction": {"reproduced": false, "status": "待实际复验；不要把模板示例当证据"},
+  "impact": "当前已知受影响的操作范围",
+  "frequency": "实际观察次数或尚不确定",
+  "root_cause": "未证实；仅列已观察事实和有依据的假设",
+  "fix_plan": "追踪识别分支，修复后重放最小复现并验证重复执行",
+  "limitations": "不附账号、原库或原始敏感日志"
 }
 ```
 
-signature 是同一故障的稳定标识，避免每次把时间戳/机器目录当成新问题；相同 ID、版本、signature 和 occurrence（默认 1）确定同一记录。确实修复关闭后再次发生的独立事件可显式设置新的 occurrence，并在新预览中说明。不要为了绕过去重或超时状态自动换 occurrence。
-
-辅助脱敏会移除常见认证行、令牌、密钥块、URL 凭据/查询/fragment 及个人路径；无法保证识别所有秘密，仍须人工检查完整预览。不自动上传源日志、附件或二进制文件。
+plugin_id须在市场中，版本为实际受影响版本；signature+occurrence保证同故障复用同id。缺环境/原因/复现等会标注未确认，不能伪造。原复现和后续补充都保持脱敏。
 
 ```text
 python ENTRY feedback draft --repo REPO --input report.json
-python ENTRY feedback preview --id ID
-python ENTRY feedback list
-```
-
-以上操作仅本地，不读密码、不请求 Gogs。draft 校验插件来自该市场，可记录实际使用的旧版本。同一问题尚在 draft 时可重跑 draft 修正内容，产生新摘要，使旧批准失效；已提交的记录不自动改远端正文。完整正文与 submit_digest 是本次确认对象；没有用户明确同意，停在这里。
-
-```text
-python ENTRY feedback submit --id ID --confirm SUBMIT_DIGEST
+python ENTRY feedback submit --id ID
 python ENTRY feedback sync --id ID
 python ENTRY feedback check --repo REPO
 ```
 
-submit 在确认摘要匹配之后才读取已有加密凭据，向固定 Gogs 建 Issue。当前 Gogs 0.14.4 的 Issue 表单允许 Basic 身份，使用真实 `_csrf` 表单字段及 Cookie；无登录绕过，不创建匿名入口，不改服务器权限。复用 0.1.3 的 setup，密码缺失时由本机遮罩窗口初始化；不把密码放报告、参数或输出。
+不再需要--confirm。旧--confirm仅兼容校验内容摘要，不代表或要求人工批准；内容被改动时拒绝陈旧摘要。submit_unknown等状态不新建报告重发。
 
-固定仓库：`https://git.home.zhangyjfile.top:8088/toolbox/codex-toolbox`；账号 zhang-yj。不调用 GitHub、不创建 PR、不创建任何 Git 分支或工作树，也不改 main 源码来保存报告。源代码修复由当前任务直接在 main 原源码处理。
+## 编辑与补充
 
-## 修复及关闭
+```json
+{"sections":{"root_cause":"实际证实的原因、证据与位置","fix_plan":"计划或已经实施的具体改动","reproduction":{"reproduced":true,"method":"填写实际执行的方法","observations":"真实观察"}}}
+```
+
+或单独补充：
+
+```json
+{"append":"新的脱敏观察、验证进度或修复思路；同内容使用同摘要去重"}
+```
+
+```text
+python ENTRY feedback update --id ID --input update.json
+```
+
+sections修改原报告部分；append追加去重评论；title可按明确编辑需要修改。保留PLUGIN-FEEDBACK-ID，编辑前读取实际正文并核对原内容，不覆盖外部变化。update_unknown先sync核验，不把未知当成功或再开新Issue。
+
+## 实测修复与关闭
 
 ```json
 {
-  "resolution": "具体修复内容",
-  "validation": "原复现步骤的真实验证结果；说明模拟和真实平台边界",
-  "fix_commit": "适用时填写实际修复提交",
-  "fixed_version": "适用时填写实际修复版本"
+  "resolution": "修复思路及为何能解决原故障",
+  "root_cause": "由实际复现证实的原因",
+  "changes": "具体文件、关键行为变化与保留行为",
+  "validation": "实际执行的原复现与回归，分别说明真实平台/模拟范围",
+  "fix_commit": "实际修复提交",
+  "fixed_version": "实际发布版本",
+  "verification": {
+    "passed": true,
+    "original_reproduction": "实际复现前失败记录；不得照抄模板",
+    "after_fix": "实际重放后的通过观察",
+    "method": "实际工具、步骤及证据位置"
+  },
+  "limitations": "未验收的剩余范围"
 }
 ```
 
-resolution、validation 必填；其余字段可省略。版本升级不等于修复成功。
-
 ```text
 python ENTRY feedback prepare-close --id ID --input fix-evidence.json
-python ENTRY feedback close --id ID --confirm CLOSE_DIGEST
+python ENTRY feedback close --id ID
 ```
 
-prepare-close 仅生成本地预览及 close_digest；必须展示并等待人确认后才 close。close 用原生评论表单写入修复证据并设置 status=close；读回状态，已处理记录不重复写。两种摘要不能互换，正文或关闭依据变化后旧批准失效。
-
-## 重复请求和响应丢失
-
-记录由跨进程锁与原子文件写入保护。提交前持久记录 submitting，远端通过正文首行 `PLUGIN-FEEDBACK-ID` 查找对应问题；在固定仓库内分页扫描 open/closed，摘要绑定预览内容。已存在时复用，不重复提出。
-
-任何异常/超时后先读取远端：查到即同步结果；无法确认时保留 submit_unknown 或 close_unknown，不自动重复 POST。只读 sync 可以在下次会话恢复状态；未核验不等于失败。关闭评论带独立标识，若上次评论已到达而状态未关闭，新一次经人工确认的关闭只补状态，不重复评论。技术冲突/模板不匹配应报告问题，不盲目猜接口或跳过确认。
-
-本次源码与测试不提出/关闭真实生产 Issue。真实账号表单仅可只读预检；首次真实提交与关闭仍分别等待用户确认。网页模板与认证行为需以目标服务器为准。
+无人工等待；代码要求实际验证声明及具体观察，Agent必须来自真实工具实测，不能自己编造。未满足就update补充并保持打开。close写修复记录并关闭、读回；已关闭不重复评论。版本变化不是验证通过。关闭前正文变化会拒绝，需要重新理解并实测。

@@ -20,7 +20,10 @@ class FakeHost:
  def client(self,account):
   host=self
   class API:
+   origin=account['origin'];provider=account['provider']
    def identity(self):return account['login']
+   def owned_repositories(self):return [{'id':number,'name':key[2],'owner':{'login':key[1]},'private':value['private'],'description':value.get('description','')} for number,(key,value) in enumerate(host.repos.items()) if key[0]==account['origin'] and key[1]==account['login']]
+   def readme(self,owner,name):return 'Synthetic repository'
    def key(self,owner,name):return (account['origin'],owner,name)
    def repository(self,owner,name):return host.repos.get(self.key(owner,name))
    def git_url(self,owner,name):return account['origin']+'/'+owner+'/'+name+'.git'
@@ -160,7 +163,7 @@ class PublisherTests(unittest.TestCase):
  def test_mcp_discovery_and_health_need_no_connector_credential_or_state_write(self):
   home=self.root/'unconfigured';messages=[{'jsonrpc':'2.0','id':1,'method':'initialize','params':{}},{'jsonrpc':'2.0','id':2,'method':'tools/list'},{'jsonrpc':'2.0','id':3,'method':'tools/call','params':{'name':'health','arguments':{}}}]
   result=subprocess.run([sys.executable,'-B',str(PLUGIN/'main.py'),'--home',str(home),'--stdio'],input='\n'.join(json.dumps(x) for x in messages)+'\n',text=True,capture_output=True,timeout=20)
-  self.assertEqual(result.returncode,0,result.stderr);responses=[json.loads(line) for line in result.stdout.splitlines()];self.assertEqual(len(responses[1]['result']['tools']),14)
+  self.assertEqual(result.returncode,0,result.stderr);responses=[json.loads(line) for line in result.stdout.splitlines()];self.assertTrue({'health','search_github','prepare_forge_action','pull_requests'}.issubset({t['name'] for t in responses[1]['result']['tools']}))
   health=json.loads(responses[2]['result']['content'][0]['text']);self.assertFalse(health['openai_github_required']);self.assertFalse(health['browser_publication_fallback']);self.assertFalse(home.exists())
 
 class ScannerTests(unittest.TestCase):

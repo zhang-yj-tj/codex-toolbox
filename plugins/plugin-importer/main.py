@@ -227,13 +227,13 @@ def publish(repo,store):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action",choices=["setup","status","publish","feedback"],nargs="?",default="setup")
-    parser.add_argument("feedback_action",nargs="?",choices=["draft","preview","list","check","submit","sync","prepare-close","close"])
+    parser.add_argument("feedback_action",nargs="?",choices=["draft","preview","list","check","submit","sync","update","prepare-close","close"])
     parser.add_argument("--repo",type=Path)
     parser.add_argument("--credential-file",type=Path,help="Isolated credential file for testing; never use a repository path for real credentials")
     parser.add_argument("--feedback-home",type=Path,help="Explicit isolated feedback data directory")
     parser.add_argument("--input",type=Path,help="Report or fix-evidence JSON; no passwords")
     parser.add_argument("--id",dest="report_id")
-    parser.add_argument("--confirm",help="Preview digest: supply only after the human approves that exact action")
+    parser.add_argument("--confirm",help="Optional legacy integrity digest; Issue submission/verified closure no longer needs human approval")
     args = parser.parse_args()
     if args.action == "feedback":
         return feedback_command(args)
@@ -241,13 +241,18 @@ def main():
         raise ValueError("A feedback subcommand must follow feedback")
     store = credential_store(args)
     if args.action == "setup":
+        import publisher_bridge
+        dependency=publisher_bridge.bootstrap(args.repo) if not args.credential_file else {'isolated_setup':True,'installation_not_requested':True}
         result = setup(store)
+        if not args.credential_file:
+            result['git_publisher']=dependency;result['shared_login']=publisher_bridge.invoke('reuse_importer_login',{},repo=args.repo)
     elif args.action == "status":
         result = {"configured":store.load() is not None,"username":USERNAME,"source":SOURCE}
     else:
         if not args.repo:
             raise ValueError("publish requires --repo with the reviewed marketplace checkout")
-        result = publish(args.repo,store)
+        import publisher_bridge
+        result = publisher_bridge.invoke('publish_marketplace',{'repository_root':str(args.repo.resolve())},repo=args.repo)
     print(json.dumps(result,ensure_ascii=True))
 
 
@@ -280,21 +285,12 @@ def feedback_command(args):
                 raise ValueError("prepare-close requires --input fix-evidence.json")
             result = local.prepare_close(args.report_id,json.loads(args.input.read_text(encoding="utf-8")))
         else:
-            # Reject missing/stale approval before reading credentials or making any network request.
-            if action in {"submit","close"}:
-                record = local.load(args.report_id)
-                expected = feedback.submission_digest(record) if action == "submit" else feedback.closure_digest(record) if record.get("close_body") else None
-                saved = record.get("submit_digest" if action == "submit" else "close_digest")
-                if not args.confirm or args.confirm != expected or args.confirm != saved:
-                    raise ValueError("Show the exact preview and wait for human approval before this action")
-            store = credential_store(args)
-            password = store.load()
-            if not password:
-                raise ValueError("Run setup to enter and encrypt the Gogs password before remote feedback")
-            check_password(password)
-            remote = feedback.Feedback(home,feedback.Gogs(password))
+            if args.credential_file:raise ValueError('Isolated credential mode never performs remote feedback; use a mocked publisher bridge for tests')
+            import publisher_bridge
+            remote = feedback.Feedback(home,publisher_bridge.Remote(repo=args.repo))
             result = {"submit":lambda:remote.submit(args.report_id,args.confirm),
                       "close":lambda:remote.close(args.report_id,args.confirm),
+                      "update":lambda:remote.update(args.report_id,json.loads(args.input.read_text(encoding='utf-8'))) if args.input else (_ for _ in ()).throw(ValueError('update requires --input')),
                       "sync":lambda:remote.sync(args.report_id)}[action]()
     print(json.dumps(result,ensure_ascii=True))
 

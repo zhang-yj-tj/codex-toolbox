@@ -1,4 +1,28 @@
-# 插件导入与改造 0.2.1 最终包检查
+# 插件导入与改造 0.3.0 最终包检查
+
+## 0.3.0 Git依赖与自动详细Issue
+
+重新追踪两份Skill/agents及全部引用 → main.py setup/publish/feedback → publisher_bridge → 管理器install/真实回执或catalog摘要校验 → git-publisher 0.2.0+的stdin CLI。新依赖由所有者本次明确要求首次引导安装；不用第二个市场，不因普通包导入安装该业务插件。MCP实际加载、原生登记、prepared分别报告。无脚本下载、隐藏Hook或缓存写入。
+
+setup在获得既有市场checkout后先安装/复用Git插件，再复用或一次性询问原zhang-yj密码，最后reuse_importer_login引用同一个原DPAPI文件。CLI远端发布和Issue操作只代理Git插件；旧纯函数保留给旧代码兼容，不再是CLI/Skill选择的远端实现。缺少源码/回执说明必要输入，由管理器选取既有Gogs主源，不静默换Github、猜缓存或强制第二市场。
+
+反馈draft要求版本、signature、触发步骤、期望/实际；补齐环境、复现状态、原因/假设、修复计划及限制。新sections编辑正文，append去重评论，保留报告ID、远端正文绑定及未知结果核验。prepare-close要求实际原复现、修复后观察、方法和passed声明，关闭前正文变化拒绝；版本变化不关闭。声明必须来自Agent真实工具证据，不能由程序凭空证明测试已发生。
+
+| ID | 最终变化/位置 | 最终行为 | 明确决定依据 |
+|---|---|---|---|
+| IMPORT-CHECKPOINT-01 | 既有保留；import-plugin全文审查流程 | 导入包实际人工断点仍先逐项报告并按既有/本次决定处理，未决包不发布 | 所有者原逐项导入审查要求，未被Issue新规则取消 |
+| IMPORT-GIT-BOOTSTRAP-01 | 本次新增已授权安装，无重复总确认；setup/bridge/bootstrap | 首次引导安装或复用Git插件，校验摘要/原生登记；不以测试安装真实环境 | 本次明确要求首次安装时安装Git发布插件 |
+| IMPORT-AUTH-01 | 外部必要输入保留；setup/legacy | 原密码文件一次输入、全部Skill及Git传输按引用复用，不复制或重复询问 | 既有共享密码及本次统一Git操作要求 |
+| FEEDBACK-SUBMIT-01 | 原人工点已删除；Feedback.submit/Skill | 真实相关问题自动提出，尽量详细可复现，未知复现/原因如实标注 | 所有者最新明确去掉Issue两个人工断点、允许自行提出 |
+| FEEDBACK-CLOSE-01 | 原人工点已删除；prepare_close/close/Skill | 实际复验后自动写修复思路、改动/版本/证据并关闭；未实测只补充 | 同次新要求自测修复后记录思路 |
+| FEEDBACK-EDIT-01 | 本次新增自动范围；Feedback.update/bridge | 编辑原报告sections及追加去重评论，不重新开同问题，外部变化不覆盖 | 本次明确要求Issue编辑和补充 |
+| IMPORT-PUBLISH-01 | 已授权市场发布路径调整；main publish→Git插件 | 仅既有Gogs main，不创建新仓库/分支/PR，不向旧Github推送 | 既有Gogs-only及本次远端操作统一Git插件要求 |
+
+本包提出/关闭Issue人工审批共0类。导入本身的逐项检查仍保留；Git插件新仓首次确认不受取消影响。无未决项；两份Skill继续allow_implicit_invocation=true。--confirm仅兼容内容完整性校验，不是待人工批准；系统/平台权限仍是外部机制。
+
+实际测试：依赖在临时HOME准备、不原生安装；stdin路由、摘要和版本拒绝、原密码格式/DPAPI复用、自动Issue去重、编辑/补充、真实HTTP/CSRF和实际验证门槛。线上仅只读核对原生表单路由；最终发布使用Git插件执行Gogs既有main更新。不安装本机、不改现有账号/配置、不把历史草稿当远端Issue或批量补提交。完整回归及剩余真实平台验收见docs/validation.md。
+
+以下是历史审查，涉及Issue人工审批的旧规则已由本节替代。
 
 ## 0.2.1：Issue #2 与共享凭据
 

@@ -37,13 +37,13 @@ def lock(home):
             if os.name=='nt':msvcrt.locking(stream.fileno(),msvcrt.LK_UNLCK,1)
             else:fcntl.flock(stream,fcntl.LOCK_UN)
 
-def protect(data,decrypt=False):
+def protect(data,decrypt=False,entropy_value=b'codex-toolbox-git-publisher-v1'):
     if os.name!='nt':raise ValueError('DPAPI_REQUIRED: this release supports Windows; no plaintext credential fallback')
     from ctypes import wintypes
     class Blob(ctypes.Structure):_fields_=[('size',wintypes.DWORD),('data',ctypes.POINTER(ctypes.c_ubyte))]
     def blob(value):
         buffer=ctypes.create_string_buffer(value);return buffer,Blob(len(value),ctypes.cast(buffer,ctypes.POINTER(ctypes.c_ubyte)))
-    source_buffer,source=blob(data);entropy_buffer,entropy=blob(b'codex-toolbox-git-publisher-v1');out=Blob()
+    source_buffer,source=blob(data);entropy_buffer,entropy=blob(entropy_value);out=Blob()
     crypt=ctypes.WinDLL('crypt32',use_last_error=True);fn=crypt.CryptUnprotectData if decrypt else crypt.CryptProtectData
     fn.argtypes=[ctypes.POINTER(Blob),ctypes.c_void_p,ctypes.POINTER(Blob),ctypes.c_void_p,ctypes.c_void_p,wintypes.DWORD,ctypes.POINTER(Blob)];fn.restype=wintypes.BOOL
     kernel=ctypes.WinDLL('kernel32',use_last_error=True);kernel.LocalFree.argtypes=[ctypes.c_void_p];kernel.LocalFree.restype=ctypes.c_void_p
@@ -62,8 +62,21 @@ class Store:
     def save_accounts(self,value):atomic(self.home/'accounts.dpapi',protect(json.dumps(value).encode()))
     def list_accounts(self):
         value=self.accounts()
-        return {'accounts':[{k:v for k,v in account.items() if k!='token'} for account in value['accounts'].values()],'active':value['active']}
+        return {'accounts':[{k:v for k,v in account.items() if k not in ('token','password')} for account in value['accounts'].values()],'active':value['active']}
     def account(self,ident):
         account=self.accounts()['accounts'].get(ident)
         if not account:raise ValueError('ACCOUNT_UNAVAILABLE: select a saved account; no browser publication fallback')
+        if account.get('credential_source')=='plugin-importer-gogs':
+            from .legacy import password
+            account={**account,'token':password()}
         return account
+    def secrets(self):return [self.account(ident)['token'] for ident in self.accounts()['accounts']]
+    def secure_load(self,ident):
+        import re
+        if not re.fullmatch('[a-f0-9]{64}',ident):raise ValueError('Invalid forge operation id')
+        path=self.home/'actions'/(ident+'.dpapi')
+        return json.loads(protect(path.read_bytes(),True)) if path.exists() else None
+    def secure_save(self,ident,value):
+        import re
+        if not re.fullmatch('[a-f0-9]{64}',ident):raise ValueError('Invalid forge operation id')
+        atomic(self.home/'actions'/(ident+'.dpapi'),protect(json.dumps(value,ensure_ascii=False).encode()))

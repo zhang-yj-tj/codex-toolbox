@@ -45,3 +45,18 @@ SQLite 示例需每张表有新生成记录，禁用真实账号凭据。外键/
 - [Git 配置作用域](https://git-scm.com/docs/git-config)
 
 真实平台验收应由用户选择可恢复测试项目并明确批准第一次目标。市场导入本身不安装插件、不登录、不新建真实测试仓库。成功验收须区分 MCP已发现、身份已验证、首次仓库已确认、每个平台ref已读回、示例可运行和实际应用可运行。
+
+
+## 0.2.0新增协作与查重
+
+共29工具；读取/搜索和prepare_forge_action/execute_forge_action/forge_action_status统一使用自己的平台API及加密动作回执。Issue允许自动提出、编辑、补充；关闭须有verification.passed、original_reproduction、after_fix、method真实证据，无人工等待。PR等明确请求后直接执行；SHA/保护/未知状态检查不取消。
+
+personal查重使用/user/repos完整分页（包括私库），核对/user的public_repos。私库覆盖接受响应X-OAuth-Scopes中的完整repo scope，或owned_private_repos与清单相符；有私库计数时即使repo scope存在也必须相符。read:user或user用于返回私有profile字段，并不是已有repo scope的必要补充。细粒度/未知scope令牌须以可用公私计数核对覆盖；无法核对则阻止首次建仓。参见[官方scope定义](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps)。参见[官方用户API](https://docs.github.com/en/rest/users/users#get-the-authenticated-user)与[分页](https://docs.github.com/en/rest/using-the-rest-api/using-pagination-in-the-rest-api)。
+
+查重比较全部名称/简介和每账号前12候选README，报告方法、理由及真实链接；不用GitHub搜索1000项上限的结果冒充完整清单。个人清单和本机README比较在本机完成，不把本机私有源码作为搜索词上传。报告放进首次预览，执行前重核及30分钟时效；仓库变化须重新预览同一类首次确认。
+
+复用已有仓库可bind_existing_repository到新脱敏分支（缺省codex-published），不覆盖原分支，也不宣称独立根历史可直接合并PR；继续新建则用户在原建仓确认里作决定。
+
+导入器兼容入口通过publisher_bridge把命令经stdin送给同一个校验包，不落临时明文请求文件。reuse_importer_login按引用共用原密码文件；publish_marketplace和marketplace_feedback是既有固定Gogs主市场特例，不登记新项目、不向Github镜像。旧native HTTP/CSRF路径已实际只读核对；不使用浏览器。
+
+支持的协作写操作字段由prepare_forge_action固定白名单限制，不是任意API代理。Issue/评论/PR/Release使用marker或状态读回、稳定request_id；相同逻辑id内容不同会拒绝，应编辑原Issue。发出后unknown不补POST。快进pull不stash/reset、不改脏工作区或运行未知checkout filter。Gogs/Gitea未知PR/Actions明确报不支持；不冒用Github端点。

@@ -46,7 +46,7 @@ def gui(home):
     provider=tk.StringVar(value='github');server=tk.StringVar(value='https://github.com');token=tk.StringVar()
     for label,widget in [('平台',ttk.Combobox(form,textvariable=provider,values=['github','gogs','gitea'],state='readonly')),('服务器 HTTPS 地址',ttk.Entry(form,textvariable=server)),('个人访问令牌（加密保存）',ttk.Entry(form,textvariable=token,show='*'))]:
         row=ttk.Frame(form);row.pack(fill='x',pady=4);ttk.Label(row,text=label,width=25).pack(side='left');widget.pack(in_=row,side='left',fill='x',expand=True)
-    ttk.Label(frame,text='令牌需具备所选仓库的代码写入和首次建仓权限；GitHub 工作流文件另需相应权限。令牌仅在本机当前 Windows 用户下加密，不写进项目。可先在 GitHub 或自建 Git 的账号设置页创建令牌。',wraplength=780).pack(anchor='w')
+    ttk.Label(frame,text='令牌需有代码、Issue/PR及所需写权限。建仓查重还需可枚举全部个人公私库；classic/OAuth可凭完整 repo scope核对私库覆盖；否则需私有profile计数相符。工作流文件另需权限。令牌仅当前 Windows 用户加密保存，不进项目。',wraplength=780).pack(anchor='w')
     output=tk.Text(frame,height=15,wrap='word');output.pack(fill='both',expand=True,pady=10)
     events=queue.Queue();busy=False;buttons=[]
     def show(value):

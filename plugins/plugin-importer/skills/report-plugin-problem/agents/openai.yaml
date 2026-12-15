@@ -1,6 +1,6 @@
 interface:
   display_name: "插件问题反馈与修复跟踪"
-  short_description: "自动整理插件故障，确认后提出 Issue；修复验证后再确认关闭"
-  default_prompt: "记录这个市场插件的问题，向我展示脱敏报告，确认后提交到 Gogs；修复后提醒我确认关闭。"
+  short_description: "自动提出、编辑和补充可复现Issue，实际复验后记录修复思路并关闭"
+  default_prompt: "使用 $report-plugin-problem 自动提出详细脱敏Issue，补充排查和修复，实际复验后记录思路与结果并关闭。"
 policy:
   allow_implicit_invocation: true

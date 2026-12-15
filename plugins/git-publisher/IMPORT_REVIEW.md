@@ -1,4 +1,43 @@
-# git-publisher 0.1.0 最终导入审查
+# git-publisher 0.2.0 最终导入审查
+
+## 0.2.0 实际调用链与检查范围
+
+重新追踪manifest/MCP/自动Skill/引用 → main.py的29个工具及stdin CLI → engine/repositories/forge/remote/state/legacy/marketplace/native_gogs。新增模块为本项目源码，标准库运行，无远程MCP、OpenAI连接器、下载器、Hooks或第三方依赖。
+
+个人仓库查重沿Client.pages/owned_repositories → repositories.audit → Engine.prepare/execute：读取全部分页，拒绝跨origin/错误路径Link，核对公开计数、完整repo scope或私有profile计数、身份及README权限；逐个比较所有仓库元数据，读取每账号前12候选README，报告方法/相似理由/真实URL。报告进入首次预览摘要，执行前重核清单及30分钟时效。无法查全不输出“没有类似仓库”。复用可绑定已有仓库新脱敏分支，不覆盖原历史；不把无共同祖先历史自动合入旧分支。
+
+Forge工具提供GitHub搜索（仓库/代码/Issue与PR/用户/提交），仓库/文件/树/分支/提交/Release/Actions读取，Issue完整常用生命周期，PR列表/详情/文件/审查/检查及创建/编辑/评论/审查/合并/开关，分支/Release写入、CI重跑/取消。写操作经加密journal、稳定request_id、唯一marker或实际状态读回；相同逻辑id内容变化拒绝，unknown不自动补POST。Issue关闭要求原复现与实测后结果，正文变化拒绝；PR写回绑定head SHA，服务器保护不绕过。pull_project只在干净当前分支fetch后快进，无stash/reset。
+
+导入器从catalog/管理器真实回执按摘要定位此插件，通过stdin CLI或MCP代理；本包不依赖导入器代码。固定市场publish_marketplace保留原main已发布历史和Gogs-only边界，不走新建仓/镜像；marketplace_feedback使用本包的原生HTTP/CSRF适配，不是浏览器自动化。legacy按引用读取既有DPAPI文件，旧密码只用于固定Gogs，不传GitHub，不读取Token列表/生成Token，不清旧库。旧密码格式兼容与Token登录分开。
+
+已实读当前Gogs原生Issue页面与/js/gogs.js，核对title/content编辑URL、CSRF、正文编辑context及评论/关闭协议。线上只读，没有实际测试发帖、编辑、关闭或GitHub写入。
+
+固定市场Issue写入也有独立加密回执和跨进程锁，直接MCP调用不依赖导入器外层去重；丢响应只核对，不自动补POST。原生关闭在最终发送前再次比较正文及标题。GitHub已有登录经本次明确授权仅在内存只读验证，完整仓库分页及搜索通过，未保存CLI令牌或变更登录权限。
+
+### 最终完整断点表
+
+| ID | 最终变化与位置 | 条件及处理 | 所有者决定 |
+|---|---|---|---|
+| GIT-CREATE-01 | 既有保留；Engine.prepare/execute、Skill | 首次发布/新增目标完整预览后人工批准；新增查重和复用选项并入同一份预览，不另问一次 | 既有首次建仓确认；本次选择合并查重到首次确认 |
+| GIT-DUPLICATE-01 | 本次新增自动检查，无人工绕过；repositories/Engine | 全部分页及可见性不足、清单变化即拒绝，不能用“确认继续”伪称已查全 | 本次明确先仔细看个人Github，说明相似项目防止重复 |
+| GIT-ISSUE-SUBMIT-01 | 旧人工断点已删除；Forge/marketplace_feedback | 当前任务真实问题可自动提出、编辑、补充，必须脱敏/详细/尽量可复现；不发任务外上游帖 | 所有者最新明确取消Issue提出与关闭两个人工确认点 |
+| GIT-ISSUE-CLOSE-01 | 旧人工断点已删除；Forge/marketplace/反馈Skill | 实际原复现/修复后检查通过，写修复思路、改动、版本/提交、证据后自动关闭；未验证保留打开 | 同次新决定要求自测修复记录思路，并可编辑补充 |
+| GIT-FORGE-WRITE-01 | 本次新增明确命令边界，无重复确认；Forge | PR创建/评论/审查/合并等仅明确要求才做；已要求直接执行，未要求只读/草稿 | 本次逐项选择“按此规则执行” |
+| GIT-UPDATE-01 | 既有自动范围保留；Skill/AGENTS/Engine.sync | 已登记项目明确修复且相关检查通过后同步所有绑定平台，特殊指令优先 | 既有自动更新决定不变 |
+| GIT-AUTH-01 | 外部输入保留；ui/legacy/state | 首次/真实过期登录，多账号加密复用，已有Gogs文件直接引用 | 既有一次登录及本次统一Git连接要求 |
+| GIT-ACCOUNT-01 | 既有明确命令边界保留 | 切号/退出只按要求，不改原目标owner或其他登录 | 既有随时切号、保留其他账号要求 |
+| GIT-HISTORY-01 / GIT-DATA-01 | 既有技术门槛保留 | 脱敏历史、示例、未知格式/分支冲突拒绝，不强推、不删除工作数据 | 既有隐私及独立历史决定 |
+| GIT-MIRROR-01 | 既有适配保留 | 非Github醒目镜像与真实原站，旧Gogs编辑API不足报告README保证 | 既有镜像标注决定 |
+
+本包人工审批仅1类：首次发布/新增仓库目标。Issue的两处已删除，查重不新增人工点；实际验证、摘要、未知状态和权限是技术条件，无确认豁免。全部运行Skill允许自动选择，待决ID为空。
+
+### 验证边界
+
+隔离真实Git/HTTP、DPAPI、Tk/CLI/MCP及伪平台API覆盖重复/超时、Issue编辑补充/实际验证关闭、PR与CI/Release、分页跨来源拒绝、公私库覆盖、相似候选及清单变化、复用仓库不覆盖main、管理器隔离依赖准备和stdin路由；完整结果见docs/validation.md。
+
+GitHub功能为常用开发工作流，不声称实现全部管理员/安全/Projects/Discussion端点或发行二进制上传；Gogs/Gitea未知PR/Actions明确拒绝。用户Token须提供足够权限，查重接受classic/OAuth完整repo scope并交叉核对可用profile计数；其他令牌需公私库计数相符；不足不当坏密码反复询问。SQLite/文本格式范围和隐私限制不变。宿主onboarding需实际运行Skill引导，不能由manifest保证UI出现。只发布市场，不为测试安装本机或改登录配置。
+
+以下是历史审查，涉及Issue人工审批的旧规则已由本节替代。
 
 ## 检查范围
 
