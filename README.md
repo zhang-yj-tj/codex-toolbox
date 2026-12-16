@@ -4,7 +4,7 @@
 
 [我的 Git 发布器](plugins/git-publisher/README.md) 0.2.2：新仓库默认公开，明确指定时允许私有；独立GitHub/Gogs/Gitea连接，补齐搜索、Issue编辑补充/验证关闭、PR/分支/Release/CI与快进拉取；个人仓库查重纳入首次建仓确认，后续修复自动同步；保留脱敏历史、SQLite虚构示例及镜像原站说明。不依赖OpenAI GitHub插件，不回退网页上传。第一版Windows、可检查文本源码，其他数据库/二进制需适配后才发布。
 
-新增 [反重力协作中枢](plugins/antigravity-bridge/README.md) **0.1.0**：官方 agy CLI 的独立 MCP、两份自动选择 Skill 和可双击登录界面。通过共享目录交接原文与文件，分流视觉、正式文档和音视频任务；管理反重力插件、读取真实额度与续接任务。低于30%告知后默认继续，额度耗尽或连续两轮无改善停止。已实测中文文件交接、合成 MP4/WAV 读取；上架不等于安装，新账号登录及真实原生插件增删尚待使用环境验收。见[方案与验证](docs/antigravity-bridge.md)。
+新增 [反重力协作中枢](plugins/antigravity-bridge/README.md) **0.1.1**：官方 agy CLI 的独立 MCP、两份功能 Skill 和可双击登录界面；提供消息、共享文件、原生插件管理、额度及防卡死。使用时机与任务范围由用户决定，不预设任务分类或双方分工。低于30%提示后继续已授权调用，耗尽或连续两轮无改善停止。见[方案与验证](docs/antigravity-bridge.md)。
 
 把个人常用的 **Skill、MCP 插件和配套服务**放在自建 Gogs 的公开 Git 仓库，通过 Codex 对话按需发现、安装、配置、验证、更新和回滚。
 

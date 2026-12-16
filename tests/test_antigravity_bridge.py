@@ -14,7 +14,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / 'plugins/antigravity-bridge'
 sys.path.insert(0, str(PLUGIN))
-from bridge.engine import Engine, route
+from bridge.engine import Engine
 from bridge.cli import Runner, quota_policy
 from bridge.state import atomic, file_digest
 from bridge.process_job import process_alive
@@ -80,7 +80,7 @@ class BridgeTests(unittest.TestCase):
 
     def create(self, **args):
         return self.engine.create(**{'original_request': '请做一份视觉设计\n保留我的原话，别只传概括。', 'objective': '交付可查看的效果图', 'request_id': 'stable-request',
-                                      'session_id': 'test-chat', 'files': [str(self.source)], 'kind': 'visual', **args})
+                                      'session_id': 'test-chat', 'files': [str(self.source)], **args})
 
     def start(self, task_id, request_id='turn-1', **kwargs):
         return self.engine.launch(task_id, request_id, spawn=False, **kwargs)
@@ -132,10 +132,14 @@ class BridgeTests(unittest.TestCase):
 
     def test_only_explicit_session_optout_and_new_sessions_restore_defaults(self):
         with self.assertRaises(ValueError):
-            self.engine.set_delegation('test-chat', False, '')
-        self.engine.set_delegation('test-chat', False, '本窗口暂时完全不用反重力')
+            self.engine.set_session_enabled('test-chat', False, '')
+        self.engine.set_session_enabled('test-chat', False, '本窗口暂时完全不用反重力')
         task = self.create()
-        self.assertEqual(self.start(task['task_id'])['state'], 'routing_disabled')
+        self.assertEqual(self.start(task['task_id'])['state'], 'session_disabled')
+        self.engine.set_session_enabled('test-chat', True, '恢复本窗口的反重力调用')
+        self.assertEqual(self.engine.status(task['task_id'])['state'], 'session_disabled')
+        self.assertEqual(self.fake.models, 0)
+        self.assertEqual(self.start(task['task_id'])['state'], 'queued')
         other = self.create(session_id='new-chat')
         self.assertEqual(self.start(other['task_id'])['state'], 'queued')
 
@@ -222,15 +226,26 @@ class BridgeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.create(request_id='link', files=[str(target)])
 
-    def test_routing_distinguishes_formal_visual_and_simple_tasks(self):
-        for kind in ['frontend', 'image', 'blender', 'formal_document', 'presentation', 'visual_acceptance']:
-            self.assertTrue(route('Task', kind=kind)['delegate'])
-        for kind in ['simple_answer', 'backend', 'architecture', 'simple_homework', 'formatting']:
-            self.assertFalse(route('Task', kind=kind)['delegate'])
-        self.assertFalse(route('简单作业只生成Word和PDF')['delegate'])
-        self.assertTrue(route('正式学术论文报告')['delegate'])
-        self.assertTrue(route('simple answer', ['media.wav'], kind='simple_answer')['mandatory_media_read'])
-        self.assertTrue(route('backend', kind='backend', explicit_request=True)['delegate'])
+    def test_user_selected_tasks_have_no_category_gate_or_automatic_execution(self):
+        media = self.base / 'input.wav'
+        media.write_bytes(b'synthetic attachment; no model should read it before start')
+        for index, request in enumerate(['简单回答问题', '设计后端架构', '前端视觉设计', '普通作业生成Word和PDF', '读取这段音频']):
+            with self.subTest(request=request):
+                task = self.create(original_request=request, request_id='selected-' + str(index), files=[str(media if index == 4 else self.source)])
+                self.assertEqual(self.fake.models, index)
+                self.assertEqual(task['state'], 'prepared')
+                self.assertNotIn('routing', task)
+                self.assertEqual(self.start(task['task_id'])['state'], 'queued')
+                self.assertEqual(self.engine.run(task['task_id'])['state'], 'completed')
+
+    def test_legacy_task_classification_does_not_block_or_reappear(self):
+        task = self.create(original_request='让反重力帮我设计后端')
+        value = self.engine.task(task['task_id'])
+        value['routing'] = {'delegate': False, 'kind': 'backend'}
+        self.engine.store.save_task(value)
+        self.assertNotIn('routing', self.engine.status(task['task_id']))
+        self.assertEqual(self.start(task['task_id'])['state'], 'queued')
+        self.assertEqual(self.engine.run(task['task_id'])['state'], 'completed')
 
     def test_quota_model_group_and_multiple_windows(self):
         rows = [{'group': 'Gemini', 'description': 'Gemini test', 'remaining_percent': 0},
@@ -250,8 +265,12 @@ class BridgeTests(unittest.TestCase):
                                 input='\n'.join(json.dumps(m) for m in messages) + '\n', text=True, capture_output=True, encoding='utf-8', timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         rows = [json.loads(line) for line in result.stdout.splitlines()]
-        self.assertEqual(len(rows[1]['result']['tools']), 14)
-        self.assertEqual(json.loads(rows[2]['result']['content'][0]['text'])['version'], '0.1.0')
+        definitions = {tool['name']: tool for tool in rows[1]['result']['tools']}
+        self.assertEqual(len(definitions), 13)
+        self.assertNotIn('route_task', definitions)
+        self.assertNotIn('kind', definitions['create_task']['inputSchema']['properties'])
+        self.assertIn('set_session_enabled', definitions)
+        self.assertEqual(json.loads(rows[2]['result']['content'][0]['text'])['version'], '0.1.1')
         self.assertFalse(home.exists())
 
     def test_real_pipe_watchdog_handles_unread_large_input(self):

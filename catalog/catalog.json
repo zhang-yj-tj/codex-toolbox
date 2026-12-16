@@ -18,11 +18,11 @@
     },
     {
       "id": "antigravity-bridge",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "title": "反重力协作中枢",
-      "description": "Codex自动分流视觉/正式文档与音视频，原文和文件共享交接，官方登录/插件管理、额度与两轮停机。",
+      "description": "官方反重力CLI登录、消息与共享文件、插件管理、额度查询和防卡死；使用时机与范围由用户决定。",
       "path": "plugins/antigravity-bridge",
-      "sha256": "1536ec7ae97757351be496fcc1615dd9f4db81f538b855cba80d6b0957f3e528",
+      "sha256": "e240d8d12a5eb05bbb690d5b025e300b6553867b717a9bf8dbcf58f22ac8535c",
       "platforms": [
         "windows"
       ],

@@ -164,7 +164,7 @@ def quota_policy(value, model=None):
     exhausted = bool(applicable) and (any(r['remaining_percent'] <= 0 for r in selected) if selected else all(r['remaining_percent'] <= 0 for r in applicable))
     low = bool(applicable) and min(r['remaining_percent'] for r in applicable) < 30
     return {**value, 'selected_model': model, 'group_match': bool(selected), 'exhausted': exhausted,
-            'low_quota': low, 'notice': '额度不足30%；默认继续。仅用户明确要求时临时停止分流。' if low and not exhausted else '',
+            'low_quota': low, 'notice': '额度不足30%；已授权的调用默认继续。用户可要求暂停本窗口的CLI调用。' if low and not exhausted else '',
             'quota_unknown': not bool(rows)}
 
 

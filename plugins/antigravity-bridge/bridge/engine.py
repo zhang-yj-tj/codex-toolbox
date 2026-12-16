@@ -1,4 +1,4 @@
-"""Durable, bounded delegation with an explicit shared-file handoff."""
+"""Durable, bounded CLI tasks with an explicit shared-file handoff."""
 from pathlib import Path
 import difflib
 import json
@@ -15,28 +15,7 @@ from .state import Store, atomic, default_shared, digest, file_digest, lock, pla
 from .cli import Runner, clean, quota_policy, session_args
 from .process_job import process_alive
 
-MEDIA = {'.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v', '.wav', '.mp3', '.m4a', '.ogg', '.flac', '.aac'}
-KINDS = {'auto', 'visual', 'frontend', 'image', 'blender', 'formal_document', 'presentation', 'visual_acceptance', 'audio_video', 'backend', 'architecture', 'simple_answer', 'simple_homework', 'formatting'}
-TERMINAL = {'completed', 'failed', 'stopped_no_progress', 'stopped_quota', 'cancelled', 'timed_out', 'routing_disabled', 'stopped_budget'}
-
-
-def route(original_request, files=None, kind='auto', explicit_request=False):
-    if kind not in KINDS:
-        raise ValueError('Unknown task kind')
-    av = any(Path(p).suffix.lower() in MEDIA for p in files or [])
-    if av:
-        return {'delegate': True, 'mandatory_media_read': True, 'reason': 'Audio/video must be read by Antigravity', 'kind': 'audio_video'}
-    if explicit_request:
-        return {'delegate': True, 'mandatory_media_read': False, 'reason': 'User explicitly requested Antigravity', 'kind': kind}
-    if kind != 'auto':
-        yes = kind in {'visual', 'frontend', 'image', 'blender', 'formal_document', 'presentation', 'visual_acceptance', 'audio_video'}
-        return {'delegate': yes, 'mandatory_media_read': kind == 'audio_video', 'reason': 'Codex semantic task classification: ' + kind, 'kind': kind}
-    simple = re.search(r'简单|仅排版|只改格式|不重视视觉|simple|format only', original_request, re.I)
-    visual = re.search(r'前端|海报|配色|审美|效果图|图像|图片|blender|视觉验收|frontend|visual|illustration|multimodal', original_request, re.I)
-    formal = re.search(r'论文|学术|正式报告|研究报告|答辩|ppt|powerpoint|幻灯片|thesis|publication', original_request, re.I)
-    delegate = bool(visual or formal and not simple)
-    return {'delegate': delegate, 'mandatory_media_read': False, 'kind': 'visual' if visual else 'formal_document' if delegate else 'simple_answer',
-            'reason': 'Heuristic suggestion; Codex should classify actual purpose/visual importance, not rely on file extension alone'}
+TERMINAL = {'completed', 'failed', 'stopped_no_progress', 'stopped_quota', 'cancelled', 'timed_out', 'session_disabled', 'stopped_budget'}
 
 
 class Engine:
@@ -78,7 +57,7 @@ class Engine:
         return self.view(value)
 
     def view(self, value):
-        result = {k: v for k, v in value.items() if k not in {'request_digest', 'assessment_digest', 'original_request'}}
+        result = {k: v for k, v in value.items() if k not in {'request_digest', 'assessment_digest', 'original_request', 'routing'}}
         result['user_request_path'] = str(Path(value['shared_dir']) / 'user-request.txt')
         result['rounds'] = [{k: v for k, v in row.items() if k not in {'response', 'normalized_response', 'artifacts', 'assessment_digest'}} for row in value['rounds']]
         for key in ['inputs', 'artifacts']:
@@ -91,7 +70,7 @@ class Engine:
             result['response_truncated'] = True
         return result
 
-    def create(self, original_request, objective, request_id, session_id, files=None, kind='auto', explicit_request=False, plugins=None):
+    def create(self, original_request, objective, request_id, session_id, files=None, plugins=None):
         if not original_request.strip() or len(original_request) > 128000 or not objective.strip() or len(objective) > 12000:
             raise ValueError('Supply the user verbatim request and a concise collaboration objective')
         if not request_id or not session_id or len(request_id) > 200 or len(session_id) > 200:
@@ -99,7 +78,7 @@ class Engine:
         selection = plugins or []
         if any(not isinstance(p, str) or not re.fullmatch(r'[A-Za-z0-9_.-]+', p) for p in selection):
             raise ValueError('Use installed skill/command names for explicit plugin invocation')
-        intent = {'original_request': original_request, 'objective': objective, 'files': files or [], 'session_id': session_id, 'kind': kind, 'explicit_request': explicit_request, 'plugins': selection}
+        intent = {'original_request': original_request, 'objective': objective, 'files': files or [], 'session_id': session_id, 'plugins': selection}
         ident = digest({'session': session_id, 'request': request_id})[:32]
         workflow_key = digest({'session': session_id, 'original_request': original_request})
         with lock(self.home):
@@ -165,21 +144,21 @@ class Engine:
                 raise
             value = {'task_id': ident, 'session_id': session_id, 'original_request': original_request, 'objective': objective,
                      'request_digest': digest(intent), 'shared_dir': str(folder), 'inputs': staged, 'plugins': selection,
-                     'routing': route(original_request, [r['path'] for r in staged], kind, explicit_request), 'state': 'prepared', 'turn': 0,
+                     'state': 'prepared', 'turn': 0,
                      'no_progress': 0, 'rounds': [], 'created_at': time.time(), 'cancel_requested': False}
             self.store.save_task(value)
             workflows[workflow_key] = ident
             self.store.save('workflows', workflows)
             return self.view(value)
 
-    def set_delegation(self, session_id, enabled, user_instruction):
+    def set_session_enabled(self, session_id, enabled, user_instruction):
         if type(enabled) is not bool or not user_instruction.strip() or not session_id.strip() or len(session_id) > 200:
-            raise ValueError('An explicit verbatim user instruction is required to change temporary delegation')
+            raise ValueError('An explicit verbatim user instruction is required to pause/resume this CLI session')
         with lock(self.home):
             modes = self.store.read('sessions', {})
             modes[session_id] = {'enabled': enabled, 'user_instruction': user_instruction, 'updated_at': time.time()}
             self.store.save('sessions', modes)
-        return {'session_id': session_id, 'delegation_enabled': enabled, 'scope': 'This Codex session only; other/new sessions default to enabled'}
+        return {'session_id': session_id, 'session_enabled': enabled, 'scope': 'This session only; enabled permits calls but never initiates one'}
 
     def launch(self, task_id, request_id, model=None, context='auto', feedback='', assessment=None, observation='', commands=None, mcp_tools=None, spawn=True):
         if not isinstance(request_id, str) or not request_id.strip() or len(request_id) > 200:
@@ -202,8 +181,6 @@ class Engine:
                 return self.view(value)
             if value['state'] in {'queued', 'running'}:
                 raise ValueError('TASK_IN_PROGRESS: inspect the existing turn; do not start another')
-            if not value['routing']['delegate']:
-                return {**self.view(value), 'state': 'codex_task', 'notice': 'This task does not require Antigravity; follow the routing policy'}
             if value['state'].startswith('stopped_') or value['state'] in {'cancelled', 'timed_out', 'failed'}:
                 raise ValueError('TASK_HALTED: preserve this result; do not reset it through a new conversation')
             if assessment:
@@ -216,7 +193,7 @@ class Engine:
                 return self.view(value)
             mode = self.store.read('sessions', {}).get(value['session_id'], {})
             if mode.get('enabled') is False:
-                value['state'] = 'routing_disabled'
+                value['state'] = 'session_disabled'
                 self.store.save_task(value)
                 return self.view(value)
             if value['turn'] >= 8 or time.time() - value['created_at'] > 7200:
@@ -327,8 +304,8 @@ class Engine:
                 '本轮反馈：\n' + value.get('feedback', ''),
                 '显式调用的Skill：' + ' '.join('/' + name for name in value['plugins']),
                 '本次已配置的精确命令能力：\n' + '\n'.join(value['commands']),
-                '请独立理解用户意图、自由探索适合的设计。文件从共享输入读取，交付文件写入本轮输出目录。'
-                '请在最终答复简述理解、结果文件路径、实际检查和仍有的问题。涉及音视频时请真实读取原文件，不能仅凭文件名推测。'])
+                '文件从共享输入读取，交付文件写入本轮输出目录。'
+                '请在最终答复简述结果文件路径、实际检查和仍有的问题。任务要求读取媒体时，请真实读取原文件，不能仅凭文件名推测。'])
             atomic(folder / ('turn-' + str(value['turn']) + '-request.txt'), prompt.encode())
             public_events, result, requested_commands = [], {}, {}
             def emit(event):

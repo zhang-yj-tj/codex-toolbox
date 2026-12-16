@@ -8,7 +8,7 @@ import sys
 
 sys.dont_write_bytecode = True
 from bridge import VERSION
-from bridge.engine import Engine, KINDS, route
+from bridge.engine import Engine
 from bridge.cli import clean, quota_policy
 from bridge.state import default_home
 
@@ -32,18 +32,16 @@ def tools():
         tool('quota', 'Read official model-group limits. Below 30 percent: notify and continue by default. Zero applicable quota: stop. Never auto-buy credits.', {'model': text}, read=True),
         tool('plugins', 'Read installed AGY plugins, or perform an explicitly requested install/uninstall/enable/disable using the native CLI. Reuse request_id; uncertain writes are never replayed.',
              {'action': {'type': 'string', 'enum': ['list', 'install', 'uninstall', 'enable', 'disable']}, 'target': text, 'request_id': text}, ['action']),
-        tool('route_task', 'Classify delegation: visual/frontend/image/Blender, formal report/paper/PPT and visual acceptance go to AGY; simple answers/backend/architecture/basic homework formatting stay with Codex. Audio/video goes to AGY. Explicit user request overrides normal classification.',
-             {'original_request': text, 'files': strings, 'kind': {'type': 'string', 'enum': sorted(KINDS)}, 'explicit_request': boolean}, ['original_request'], True),
         tool('create_task', 'Stage authorized inputs in a shared handoff and preserve the verbatim user request. No model call. Stable request_id/session_id deduplicates retries; do not copy credentials or reference original input paths from AGY.',
              {'original_request': text, 'objective': text, 'request_id': text, 'session_id': text, 'files': strings,
-              'kind': {'type': 'string', 'enum': sorted(KINDS)}, 'explicit_request': boolean, 'plugins': strings}, ['original_request', 'objective', 'request_id', 'session_id']),
-        tool('start_task', 'Start one bounded asynchronous official-CLI turn. Delegation itself needs no additional human approval. Only grant exact commands/MCP tools within the user task. Read task_status; do not repeatedly start.', launch, ['task_id', 'request_id']),
+              'plugins': strings}, ['original_request', 'objective', 'request_id', 'session_id']),
+        tool('start_task', 'Execute one bounded asynchronous official-CLI turn within the user-selected scope. No extra approval for an already authorized call. Read task_status; do not repeatedly start.', launch, ['task_id', 'request_id']),
         tool('continue_task', 'After inspecting the actual result, provide an evidence-based assessment and concise feedback. Context is auto/reuse/new. Two consecutive unchanged/regressed results stop the same task permanently; never reset the task just to bypass that stop.', launch, ['task_id', 'request_id', 'assessment', 'observation', 'feedback']),
         tool('task_status', 'Read durable progress, public tool events, real artifact paths, quota notice and result. Does not send another prompt; stale workers become bounded timeouts.', task, ['task_id'], True),
-        tool('assess_task', 'Record an actual visual/output assessment with concrete evidence. Two consecutive no-improvement turns hard-stop; do not invent improvement or rewrite prior evidence.',
+        tool('assess_task', 'Record an actual output assessment with concrete evidence. Two consecutive no-improvement turns hard-stop; do not invent improvement or rewrite prior evidence.',
              {**task, 'assessment': launch['assessment'], 'observation': text}, ['task_id', 'assessment', 'observation']),
         tool('cancel_task', 'Stop only this bridge-owned task and its CLI process tree; preserve artifacts and other AGY sessions.', task, ['task_id']),
-        tool('set_delegation', 'Only on an explicit verbatim user instruction: temporarily disable or re-enable all AGY delegation for this Codex session. A quota warning never counts as user authorization.',
+        tool('set_session_enabled', 'Pause or resume CLI calls for this session on the user instruction. Enabling only permits calls; it never selects tasks or starts them. A quota warning never counts as user authorization.',
              {'session_id': text, 'enabled': boolean, 'user_instruction': text}, ['session_id', 'enabled', 'user_instruction'])]
 
 
@@ -90,8 +88,6 @@ def dispatch(home, name, args):
         return open_window(engine.home, True)
     if name == 'quota':
         return quota_policy(engine.runner.quota(), args.get('model'))
-    if name == 'route_task':
-        return route(**args)
     if name == 'plugins':
         return engine.plugin_operation(**args)
     if name == 'create_task':
@@ -102,8 +98,8 @@ def dispatch(home, name, args):
         return engine.assess(**args)
     if name == 'cancel_task':
         return engine.cancel(**args)
-    if name == 'set_delegation':
-        return engine.set_delegation(**args)
+    if name == 'set_session_enabled':
+        return engine.set_session_enabled(**args)
     return engine.status(**args)
 
 

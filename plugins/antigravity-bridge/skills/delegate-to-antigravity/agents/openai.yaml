@@ -1,5 +1,5 @@
 interface:
-  display_name: "反重力分流协作"
-  short_description: "视觉、音视频和正式文档协作，保留用户原文并强制终止无改善循环"
+  display_name: "反重力消息与文件任务"
+  short_description: "按用户所选范围调用CLI、传递文件、读取结果并防止卡死"
 policy:
   allow_implicit_invocation: true

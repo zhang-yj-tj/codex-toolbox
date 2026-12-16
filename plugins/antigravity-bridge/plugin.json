@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "antigravity-bridge",
-  "version": "0.1.0",
-  "description": "Official Antigravity CLI collaboration: visual OAuth setup, shared file handoffs, automatic creative/media routing, plugin management, quota checks and bounded task sessions.",
+  "version": "0.1.1",
+  "description": "Official Antigravity CLI access: visual OAuth setup, shared files, messages, plugin management, quota checks and bounded sessions. Task scope is chosen by the user.",
   "author": {
     "name": "zhang-yj"
   },
@@ -14,7 +14,7 @@
       "onboardingSkill": "./skills/manage-antigravity/SKILL.md",
       "interface": {
         "displayName": "反重力协作中枢",
-        "shortDescription": "艺术与正式文档分流、音视频读取、共享文件、额度和反卡死控制",
+        "shortDescription": "反重力登录、消息与文件、插件管理、额度和防卡死",
         "developerName": "zhang-yj",
         "category": "Productivity",
         "capabilities": [
@@ -23,7 +23,7 @@
         ],
         "defaultPrompt": [
           "安装后打开反重力登录界面，建立共享文件夹。",
-          "将这个视觉设计任务交给反重力，保留我的原文，并返回结果文件。"
+          "按我指定的任务调用反重力，传递文件并返回结果。"
         ]
       }
     }
