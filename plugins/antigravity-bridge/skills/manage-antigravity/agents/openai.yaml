@@ -1,0 +1,5 @@
+interface:
+  display_name: "反重力登录与插件管理"
+  short_description: "可视化首次登录、共享文件夹、原生插件增删与真实额度"
+policy:
+  allow_implicit_invocation: true

@@ -1,0 +1,19 @@
+# 文件与任务接口
+
+ENTRY是插件根main.py。Windows/Python3.11+、官方agy CLI1.5.29已测；零pip/npm运行依赖。MCP提供14个工具，JSON CLI复用同一实现。
+
+```json
+{"name":"create_task","arguments":{"original_request":"用户本次完整原话","objective":"制作正式汇报PPT并核验视觉效果","request_id":"同一请求稳定ID","session_id":"当前Codex窗口ID","kind":"presentation","files":["D:/example/source.docx"]}}
+```
+
+CLI：python ENTRY --request REQUEST.json；或--request-stdin读取一份JSON。首次登记不会调用模型。start_task(task_id,request_id)快速返回队列状态；task_status读进度。没有固定sleep轮询器或无限重试。结果中response_path、artifacts_path为共享文件；工具内长内容/清单被明确截断时可读对应文件，不将截断当不存在。
+
+共享根下task_id/input存不可变输入副本；user-request.txt保留原文，handoff.json有完整清单；output/turn-N存实际交付，turn-N-request.txt和turn-N-response.txt记录可见交流，不记录模型隐藏推演。已有共享文件不自动清理；任何链接/目录联接在复制和输出枚举时拒绝。单文件1GiB、总输入2GiB、10000文件；输入文件夹跳过.git、凭据、node_modules等运行目录，不把它们交给模型。明确单独选中的凭据文件拒绝。
+
+任务上下文只从本任务已有会话续接，auto遇卡顿/长会话可新建；改变会话不会重置无改善计数。同一Codex窗口下同一原始请求不因新ID再开任务。新的人类请求可以开新任务，模型不能通过改写用户原话伪造新请求。
+
+每次反馈先真实看图/读文件/检查结果。assess_task供只评估不续聊；continue_task可评估并发送下一轮。相同评估重复请求复用，已有评估不能被改写清零；相同文字+相同文件摘要会自动计为无改善，视觉效果不变但字节变化时由Codex根据证据判定。总轮数和时限仍是硬上限，不保证任何任务在上限内完成。
+
+新调用使用--input-format stream-json通过stdin传消息，避免Windows命令行长度限制；输出只保留最终回应、数值usage、真实工具名和状态。AGY的OAuth缓存仍由官方CLI管理；不传Codex的API密钥环境变量。这里的共享与单次权限是文件交接范围，不能冒充完整OS沙箱。
+
+参考：[官方Headless](https://antigravity.google/docs/cli/headless/)、[执行模式](https://antigravity.google/docs/cli/modes/)、[官方额度](https://antigravity.google/docs/cli/commands/usage/)、[权限](https://antigravity.google/docs/permissions/)。

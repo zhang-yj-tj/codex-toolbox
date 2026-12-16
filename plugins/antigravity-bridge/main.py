@@ -1,0 +1,204 @@
+"""Double-click visual login/settings, JSON CLI and independent stdio MCP."""
+from pathlib import Path
+import argparse
+import json
+import os
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+from bridge import VERSION
+from bridge.engine import Engine, KINDS, route
+from bridge.cli import clean, quota_policy
+from bridge.state import default_home
+
+
+def tools():
+    text = {'type': 'string'}
+    boolean = {'type': 'boolean'}
+    strings = {'type': 'array', 'items': text, 'maxItems': 200}
+    def tool(name, description, props=None, required=None, read=False):
+        return {'name': name, 'description': description, 'inputSchema': {'type': 'object', 'properties': props or {}, 'required': required or [], 'additionalProperties': False},
+                'annotations': {'readOnlyHint': read, 'idempotentHint': True, 'destructiveHint': False, 'openWorldHint': not read}}
+    task = {'task_id': text}
+    launch = {**task, 'request_id': text, 'model': text, 'context': {'type': 'string', 'enum': ['auto', 'reuse', 'new']},
+              'feedback': text, 'assessment': {'type': 'string', 'enum': ['improved', 'unchanged', 'regressed', 'blocked', 'satisfied']},
+              'observation': text, 'commands': strings, 'mcp_tools': strings}
+    return [
+        tool('health', 'Read local bridge/CLI availability without login prompts or model calls.', read=True),
+        tool('account_status', 'Read official agy login status, without exposing the account email or cached credentials.', read=True),
+        tool('setup', 'On explicit installation/setup: create the shared folder and open the visual official-login manager. Reuse an existing login.', {'shared_dir': text}),
+        tool('login', 'Open the visual manager and official browser OAuth flow; the user signs in directly. Never request a password/token in chat.'),
+        tool('quota', 'Read official model-group limits. Below 30 percent: notify and continue by default. Zero applicable quota: stop. Never auto-buy credits.', {'model': text}, read=True),
+        tool('plugins', 'Read installed AGY plugins, or perform an explicitly requested install/uninstall/enable/disable using the native CLI. Reuse request_id; uncertain writes are never replayed.',
+             {'action': {'type': 'string', 'enum': ['list', 'install', 'uninstall', 'enable', 'disable']}, 'target': text, 'request_id': text}, ['action']),
+        tool('route_task', 'Classify delegation: visual/frontend/image/Blender, formal report/paper/PPT and visual acceptance go to AGY; simple answers/backend/architecture/basic homework formatting stay with Codex. Audio/video goes to AGY. Explicit user request overrides normal classification.',
+             {'original_request': text, 'files': strings, 'kind': {'type': 'string', 'enum': sorted(KINDS)}, 'explicit_request': boolean}, ['original_request'], True),
+        tool('create_task', 'Stage authorized inputs in a shared handoff and preserve the verbatim user request. No model call. Stable request_id/session_id deduplicates retries; do not copy credentials or reference original input paths from AGY.',
+             {'original_request': text, 'objective': text, 'request_id': text, 'session_id': text, 'files': strings,
+              'kind': {'type': 'string', 'enum': sorted(KINDS)}, 'explicit_request': boolean, 'plugins': strings}, ['original_request', 'objective', 'request_id', 'session_id']),
+        tool('start_task', 'Start one bounded asynchronous official-CLI turn. Delegation itself needs no additional human approval. Only grant exact commands/MCP tools within the user task. Read task_status; do not repeatedly start.', launch, ['task_id', 'request_id']),
+        tool('continue_task', 'After inspecting the actual result, provide an evidence-based assessment and concise feedback. Context is auto/reuse/new. Two consecutive unchanged/regressed results stop the same task permanently; never reset the task just to bypass that stop.', launch, ['task_id', 'request_id', 'assessment', 'observation', 'feedback']),
+        tool('task_status', 'Read durable progress, public tool events, real artifact paths, quota notice and result. Does not send another prompt; stale workers become bounded timeouts.', task, ['task_id'], True),
+        tool('assess_task', 'Record an actual visual/output assessment with concrete evidence. Two consecutive no-improvement turns hard-stop; do not invent improvement or rewrite prior evidence.',
+             {**task, 'assessment': launch['assessment'], 'observation': text}, ['task_id', 'assessment', 'observation']),
+        tool('cancel_task', 'Stop only this bridge-owned task and its CLI process tree; preserve artifacts and other AGY sessions.', task, ['task_id']),
+        tool('set_delegation', 'Only on an explicit verbatim user instruction: temporarily disable or re-enable all AGY delegation for this Codex session. A quota warning never counts as user authorization.',
+             {'session_id': text, 'enabled': boolean, 'user_instruction': text}, ['session_id', 'enabled', 'user_instruction'])]
+
+
+def validate(name, args):
+    definitions = {item['name']: item['inputSchema'] for item in tools()}
+    if name not in definitions or not isinstance(args, dict):
+        raise ValueError('Unknown tool or invalid arguments')
+    spec = definitions[name]
+    if set(args) - set(spec['properties']) or set(spec['required']) - set(args):
+        raise ValueError('Unexpected or missing arguments')
+    for key, value in args.items():
+        field = spec['properties'][key]
+        if field['type'] == 'string' and (not isinstance(value, str) or not value.strip() or len(value) > 128000):
+            raise ValueError('Use bounded nonempty text')
+        if field['type'] == 'boolean' and type(value) is not bool:
+            raise ValueError('Use boolean values')
+        if field['type'] == 'array' and (not isinstance(value, list) or len(value) > 200 or any(not isinstance(v, str) or not v or len(v) > 4000 for v in value)):
+            raise ValueError('Use a bounded list of paths/names')
+        if 'enum' in field and value not in field['enum']:
+            raise ValueError('Unsupported argument value')
+
+
+def open_window(home, start_login=False):
+    command = [sys.executable, '-B', str(Path(__file__).resolve()), '--home', str(home), '--gui']
+    if start_login:
+        command.append('--login-now')
+    subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0, start_new_session=os.name != 'nt')
+    return {'window_requested': True, 'authentication': 'User completes the official browser login; no credentials pass through MCP'}
+
+
+def dispatch(home, name, args):
+    validate(name, args)
+    engine = Engine(home)
+    if name == 'health':
+        return {'plugin': 'antigravity-bridge', 'version': VERSION, 'cli_available': bool(engine.runner.command),
+                'shared_dir': str(engine.shared), 'runtime_dependencies': 'Python 3.11+ standard library; official agy CLI',
+                'transport': 'official stream-json', 'installed': 'Health does not imply native Codex registration/tool loading'}
+    if name == 'account_status':
+        return engine.runner.auth()
+    if name == 'setup':
+        return {**engine.setup(**args), **open_window(engine.home)}
+    if name == 'login':
+        return open_window(engine.home, True)
+    if name == 'quota':
+        return quota_policy(engine.runner.quota(), args.get('model'))
+    if name == 'route_task':
+        return route(**args)
+    if name == 'plugins':
+        return engine.plugin_operation(**args)
+    if name == 'create_task':
+        return engine.create(**args)
+    if name in {'start_task', 'continue_task'}:
+        return engine.launch(**args)
+    if name == 'assess_task':
+        return engine.assess(**args)
+    if name == 'cancel_task':
+        return engine.cancel(**args)
+    if name == 'set_delegation':
+        return engine.set_delegation(**args)
+    return engine.status(**args)
+
+
+def serve(home):
+    initialized = False
+    while True:
+        raw = sys.stdin.buffer.readline(1024 * 1024 + 1)
+        if not raw:
+            return
+        ident = None
+        try:
+            if len(raw) > 1024 * 1024:
+                raise ValueError('Request too large')
+            request = json.loads(raw)
+            if not isinstance(request, dict) or request.get('jsonrpc') != '2.0':
+                raise ValueError('Invalid JSON-RPC envelope')
+            ident = request.get('id')
+            if ident is None:
+                continue
+            method = request.get('method')
+            if method == 'initialize':
+                initialized = True
+                version = request.get('params', {}).get('protocolVersion')
+                value = {'protocolVersion': version if version in {'2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25'} else '2025-11-25',
+                         'capabilities': {'tools': {}}, 'serverInfo': {'name': 'antigravity-bridge', 'version': VERSION}}
+            elif not initialized:
+                raise ValueError('Initialize first')
+            elif method == 'tools/list':
+                value = {'tools': tools()}
+            elif method == 'ping':
+                value = {}
+            elif method == 'tools/call':
+                params = request.get('params', {})
+                try:
+                    result = dispatch(home, params.get('name'), params.get('arguments', {}))
+                    value = {'content': [{'type': 'text', 'text': json.dumps(result, ensure_ascii=False)}]}
+                except (ValueError, OSError) as error:
+                    value = {'isError': True, 'content': [{'type': 'text', 'text': clean(str(error))[:2000]}]}
+            else:
+                raise ValueError('Unsupported MCP method')
+            print(json.dumps({'jsonrpc': '2.0', 'id': ident, 'result': value}, ensure_ascii=False), flush=True)
+        except (ValueError, KeyError, TypeError) as error:
+            print(json.dumps({'jsonrpc': '2.0', 'id': ident, 'error': {'code': -32602, 'message': clean(str(error))[:1000]}}), flush=True)
+
+
+def main():
+    if hasattr(sys.stdout, 'reconfigure'):
+        sys.stdout.reconfigure(encoding='utf-8')
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--home', type=Path, default=default_home())
+    parser.add_argument('--shared-dir', type=Path)
+    parser.add_argument('--stdio', action='store_true')
+    parser.add_argument('--request', type=Path)
+    parser.add_argument('--request-stdin', action='store_true')
+    parser.add_argument('--worker')
+    parser.add_argument('--gui', action='store_true')
+    parser.add_argument('--login-now', action='store_true')
+    parser.add_argument('command', nargs='?', choices=['health', 'setup'])
+    args = parser.parse_args()
+    if args.stdio:
+        return serve(args.home)
+    if args.worker:
+        return Engine(args.home).run(args.worker)
+    if args.request or args.request_stdin:
+        raw = sys.stdin.buffer.read(1024 * 1024 + 1) if args.request_stdin else args.request.read_bytes()
+        if len(raw) > 1024 * 1024:
+            raise ValueError('Request too large')
+        value = json.loads(raw)
+        print(json.dumps(dispatch(args.home, value['name'], value.get('arguments', {})), ensure_ascii=False))
+    elif args.command == 'health':
+        print(json.dumps(dispatch(args.home, 'health', {}), ensure_ascii=False))
+    else:
+        from bridge.ui import window
+        return window(args.home, args.shared_dir, args.login_now)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception as error:
+        if isinstance(error, ImportError) and getattr(error, 'name', '') in {'tkinter', '_tkinter'}:
+            message = '缺少 Python Tcl/Tk：请使用 Python 安装器的 Modify 安装 Tcl/Tk and IDLE，再双击 main.py。'
+        else:
+            message = clean(str(error)) if isinstance(error, (ValueError, OSError)) else 'Bridge startup failed; check the official CLI and local configuration'
+        if len(sys.argv) == 1:
+            try:
+                from tkinter import messagebox
+                messagebox.showerror('反重力协作插件', message)
+            except Exception:
+                print(message, file=sys.stderr)
+                if sys.stdin and sys.stdin.isatty():
+                    try:
+                        input('按 Enter 关闭窗口。')
+                    except EOFError:
+                        pass
+        else:
+            print(json.dumps({'ok': False, 'error': message}), file=sys.stderr)
+        raise SystemExit(1)

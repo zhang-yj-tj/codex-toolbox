@@ -11,6 +11,18 @@
       "category": "Developer Tools"
     },
     {
+      "name": "antigravity-bridge",
+      "source": {
+        "source": "local",
+        "path": "./plugins/antigravity-bridge"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Productivity"
+    },
+    {
       "name": "toolbox-manager",
       "source": {
         "source": "local",

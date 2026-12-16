@@ -1,0 +1,5 @@
+interface:
+  display_name: "反重力分流协作"
+  short_description: "视觉、音视频和正式文档协作，保留用户原文并强制终止无改善循环"
+policy:
+  allow_implicit_invocation: true

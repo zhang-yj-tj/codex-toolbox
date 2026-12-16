@@ -1,0 +1,339 @@
+"""Official CLI contract, durable task guards and isolated shared files; no login/install."""
+from pathlib import Path
+from unittest.mock import patch
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+PLUGIN = ROOT / 'plugins/antigravity-bridge'
+sys.path.insert(0, str(PLUGIN))
+from bridge.engine import Engine, route
+from bridge.cli import Runner, quota_policy
+from bridge.state import atomic, file_digest
+from bridge.process_job import process_alive
+
+
+class FakeCLI:
+    def __init__(self):
+        self.fraction = .8
+        self.models = 0
+        self.prompts = []
+        self.calls = []
+        self.installed = []
+        self.error = None
+        self.fail_after_install = False
+
+    def auth(self):
+        return {'signed_in': True}
+
+    def quota(self):
+        return {'available': True, 'buckets': [{'group': 'Gemini Models', 'description': 'Gemini test', 'remaining_percent': self.fraction * 100, 'reset_time': 'synthetic-reset', 'window': 'weekly'}]}
+
+    def data(self, args):
+        return [dict(row) for row in self.installed]
+
+    def run(self, args, **kwargs):
+        self.calls.append(args)
+        if args[:2] == ['plugin', 'install']:
+            self.installed = [{'name': args[2], 'version': '1.0.0', 'enabled': True}]
+            if self.fail_after_install:
+                raise ValueError('TURN_TIMEOUT: synthetic lost response')
+            return {'exit_code': 0, 'stdout': 'installed', 'stderr': ''}
+        if args[:2] == ['plugin', 'uninstall']:
+            self.installed = []
+            return {'exit_code': 0, 'stdout': 'removed', 'stderr': ''}
+        if self.error:
+            raise ValueError(self.error)
+        self.models += 1
+        message = json.loads(kwargs['input_text'])['message']['content']
+        self.prompts.append(message)
+        folder = Path(kwargs['cwd'])
+        number = int(Path(args[args.index('--settings') + 1]).stem.rsplit('-', 1)[1])
+        target = folder / 'output' / ('turn-' + str(number)) / 'concept.svg'
+        target.write_text('<svg>same real fixture</svg>', encoding='utf-8')
+        emit = kwargs['event']
+        emit({'event': 'init', 'conversation_id': '12345678-1234-1234-1234-123456789012'})
+        emit({'event': 'step_update', 'step_update': {'step_type': 'thinking', 'text_delta': 'HIDDEN_REASONING_FIXTURE'}})
+        emit({'event': 'step_update', 'step_update': {'step_type': 'tool', 'tool_name': 'write_to_file', 'state': 'DONE', 'step_index': 2,
+                                                     'tool_info': {'parameters': {'token': 'synthetic-sensitive-tool-argument'}}}})
+        emit({'event': 'result', 'result': {'status': 'SUCCESS', 'response': 'A concept is ready.', 'conversation_id': '12345678-1234-1234-1234-123456789012', 'usage': {'total_tokens': 123}}})
+        return {'exit_code': 0, 'stdout': '', 'stderr': ''}
+
+
+class BridgeTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='antigravity-bridge-test-')
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name)
+        self.fake = FakeCLI()
+        self.engine = Engine(self.base / 'state', self.fake)
+        self.engine.setup(self.base / 'shared')
+        self.source = self.base / '原始 input.txt'
+        self.source.write_text('authorized source\n', encoding='utf-8')
+
+    def create(self, **args):
+        return self.engine.create(**{'original_request': '请做一份视觉设计\n保留我的原话，别只传概括。', 'objective': '交付可查看的效果图', 'request_id': 'stable-request',
+                                      'session_id': 'test-chat', 'files': [str(self.source)], 'kind': 'visual', **args})
+
+    def start(self, task_id, request_id='turn-1', **kwargs):
+        return self.engine.launch(task_id, request_id, spawn=False, **kwargs)
+
+    def test_shared_verbatim_input_and_stable_retries(self):
+        task = self.create()
+        duplicate = self.create()
+        self.assertEqual(task['task_id'], duplicate['task_id'])
+        folder = Path(task['shared_dir'])
+        self.assertEqual((folder / 'user-request.txt').read_text(encoding='utf-8'), '请做一份视觉设计\n保留我的原话，别只传概括。')
+        staged = Path(task['inputs'][0]['path'])
+        self.assertEqual(staged.read_bytes(), self.source.read_bytes())
+        with self.assertRaisesRegex(ValueError, 'REQUEST_CONFLICT'):
+            self.create(objective='changed same id')
+        same_work = self.create(request_id='different-id', objective='do not reset')
+        self.assertTrue(same_work['duplicate_workflow'])
+        self.assertEqual(same_work['task_id'], task['task_id'])
+
+    def test_prompt_preserves_original_explicit_skill_and_own_conversation(self):
+        task = self.create(plugins=['creative-aesthetics'])
+        self.start(task['task_id'])
+        result = self.engine.run(task['task_id'])
+        self.assertEqual(result['state'], 'completed')
+        self.assertTrue(self.fake.prompts[0].startswith('/creative-aesthetics'))
+        self.assertIn('保留我的原话，别只传概括。', self.fake.prompts[0])
+        self.assertNotIn(str(self.source), self.fake.prompts[0])
+        self.assertTrue(Path(result['artifacts'][0]['path']).is_relative_to(Path(task['shared_dir'])))
+        self.assertTrue(Path(result['response_path']).is_file())
+        self.assertEqual(result['events'][0]['tool'], 'write_to_file')
+        saved = (self.engine.home / 'tasks' / (task['task_id'] + '.json')).read_text(encoding='utf-8')
+        self.assertNotIn('HIDDEN_REASONING_FIXTURE', saved)
+        self.assertNotIn('synthetic-sensitive-tool-argument', saved)
+        self.start(task['task_id'], 'turn-2', assessment='improved', observation='Viewed fixture output and verified the shape', context='reuse')
+        self.engine.run(task['task_id'])
+        self.assertTrue(any(arg.startswith('--conversation=12345678') for arg in self.fake.calls[-1]))
+        self.assertNotIn('--continue', self.fake.calls[-1])
+
+    def test_low_quota_continues_zero_stops_and_no_optout_is_inferred(self):
+        task = self.create()
+        self.fake.fraction = .29
+        result = self.start(task['task_id'])
+        self.assertEqual(result['state'], 'queued')
+        self.assertTrue(result['quota']['low_quota'])
+        self.assertFalse(self.engine.store.read('sessions', {}))
+        other = self.create(session_id='zero-chat')
+        self.fake.fraction = 0
+        self.assertEqual(self.start(other['task_id'])['state'], 'stopped_quota')
+        self.assertEqual(self.fake.models, 0)
+
+    def test_only_explicit_session_optout_and_new_sessions_restore_defaults(self):
+        with self.assertRaises(ValueError):
+            self.engine.set_delegation('test-chat', False, '')
+        self.engine.set_delegation('test-chat', False, '本窗口暂时完全不用反重力')
+        task = self.create()
+        self.assertEqual(self.start(task['task_id'])['state'], 'routing_disabled')
+        other = self.create(session_id='new-chat')
+        self.assertEqual(self.start(other['task_id'])['state'], 'queued')
+
+    def test_two_no_improvements_stop_even_with_new_context_or_request_id(self):
+        task = self.create()
+        self.start(task['task_id'])
+        self.engine.run(task['task_id'])
+        self.start(task['task_id'], 'turn-2', assessment='unchanged', observation='The layout still has the original overlap', context='new')
+        result = self.engine.run(task['task_id'])
+        self.assertEqual(result['state'], 'stopped_no_progress')
+        self.assertEqual(self.fake.models, 2)
+        with self.assertRaisesRegex(ValueError, 'TASK_HALTED'):
+            self.start(task['task_id'], 'turn-3', context='new')
+        self.assertEqual(self.create(request_id='try-to-reset')['state'], 'stopped_no_progress')
+
+    def test_assessment_required_and_cannot_be_rewritten_to_clear_counter(self):
+        task = self.create()
+        self.start(task['task_id'])
+        self.engine.run(task['task_id'])
+        with self.assertRaisesRegex(ValueError, 'ASSESS_RESULT_REQUIRED'):
+            self.start(task['task_id'], 'turn-2')
+        self.engine.assess(task['task_id'], 'unchanged', 'Actual preview unchanged')
+        self.engine.assess(task['task_id'], 'unchanged', 'Actual preview unchanged')
+        with self.assertRaisesRegex(ValueError, 'ASSESSMENT_ALREADY_RECORDED'):
+            self.engine.assess(task['task_id'], 'improved', 'A fabricated reset')
+        self.assertEqual(self.engine.task(task['task_id'])['no_progress'], 1)
+
+    def test_timeout_and_stale_worker_never_remain_in_progress(self):
+        task = self.create()
+        self.start(task['task_id'])
+        self.fake.error = 'IDLE_TIMEOUT: synthetic no activity'
+        self.assertEqual(self.engine.run(task['task_id'])['state'], 'timed_out')
+        other = self.create(session_id='stale-chat')
+        value = self.engine.task(other['task_id'])
+        value.update(state='queued', queued_at=time.time() - 100)
+        self.engine.store.save_task(value)
+        result = self.engine.status(other['task_id'])
+        self.assertEqual(result['state'], 'timed_out')
+        self.assertTrue(result['cancel_requested'])
+
+    def test_cancel_only_target_and_input_integrity(self):
+        first = self.create()
+        second = self.create(session_id='other-chat')
+        self.engine.cancel(first['task_id'])
+        self.assertEqual(self.engine.task(second['task_id'])['state'], 'prepared')
+        self.start(second['task_id'])
+        Path(second['inputs'][0]['path']).write_text('changed handoff', encoding='utf-8')
+        self.assertEqual(self.engine.run(second['task_id'])['state'], 'failed')
+        self.assertEqual(self.source.read_text(encoding='utf-8'), 'authorized source\n')
+        self.assertEqual(self.fake.models, 0)
+
+    def test_plugin_lost_response_readback_and_retry_never_reinstall(self):
+        self.fake.fail_after_install = True
+        result = self.engine.plugin_operation('install', 'synthetic-plugin', 'same-install')
+        self.assertEqual(result['state'], 'completed')
+        again = self.engine.plugin_operation('install', 'synthetic-plugin', 'same-install')
+        self.assertEqual(again['state'], 'completed')
+        self.assertEqual(len(self.fake.calls), 1)
+        with self.assertRaisesRegex(ValueError, 'REQUEST_CONFLICT'):
+            self.engine.plugin_operation('uninstall', 'synthetic-plugin', 'same-install')
+        self.assertEqual(self.engine.plugin_operation('uninstall', 'synthetic-plugin', 'remove')['state'], 'completed')
+
+    def test_exit_zero_with_native_soft_denial_is_not_reported_completed(self):
+        task = self.create()
+        self.start(task['task_id'])
+        original = self.fake.run
+        def deny(*args, **kwargs):
+            result = original(*args, **kwargs)
+            result['stderr'] = 'jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied.'
+            return result
+        self.fake.run = deny
+        self.assertEqual(self.engine.run(task['task_id'])['state'], 'needs_capability')
+
+    def test_links_and_credentials_are_not_shared(self):
+        credential = self.base / '.env'
+        credential.write_text('SYNTHETIC_SECRET=fixture')
+        with self.assertRaises(ValueError):
+            self.create(files=[str(credential)])
+        target = self.base / 'linked.txt'
+        try:
+            target.symlink_to(self.source)
+        except OSError:
+            self.skipTest('Windows cannot create an unprivileged symlink fixture')
+        with self.assertRaises(ValueError):
+            self.create(request_id='link', files=[str(target)])
+
+    def test_routing_distinguishes_formal_visual_and_simple_tasks(self):
+        for kind in ['frontend', 'image', 'blender', 'formal_document', 'presentation', 'visual_acceptance']:
+            self.assertTrue(route('Task', kind=kind)['delegate'])
+        for kind in ['simple_answer', 'backend', 'architecture', 'simple_homework', 'formatting']:
+            self.assertFalse(route('Task', kind=kind)['delegate'])
+        self.assertFalse(route('简单作业只生成Word和PDF')['delegate'])
+        self.assertTrue(route('正式学术论文报告')['delegate'])
+        self.assertTrue(route('simple answer', ['media.wav'], kind='simple_answer')['mandatory_media_read'])
+        self.assertTrue(route('backend', kind='backend', explicit_request=True)['delegate'])
+
+    def test_quota_model_group_and_multiple_windows(self):
+        rows = [{'group': 'Gemini', 'description': 'Gemini test', 'remaining_percent': 0},
+                {'group': 'Claude', 'description': 'Claude test', 'remaining_percent': 90}]
+        self.assertFalse(quota_policy({'buckets': rows}, 'Claude')['exhausted'])
+        self.assertTrue(quota_policy({'buckets': rows}, 'Gemini')['exhausted'])
+        same_group = [{**rows[0], 'remaining_percent': 90}, rows[0]]
+        self.assertTrue(quota_policy({'buckets': same_group})['exhausted'])
+        self.assertTrue(quota_policy({'buckets': []})['quota_unknown'])
+
+    def test_actual_stream_json_mcp_health_has_no_setup_or_model_side_effect(self):
+        home = self.base / 'fresh-health'
+        messages = [{'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-03-26'}},
+                    {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list'},
+                    {'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {'name': 'health', 'arguments': {}}}]
+        result = subprocess.run([sys.executable, '-B', str(PLUGIN / 'main.py'), '--home', str(home), '--stdio'],
+                                input='\n'.join(json.dumps(m) for m in messages) + '\n', text=True, capture_output=True, encoding='utf-8', timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows = [json.loads(line) for line in result.stdout.splitlines()]
+        self.assertEqual(len(rows[1]['result']['tools']), 14)
+        self.assertEqual(json.loads(rows[2]['result']['content'][0]['text'])['version'], '0.1.0')
+        self.assertFalse(home.exists())
+
+    def test_real_pipe_watchdog_handles_unread_large_input(self):
+        script = self.base / 'hang.py'
+        script.write_text('import time\ntime.sleep(30)\n')
+        runner = Runner([sys.executable, str(script)])
+        start = time.monotonic()
+        with self.assertRaisesRegex(ValueError, 'TIMEOUT'):
+            runner.run([], input_text='x' * 200000, timeout=1, idle=1)
+        self.assertLess(time.monotonic() - start, 8)
+
+    def test_real_runner_official_quota_shape_and_filtered_environment(self):
+        script = self.base / 'cli.py'
+        script.write_text('import json,os\nprint(json.dumps({"command":{"data":{"groups":[{"name":"Gemini","buckets":[{"remaining_fraction":0.29}]}]}},"env_leaked": "OPENAI_API_KEY" in os.environ}))\n')
+        runner = Runner([sys.executable, str(script)])
+        with patch.dict(os.environ, {'OPENAI_API_KEY': 'synthetic-never-forward'}):
+            raw = runner.data([])
+        self.assertFalse(raw['env_leaked'])
+        self.assertEqual(runner.quota()['buckets'][0]['remaining_percent'], 29)
+
+    def test_real_async_worker_uses_configured_cli_and_readback(self):
+        script = self.base / 'fake official cli.py'
+        script.write_text('''import json,sys
+from pathlib import Path
+args=sys.argv[1:]
+if args[:2]==['login','--status']:
+ print('Signed in');raise SystemExit(0)
+if args[:1]==['usage']:
+ print(json.dumps({'command':{'data':{'groups':[{'name':'Gemini','buckets':[{'remaining_fraction':.8}]}]}}}));raise SystemExit(0)
+message=json.loads(sys.stdin.read())['message']['content']
+turn=Path(args[args.index('--settings')+1]).stem.rsplit('-',1)[1]
+output=Path.cwd()/'output'/('turn-'+turn)/'result.txt';output.write_text('Actual subprocess output',encoding='utf-8')
+print(json.dumps({'event':'init','conversation_id':'12345678-1234-1234-1234-123456789012'}),flush=True)
+print(json.dumps({'event':'result','result':{'status':'SUCCESS','response':'Completed async fixture','conversation_id':'12345678-1234-1234-1234-123456789012'}}),flush=True)
+''', encoding='utf-8')
+        atomic(self.engine.home / 'config.json', {'shared_dir': str(self.engine.shared), 'command': [sys.executable, str(script)]})
+        engine = Engine(self.engine.home)
+        task = self.create()
+        engine.launch(task['task_id'], 'async-real')
+        for _ in range(100):
+            value = engine.status(task['task_id'])
+            if value['state'] not in {'queued', 'running'}:
+                break
+            time.sleep(.05)
+        self.assertEqual(value['state'], 'completed', value)
+        self.assertEqual(Path(value['artifacts'][0]['path']).read_text(), 'Actual subprocess output')
+        self.assertEqual(engine.launch(task['task_id'], 'async-real')['turn'], 1)
+
+    def test_real_timeout_cleans_the_owned_descendant(self):
+        pidfile = self.base / 'child.pid'
+        script = self.base / 'tree.py'
+        script.write_text('import subprocess,sys,time\nfrom pathlib import Path\np=subprocess.Popen([sys.executable,"-c","import time;time.sleep(30)"])\nPath(sys.argv[1]).write_text(str(p.pid))\ntime.sleep(30)\n')
+        with self.assertRaisesRegex(ValueError, 'TIMEOUT'):
+            Runner([sys.executable, str(script)]).run([str(pidfile)], timeout=1, idle=1)
+        pid = int(pidfile.read_text())
+        for _ in range(20):
+            if process_alive(pid) is not True:
+                break
+            time.sleep(.05)
+        self.assertIsNot(process_alive(pid), True, 'The owned child must not survive the bounded CLI call')
+
+    def test_real_running_call_can_be_cancelled_without_another_turn(self):
+        script = self.base / 'cancel.py'
+        script.write_text('import time\ntime.sleep(30)\n')
+        cancelled = threading.Event()
+        timer = threading.Timer(.25, cancelled.set)
+        timer.start()
+        try:
+            start = time.monotonic()
+            with self.assertRaisesRegex(ValueError, 'CANCELLED'):
+                Runner([sys.executable, str(script)]).run([], timeout=10, cancelled=cancelled.is_set)
+            self.assertLess(time.monotonic() - start, 5)
+        finally:
+            timer.cancel()
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows native Tk startup smoke')
+    def test_visual_login_window_builds_without_login_or_real_config(self):
+        from bridge.ui import window
+        window(self.base / 'ui-state', self.base / 'ui-shared', smoke=True)
+        self.assertTrue((self.base / 'ui-state/config.json').is_file())
+        self.assertEqual(list((self.base / 'ui-shared').iterdir()), [self.base / 'ui-shared/.gitignore'])
+
+
+if __name__ == '__main__':
+    unittest.main()

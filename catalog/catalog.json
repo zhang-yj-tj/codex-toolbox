@@ -17,6 +17,18 @@
       "services": []
     },
     {
+      "id": "antigravity-bridge",
+      "version": "0.1.0",
+      "title": "反重力协作中枢",
+      "description": "Codex自动分流视觉/正式文档与音视频，原文和文件共享交接，官方登录/插件管理、额度与两轮停机。",
+      "path": "plugins/antigravity-bridge",
+      "sha256": "1536ec7ae97757351be496fcc1615dd9f4db81f538b855cba80d6b0957f3e528",
+      "platforms": [
+        "windows"
+      ],
+      "services": []
+    },
+    {
       "id": "toolbox-manager",
       "version": "0.2.6",
       "title": "工具库管理器",

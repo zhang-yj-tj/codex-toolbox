@@ -1,0 +1,33 @@
+{
+  "implementation": "original Python standard-library adapter; no upstream code copied",
+  "references": [
+    {
+      "repository": "https://github.com/Zythenth/black-gravity",
+      "commit": "b93b56fa1d3030d5b911714c132c7260048375b4",
+      "license": "MIT",
+      "reviewed": "README/package; selected usage, stream parser, CLI args/permission detection branches; not all 487 files",
+      "copied_code": false
+    },
+    {
+      "repository": "https://github.com/Common-ka/codex-antigravity-bridge",
+      "commit": "0b89e37eb35d33a1aea8b7d9b0212da0e407ec8a",
+      "license": "MIT",
+      "reviewed": "requirements, agy_adapter.py, selected agy_pty.py; no installers executed",
+      "copied_code": false
+    },
+    {
+      "repository": "https://github.com/ustc-fyk/antigravity-codex-mcp",
+      "commit": "bf04bd3534804da5f0daaf6d08f5b9d63ea60f13",
+      "license": "MIT",
+      "reviewed": "package, selected projects.js settings authorization and agy.js print arguments/transport",
+      "copied_code": false
+    }
+  ],
+  "official_contracts": [
+    "https://antigravity.google/docs/cli/headless/",
+    "https://antigravity.google/docs/cli/modes/",
+    "https://antigravity.google/docs/cli/commands/usage/",
+    "https://antigravity.google/docs/permissions/"
+  ],
+  "runtime": "official agy CLI + Python standard library; no private endpoint access or SDK keys"
+}
