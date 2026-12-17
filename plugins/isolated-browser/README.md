@@ -1,6 +1,6 @@
-# 我的隔离浏览器 0.1.0
+# 我的隔离浏览器 0.1.1
 
-本地Codex插件：23个MCP功能工具、两份可自动发现的Skill、双击main.py设置窗口。运行前提Python3.11+标准库、Node20+、已有Chrome/Edge；Apache-2.0的固定Playwright-core 1.66.0原包随源码提供，无npm/pip安装步骤、云端服务或第三方收费接口。
+本地Codex插件：31个MCP功能工具、两份可自动发现的Skill、双击main.py设置窗口。运行前提Python3.11+标准库、Node20+、已有Chrome/Edge；Apache-2.0的固定Playwright-core 1.66.0原包随源码提供，无npm/pip安装步骤、云端服务或第三方收费接口。
 
 每个对话先领取自己的随机创建票据，随后建立独立Chromium进程和上下文；标签页、Cookie、缓存、localStorage和关闭均按会话分离。票据/能力不能在不同对话共享，即使双方用了相同请求名称也不会合并。网站账号在服务端的变更仍可能影响其他使用同一账号的会话，这不是操作系统安全沙箱。
 
@@ -32,7 +32,15 @@ download_stream异步保存选定的未加密流：HLS选择清晰度、音轨�
 
 直播只保存当前有限窗口，返回live_snapshot；达到max_segments会标记truncated，均不冒称完整点播。复杂或不能解析的动态DASH明确报错，可继续保存已观察到的单个分片。可选remux=true仅使用本机已有FFmpeg流复制合并MP4，不下载安装；只有成功时返回mp4_path，缺失/失败时保留原清单和分片。支持ISOLATED_BROWSER_FFMPEG指定已有程序路径。该下载器采用本机HTTP连接，站点代理、TLS指纹、临时签名和设备认证可能影响兼容性，需要在目标网站验收；不承诺任意网站的视频均可合并。
 
-## 使用与验证
+## 扩展库、用户指定扩展与脚本
+
+search_addons返回Chrome官方扩展商店、Greasy Fork的实际候选名称/简介/链接；搜索不自动安装。用户已指定内容时，prepare_addon检查固定源码、权限、脚本匹配范围和依赖，再加载到当前对话的独立会话，不增加例行确认。支持解包目录、ZIP、已验签CRX3、Chrome商店ID/URL及脚本文件/URL；新版本需重新准备，不自动跟随远端更新。
+
+扩展会话用enable_extensions=true创建，采用独立持久配置和仅该实例的官方开发者协议开关，保持Chromium沙箱；支持加载、列出、打开弹窗/选项和卸载。不会改变个人浏览器、注册表或企业策略。默认普通会话维持原隔离方式；从普通会话转用扩展时另建会话并保留旧会话，不暗中迁移未保存状态。
+
+内置脚本执行器支持普通DOM JS、网址匹配/排除、运行时机、GM addStyle/log/info。原始JS必须明确matches；其他GM接口或远程依赖明确拒绝并需真实、用户选定的Tampermonkey/Violentmonkey等管理器，不忽略声明、不冒称完整油猴兼容。管理器的真实UI导入、原生权限/脚本开关及账号流程依其实际行为处理；本版未验收全部第三方管理器。移除脚本停止后续注入，既有页面改动/定时器需通过重载或关闭结束。详见[操作流程](skills/browse-isolated/references/addons.md)。
+
+## 启动与验收
 
 双击main.py或main.py setup打开本地配对窗口，main.py health只检查环境；Codex通过main.py --stdio调用。先prepare_session，再new_session，后续每个操作带自己的session_id/session_key，写操作使用稳定request_id。超时查原状态，不盲目重发；close_session可优先终止该会话并保留文件。
 

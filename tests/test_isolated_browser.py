@@ -28,6 +28,11 @@ from browserkit.mpd import plan as mpd_plan
 from browserkit.auth import Sources, validate_cookies
 from browserkit.state import seal, redact
 from browserkit.owned import process_alive
+from browserkit.addons import Artifacts, Cards, script_info, search, crx, unzip
+from unittest.mock import patch
+import io
+import zipfile
+import struct
 
 
 class IsolatedProtocolTests(unittest.TestCase):
@@ -61,8 +66,8 @@ if(readCount!==1)throw Error('cookies were read for a non-loopback pairing');con
             result = subprocess.run([sys.executable, '-B', str(PLUGIN / 'main.py'), '--home', str(home), '--stdio'], input='\n'.join(json.dumps(m) for m in messages) + '\n', capture_output=True, text=True, timeout=10, encoding='utf-8')
             self.assertEqual(result.returncode, 0, result.stderr)
             rows = {r['id']: r['result'] for r in map(json.loads, result.stdout.splitlines())}
-            self.assertEqual(len(rows[2]['tools']), 23)
-            self.assertEqual(json.loads(rows[3]['content'][0]['text'])['version'], '0.1.0')
+            self.assertEqual(len(rows[2]['tools']), 31)
+            self.assertEqual(json.loads(rows[3]['content'][0]['text'])['version'], '0.1.1')
             self.assertFalse(home.exists())
 
     def test_snapshot_validation_and_common_secret_redaction(self):
@@ -83,6 +88,61 @@ if(readCount!==1)throw Error('cookies were read for a non-loopback pairing');con
         with self.assertRaises(ValueError):mpd_plan('<!DOCTYPE x [<!ENTITY e SYSTEM "file:///private">]><MPD/>','https://example.test/a')
         protected=mpd_plan('<MPD><Period><AdaptationSet mimeType="video/mp4"><ContentProtection/><Representation id="v"><BaseURL>v.mp4</BaseURL></Representation></AdaptationSet></Period></MPD>','https://example.test/a')
         self.assertTrue(protected['protected'])
+
+    def test_public_search_returns_candidates_without_install_and_reports_restrictions(self):
+        html=b'<a href="./detail/fixture/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" aria-labelledby="title" aria-describedby="desc"></a><div id="title"><h2>Fixture Extension</h2></div><p id="desc">Fixture description</p>'
+        with patch('browserkit.addons.fetch',return_value=html):
+            result=search('chrome','fixture')
+            self.assertFalse(result['installed']);self.assertEqual(result['candidates'][0]['id'],'a'*32)
+            self.assertEqual(result['candidates'][0]['name'],'Fixture Extension');self.assertEqual(result['candidates'][0]['description'],'Fixture description')
+        data=[{'id':123,'name':'Fixture script','description':'DOM utility','url':'https://greasyfork.org/en/scripts/123','code_url':'https://update.greasyfork.org/scripts/123/script.user.js'}]
+        with patch('browserkit.addons.fetch',return_value=json.dumps(data).encode()):self.assertEqual(search('greasyfork','fixture')['candidates'][0]['code_url'],data[0]['code_url'])
+        with patch('browserkit.addons.fetch',side_effect=ValueError('ADDON_HTTP_403')):self.assertEqual(search('chrome','fixture')['candidates'],[])
+
+    def test_addon_preparation_is_immutable_idempotent_and_never_executes(self):
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td);source=p/'raw.js';source.write_text('throw new Error("must not run during inspection");')
+            a=Artifacts(p/'home');first=a.prepare('userscript',str(source),'same')
+            self.assertFalse(first['loaded']);self.assertFalse(first['metadata_present'])
+            self.assertEqual(a.prepare('userscript',str(source),'same')['artifact_id'],first['artifact_id'])
+            with self.assertRaisesRegex(ValueError,'REQUEST_CONFLICT'):a.prepare('extension',str(source),'same')
+            folder,_=a.load(first['artifact_id']);(folder/'payload/script.user.js').write_text('changed')
+            with self.assertRaisesRegex(ValueError,'SNAPSHOT_CHANGED'):a.load(first['artifact_id'])
+            info=script_info('// ==UserScript==\n// @name test\n// @match https://example.test/*\n// @grant GM_xmlhttpRequest\n// @require https://example.test/library.js\n// ==/UserScript==\n')
+            self.assertFalse(info['builtin_supported']);self.assertEqual(info['requires'],['https://example.test/library.js'])
+
+    def test_addon_zip_rejects_traversal_case_duplicates_and_symlinks(self):
+        for names in [['../outside.js'],['x.js','X.js'],['CON'],['a\\outside.js']]:
+            with self.subTest(names=names),tempfile.TemporaryDirectory() as td:
+                data=io.BytesIO()
+                with zipfile.ZipFile(data,'w') as z:
+                    for name in names:
+                        entry=zipfile.ZipInfo();entry.filename=name;z.writestr(entry,b'fixture')
+                with self.assertRaisesRegex(ValueError,'UNSAFE_ZIP'):unzip(data.getvalue(),Path(td))
+        with tempfile.TemporaryDirectory() as td:
+            data=io.BytesIO()
+            with zipfile.ZipFile(data,'w') as z:
+                entry=zipfile.ZipInfo('link');entry.external_attr=0o120777<<16;z.writestr(entry,b'outside')
+            with self.assertRaisesRegex(ValueError,'UNSAFE_ZIP'):unzip(data.getvalue(),Path(td))
+
+    @unittest.skipUnless(shutil.which('node'),'Node signature fixture')
+    def test_crx3_signature_store_id_and_tamper_are_checked(self):
+        def number(n):
+            out=bytearray()
+            while n>127:out.append((n&127)|128);n>>=7
+            out.append(n);return bytes(out)
+        def field(n,b):return number(n*8+2)+number(len(b))+b
+        js="const c=require('crypto'),{privateKey,publicKey}=c.generateKeyPairSync('rsa',{modulusLength:2048});let s='';process.stdin.on('data',v=>s+=v);process.stdin.on('end',()=>{let p=publicKey.export({format:'der',type:'spki'}),id=c.createHash('sha256').update(p).digest().subarray(0,16),signed=Buffer.concat([Buffer.from([10,16]),id]),zip=Buffer.from(s,'base64'),len=Buffer.alloc(4);len.writeUInt32LE(signed.length);let sig=c.sign('sha256',Buffer.concat([Buffer.from('CRX3 SignedData\\0'),len,signed,zip]),privateKey);console.log(JSON.stringify({key:p.toString('base64'),sig:sig.toString('base64'),signed:signed.toString('base64')}))});"
+        blob=io.BytesIO()
+        with zipfile.ZipFile(blob,'w') as z:z.writestr('manifest.json','{"manifest_version":3,"name":"Signature fixture","version":"1"}')
+        raw=blob.getvalue();r=subprocess.run(['node','-e',js],input=base64.b64encode(raw),capture_output=True,timeout=10)
+        self.assertEqual(r.returncode,0,r.stderr);v=json.loads(r.stdout)
+        public=base64.b64decode(v['key']);signature=base64.b64decode(v['sig']);signed=base64.b64decode(v['signed'])
+        header=field(2,field(1,public)+field(2,signature))+field(10000,signed)
+        package=b'Cr24'+struct.pack('<II',3,len(header))+header+raw
+        zipdata,key,ident=crx(package);self.assertEqual(zipdata,raw);self.assertEqual(key,v['key'])
+        with self.assertRaisesRegex(ValueError,'STORE_ID_MISMATCH'):crx(package,'a'*32 if ident!='a'*32 else 'b'*32)
+        with self.assertRaisesRegex(ValueError,'SIGNATURE_INVALID'):crx(package[:-1]+bytes([package[-1]^1]))
 
     @unittest.skipUnless(os.name == 'nt', 'Windows native Tk setup')
     def test_double_click_setup_builds_without_profile_or_service(self):
@@ -216,11 +276,12 @@ class IsolatedBrowserTests(unittest.TestCase):
         cls.http.shutdown();cls.http.server_close();cls.other.shutdown();cls.other.server_close()
         cls.temp.cleanup()
 
-    def session(self, source=False, request_id=None):
+    def session(self, source=False, request_id=None, enable_extensions=False):
         kwargs = {'request_id': request_id or 'new-' + uuid.uuid4().hex, 'headless': True}
         kwargs.update(self.driver.call('prepare_session', {}))
         kwargs = {k: v for k, v in kwargs.items() if k in {'session_ticket', 'request_id', 'headless'}}
         if source:kwargs['source_id'] = self.source['id']
+        if enable_extensions:kwargs['enable_extensions']=True
         value = self.driver.new(**kwargs)
         self.addCleanup(lambda: self.driver.call('close_session', self.cap(value)))
         return value
@@ -454,6 +515,57 @@ class IsolatedBrowserTests(unittest.TestCase):
         self.assertEqual(done['state'],'failed',done)
         self.assertEqual(done['error'],'MEDIA_PRIVATE_ORIGIN_NOT_OBSERVED')
         self.assertEqual(self.unexpected_media_requests,before)
+
+    def prepared(self,kind,source,request_id):
+        meta=Artifacts(self.home).prepare(kind,str(source),request_id)
+        folder,meta=Artifacts(self.home).load(meta['artifact_id'])
+        return {'artifact_id':meta['artifact_id'],'addon':{'path':str(folder/'payload'),'meta':meta}}
+
+    def test_selected_extension_load_popup_isolation_and_unload(self):
+        root=self.base/'synthetic-extension';root.mkdir(exist_ok=True)
+        (root/'manifest.json').write_text(json.dumps({'manifest_version':3,'name':'Owned extension fixture','version':'1.0','permissions':['storage'],'content_scripts':[{'matches':['http://127.0.0.1/*'],'js':['run.js']}],'action':{'default_popup':'popup.html'}}))
+        (root/'run.js').write_text('document.documentElement.dataset.fixtureExtension="loaded";')
+        (root/'popup.html').write_text('<html><body>Owned popup fixture</body></html>')
+        artifact=self.prepared('extension',root,'extension-prepare')
+        normal=self.session();self.navigate(normal)
+        with self.assertRaisesRegex(ValueError,'EXTENSION_SESSION_REQUIRED'):self.call('load_extension',normal,request_id='no-extension-mode',**artifact)
+        first=self.session(enable_extensions=True);other=self.session(enable_extensions=True)
+        loaded=self.call('load_extension',first,request_id='load',**artifact)
+        self.assertEqual(self.call('load_extension',first,request_id='load',**artifact)['extension_id'],loaded['extension_id'])
+        self.navigate(first);self.navigate(other)
+        self.assertEqual(self.call('evaluate',first,request_id='verify-extension',expression='document.documentElement.dataset.fixtureExtension')['value'],'loaded')
+        self.assertIsNone(self.call('evaluate',other,request_id='verify-isolation',expression='document.documentElement.dataset.fixtureExtension??null')['value'])
+        self.assertTrue(self.call('list_addons',first)['extensions'][0]['enabled'])
+        self.call('open_extension',first,request_id='popup',extension_id=loaded['extension_id'],view='popup')
+        self.assertIn('Owned popup fixture',self.call('evaluate',first,request_id='popup-text',expression='document.body.innerText')['value'])
+        self.call('unload_extension',first,request_id='unload',extension_id=loaded['extension_id'])
+        self.assertEqual(self.call('list_addons',first)['extensions'],[])
+        self.assertEqual(self.call('evaluate',other,request_id='other-still-alive',expression='1+2')['value'],3)
+
+    def test_userscript_runs_only_in_owned_matching_pages_and_removal_stops_future_runs(self):
+        source=self.base/'fixture.user.js'
+        source.write_text('// ==UserScript==\n// @name Owned DOM fixture\n// @match '+self.url+'/*\n// @grant GM_addStyle\n// @run-at document-end\n// ==/UserScript==\ndocument.documentElement.dataset.scriptRuns=String(Number(document.documentElement.dataset.scriptRuns||0)+1);GM_addStyle("body{--fixture-color:7}");')
+        artifact=self.prepared('userscript',source,'script-prepare')
+        first=self.session();other=self.session();self.navigate(first);self.navigate(other)
+        self.call('load_userscript',first,request_id='load',**artifact)
+        self.call('load_userscript',first,request_id='load',**artifact)
+        self.assertEqual(self.call('evaluate',first,request_id='count',expression='document.documentElement.dataset.scriptRuns')['value'],'1')
+        self.assertIsNone(self.call('evaluate',other,request_id='other-count',expression='document.documentElement.dataset.scriptRuns??null')['value'])
+        self.call('action',first,request_id='reload-script',action='navigate',url=self.url)
+        self.assertEqual(self.call('evaluate',first,request_id='new-document',expression='document.documentElement.dataset.scriptRuns')['value'],'1')
+        self.call('remove_userscript',first,request_id='remove',artifact_id=artifact['artifact_id'])
+        self.call('action',first,request_id='after-removal',action='navigate',url=self.url)
+        self.assertIsNone(self.call('evaluate',first,request_id='stopped',expression='document.documentElement.dataset.scriptRuns??null')['value'])
+
+    def test_userscript_unsupported_dependencies_do_not_execute_and_plain_js_needs_scope(self):
+        source=self.base/'unsupported.user.js';source.write_text('// ==UserScript==\n// @name Unsupported\n// @match '+self.url+'/*\n// @grant GM_xmlhttpRequest\n// ==/UserScript==\ndocument.body.dataset.unsupported="ran";')
+        first=self.session();self.navigate(first)
+        with self.assertRaisesRegex(ValueError,'USERSCRIPT_MANAGER_REQUIRED'):self.call('load_userscript',first,request_id='unsupported',**self.prepared('userscript',source,'unsupported-prepare'))
+        raw=self.base/'plain.js';raw.write_text('document.body.dataset.plain="ran";')
+        artifact=self.prepared('userscript',raw,'plain-prepare')
+        with self.assertRaisesRegex(ValueError,'USERSCRIPT_MANAGER_REQUIRED'):self.call('load_userscript',first,request_id='no-scope',**artifact)
+        self.call('load_userscript',first,request_id='scoped',matches=[self.url+'/*'],**artifact)
+        self.assertEqual(self.call('evaluate',first,request_id='plain-result',expression='document.body.dataset.plain')['value'],'ran')
 
 
 if __name__ == '__main__':unittest.main()

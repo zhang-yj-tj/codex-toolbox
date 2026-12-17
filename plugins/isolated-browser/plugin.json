@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "isolated-browser",
-  "version": "0.1.0",
-  "description": "Local multi-conversation isolated Chromium, user-paired browser login snapshots, DevTools/CDP/network inspection and unrestricted file-type resource downloads within authorized access.",
+  "version": "0.1.1",
+  "description": "多对话隔离浏览器、选定登录复用、开发者调试和视频流抓取；搜索Chrome扩展库及Greasy Fork，按用户指定加载扩展和脚本。",
   "author": {
     "name": "zhang-yj"
   },

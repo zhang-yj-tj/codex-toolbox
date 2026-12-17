@@ -34,6 +34,11 @@
     "https://developer.chrome.com/blog/remote-debugging-port",
     "https://www.rfc-editor.org/rfc/rfc8216",
     "https://dashif.org/Guidelines-TimingModel/",
-    "https://ffmpeg.org/ffmpeg-protocols.html"
-  ]
+    "https://ffmpeg.org/ffmpeg-protocols.html",
+    "https://raw.githubusercontent.com/ChromeDevTools/devtools-protocol/master/json/browser_protocol.json",
+    "https://developer.chrome.com/docs/extensions/how-to/distribute/install-extensions",
+    "https://greasyfork.org/en/help/api",
+    "https://www.tampermonkey.net/documentation.php"
+  ],
+  "optional_user_addons": "Not bundled or auto-installed. Explicit user selection, staged permissions/source inspection, pinned digest; store CRX3 signatures verified. Public search and read-only Dark Reader CRX preparation tested without loading third-party code."
 }

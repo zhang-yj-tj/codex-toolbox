@@ -16,7 +16,7 @@ prepare_session分配随机创建票据（10分钟内首次使用）；new_sessi
 
 ## 功能接口
 
-health/setup/auth_sources/sync_source；prepare_session/new_session/session_status/close_session；action（页面、定位器、表单、文件、对话框）、snapshot（包括frame_id与各框架DOM）、screenshot、evaluate；devtools/devtools_subscribe/devtools_events；network/console；download_url（URL或本会话network_id）/save_response/downloads/export_capture；media_streams/download_stream，共23工具。
+health/setup/auth_sources/sync_source；prepare_session/new_session/session_status/close_session；action（页面、定位器、表单、文件、对话框）、snapshot（包括frame_id与各框架DOM）、screenshot、evaluate；devtools/devtools_subscribe/devtools_events；network/console；download_url（URL或本会话network_id）/save_response/downloads/export_capture；media_streams/download_stream；search_addons/prepare_addon/list_addons/load_extension/unload_extension/open_extension/load_userscript/remove_userscript，共31工具。
 
 所有会话操作带session_id/session_key；涉及效果的动作带request_id，不能因HTTP/MCP超时换ID重复操作。操作记录先写executing摘要，再写completed或unknown；不落输入密码、原消息或原始响应。并发同请求共享原Promise，参数变化冲突。worker/宿主断开时不恢复旧动作，只保留产物和事实状态。
 
@@ -31,6 +31,10 @@ health/setup/auth_sources/sync_source；prepare_session/new_session/session_stat
 单body16MiB、总body256MiB、内存最多10000请求及1000订阅事件，列表分页，超限/缺失明确标注。流式下载不受这个body上限；45秒空闲、1小时总时间有界，持续更新字节数。HTTP206标记partial及Content-Range；exe和包文件与普通媒体一样可保存，不执行。跨源重定向丢弃旧Bearer，每个URL重新按Cookie域匹配；授权失败如实返回。save_response不重放POST。分片/播放清单/MediaSource不自动冒称完整媒体，无DRM、付费墙、密钥保护或系统权限绕过。
 
 ## 接入和验收边界
+
+0.1.1可选enable_extensions：Playwright官方launchPersistentContext在会话专属profile启动独立进程，以私有调试pipe调用Extensions.loadUnpacked/getExtensions/uninstall；仅该实例启用--enable-unsafe-extension-debugging，保留chromiumSandbox，不修改系统策略。默认非扩展会话继续BrowserServer+newContext。上下文关闭清理进程，输出/配置保留，不跨会话共享扩展状态。
+
+browserkit/addons.py在不执行源码的情况下搜索公开库、检查下载/ZIP/目录/CRX3及脚本元数据；CRX3校验使用Node标准crypto，核对签名密钥哈希和商店ID。安全解包、数量/体积限制、固定摘要与持久请求回执防止重复操作和未察觉变化。addons.cjs在会话内复制后再核对摘要，通过官方CDP加载；DOM脚本只注册浏览器代码，不给脚本Node或主机文件桥接。完整第三方管理器不随包分发，复杂GM接口不能由内置轻量执行器替代。
 
 media.cjs将实际播放器及网络资源映射为会话内stream_id，HLS递归选择变体/音轨/字幕，DASH经本地Python标准库mpd.py解析。清单不执行脚本或XML外部实体；禁止跟随密钥，自动抓取只在当前清单及已观察媒体来源复用认证，私网目标须匹配浏览器观察的服务器IP，DNS查找后固定本次连接地址。分片/初始化/字节范围写入安全哈希文件名，离线清单不保留外部URL。每轨默认最多1000片、可设最高5000，文件总量及1小时总截止防止无界直播循环。live_snapshot/truncated明确区分完整点播；DASH复杂动态时间轴无法定位时失败而不猜URL。
 

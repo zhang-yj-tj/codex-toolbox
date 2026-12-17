@@ -9,6 +9,7 @@ const readline = require('readline');
 const {pipeline} = require('stream/promises');
 const {chromium} = require(process.argv[2]);
 const media=require('./media.cjs');
+const addons=require('./addons.cjs');
 const ROOT = path.resolve(process.argv[3]);
 const EXECUTABLE = process.argv[4];
 const PYTHON=process.argv[5],FFMPEG=process.argv[6]||null;
@@ -45,7 +46,7 @@ function record(s, category, value) {
   fs.appendFileSync(path.join(s.dir,category+'.jsonl'),JSON.stringify(redact({time:Date.now(),...value}))+'\n');
 }
 function summary(s) {return {session_id:s.id,pages:[...s.pages].filter(([,p])=>!p.isClosed()).map(([page_id,p])=>({page_id,url:redact(p.url())})),output_dir:s.dir,closed:!!s.closed};}
-function har(s){return {log:{version:'1.2',creator:{name:'isolated-browser',version:'0.1.0'},entries:[...s.requests.values()].map(({row:r})=>({startedDateTime:new Date(r.started).toISOString(),time:-1,request:{method:r.method,url:r.url,httpVersion:'',headers:Object.entries(r.headers||{}).map(([name,value])=>({name,value})),queryString:[],cookies:[],headersSize:-1,bodySize:r.post_data?.length||0,postData:r.post_data?{mimeType:'',text:r.post_data}:undefined},response:{status:r.status||0,statusText:'',httpVersion:'',headers:Object.entries(r.response_headers||{}).map(([name,value])=>({name,value})),cookies:[],content:{size:r.body_bytes||0,mimeType:r.response_headers?.['content-type']||'',comment:r.body_skipped||'Body obtainable through the network tool'},redirectURL:'',headersSize:-1,bodySize:r.body_bytes||-1},cache:{},timings:{send:-1,wait:-1,receive:-1}}))}};}
+function har(s){return {log:{version:'1.2',creator:{name:'isolated-browser',version:'0.1.1'},entries:[...s.requests.values()].map(({row:r})=>({startedDateTime:new Date(r.started).toISOString(),time:-1,request:{method:r.method,url:r.url,httpVersion:'',headers:Object.entries(r.headers||{}).map(([name,value])=>({name,value})),queryString:[],cookies:[],headersSize:-1,bodySize:r.post_data?.length||0,postData:r.post_data?{mimeType:'',text:r.post_data}:undefined},response:{status:r.status||0,statusText:'',httpVersion:'',headers:Object.entries(r.response_headers||{}).map(([name,value])=>({name,value})),cookies:[],content:{size:r.body_bytes||0,mimeType:r.response_headers?.['content-type']||'',comment:r.body_skipped||'Body obtainable through the network tool'},redirectURL:'',headersSize:-1,bodySize:r.body_bytes||-1},cache:{},timings:{send:-1,wait:-1,receive:-1}}))}};}
 function writeHar(s){const file=path.join(s.dir,'network.har');fs.writeFileSync(file,JSON.stringify(redact(har(s))));return file;}
 function cookies(rows) {
   return rows.filter(r=>!r.expirationDate || r.expirationDate>Date.now()/1000).map(r=>{
@@ -61,6 +62,7 @@ function attachPage(s, page) {
   if(s.attachments.has(page))return s.attachments.get(page);
   const pending=(async()=>{
   const pid=id();s.pages.set(pid,page);s.active=pid;
+  page.on('close',()=>{if(s.active===pid)s.active=[...s.pages].reverse().find(([,p])=>!p.isClosed())?.[0]||null;});
   page.on('console', msg=>{const v={page_id:pid,type:msg.type(),text:msg.text(),location:msg.location()};s.console.push(v);if(s.console.length>2000)s.console.shift();record(s,'console',v);});
   page.on('pageerror', err=>record(s,'console',{page_id:pid,type:'pageerror',text:err.message}));
   page.on('dialog', d=>{s.dialogs.set(pid,d);record(s,'dialogs',{page_id:pid,type:d.type(),message:d.message()});});
@@ -74,6 +76,7 @@ function attachPage(s, page) {
   });
   const cdp=await s.context.newCDPSession(page);s.cdp.set(pid,cdp);
   await cdp.send('Network.enable');await cdp.send('Page.enable');await cdp.send('DOM.enable');
+  await addons.attach(s,pid,cdp);
   cdp.on('Network.eventSourceMessageReceived',e=>record(s,'eventsource',{page_id:pid,...e}));
   cdp.on('Network.requestWillBeSentExtraInfo',e=>record(s,'network-extra',{page_id:pid,...e}));
   cdp.on('Network.responseReceivedExtraInfo',e=>record(s,'network-extra',{page_id:pid,...e}));
@@ -89,13 +92,21 @@ async function create(p) {
   let ownedServer,timedOut=false,timer;
   const building=(async()=>{
     const sid=id(),key=crypto.randomBytes(32).toString('hex'),dir=path.join(ROOT,sid);fs.mkdirSync(dir,{recursive:true});
-    const server=await chromium.launchServer({executablePath:EXECUTABLE,host:'127.0.0.1',headless:p.headless!==false,chromiumSandbox:true,timeout:30000});
+    let server,browser,context;
+    if(p.enable_extensions){
+      context=await chromium.launchPersistentContext(path.join(dir,'profile'),{executablePath:EXECUTABLE,headless:p.headless!==false,chromiumSandbox:true,timeout:30000,acceptDownloads:true,viewport:{width:1440,height:960},ignoreDefaultArgs:['--disable-extensions'],args:['--enable-unsafe-extension-debugging']});
+      browser=context.browser();server={kill:async()=>{await Promise.race([context.close(),new Promise((_,reject)=>setTimeout(()=>reject(Error('EXTENSION_BROWSER_CLOSE_TIMEOUT')),10000).unref())]);}};
+    }else{
+      server=await chromium.launchServer({executablePath:EXECUTABLE,host:'127.0.0.1',headless:p.headless!==false,chromiumSandbox:true,timeout:30000});
+      ownedServer=server;
+      browser=await chromium.connect(server.wsEndpoint(),{timeout:15000});
+      context=await browser.newContext({acceptDownloads:true,viewport:{width:1440,height:960}});
+    }
     ownedServer=server;if(timedOut){await server.kill();throw Error('SESSION_CREATE_TIMEOUT');}
-    const browser=await chromium.connect(server.wsEndpoint(),{timeout:15000});
-    const context=await browser.newContext({acceptDownloads:true,viewport:{width:1440,height:960}});
     const rootCdp=await browser.newBrowserCDPSession();
     const s={id:sid,key,dir,server,browser,context,rootCdp,pages:new Map(),frames:new Map(),frameIds:new WeakMap(),attachments:new WeakMap(),cdp:new Map(),dialogs:new Map(),requests:new Map(),requestIds:new WeakMap(),console:[],downloads:new Map(),operations:new Map(),queue:Promise.resolve(),pendingBodies:new Set(),bodyBytes:0,bodyLimit:p.body_limit_mb*1024*1024||16*1024*1024,bodyBudget:256*1024*1024,droppedRequests:0,events:[],subscriptions:new Set(),droppedEvents:0};
     sessions.set(sid,s);
+    s.extensionCapable=!!p.enable_extensions;
     try {
       if(p.cookies?.length)await context.addCookies(cookies(p.cookies));
       context.on('request', req=>{
@@ -117,8 +128,9 @@ async function create(p) {
         })().catch(()=>{entry.row.body_skipped='capture unavailable (closed context or request)';}).finally(()=>{record(s,'network',{event:'response',...entry.row});s.pendingBodies.delete(pending);});s.pendingBodies.add(pending);
       });
       context.on('page',page=>attachPage(s,page).catch(()=>record(s,'errors',{error:'page instrumentation unavailable'})));
-      const page=await context.newPage();await attachPage(s,page);
-      return {...summary(s),session_key:key,source_id:p.source_id||null,cookie_snapshot_time:p.cookie_revision||null,notice:'Independent Chromium process and context. Website account/server-side changes can still affect sessions sharing that account.'};
+      for(const existing of context.pages())await attachPage(s,existing);
+      const page=context.pages()[0]||await context.newPage();await attachPage(s,page);
+      return {...summary(s),session_key:key,extension_capable:!!p.enable_extensions,source_id:p.source_id||null,cookie_snapshot_time:p.cookie_revision||null,notice:'Independent Chromium process and context. Website account/server-side changes can still affect sessions sharing that account.'};
     } catch(e){sessions.delete(sid);await server.kill();throw e;}
   })();
   building.catch(()=>{ownedServer?.kill().catch(()=>{});});
@@ -167,6 +179,7 @@ async function download(s,p) {
   })();return {download_id:did,state:'running',path:file,notice:'Streamed asynchronously; query downloads before retrying. Files are never executed.'};
 }
 async function act(s,p) {
+  if(p.action==='new_page'){const child=await s.context.newPage();await attachPage(s,child);if(p.url)await child.goto(webUrl(p.url).href,{waitUntil:'domcontentloaded',timeout:30000});return summary(s);}
   const page=pageOf(s,p),target=frameOf(s,p);page.setDefaultTimeout(15000);
   switch(p.action){
     case 'navigate':await page.goto(webUrl(p.url).href,{waitUntil:'domcontentloaded',timeout:30000});break;
@@ -196,6 +209,7 @@ async function call(name,p){
   }
   if(s.closed && name!=='session_status' && name!=='downloads')throw Error('SESSION_CLOSED');
   if(name==='media_streams')return media.inspect(s,PYTHON,p);
+  if(name==='list_addons')return addons.list(s);
   if(name==='session_status')return {...summary(s),downloads:[...s.downloads.values()].map(({abort,...v})=>redact(v)),capture:{requests:s.requests.size,dropped:s.droppedRequests,body_bytes:s.bodyBytes,body_limit_bytes:s.bodyLimit},pending_dialogs:[...s.dialogs].map(([page_id,d])=>({page_id,type:d.type(),message:redact(d.message())}))};
   if(name==='network'){
       if(p.network_id){const e=s.requests.get(p.network_id);if(!e)throw Error('REQUEST_NOT_OWNED');const value={...e.row,body_base64:e.body?.toString('base64')};return p.raw?{private_capture:value}:redact({...e.row,body_preview:e.body?.subarray(0,12000).toString('utf8')});}
@@ -205,8 +219,18 @@ async function call(name,p){
   if(name==='devtools_events'){const rows=s.events.slice(p.offset||0,(p.offset||0)+(p.limit||25));return p.raw?{private_capture:{events:rows,dropped:s.droppedEvents}}:{events:redact(rows),total:s.events.length,dropped:s.droppedEvents,log:path.join(s.dir,'devtools-events.jsonl')};}
   if(name==='downloads')return {downloads:[...s.downloads.values()].map(({abort,...v})=>redact(v))};
   return operation(s,{...p,method:name},async()=>{
-    const page=pageOf(s,p);
+    if(name==='load_extension')return addons.loadExtension(s,p);
+    if(name==='unload_extension'){
+      if(!s.extensions?.has(p.extension_id))return {removed:true,reused:true};
+      await s.rootCdp.send('Extensions.uninstall',{id:p.extension_id});s.extensions.delete(p.extension_id);return {removed:true};
+    }
+    if(name==='open_extension'){
+      const target=addons.extensionPage(s,p),child=await s.context.newPage();await attachPage(s,child);await child.goto(target,{waitUntil:'domcontentloaded',timeout:20000});return summary(s);
+    }
+    if(name==='load_userscript')return addons.loadScript(s,p);
+    if(name==='remove_userscript')return addons.removeScript(s,p);
     if(name==='action')return act(s,p);
+    const page=pageOf(s,p);
     if(name==='snapshot'){
       const target=frameOf(s,p),dom=await target.content(),aria=await target.locator('body').ariaSnapshot();const file=output(s,id()+'-dom.html');fs.writeFileSync(file,dom);
       const frames=[];for(const f of page.frames()){let fid=s.frameIds.get(f);if(!fid){fid=id();s.frameIds.set(f,fid);s.frames.set(fid,f);}const row={frame_id:fid,name:f.name(),url:redact(f.url())};try{const name=output(s,id()+'-frame.html');fs.writeFileSync(name,await f.content());row.dom_path=name;}catch{row.unavailable='frame navigated or detached';}frames.push(row);}return {url:redact(page.url()),title:await page.title(),aria:aria.slice(0,24000),aria_truncated:aria.length>24000,dom_path:file,frames};
@@ -215,7 +239,7 @@ async function call(name,p){
     if(name==='evaluate'){const result=await frameOf(s,p).evaluate(p.expression);return {value:redact(result)};}
     if(name==='devtools'){
       if(!/^[A-Za-z]+\.[A-Za-z]+$/.test(p.command))throw Error('Use a CDP Domain.method name');
-      const channel=p.target==='browser'||(p.target!=='page'&&/^(Browser|Target|SystemInfo|Schema|Tracing)\./.test(p.command))?s.rootCdp:s.cdp.get(p.page_id||s.active);
+      const channel=p.target==='browser'||(p.target!=='page'&&/^(Browser|Target|SystemInfo|Schema|Tracing|Extensions)\./.test(p.command))?s.rootCdp:s.cdp.get(p.page_id||s.active);
       const result=await channel.send(p.command,p.params||{});return p.raw?{private_capture:result}:{value:redact(result)};
     }
     if(name==='devtools_subscribe'){

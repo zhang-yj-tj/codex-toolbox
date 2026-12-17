@@ -1,57 +1,80 @@
 {
   "status": "validated-for-marketplace",
   "runtime": "Python 3.11+ stdlib, Node >=20, bundled playwright-core 1.66.0",
-  "targeted_latest": {
-    "Chrome 158": {
-      "tests": 17,
-      "passed": 17
+  "previous_release_0_1_0": {
+    "full_repository_run": {
+      "tests": 279,
+      "passed": 277,
+      "skipped": 2,
+      "failures": 0,
+      "errors": 0,
+      "duration_seconds": 255.811,
+      "note": "Full native Windows run after package LF normalization. Subsequent changes only finalize validation documentation and content locks; runtime unchanged.",
+      "skip_reasons": [
+        "Unprivileged Windows symlink fixture unavailable",
+        "Real native Codex installation not enabled by test scope"
+      ]
     },
+    "targeted_latest": {
+      "Chrome 158": {
+        "tests": 17,
+        "passed": 17
+      },
+      "Edge 159": {
+        "tests": 17,
+        "passed": 17
+      }
+    }
+  },
+  "targeted_latest": {
     "Edge 159": {
-      "tests": 17,
-      "passed": 17
+      "tests": 24,
+      "passed": 24
+    },
+    "Chrome 158": {
+      "tests": 24,
+      "passed": 24,
+      "method": "Latest full native repository run includes all 24 isolated-browser tests"
     }
   },
   "full_repository_run": {
-    "tests": 279,
-    "passed": 277,
+    "tests": 286,
+    "passed": 284,
     "skipped": 2,
     "failures": 0,
     "errors": 0,
-    "duration_seconds": 255.811,
-    "note": "Full native Windows run after package LF normalization. Subsequent changes only finalize validation documentation and content locks; runtime unchanged.",
+    "duration_seconds": 273.981,
+    "note": "Final native Windows full run. Subsequent edits only finalize validation documentation/content locks, not runtime behavior.",
     "skip_reasons": [
       "Unprivileged Windows symlink fixture unavailable",
-      "Real native Codex installation not enabled by test scope"
+      "Real native Codex installation not enabled"
     ]
   },
-  "mcp_tools": 23,
+  "mcp_tools": 31,
   "runtime_skills": 2,
-  "actual_personal_cookie_access": false,
-  "actual_extension_profile_install": false,
-  "native_codex_install_or_configuration_changes": false,
-  "firefox_source": "experimental; no actual Firefox installation/signature acceptance",
-  "paid_third_party_services": false,
-  "remaining_decision_ids": [],
-  "auth_transport": "paired AES-256-GCM + origin/source AAD + HMAC receiver receipt; no plaintext cookie/pair secret over loopback",
-  "media_validation": [
-    "actual autoplay progress from synthetic MP4",
-    "authenticated HLS variant and local FFmpeg MP4 remux",
-    "DASH initialization and segments",
-    "finite live window flags",
-    "protected HLS key never requested",
-    "unobserved private media origin never requested",
-    "DASH templates/timeline and XML external-entity rejection"
-  ],
   "package_manual_authorization_gates": 0,
-  "initial_full_repository_run": {
-    "tests": 279,
-    "passed": 275,
-    "failures": 1,
-    "errors": 1,
-    "skipped": 2,
-    "findings": [
-      "New JSON/metadata CRLF became LF in Git archive: normalize package text to repository LF before content lock.",
-      "Existing Chaoxing missing-page fixture returned PAGE_TIMEOUT instead of PAGE_NOT_FOUND; unchanged targeted native rerun passed."
-    ]
-  }
+  "remaining_decision_ids": [],
+  "actual_personal_cookie_access": false,
+  "actual_personal_profile_extension_install": false,
+  "native_codex_install_or_configuration_changes": false,
+  "third_party_addon_execution": false,
+  "synthetic_extension_load_and_unload": true,
+  "live_public_search": [
+    "Chrome Web Store: returned named candidates",
+    "Greasy Fork official API: returned named candidates"
+  ],
+  "live_store_preparation": {
+    "extension": "Dark Reader",
+    "version": "4.9.135",
+    "crx3_signature_and_id_verified": true,
+    "original_sha256": "0b7857ae92fd3aeab4292bb755aa0f108de6b68bc12f18d0c87fe757cdd40a9d",
+    "loaded": false,
+    "bundled": false
+  },
+  "limitations": [
+    "Built-in userscript runner supports DOM scripts and GM addStyle/log/info; full third-party manager APIs/UI not accepted as tested",
+    "Firefox source remains experimental and unsigned",
+    "Native Codex installation and real personal login migration not performed"
+  ],
+  "paid_third_party_services": false
 }
