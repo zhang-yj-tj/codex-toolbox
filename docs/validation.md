@@ -1,5 +1,9 @@
 # 验证范围与已知限制
 
+## 2026-12-17：Issue 增补后保证打开
+
+plugin-importer 0.3.2 / git-publisher 0.2.3：反馈 12 项和 Git Forge 25 项通过，真实 Gogs #2 补充后 closed → open，同一动作重复没有重复评论；三份 Skill 和目录 17 插件/2 服务校验通过。完整回归 293 项：290 通过、2 跳过、1 项未改动管理器的并发锁超时，该项独立连续 3 次通过，另立打开的记录；不能称整套全绿。首轮旧版本断言已修正。详见 [Issue 状态修复验证](issue-feedback-open-state.md)。
+
 Git发布器0.2.2默认公开、明确私有及最终241项回归见[公开默认值验证](git-publisher-public-default.md)。
 
 2026-12-15个人账号迁移与本次验证见[owner-migration.md](owner-migration.md)。历史版本验收记录保留如下。

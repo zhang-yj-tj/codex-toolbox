@@ -42,18 +42,19 @@ def feedback(action,record,home=None):
     if action=='close':
         from .forge import verified
         if not verified(record.get('verification')):raise ValueError('FIX_NOT_VERIFIED: retain the Issue and supplement progress until the original failure is actually retested')
-    if action not in ('create','update','append','close'):raise ValueError('Unknown marketplace feedback action')
+    if action not in ('create','update','append','reopen','close'):raise ValueError('Unknown marketplace feedback action')
     # The MCP endpoint must remain safe even without the importer's outer
     # receipt: serialize callers and never replay a POST with a lost response.
     store=Store(Path(home or default_home())/'marketplace-feedback')
     identity={'report':record['id'],'action':action}
-    fields=('title','body') if action in ('create','update') else ('update_body','update_digest') if action=='append' else ('title','body','close_body','close_digest','verification')
+    fields=('title','body') if action in ('create','update') else ('update_body','update_digest') if action=='append' else ('id','issue') if action=='reopen' else ('title','body','close_body','close_digest','verification')
     content=digest({key:record.get(key) for key in fields})
     if action!='create':identity['content']=content
     operation=digest(identity)
     def reconcile():
         current=remote.find(record['id']) if action=='create' else remote.status(record['issue']['number'],record['id'])
         if not current:return None
+        if action=='reopen':return current
         if action=='create':return current
         if action=='update':return current if current.get('body')==record['body'] and current.get('title')==record['title'] else None
         marker=('PLUGIN-FEEDBACK-UPDATE: '+record['update_digest']) if action=='append' else ('PLUGIN-FEEDBACK-CLOSE: '+record['close_digest'])
@@ -61,16 +62,31 @@ def feedback(action,record,home=None):
     with lock(store.home):
         previous=store.secure_load(operation)
         if previous and previous['content']!=content:raise ValueError('MARKETPLACE_REQUEST_CONFLICT: reconcile or edit the original report instead of creating another')
+        def complete(current):
+            if action in ('create','update','append','reopen') and current.get('state')!='open':
+                if current.get('state')!='closed':raise ValueError('MARKETPLACE_ISSUE_STATE_UNKNOWN')
+                latest=store.secure_load(operation)
+                if latest and latest.get('state') in ('reopening','open_unknown'):
+                    raise ValueError('MARKETPLACE_ACTION_UNKNOWN: reopening not verified; no uncertain state POST was replayed')
+                store.secure_save(operation,{'content':content,'state':'reopening'})
+                try:remote.reopen({**record,'issue':{'number':current['number']}})
+                except (ValueError,OSError):pass
+                try:current=reconcile()
+                except (ValueError,OSError):current=None
+                if not current or current.get('state')!='open':
+                    store.secure_save(operation,{'content':content,'state':'open_unknown'})
+                    raise ValueError('MARKETPLACE_ACTION_UNKNOWN: content may exist but Issue reopening is not verified')
+            store.secure_save(operation,{'content':content,'state':'completed'});return current
         current=reconcile()
         if current:
-            store.secure_save(operation,{'content':content,'state':'completed'});return current
+            return complete(current)
         if previous:raise ValueError('MARKETPLACE_ACTION_UNKNOWN: reconcile this existing action; an uncertain POST was not replayed')
         store.secure_save(operation,{'content':content,'state':'executing'})
         try:getattr(remote,action)(record)
         except (ValueError,OSError):pass
         current=reconcile()
         if not current:raise ValueError('MARKETPLACE_ACTION_UNKNOWN: reconcile this existing action before any new write')
-        store.secure_save(operation,{'content':content,'state':'completed'});return current
+        return complete(current)
 
 def pull(home,project,account_id,owner,repository,branch='main'):
     from .remote import Client

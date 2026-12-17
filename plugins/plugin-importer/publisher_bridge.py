@@ -29,7 +29,7 @@ def checkout(repo=None):
 
 def verify_root(root,expected):
     root=Path(root).resolve();manifest=json.loads((root/'plugin.json').read_text(encoding='utf-8'))
-    if manifest.get('name')!='git-publisher' or not re.fullmatch(r'\d+\.\d+\.\d+',manifest.get('version','')) or tuple(map(int,manifest['version'].split('.')))<(0,2,1):raise ValueError('Git publisher 0.2.1+ is required')
+    if manifest.get('name')!='git-publisher' or not re.fullmatch(r'\d+\.\d+\.\d+',manifest.get('version','')) or tuple(map(int,manifest['version'].split('.')))<(0,2,3):raise ValueError('Git publisher 0.2.3+ is required')
     if tree(root)!=expected:raise ValueError('Git publisher content differs from its verified catalog/receipt')
     return root
 
@@ -71,6 +71,7 @@ def invoke(name,arguments,repo=None,publisher_root=None):
     return value
 
 class Remote:
+    ensures_open=True
     def __init__(self,repo=None):self.repo=repo
     def call(self,action,record):return invoke('marketplace_feedback',{'action':action,'record':record},repo=self.repo)
     def find(self,report_id):return self.call('find',{'id':report_id})
@@ -79,3 +80,4 @@ class Remote:
     def close(self,record):return self.call('close',record)
     def update(self,record):return self.call('update',record)
     def append(self,record):return self.call('append',record)
+    def reopen(self,record):return self.call('reopen',record)

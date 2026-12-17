@@ -31,6 +31,8 @@ Git插件通过引用复用原%LOCALAPPDATA%/CodexToolbox/credentials/plugin-imp
 2. 检查目标仓库与完整报告后直接feedback submit --id ID，不再等待人工确认，也不填写假的“用户已批准”。若用户本次要求只记录/不提交则停在本地。
 3. 结果open才给真实Issue URL；submit_unknown/submitting先sync，只读核对相同marker，不新建id补交。查看“当前Issue”直接读Gogs，不能把本地草稿充作远端问题。
 4. 新证据或排查结果用feedback update：sections编辑原报告对应部分，append发布去重补充评论；保留原报告id及复现历史，不重新开同一问题。编辑前读取远端正文，外部变化不静默覆盖；未知结果先sync。
+5. **提出、再次提交、编辑或增补问题，完成后必须读回 Issue 为 open。** 原 Issue 已关闭时重开同一条，不另建；只确认评论存在不算成功。未确认重开则报告 update_unknown/远端状态未核实，不称反馈已完成。新补充使旧关闭依据失效，不能沿用先前“已修复”结论自动关回去。
+6. 修复验证信息也属于增补，写入后保持打开。只有单独的 prepare-close → close 流程，在重新实测当前全部未解决问题通过后才可关闭；不能补充新问题后立即用旧依据关闭。
 
 ## 修复、实测与自动关闭
 
@@ -38,6 +40,6 @@ Git插件通过引用复用原%LOCALAPPDATA%/CodexToolbox/credentials/plugin-imp
 
 实际确认原故障已修复时，prepare-close写入resolution、validation、root_cause、changes、fix_commit/fixed_version及verification：passed=true、original_reproduction、after_fix、method，均需有真实工具执行证据。然后直接close --id ID，Git插件写入修复记录并关闭，再读回确认；不等待人工批准。缺证据或远端问题内容改变属于技术拒绝，应继续排查/补充，不询问“是否绕过”。
 
-同一操作重复执行不重复提出或评论；unknown只读核验，不换id重发。已由别人关闭就同步事实，不重新开单或谎称由本Skill关闭。反馈check的版本变化只提示需要复验。当前没有后台守护/跨会话监控；自动指本次任务相关故障与修复流程中的主动处理。
+同一操作重复执行不重复提出或评论；unknown先只读核验，不换id重发。只读查看/sync不改变远端状态；明确继续原写操作时可由同一回执完成尚未确认的重开，不重复发送正文或评论。反馈check的版本变化只提示需要复验。当前没有后台守护/跨会话监控；自动指本次任务相关故障与修复流程中的主动处理。
 
 命令及JSON见[工作流](references/feedback-workflow.md)。首次建仓仍按Git发布器的人工确认规则；本次只取消Issue的两个人工断点，不取消插件导入的逐项审查、平台认证、宿主执行权限或必要输入。

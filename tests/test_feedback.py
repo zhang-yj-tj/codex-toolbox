@@ -62,9 +62,38 @@ class FakeGogs:
         marker='PLUGIN-FEEDBACK-UPDATE: '+record['update_digest']
         if not any(marker in value for value in self.issue['comments']):self.appends+=1;self.issue['comments'].append(marker+'\n\n'+record['update_body'])
         if self.drop:raise TimeoutError('response lost')
+    def reopen(self,record):
+        self.issue['state']='open'
+        if self.drop:raise TimeoutError('response lost')
 
 
 class FeedbackTests(unittest.TestCase):
+    def test_closed_issue_supplement_reopens_and_invalidates_old_close_evidence(self):
+        record=self.draft();self.engine.submit(record['id'])
+        self.engine.prepare_close(record['id'],{'resolution':'fixture fixed','validation':'original replay passed','verification':PROOF})
+        self.engine.close(record['id']);self.assertEqual(self.remote.issue['state'],'closed')
+        self.remote.drop=True
+        result=self.engine.update(record['id'],{'append':'Actual later replay still fails; keep investigating'})
+        self.assertEqual(result['state'],'open');self.assertEqual(self.remote.issue['state'],'open')
+        for key in ('close_body','close_digest','verification'):self.assertNotIn(key,result)
+        with self.assertRaises(ValueError):self.engine.close(record['id'])
+        self.engine.update(record['id'],{'append':'Actual later replay still fails; keep investigating'})
+        self.assertEqual((self.remote.posts,self.remote.appends),(1,1))
+
+    def test_resubmitting_closed_report_reopens_without_creating_another_issue(self):
+        record=self.draft();self.engine.submit(record['id']);self.remote.issue['state']='closed'
+        self.assertEqual(self.engine.sync(record['id'])['state'],'closed')
+        self.assertEqual(self.engine.submit(record['id'])['state'],'open');self.assertEqual(self.remote.posts,1)
+
+    def test_pending_supplement_is_not_completed_while_remote_issue_stays_closed(self):
+        record=self.draft();self.engine.submit(record['id']);self.remote.issue['state']='closed'
+        with patch.object(self.remote,'reopen',side_effect=ValueError('unavailable')):
+            result=self.engine.update(record['id'],{'append':'New unresolved observation'})
+        self.assertEqual(result['state'],'update_unknown');self.assertIn('pending_update',result)
+        self.assertEqual(self.engine.sync(record['id'])['state'],'update_unknown')
+        self.assertEqual(self.engine.update(record['id'],{'append':'New unresolved observation'})['state'],'open')
+        self.assertEqual(self.remote.appends,1)
+
     def test_detailed_issue_edits_and_supplements_do_not_create_duplicate_issues(self):
         record=self.draft();self.engine.submit(record['id']);self.remote.drop=True
         updated=self.engine.update(record['id'],{'sections':{'reproduction':{'reproduced':True,'steps':['isolated trigger'],'method':'fixture'},'root_cause':'Confirmed fixture cause','fix_plan':'Change the bound parser then replay the fixture'}})
@@ -185,7 +214,7 @@ class FeedbackTests(unittest.TestCase):
 class NativeFormTests(unittest.TestCase):
     def test_real_http_cookie_csrf_redirect_create_close_protocol_and_duplicate_recovery(self):
         issues = {}
-        counts = {"create":0,"close":0,'edit':0,'append':0}
+        counts = {"create":0,"close":0,'edit':0,'append':0,'reopen':0}
         auth = "Basic " + base64.b64encode(b"zhang-yj:synthetic-only").decode()
         class Handler(BaseHTTPRequestHandler):
             def log_message(self,*unused):pass
@@ -224,6 +253,7 @@ class NativeFormTests(unittest.TestCase):
                     if self.path.endswith('/title'):item['title']=data['title'][0];counts['edit']+=1;return self.reply('{}')
                     if data['content'][0]:item['comments'].append(data['content'][0])
                     if data.get('status')==['close']:item['state']='closed';counts['close']+=1
+                    elif data.get('status')==['reopen']:item['state']='open';counts['reopen']+=1
                     else:counts['append']+=1
                 return self.reply('',302,feedback.REPO+'/issues/'+str(number))
         server = ThreadingHTTPServer(('127.0.0.1',0),Handler)
@@ -244,7 +274,15 @@ class NativeFormTests(unittest.TestCase):
                 self.assertEqual(counts['close'],0);issues[1]['title']=title
                 self.assertEqual(engine.close(record['id'],plan['close_digest'])['state'],'closed')
                 engine.close(record['id'],plan['close_digest'])
-                self.assertEqual(counts,{'create':1,'close':1,'edit':2,'append':1})
+                self.assertEqual(counts,{'create':1,'close':1,'edit':2,'append':1,'reopen':0})
                 self.assertEqual(len(issues[1]['comments']),2)
+                result=engine.update(record['id'],{'append':'Later real scenario still fails'})
+                self.assertEqual(result['state'],'open');self.assertEqual(issues[1]['state'],'open')
+                self.assertEqual(counts['reopen'],1);self.assertEqual(counts['create'],1)
+                engine.update(record['id'],{'append':'Later real scenario still fails'})
+                self.assertEqual(counts['append'],2);self.assertEqual(counts['reopen'],1)
+                issues[1]['state']='closed'
+                self.assertEqual(engine.update(record['id'],{'sections':{'actual':'A new failing replay'}})['state'],'open')
+                self.assertEqual(counts['reopen'],2)
         finally:
             server.shutdown();server.server_close();thread.join(timeout=5)

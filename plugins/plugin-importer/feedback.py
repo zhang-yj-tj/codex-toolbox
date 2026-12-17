@@ -249,6 +249,20 @@ class Feedback:
     def save(self,record):
         atomic(self.path(record["id"]),record)
 
+    def invalidate_close(self,record):
+        for key in ('close_body','close_digest','verification','close_comments_digest'):
+            record.pop(key,None)
+
+    def reopen_record(self,record):
+        self.invalidate_close(record);self.save(record)
+        try:self.remote.reopen(record)
+        except Exception:
+            record['state']='update_unknown';self.save(record)
+        result=self.reconcile_record(record)
+        if result.get('issue',{}).get('state')!='open':
+            result['state']='update_unknown';self.save(result)
+        return result
+
     def draft(self,data,catalog):
         if catalog.get("marketplace_source") != SOURCE or catalog.get("marketplace") != "codex-toolbox":
             raise ValueError("Use the configured self-hosted marketplace catalog")
@@ -312,7 +326,7 @@ class Feedback:
             pending=record.get('pending_update')
             if pending:
                 matched=(issue.get('body')==pending['body'] and issue.get('title')==pending['title']) if pending['kind']=='edit' else any(pending['marker'] in value for value in issue.get('comments',[]))
-                if matched:
+                if matched and issue['state']=='open':
                     if pending['kind']=='edit':record.update(body=pending['body'],title=pending['title'],submit_digest=pending['submit_digest'])
                     record.pop('pending_update',None)
                 else:record['state']='update_unknown'
@@ -329,10 +343,12 @@ class Feedback:
             if record['submit_digest']!=submission_digest(record) or confirmation is not None and confirmation!=record['submit_digest']:
                 raise ValueError('Report content digest changed; regenerate the sanitized report, do not bypass integrity')
             if record["state"] != "draft":
-                return self.reconcile_record(record)
+                current=self.reconcile_record(record)
+                return self.reopen_record(current) if current.get('issue',{}).get('state')=='closed' else current
             existing = self.remote.find(report_id)
             if existing:
-                return self.reconcile_record(record)
+                current=self.reconcile_record(record)
+                return self.reopen_record(current) if existing['state']=='closed' else current
             record["state"] = "submitting"
             self.save(record)
             try:
@@ -404,7 +420,19 @@ class Feedback:
         data=sanitize(data)
         with lock(self.home):
             record=self.load(report_id)
-            if record.get('pending_update'):return self.reconcile_record(record)
+            self.invalidate_close(record)
+            if record.get('pending_update'):
+                self.save(record)
+                if getattr(self.remote,'ensures_open',False):
+                    pending=record['pending_update']
+                    try:
+                        if pending['kind']=='append':self.remote.append(record)
+                        else:self.remote.update({**record,'body':pending['body'],'title':pending['title']})
+                    except Exception:pass
+                else:
+                    try:self.remote.reopen(record)
+                    except Exception:pass
+                return self.reconcile_record(record)
             if not record.get('issue'):raise ValueError('Submit/reconcile the existing report before updating')
             remote=self.remote.status(record['issue']['number'],report_id)
             if data.get('append'):
@@ -428,5 +456,8 @@ class Feedback:
             record['state']='updating';self.save(record)
             try:action(record)
             except Exception:record['state']='update_unknown';self.save(record)
+            if not getattr(self.remote,'ensures_open',False):
+                try:self.remote.reopen(record)
+                except Exception:record['state']='update_unknown';self.save(record)
             try:return self.reconcile_record(record)
             except Exception:record['state']='update_unknown';self.save(record);return record

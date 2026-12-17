@@ -122,6 +122,18 @@ class Gogs:
             raise ValueError("Gogs new-issue form is unavailable")
         self.request(path,{"_csrf":page.csrf,"title":record["title"],"content":record["body"]})
 
+    def reopen(self,record):
+        number=int(record['issue']['number']);path=REPO+'/issues/'+str(number)
+        page,_=self.request(path)
+        if not page.raw or not page.raw[0].startswith('PLUGIN-FEEDBACK-ID: '+record['id']+'\n'):
+            raise ValueError('Issue identity changed')
+        if page.status=='open':return self.status(number,record['id'])
+        if page.status!='closed' or not page.csrf:raise ValueError('Gogs reopen form is unavailable')
+        self.request(path+'/comments',{'_csrf':page.csrf,'content':'','status':'reopen'})
+        current=self.status(number,record['id'])
+        if current['state']!='open':raise ValueError('Issue reopen readback did not match')
+        return current
+
     def close(self,record):
         page,_ = self.request(REPO + "/issues/" + str(record["issue"]["number"]))
         if page.status != "open" or not page.csrf or not page.raw or not page.raw[0].startswith("PLUGIN-FEEDBACK-ID: " + record["id"] + "\n"):

@@ -51,7 +51,7 @@ SQLite 示例需每张表有新生成记录，禁用真实账号凭据。外键/
 
 ## 0.2.0新增协作与查重
 
-共29工具；读取/搜索和prepare_forge_action/execute_forge_action/forge_action_status统一使用自己的平台API及加密动作回执。Issue允许自动提出、编辑、补充；关闭须有verification.passed、original_reproduction、after_fix、method真实证据，无人工等待。PR等明确请求后直接执行；SHA/保护/未知状态检查不取消。
+共29工具；读取/搜索和prepare_forge_action/execute_forge_action/forge_action_status统一使用自己的平台API及加密动作回执。Issue允许自动提出、编辑、补充，完成时必须读回 open；原条目关闭则自动重开，内容写入与重开分别核验，未知结果不重发内容。find/status只读不重开；新补充作废旧关闭依据，关闭须有verification.passed、original_reproduction、after_fix、method真实证据，无人工等待。PR等明确请求后直接执行；SHA/保护/未知状态检查不取消。
 
 personal查重使用/user/repos完整分页（包括私库），核对/user的public_repos。私库覆盖接受响应X-OAuth-Scopes中的完整repo scope，或owned_private_repos与清单相符；有私库计数时即使repo scope存在也必须相符。read:user或user用于返回私有profile字段，并不是已有repo scope的必要补充。细粒度/未知scope令牌须以可用公私计数核对覆盖；无法核对则阻止首次建仓。参见[官方scope定义](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps)。参见[官方用户API](https://docs.github.com/en/rest/users/users#get-the-authenticated-user)与[分页](https://docs.github.com/en/rest/using-the-rest-api/using-pagination-in-the-rest-api)。
 

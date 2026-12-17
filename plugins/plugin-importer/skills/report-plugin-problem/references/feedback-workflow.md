@@ -1,6 +1,6 @@
 # 自动Issue命令与数据
 
-ENTRY是导入器根main.py。首次引导先由管理器安装git-publisher 0.2.1+；现有市场密码按引用复用，不复制或二次索要。全部远端操作由Git插件承担。报告保存在源码之外。
+ENTRY是导入器根main.py。首次引导先由管理器安装git-publisher 0.2.3+；现有市场密码按引用复用，不复制或二次索要。全部远端操作由Git插件承担。报告保存在源码之外。
 
 ## 报告
 
@@ -50,7 +50,7 @@ python ENTRY feedback check --repo REPO
 python ENTRY feedback update --id ID --input update.json
 ```
 
-sections修改原报告部分；append追加去重评论；title可按明确编辑需要修改。保留PLUGIN-FEEDBACK-ID，编辑前读取实际正文并核对原内容，不覆盖外部变化。update_unknown先sync核验，不把未知当成功或再开新Issue。
+sections修改原报告部分；append追加去重评论；title可按明确编辑需要修改。保留PLUGIN-FEEDBACK-ID，编辑前读取实际正文并核对原内容，不覆盖外部变化。新建、再次提交、sections编辑、append补充都以远端 open 为完成条件；已关闭就重开同一条，不重复开单。评论写入但仍 closed 时保持 update_unknown；sync只读，不自动改变状态。需要继续写操作时沿同一回执核验/完成重开，不重复POST。所有新增问题信息使旧关闭依据失效；补充修复记录也保持打开，另经原场景复验后单独准备并执行关闭。
 
 ## 实测修复与关闭
 

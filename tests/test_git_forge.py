@@ -94,6 +94,36 @@ class ForgeTests(unittest.TestCase):
   self.execute('issue_create',{'title':'Original','body':'Original scenario'})
   plan=self.prepare('issue_close',{'number':1,'body':'Verified original scenario','verification':PROOF});self.api.issues[1]['body']='Different failure'
   self.assertEqual(self.forge.execute(plan['operation_id'])['state'],'unknown');self.assertEqual(self.api.issues[1]['state'],'open')
+ def test_closed_issue_comment_and_edit_reopen_before_reporting_completion(self):
+  self.execute('issue_create',{'title':'Fixture','body':'Original scenario'})
+  self.api.issues[1]['state']='closed';self.api.drop=True
+  plan=self.prepare('issue_comment',{'number':1,'body':'New actual replay is still broken'},'new-observation')
+  self.assertEqual(self.forge.execute(plan['operation_id'])['state'],'completed')
+  self.assertEqual(self.api.issues[1]['state'],'open');self.assertEqual(len(self.api.comments[1]),1)
+  count=self.api.writes;self.forge.execute(plan['operation_id']);self.assertEqual(self.api.writes,count)
+  self.api.issues[1]['state']='closed'
+  self.assertEqual(self.execute('issue_update',{'number':1,'body':'Updated reproduction'},'new-reproduction')['state'],'completed')
+  self.assertEqual(self.api.issues[1]['state'],'open')
+ def test_failed_reopen_never_duplicates_comment_and_status_does_not_write(self):
+  self.execute('issue_create',{'title':'Fixture','body':'Original scenario'});self.api.issues[1]['state']='closed'
+  original=self.api.request
+  def blocked(path,body=None,**kwargs):
+   if body=={'state':'open'}:self.api.writes+=1;raise ValueError('State response uncertain')
+   return original(path,body,**kwargs)
+  plan=self.prepare('issue_comment',{'number':1,'body':'Unresolved'},'closed-retry')
+  with patch.object(self.api,'request',side_effect=blocked):
+   self.assertEqual(self.forge.execute(plan['operation_id'])['state'],'unknown')
+   count=self.api.writes
+   self.assertEqual(self.forge.status(plan['operation_id'])['state'],'unknown')
+   self.assertEqual(self.forge.execute(plan['operation_id'])['state'],'unknown')
+   self.assertEqual(self.api.writes,count);self.assertEqual(len(self.api.comments[1]),1)
+  self.api.issues[1]['state']='open';self.assertEqual(self.forge.status(plan['operation_id'])['state'],'completed')
+ def test_new_observation_invalidates_prepared_close_evidence(self):
+  self.execute('issue_create',{'title':'Fixture','body':'Original scenario'})
+  close=self.prepare('issue_close',{'number':1,'body':'Previously checked','verification':PROOF},'old-proof')
+  self.execute('issue_comment',{'number':1,'body':'New unresolved observation'},'new-problem')
+  self.assertEqual(self.forge.execute(close['operation_id'])['state'],'unknown')
+  self.assertEqual(self.api.issues[1]['state'],'open')
  def test_pr_create_review_merge_are_bound_and_replay_safe(self):
   created=self.execute('pr_create',{'title':'Fix','body':'Synthetic patch reasoning','head':'fix','base':'main'});self.assertEqual(created['state'],'completed')
   self.assertEqual(self.execute('pr_review',{'number':1,'body':'Synthetic reviewed change','event':'APPROVE','commit_id':'a'*40})['state'],'completed')
@@ -126,6 +156,33 @@ class ForgeTests(unittest.TestCase):
    remote.visible=True
    self.assertEqual(marketplace.feedback('create',record,self.home)['number'],1)
    self.assertEqual(remote.posts,1)
+ def test_marketplace_problem_write_checks_open_state_and_reopens_without_duplicate_content(self):
+  from publisher import marketplace,native_gogs
+  record={'id':'d'*32,'title':'Synthetic recurrence','body':'PLUGIN-FEEDBACK-ID: '+'d'*32+'\n\nOriginal fixture','issue':{'number':1},'update_digest':'fixture-observation','update_body':'The original scenario still fails'}
+  class Remote:
+   def __init__(self):self.value={'number':1,'state':'closed','body':record['body'],'title':record['title'],'comments':[]};self.posts=0;self.reopens=0;self.fail=False
+   def find(self,unused):return copy.deepcopy(self.value)
+   def status(self,*unused):return copy.deepcopy(self.value)
+   def append(self,r):self.posts+=1;self.value['comments'].append('PLUGIN-FEEDBACK-UPDATE: '+r['update_digest'])
+   def reopen(self,r):
+    self.reopens+=1
+    if self.fail:raise ValueError('Reopen not acknowledged')
+    self.value['state']='open';raise ValueError('Synthetic lost successful response')
+  remote=Remote()
+  with patch.object(marketplace,'market_account',return_value={'token':'synthetic-token'}),patch.object(native_gogs,'Gogs',return_value=remote):
+   self.assertEqual(marketplace.feedback('status',record,self.home)['state'],'closed');self.assertEqual(remote.reopens,0)
+   self.assertEqual(marketplace.feedback('append',record,self.home)['state'],'open')
+   self.assertEqual(marketplace.feedback('append',record,self.home)['state'],'open');self.assertEqual((remote.posts,remote.reopens),(1,1))
+   remote.value['state']='closed'
+   self.assertEqual(marketplace.feedback('create',record,self.home)['state'],'open');self.assertEqual(remote.posts,1)
+   remote.value['state']='closed';remote.fail=True
+   r={**record,'update_digest':'next-observation','update_body':'Another actual failing replay'}
+   with self.assertRaisesRegex(ValueError,'ACTION_UNKNOWN'):marketplace.feedback('append',r,self.home)
+   attempts=remote.reopens
+   with self.assertRaisesRegex(ValueError,'ACTION_UNKNOWN'):marketplace.feedback('append',r,self.home)
+   self.assertEqual(remote.reopens,attempts);self.assertEqual(remote.posts,2)
+   remote.value['state']='open'
+   self.assertEqual(marketplace.feedback('append',r,self.home)['state'],'open');self.assertEqual(remote.posts,2)
 
 class PaginationTests(unittest.TestCase):
  def client(self):return Client({'provider':'github','origin':'https://github.com','login':'demo-owner','token':'synthetic-token'})
@@ -197,8 +254,8 @@ class BridgeTests(unittest.TestCase):
   selected=ROOT/'selected-market';remote=publisher_bridge.Remote(selected);record={'id':'a'*32}
   with patch.object(publisher_bridge,'invoke',return_value={}) as invoke:
    remote.find(record['id']);remote.status(6,record['id'])
-   for action in ('create','close','update','append'):getattr(remote,action)(record)
-  self.assertEqual(invoke.call_count,6)
+   for action in ('create','close','update','append','reopen'):getattr(remote,action)(record)
+  self.assertEqual(invoke.call_count,7)
   self.assertTrue(all(call.kwargs['repo']==selected for call in invoke.call_args_list))
  def test_content_pinning_and_stdin_cli_without_connector_or_secret_arguments(self):
   from toolbox.storage import tree_digest

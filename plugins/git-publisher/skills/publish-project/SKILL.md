@@ -48,7 +48,7 @@ list_repositories、search_github、repository_read、list_issues/read_issue、p
 
 prepare_forge_action → execute_forge_action 提供 Issue创建/编辑/评论/关闭/重开，PR创建/编辑/评论/审查/合并/开关，分支创建、Release创建/编辑、Actions重跑/取消；读取支持文件、树、分支、提交、Release、运行和PR文件/审查/检查。不要称其覆盖GitHub全部管理端点或自动上传发行二进制。
 
-Issue：在当前任务和明确目标范围内，自动提交脱敏、详细、尽量可复现的问题；可补充实测、修复计划与原因，不另请人确认。关闭需 verification.passed=true、original_reproduction、after_fix、method，均来自实际工具实测；只有模拟而未验证原故障时保持打开。远端题目内容变化需重读复验。其他人的上游仓库不因本市场授权擅自发帖。
+Issue：在当前任务和明确目标范围内，自动提交脱敏、详细、尽量可复现的问题；可补充实测、修复计划与原因，不另请人确认。关闭需 verification.passed=true、original_reproduction、after_fix、method，均来自实际工具实测；只有模拟而未验证原故障时保持打开。创建、编辑或评论提出/增补问题后必须读回 Issue 为 open；已关闭时重开原 Issue，不能只以评论存在判成功，也不能另开重复单。该规则同样适用于 marketplace_feedback 的 create/update/append/reopen；find/status 只读不重开。重开结果未知时保留原操作回执，不重复正文/评论；按同一操作核验。新内容使旧关闭依据失效，单独重新实测全部待解决问题后才可关闭，不能沿用旧依据关回去。远端题目或评论内容变化需重读复验。其他人的上游仓库不因本市场授权擅自发帖。
 
 PR等写操作：只有用户明确要求创建/评论/审查/合并等具体操作才执行；已经要求的范围内直接执行，不重复总确认，未要求只读或准备草稿。合并和审查绑定当时head SHA，平台保护和冲突不绕过。pull_project仅在用户明确要求拉取时，核对干净工作区和当前分支，fetch后仅快进；不自动stash/reset、丢数据或强制合并。
 

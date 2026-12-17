@@ -2,7 +2,7 @@
 
 仓库已转至个人账号 **zhang-yj**：[当前仓库](https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox)。本次全部上架插件已更新地址与补丁版本，见[迁移与版本记录](docs/owner-migration.md)。已安装旧副本需要按新主源更新；发布本身不修改客户端配置。
 
-[我的 Git 发布器](plugins/git-publisher/README.md) 0.2.2：新仓库默认公开，明确指定时允许私有；独立GitHub/Gogs/Gitea连接，补齐搜索、Issue编辑补充/验证关闭、PR/分支/Release/CI与快进拉取；个人仓库查重纳入首次建仓确认，后续修复自动同步；保留脱敏历史、SQLite虚构示例及镜像原站说明。不依赖OpenAI GitHub插件，不回退网页上传。第一版Windows、可检查文本源码，其他数据库/二进制需适配后才发布。
+[我的 Git 发布器](plugins/git-publisher/README.md) 0.2.3：新仓库默认公开，明确指定时允许私有；独立GitHub/Gogs/Gitea连接，补齐搜索、Issue编辑补充/验证关闭、PR/分支/Release/CI与快进拉取；个人仓库查重纳入首次建仓确认，后续修复自动同步；保留脱敏历史、SQLite虚构示例及镜像原站说明。不依赖OpenAI GitHub插件，不回退网页上传。第一版Windows、可检查文本源码，其他数据库/二进制需适配后才发布。
 
 新增 [反重力协作中枢](plugins/antigravity-bridge/README.md) **0.1.1**：官方 agy CLI 的独立 MCP、两份功能 Skill 和可双击登录界面；提供消息、共享文件、原生插件管理、额度及防卡死。使用时机与任务范围由用户决定，不预设任务分类或双方分工。低于30%提示后继续已授权调用，耗尽或连续两轮无改善停止。见[方案与验证](docs/antigravity-bridge.md)。
 
@@ -14,7 +14,7 @@
 
 新增 [MifBlender · Blender 参数控制](plugins/mifblender/README.md) 0.1.1：独立接入官方 1.5.5 原包，覆盖建模、材质、节点、动画和渲染。固定关闭生成式，不分发修改版服务端；其 Windows x64/Python 3.12 配套环境由插件安装引导准备，不是管理器 python-http 服务。仅发布市场包不等于安装或 Blender 实测完成。
 
-plugin-importer 0.3.1 首次引导安装Git发布器，发布和Issue统一代理；复用原DPAPI密码文件。Issue提出、关闭的人工断点已取消，自动维护详细可复现报告，实际复验后记录修复思路并关闭。chaoxing-toolbox / chaoxing-browser 0.1.1 修复登录后课程菜单、作业导航和瞬时 iframe 读取错误；仍保留学生最终提交确认，真实学校租户兼容性需测试账号复验。
+plugin-importer 0.3.2 首次引导安装Git发布器，发布和Issue统一代理；复用原DPAPI密码文件。Issue提出、关闭的人工断点已取消，自动维护详细可复现报告；新建/编辑/补充后保证打开，关闭的原条目自动重开，新内容使旧关闭依据失效。单独重新实测当前问题后才关闭。chaoxing-toolbox / chaoxing-browser 0.1.1 修复登录后课程菜单、作业导航和瞬时 iframe 读取错误；仍保留学生最终提交确认，真实学校租户兼容性需测试账号复验。
 
 chaoxing-toolbox / chaoxing-browser **0.3.1** 支持共享账号的无头后台：临时可见窗口完成认证后转后台，两端读取课程作业；后台退出或服务重启后恢复当前会话。保留 0.2.0 的当前 shared 配置，支持显式退出换号、模式请求去重及旧计划失效；平台角色权限和学生提交确认不变。Windows 会话恢复检查点使用当前用户 DPAPI；仍需 Chrome/Edge，真实平台无头兼容性需分别验收。更新时需同时更新插件与服务。见[共享账号与后台设计](docs/chaoxing-shared-account.md)。
 

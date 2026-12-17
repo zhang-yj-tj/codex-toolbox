@@ -118,7 +118,9 @@ class Forge:
         client=self.client(account_id);base=repo_path(owner,repository)
         if not kind.startswith('issue_') and client.provider!='github':raise ValueError('UNSUPPORTED_PROVIDER: PR/branch/release/CI mutations require GitHub')
         snapshot=None
-        if kind=='issue_close':snapshot=client.request(base+'/issues/'+str(payload['number']))
+        if kind=='issue_close':
+            path=base+'/issues/'+str(payload['number']);snapshot=client.request(path)
+            snapshot['_comments_digest']=digest(client.pages(path+'/comments'))
         if kind=='pr_merge':
             snapshot=client.request(base+'/pulls/'+str(payload['number']))
             if snapshot['head']['sha']!=payload['sha'] or snapshot.get('state')!='open' or snapshot.get('mergeable') is not True:raise ValueError('PR_HEAD_OR_MERGEABILITY_CHANGED: inspect again; do not force merge')
@@ -138,22 +140,22 @@ class Forge:
             self.store.secure_save(ident,record);return self.preview(record)
     def preview(self,record):return {k:v for k,v in record.items() if k!='snapshot'}
     def marker(self,record):return '<!-- git-publisher-op:'+record['operation_id']+' -->'
-    def reconcile(self,record,client):
+    def reconcile(self,record,client,require_open=True):
         kind=record['kind'];p=record['payload'];base=repo_path(record['owner'],record['repository']);marker=self.marker(record)
         if kind in ('issue_create','pr_create'):
             items=client.pages(base+('/issues' if kind=='issue_create' else '/pulls'),{'state':'all'})
             matches=[x for x in items if marker in (x.get('body') or '')]
             if len(matches)>1:raise ValueError('AMBIGUOUS_OPERATION_MARKER')
-            return matches[0] if matches else None
+            return matches[0] if matches and (kind!='issue_create' or not require_open or matches[0].get('state')=='open') else None
         if kind in ('issue_comment','pr_comment','issue_close','issue_reopen'):
             path=base+'/issues/'+str(p['number']);issue=client.request(path)
             comments=client.pages(path+'/comments');found=next((x for x in comments if marker in (x.get('body') or '')),None)
             if kind=='issue_close':return issue if issue.get('state')=='closed' and found else None
             if kind=='issue_reopen':return issue if issue.get('state')=='open' and (not p.get('body') or found) else None
-            return found
+            return found if kind!='issue_comment' or not require_open or issue.get('state')=='open' else None
         if kind in ('issue_update','pr_update'):
             current=client.request(base+('/issues/' if kind=='issue_update' else '/pulls/')+str(p['number']))
-            return current if all(field_matches(current,k,v) for k,v in p.items() if k!='number') else None
+            return current if all(field_matches(current,k,v) for k,v in p.items() if k!='number') and (kind!='issue_update' or not require_open or current.get('state')=='open') else None
         if kind=='pr_review':return next((x for x in client.pages(base+'/pulls/'+str(p['number'])+'/reviews') if marker in (x.get('body') or '')),None)
         if kind in ('pr_merge','pr_close','pr_reopen'):
             current=client.request(base+'/pulls/'+str(p['number']))
@@ -180,6 +182,7 @@ class Forge:
             if kind=='issue_close':
                 current=client.request(path)
                 if any(current.get(k)!=record['snapshot'].get(k) for k in ('title','body')):raise ValueError('ISSUE_CHANGED: retest the current problem before closing')
+                if record['snapshot'].get('_comments_digest')!=digest(client.pages(path+'/comments')):raise ValueError('ISSUE_CHANGED: new comments require fresh fix verification')
             if p.get('body') and not any(marker in (x.get('body') or '') for x in client.pages(path+'/comments')):client.request(path+'/comments',{'body':p['body']+'\n\n'+marker})
             return client.request(path,{'state':'closed' if kind=='issue_close' else 'open'},method='PATCH')
         if kind=='pr_review':
@@ -191,6 +194,25 @@ class Forge:
         if kind=='release_create':return client.request(base+'/releases',p)
         if kind=='release_update':return client.request(base+'/releases/'+str(number),p,method='PATCH')
         if kind.startswith('run_'):return client.request(base+'/actions/runs/'+str(number)+('/rerun' if kind=='run_rerun' else '/cancel'),{},method='POST')
+    def finish_problem_write(self,record,client):
+        # Explicit execute may finish the remaining OPEN transition, but never
+        # replays a content POST. Status-only calls remain read-only.
+        result=None
+        try:
+            content=self.reconcile(record,client,require_open=False)
+            if content:
+                number=content['number'] if record['kind']=='issue_create' else record['payload']['number']
+                path=repo_path(record['owner'],record['repository'])+'/issues/'+str(number)
+                current=client.request(path)
+                if current.get('state')=='closed' and not record.get('open_attempted'):
+                    record['open_attempted']=True;self.store.secure_save(record['operation_id'],record)
+                    try:client.request(path,{'state':'open'},method='PATCH')
+                    except (ValueError,OSError):pass
+                result=self.reconcile(record,client)
+        except (ValueError,OSError):pass
+        record.update(state='completed' if result else 'unknown',result=result)
+        self.store.secure_save(record['operation_id'],record);return self.preview(record)
+
     def execute(self,operation_id):
         with lock(self.home):
             record=self.store.secure_load(operation_id)
@@ -198,12 +220,16 @@ class Forge:
             if record['state']=='completed':return self.preview(record)
             if record['state']=='prepared' and record.get('account_epoch')!=self.store.accounts()['epoch']:raise ValueError('ACCOUNT_CHANGED: prepare a fresh action under the selected identity')
             client=self.client(record['account_id'])
-            if record['state']!='prepared':return self.status_locked(record,client)
-            existing=self.reconcile(record,client)
-            if existing:record.update(state='completed',result=existing);self.store.secure_save(operation_id,record);return self.preview(record)
+            problem=record['kind'] in ('issue_create','issue_update','issue_comment')
+            if record['state']!='prepared':return self.finish_problem_write(record,client) if problem else self.status_locked(record,client)
+            existing=self.reconcile(record,client,require_open=not problem)
+            if existing:
+                if problem:return self.finish_problem_write(record,client)
+                record.update(state='completed',result=existing);self.store.secure_save(operation_id,record);return self.preview(record)
             record['state']='executing';self.store.secure_save(operation_id,record)
             try:self.send(record,client)
             except (ValueError,OSError):pass
+            if problem:return self.finish_problem_write(record,client)
             return self.status_locked(record,client)
     def status_locked(self,record,client):
         if record['state'] in ('executing','unknown'):
