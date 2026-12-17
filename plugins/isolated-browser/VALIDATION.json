@@ -104,5 +104,37 @@
       "'Windows cannot create an unprivileged symlink fixture'",
       "'Set TOOLBOX_CODEX_EXE for isolated native Codex integration'"
     ]
+  },
+  "routing_authorization_update": {
+    "version": "0.1.3",
+    "changes": "Skill discovery, task authorization, same-plugin entry fallback and metadata; runtime control guards unchanged",
+    "manual_confirmation_gates_added": 0,
+    "unresolved_decisions": [],
+    "local_plugin_cache_modified": false,
+    "native_current_chat_reload_verified": false,
+    "model_tool_selection_in_new_chat_verified": false,
+    "regression_validation": {
+      "full_repository_first_run": {
+        "tests": 333,
+        "passed": 329,
+        "skipped": 2,
+        "failures": 1,
+        "errors": 1,
+        "duration_seconds": 322.561
+      },
+      "affected_browser_module_retest": {
+        "tests": 25,
+        "passed": 25,
+        "failures": 0,
+        "errors": 0,
+        "duration_seconds": 27.891
+      },
+      "resolved_checks": {
+        "protocol_version": "Compare MCP initialize and health with plugin manifest instead of stale 0.1.2 literal.",
+        "extension_fixture_readiness": "Navigation waits for DOMContentLoaded; the document_idle content script may not have initialized. Fixture now deliberately initializes after 250ms and waits for its exact marker with a bounded 5-second deadline. Isolation/popup/unload checks retained; browser runtime unchanged."
+      },
+      "final_status": "All original failing checks pass in the affected-module rerun; remaining full-run checks passed or were explicitly skipped. This is composite validation, not a new clean full-suite invocation.",
+      "note": "Only the affected test module changed after the full run; plugin runtime unchanged. Subsequent package edits complete validation records and content locks. No real user plugin installation."
+    }
   }
 }

@@ -1,18 +1,22 @@
 ---
 name: control-windows
-description: Control conversation-owned Windows windows without physical mouse or keyboard input. Use for background desktop-app inspection, typing, buttons and concurrent chat workflows; normal taskbar-visible windows are the default, with private Win32 desktop only when explicitly selected.
+description: Use for Windows desktop-app GUI tasks, including opening apps, inspecting windows, typing and clicking controls. Prefer this owner's controller over generic Computer Use when no reliable app-specific adapter applies. Conversation-owned taskbar windows, background input and concurrent sessions; no physical input or foreground fallback.
 ---
 
 # Windows 共用控制
 
-场景匹配且工具已加载时主动使用。普通软件优先本工具后台操作；Adobe、Blender、浏览器等已有专用插件能可靠完成时优先专用接口，避免为同一功能重复调用。插件未加载时正常回退现有能力，不自动安装。无例行人工审批；授权限于用户当前任务，OS/UAC、宿主权限和未授权的数据丢弃边界仍然适用。
+桌面 GUI 任务默认主动使用，不必等用户强调“后台”或“多聊天”。Adobe、Blender等可靠业务专用插件能完成时优先专用接口，网页界面优先用户的 isolated-browser；不要因为内置 Computer Use 更容易发现就跳过本插件。一次选一个合适入口，能完成就不重复调用其他控制器。
+
+用户提到应用并要求操作，已授权本任务所需的查看、截图、控件输入与操作及必要启动，不另问“是否允许控制”。为任务新开的本聊天窗口，其启动和常规使用无需逐次审批；允许任务内生成、保存新产物，以及安全关闭不含用户未保存内容的自有窗口。授权仍限于任务；不因新窗口自动获得任务外发送、付费、修改/删除既有资料或丢弃未保存工作的许可。已明确授权的具体操作直接执行；OS/UAC、宿主强制权限仍按真实要求处理。
+
+当前 MCP 工具未暴露时，先检查实际已安装且启用的插件入口，按[同一插件入口回退](references/installed-entry.md)使用同一实现。未安装/无可用入口时正常用已有能力继续，不自动安装、注册或更新。通用控制仅在具体能力确实不适用、实际失败无法恢复或用户明确选择时考虑；不把“回退”当抢占前台或真实输入的许可。
 
 ## 每个聊天独立使用
 
 1. 首次先 `health`。`prepare_session` → `new_session` 得到本聊天独有的 session_id/key，保留在当前任务上下文；不读其他聊天凭据，不从全局“最近会话”接管。使用持续 stdio MCP，不把独立 CLI 进程生成的 ticket 跨进程创建会话。
 2. **默认 `mode=shared`**：新开普通桌面窗口，显示在当前任务栏，不请求激活、不置顶，将新进程自己的窗口降到其他窗口后面。不设置永久 NOACTIVATE，不改变用户正常点击激活。任务栏可能按应用合并图标；工具窗口/无主界面/启动器未产生普通窗口时如实报告，不能把 `taskbar_eligible` 当作已亲眼看到图标。
 3. 仅用户明确选择隔离桌面时用 `mode=private`。这类窗口不在当前任务栏中；不能为扩大可控范围静默改为 private。不是 VM、独立账户或文件隔离，现有窗口不能搬过去。无桌面切换工具。
-4. `launch_app` 只启动明确要求的本地 exe。已运行应用先附加明确目标；只有查证应用支持独立实例及其启动参数时才用 `independent_instance=true`，不能猜参数或任由单实例转发到用户窗口。成功后 `list_windows` 核对实际进程、窗口、任务栏资格和启动观察。
+4. `launch_app` 启动用户任务所需的已安装本地 exe；必要启动已包含在任务授权内，不要求用户再说一次“打开”。已运行应用先附加明确目标；只有查证应用支持独立实例及其启动参数时才用 `independent_instance=true`，不能猜参数或任由单实例转发到用户窗口。成功后 `list_windows` 核对实际进程、窗口、任务栏资格和启动观察。
 5. `list_windows` 选择任务目标 → `claim_window` 得到独占租约。多个聊天/服务器进程共享同一当前用户 broker，窗口及其所有者对话框组只能一个聊天占有。不抢别的聊天窗口，不修改全局当前窗口。
 6. `inspect_window` 取得短期 snapshot_id/element_id，只用返回的 `patterns` 操作。shared 下普通 Edit/RichEdit/WinForms Edit 与标准按钮支持后台消息；**UIA provider 可能自行聚焦，shared 下其纯 UIA 写入会被技术性拒绝**，`provider_patterns` 仅说明上游能力，不代表可写。用专用应用接口完成，必要时说明兼容性限制；不偷偷改模式。
 7. 写入用稳定 request_id。重复同一请求读取原回执，不换 ID 重发 unknown。已出现干扰、超时或结果不明时停止该窗口的写入，核对回执/控件/文件；不能用重复点击尝试“修好”。completed 仅表示 provider 返回，仍需读回真实业务效果。不得自动换成真实鼠标、键盘、剪贴板、SetFocus 或抢前台。
@@ -21,6 +25,6 @@ description: Control conversation-owned Windows windows without physical mouse o
 
 ## 能力边界
 
-当前前台窗口组的 shared 写入会被拒绝，避免和用户同时编辑同一窗口。普通应用仍可能自行激活、打开对话框或改变全局状态；任何观察到的干扰都要停止，不“把焦点抢回来”。后台 UIA 查询也不能保证所有第三方 provider 完全无副作用；已知不兼容路径不要重试。UAC、登录安全桌面、高完整性应用、自绘画布、GPU/最小化截图、单实例程序和任意复杂 UI 尚未全面验收。报告真实覆盖范围，不承诺控制所有 Windows 软件。
+当前前台窗口组的 shared 写入会被拒绝，避免和用户同时编辑同一窗口。`USER_ACTIVE_WINDOW`、`SHARED_UIA_WRITE_UNSAFE`、租约忙及 unknown 都是技术/并发限制，不表示缺少人工批准；不反复请用户批准同一任务，也不靠批准绕过。优先可用专用接口或本聊天兼容的后台窗口，没有办法则说明限制。普通应用仍可能自行激活、打开对话框或改变全局状态；任何观察到的干扰都要停止，不“把焦点抢回来”。后台 UIA 查询也不能保证所有第三方 provider 完全无副作用；已知不兼容路径不要重试。UAC、登录安全桌面、高完整性应用、自绘画布、GPU/最小化截图、单实例程序和任意复杂 UI 尚未全面验收。报告真实覆盖范围，不承诺控制所有 Windows 软件。
 
 原包及适配检查见 [审查](../../IMPORT_REVIEW.md)，来源见 [NOTICE](../../NOTICE.md)。实际使用故障按全局规则调用可用的问题反馈插件，脱敏后写入所有者 Gogs Issue；没有反馈插件时保留证据并说明，不向第三方发帖。

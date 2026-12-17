@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "isolated-browser",
-  "version": "0.1.2",
-  "description": "多对话隔离浏览器、选定登录复用、开发者调试和视频流抓取；搜索Chrome扩展库及Greasy Fork，按用户指定加载扩展和脚本。",
+  "version": "0.1.3",
+  "description": "普通网页导航、阅读、填表和截图优先入口；多聊天隔离、选定登录复用、网络调试、视频流及指定扩展脚本。",
   "author": {
     "name": "zhang-yj"
   },

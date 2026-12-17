@@ -67,7 +67,9 @@ if(readCount!==1)throw Error('cookies were read for a non-loopback pairing');con
             self.assertEqual(result.returncode, 0, result.stderr)
             rows = {r['id']: r['result'] for r in map(json.loads, result.stdout.splitlines())}
             self.assertEqual(len(rows[2]['tools']), 31)
-            self.assertEqual(json.loads(rows[3]['content'][0]['text'])['version'], '0.1.2')
+            expected = json.loads((PLUGIN / 'plugin.json').read_text(encoding='utf-8'))['version']
+            self.assertEqual(json.loads(rows[3]['content'][0]['text'])['version'], expected)
+            self.assertEqual(rows[1]['serverInfo']['version'], expected)
             self.assertFalse(home.exists())
 
     def test_snapshot_validation_and_common_secret_redaction(self):
@@ -538,7 +540,9 @@ class IsolatedBrowserTests(unittest.TestCase):
     def test_selected_extension_load_popup_isolation_and_unload(self):
         root=self.base/'synthetic-extension';root.mkdir(exist_ok=True)
         (root/'manifest.json').write_text(json.dumps({'manifest_version':3,'name':'Owned extension fixture','version':'1.0','permissions':['storage'],'content_scripts':[{'matches':['http://127.0.0.1/*'],'js':['run.js']}],'action':{'default_popup':'popup.html'}}))
-        (root/'run.js').write_text('document.documentElement.dataset.fixtureExtension="loaded";')
+        # A document_idle extension can become ready after navigation returns.
+        # Make that ordering explicit rather than depending on browser scheduling.
+        (root/'run.js').write_text('setTimeout(()=>{document.documentElement.dataset.fixtureExtension="loaded";},250);')
         (root/'popup.html').write_text('<html><body>Owned popup fixture</body></html>')
         artifact=self.prepared('extension',root,'extension-prepare')
         normal=self.session();self.navigate(normal)
@@ -547,7 +551,16 @@ class IsolatedBrowserTests(unittest.TestCase):
         loaded=self.call('load_extension',first,request_id='load',**artifact)
         self.assertEqual(self.call('load_extension',first,request_id='load',**artifact)['extension_id'],loaded['extension_id'])
         self.navigate(first);self.navigate(other)
-        self.assertEqual(self.call('evaluate',first,request_id='verify-extension',expression='document.documentElement.dataset.fixtureExtension')['value'],'loaded')
+        ready = self.call('evaluate',first,request_id='verify-extension',expression='''new Promise((resolve,reject)=>{
+            const deadline=performance.now()+5000;
+            function check(){
+                if(document.documentElement.dataset.fixtureExtension==='loaded')return resolve('loaded');
+                if(performance.now()>=deadline)return reject(new Error('Fixture extension did not become ready'));
+                setTimeout(check,25);
+            }
+            check();
+        })''')
+        self.assertEqual(ready.get('value'),'loaded',ready)
         self.assertIsNone(self.call('evaluate',other,request_id='verify-isolation',expression='document.documentElement.dataset.fixtureExtension??null')['value'])
         self.assertTrue(self.call('list_addons',first)['extensions'][0]['enabled'])
         self.call('open_extension',first,request_id='popup',extension_id=loaded['extension_id'],view='popup')

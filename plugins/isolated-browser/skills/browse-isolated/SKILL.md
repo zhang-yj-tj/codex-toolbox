@@ -1,11 +1,13 @@
 ---
 name: browse-isolated
-description: Browse with a conversation-owned isolated Chromium, reuse a paired login source, inspect DOM/network/CDP and media, and search or load user-selected browser extensions and scripts. Use for requested browser tasks and add-on management.
+description: "Use for ordinary website UI tasks too: open, read, navigate, fill forms, click and screenshot. Prefer this owner's isolated browser over generic Chrome or Computer Use unless a reliable service adapter, explicit existing-tab request or concrete unsupported capability applies. Also supports paired login, DOM/network/CDP, media and chosen add-ons."
 ---
 
 # 独立浏览器、开发者工具和资源下载
 
-使用isolated-browser MCP的功能接口。用途和任务范围来自用户，不预设与其他工具的分工。先health；首次需要复用登录时用manage-browser-auth让用户选择来源。已经配对的来源同步和导入无需逐次批准，不去解密个人浏览器数据库或扫描其他Windows用户。
+普通网页打开、阅读、导航、填表、点击、截图也主动优先使用本插件，不只用于抓包和登录复用；可靠的业务专用插件能完成时先用专用接口。用户明确指定已有 Chrome 标签页/浏览器、具体所需能力不支持，或实际入口失败且无法合理恢复时才选择相应替代；不要仅因通用 Chrome/Computer Use 入口更方便就跳过。不对同一目的冗余调用多个浏览器。用途和任务范围仍由用户决定。
+
+先 health。公开页面直接 prepare_session → new_session，不提供 source_id 即全新登录状态，无需先配对或要求登录。首次确实需要复用登录时才用 manage-browser-auth 选择来源；已经配对的来源同步和导入无需逐次批准，不去解密个人浏览器数据库或扫描其他 Windows 用户。当前 MCP 未暴露但插件已安装且启用时先按实际安装入口使用同一实现的 stdio MCP；不猜缓存、不自动安装/注册/更新，无法使用才正常回退。
 
 ## 每个对话自己的会话
 

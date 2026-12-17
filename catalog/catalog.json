@@ -214,11 +214,11 @@
     },
     {
       "id": "isolated-browser",
-      "version": "0.1.2",
+      "version": "0.1.3",
       "title": "我的隔离浏览器",
-      "description": "多对话独立浏览器、选定登录复用、调试与视频流抓取；搜索Chrome扩展库和Greasy Fork，按用户指定加载/卸载扩展及脚本。",
+      "description": "普通网页导航、阅读、填表和截图优先入口；多聊天隔离、选定登录复用、网络调试、视频流及指定扩展脚本。",
       "path": "plugins/isolated-browser",
-      "sha256": "2488407d3759278bbbb7062cdad439dbb505b91dc2e5a955e2e4551b73cc4109",
+      "sha256": "8f2004ffa1138787140a413b034cbbea6709fdd10ec520d6ad180b9a2ce97bdc",
       "platforms": [
         "windows"
       ],
@@ -226,11 +226,11 @@
     },
     {
       "id": "windows-cowork",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "title": "Windows 共用控制器（实验版）",
-      "description": "普通任务栏窗口不激活启动、聊天独占窗口租约、后台控件与截图；Windows-MCP UIA，独立桌面可选。",
+      "description": "Windows 桌面 GUI 默认控制入口；任务栏窗口、聊天隔离、后台控件和截图，已授权任务及新窗口常规操作无重复审批，不抢前台或真实输入。",
       "path": "plugins/windows-cowork",
-      "sha256": "f2d2cade4b38e391231da0bde04c61e1566db873708e29d803fe13c9dfcd01d5",
+      "sha256": "4f1bd11b2dfaa7f920c30fcab566f7dc1f355e8843b1dfce7712487b8abd36e4",
       "platforms": [
         "windows"
       ],

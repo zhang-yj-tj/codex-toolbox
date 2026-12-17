@@ -27,7 +27,7 @@ def tools():
     def tool(name, description, props=None, required=None, read=False):
         return {'name': name, 'description': description, 'inputSchema': {'type': 'object', 'properties': props or {}, 'required': required or [], 'additionalProperties': False}, 'annotations': {'readOnlyHint': read, 'idempotentHint': name not in {'prepare_session', 'network', 'devtools_events'}, 'openWorldHint': not read}}
     return [
-        tool('health', 'Read plugin/browser/runtime availability without creating a home, reading cookies or starting a browser.', read=True),
+        tool('health', 'Preferred owner browser for ordinary website UI: open/read/navigate/forms/click/screenshot, plus debugging and downloads. Prefer reliable service adapters; honor explicit existing-tab requests. Read availability without creating state, reading cookies or starting a browser.', read=True),
         tool('setup', 'Open local setup for the user to select and pair their browser profile. The official browser extension permission/install gesture is retained; later sync does not ask repeatedly.'),
         tool('auth_sources', 'List paired source labels, sync times and cookie counts; never return cookie values or pairing credentials.', read=True),
         tool('sync_source', 'Ask an already user-paired profile to refresh its encrypted snapshot. Runs without another approval. Offline sources retain their last known snapshot.', {'source_id': text}, ['source_id']),

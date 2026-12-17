@@ -2,12 +2,13 @@
 from pathlib import Path
 import hashlib,json,os,secrets,struct,subprocess,uuid
 from .state import State,home,digest
+from . import VERSION
 from .backend import Backend,BackendError,plain
 
 class Engine:
  def __init__(self,folder=None,backend=None,state=None):
   self.home=Path(folder or home()).resolve();self.state=state or State(self.home);self.backend=backend or Backend(self.home);self.owner=uuid.uuid4().hex
- def health(self):return {'plugin':'windows-cowork','version':'0.1.0',**self.backend.health(),'plugin_confirmation_required':False,'note':'No plugin confirmation prompts; OS/host authentication and authorization still apply. Health does not prove installation/loading or app compatibility.'}
+ def health(self):return {'plugin':'windows-cowork','version':VERSION,**self.backend.health(),'plugin_confirmation_required':False,'note':'No plugin confirmation prompts; OS/host authentication and authorization still apply. Health does not prove installation/loading or app compatibility.'}
  def prepare_session(self):return self.state.ticket(self.owner)
  def new_session(self,session_ticket,request_id,mode='shared',label=''):
   result=self.state.create(session_ticket,request_id,self.owner,mode,label);record=self.state.session(result['session_id'],result['session_key'])

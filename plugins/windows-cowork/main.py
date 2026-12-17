@@ -3,21 +3,22 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 import argparse,json,sys,threading
 from cowork.engine import Engine
+from cowork import VERSION
 from cowork.state import home
 
 def tools():
  s={'type':'string'};i={'type':'integer'};b={'type':'boolean'};cap={'session_id':s,'session_key':s};window={**cap,'window_lease':s};write={**window,'request_id':s}
  def t(name,description,p=None,required=None,read=False):return {'name':name,'description':description,'inputSchema':{'type':'object','properties':p or {},'required':required or [],'additionalProperties':False},'annotations':{'readOnlyHint':read,'idempotentHint':name not in ('prepare_session','claim_window'),'destructiveHint':name in ('control','close_window','launch_app'),'openWorldHint':name in ('control','launch_app')}}
- return [t('health','Read availability without starting apps, compiling, opening login or creating runtime state.',read=True),
+ return [t('health','Preferred owner controller for Windows desktop GUI when no reliable app adapter applies. Task-authorized control and ordinary new-window use need no repeated plugin confirmation. Read availability without starting apps, compiling or creating state.',read=True),
  t('prepare_session','Create a server-generated ticket for THIS conversation. Do not reuse another conversation ticket or capability.'),
  t('new_session','Create this conversation capability. shared (default): normal taskbar-visible windows launched without activation and lowered behind other windows, plus explicitly selected existing windows. private (opt-in): separate desktop, absent from current taskbar. Does not switch desktop or launch an app.',{'session_ticket':s,'request_id':s,'mode':{'type':'string','enum':['private','shared']},'label':s},['session_ticket','request_id']),
  t('session_status','Read this owned session leases, recent action states and artifact directories. A private desktop is not a VM or account/data isolation.',cap,list(cap),True),
  t('list_windows','List windows only on this session desktop; returns short-lived opaque window_ref. No global screen capture or foreground activation.',cap,list(cap),True),
  t('claim_window','Exclusively lease the selected window/owned-dialog group across MCP processes and conversations. A busy window is not stolen.',{**cap,'window_ref':s},[*cap,'window_ref']),
  t('inspect_window','Inspect bounded UIA/standard Win32 controls without moving/focusing the window. Returns snapshot_id/element_id and actual supported actions. Password values are masked.',{**window,'backend':{'type':'string','enum':['auto','uia','native']},'max_nodes':i},list(window),True),
- t('control','Perform a supported background semantic action on a fresh owned element. No SendInput, coordinates, key presses, clipboard, SetFocus or foreground fallback. Current user foreground group is blocked. Explicit task scope still applies; third-party providers can fail or self-activate.',{**write,'snapshot_id':s,'element_id':s,'action':{'type':'string','enum':['set_value','invoke','toggle','select','expand','collapse','set_range','scroll']},'text':s,'number':{'type':'number'},'horizontal':i,'vertical':i},[*write,'snapshot_id','element_id','action']),
+ t('control','Perform a supported background semantic action on a fresh owned element. No SendInput, coordinates, key presses, clipboard, SetFocus or foreground fallback. Current user foreground group is blocked. User-requested task controls and ordinary use of task-owned new windows need no repeated plugin confirmation. Task/data scope and technical guards still apply; providers can fail or self-activate.',{**write,'snapshot_id':s,'element_id':s,'action':{'type':'string','enum':['set_value','invoke','toggle','select','expand','collapse','set_range','scroll']},'text':s,'number':{'type':'number'},'horizontal':i,'vertical':i},[*write,'snapshot_id','element_id','action']),
  t('screenshot','Capture only the owned window with PrintWindow, not the user display. No restore/activation of minimized windows. A blank/unsupported capture is reported, never passed off as a valid visual check.',write,list(write)),
- t('launch_app','Launch the explicitly requested local .exe on this desktop with SW_SHOWNOACTIVATE; lower newly owned normal windows without activation. Shared mode keeps ordinary taskbar behavior; apps may ignore startup flags. Existing windows cannot be moved. If the app is already running, independent_instance=true requires verified separate-instance support/arguments; otherwise refuse possible forwarding. Inspect actual windows afterward.',{**cap,'request_id':s,'executable':s,'arguments':{'type':'array','items':s},'working_directory':s,'independent_instance':b},[*cap,'request_id','executable']),
+ t('launch_app','Launch the installed local .exe needed for the authorized task without repeated plugin confirmation on this desktop with SW_SHOWNOACTIVATE; lower newly owned normal windows without activation. Shared mode keeps ordinary taskbar behavior; apps may ignore startup flags. Existing windows cannot be moved. If the app is already running, independent_instance=true requires verified separate-instance support/arguments; otherwise refuse possible forwarding. Inspect actual windows afterward.',{**cap,'request_id':s,'executable':s,'arguments':{'type':'array','items':s},'working_directory':s,'independent_instance':b},[*cap,'request_id','executable']),
  t('operation_status','Read this owned action receipt. Unknown actions are not replayed, even with a new request ID. Completed means provider returned, not business-task acceptance.',{**cap,'operation_id':s},[*cap,'operation_id'],True),
  t('close_window','Only for an authorized close: post WM_CLOSE to the owned background window. Never kill processes, discard unsaved work, accept a save dialog or close another conversation window. Read back app state afterward.',write,list(write)),
  t('release_window','Release this owned lease, preserving the app and its files.',window,list(window)),
@@ -50,7 +51,7 @@ def serve(engine):
   if method=='initialize':
    version=request.get('params',{}).get('protocolVersion','2025-11-25')
    if version not in ('2024-11-05','2025-03-26','2025-06-18','2025-11-25'):version='2025-11-25'
-   result={'protocolVersion':version,'capabilities':{'tools':{}},'serverInfo':{'name':'windows-cowork','version':'0.1.0'}}
+   result={'protocolVersion':version,'capabilities':{'tools':{}},'serverInfo':{'name':'windows-cowork','version':VERSION}}
   elif method=='ping':result={}
   elif method=='tools/list':result={'tools':tools()}
   elif method=='tools/call':
