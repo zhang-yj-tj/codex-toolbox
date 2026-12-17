@@ -1,0 +1,26 @@
+---
+name: control-windows
+description: Control conversation-owned Windows windows without physical mouse or keyboard input. Use for background desktop-app inspection, typing, buttons and concurrent chat workflows; normal taskbar-visible windows are the default, with private Win32 desktop only when explicitly selected.
+---
+
+# Windows 共用控制
+
+场景匹配且工具已加载时主动使用。普通软件优先本工具后台操作；Adobe、Blender、浏览器等已有专用插件能可靠完成时优先专用接口，避免为同一功能重复调用。插件未加载时正常回退现有能力，不自动安装。无例行人工审批；授权限于用户当前任务，OS/UAC、宿主权限和未授权的数据丢弃边界仍然适用。
+
+## 每个聊天独立使用
+
+1. 首次先 `health`。`prepare_session` → `new_session` 得到本聊天独有的 session_id/key，保留在当前任务上下文；不读其他聊天凭据，不从全局“最近会话”接管。使用持续 stdio MCP，不把独立 CLI 进程生成的 ticket 跨进程创建会话。
+2. **默认 `mode=shared`**：新开普通桌面窗口，显示在当前任务栏，不请求激活、不置顶，将新进程自己的窗口降到其他窗口后面。不设置永久 NOACTIVATE，不改变用户正常点击激活。任务栏可能按应用合并图标；工具窗口/无主界面/启动器未产生普通窗口时如实报告，不能把 `taskbar_eligible` 当作已亲眼看到图标。
+3. 仅用户明确选择隔离桌面时用 `mode=private`。这类窗口不在当前任务栏中；不能为扩大可控范围静默改为 private。不是 VM、独立账户或文件隔离，现有窗口不能搬过去。无桌面切换工具。
+4. `launch_app` 只启动明确要求的本地 exe。已运行应用先附加明确目标；只有查证应用支持独立实例及其启动参数时才用 `independent_instance=true`，不能猜参数或任由单实例转发到用户窗口。成功后 `list_windows` 核对实际进程、窗口、任务栏资格和启动观察。
+5. `list_windows` 选择任务目标 → `claim_window` 得到独占租约。多个聊天/服务器进程共享同一当前用户 broker，窗口及其所有者对话框组只能一个聊天占有。不抢别的聊天窗口，不修改全局当前窗口。
+6. `inspect_window` 取得短期 snapshot_id/element_id，只用返回的 `patterns` 操作。shared 下普通 Edit/RichEdit/WinForms Edit 与标准按钮支持后台消息；**UIA provider 可能自行聚焦，shared 下其纯 UIA 写入会被技术性拒绝**，`provider_patterns` 仅说明上游能力，不代表可写。用专用应用接口完成，必要时说明兼容性限制；不偷偷改模式。
+7. 写入用稳定 request_id。重复同一请求读取原回执，不换 ID 重发 unknown。已出现干扰、超时或结果不明时停止该窗口的写入，核对回执/控件/文件；不能用重复点击尝试“修好”。completed 仅表示 provider 返回，仍需读回真实业务效果。不得自动换成真实鼠标、键盘、剪贴板、SetFocus 或抢前台。
+8. 只截取拥有窗口的 `screenshot`，用本地看图能力实际查看；空白、不支持、最小化截图如实说明，不恢复/激活窗口来截图。截图、输入输出和记录位于本聊天目录。
+9. 结束时保留用户文件；只有任务明确允许关闭时 `close_window`，随后核对窗口/保存对话框，不能强杀或丢弃未保存内容。`release_window` 不关软件，`close_session` 不终止进程或删除产物。释放 private 会话前必须处理其剩余窗口，必要时沿用本聊天凭据恢复会话。
+
+## 能力边界
+
+当前前台窗口组的 shared 写入会被拒绝，避免和用户同时编辑同一窗口。普通应用仍可能自行激活、打开对话框或改变全局状态；任何观察到的干扰都要停止，不“把焦点抢回来”。后台 UIA 查询也不能保证所有第三方 provider 完全无副作用；已知不兼容路径不要重试。UAC、登录安全桌面、高完整性应用、自绘画布、GPU/最小化截图、单实例程序和任意复杂 UI 尚未全面验收。报告真实覆盖范围，不承诺控制所有 Windows 软件。
+
+原包及适配检查见 [审查](../../IMPORT_REVIEW.md)，来源见 [NOTICE](../../NOTICE.md)。实际使用故障按全局规则调用可用的问题反馈插件，脱敏后写入所有者 Gogs Issue；没有反馈插件时保留证据并说明，不向第三方发帖。

@@ -1,5 +1,8 @@
 # Codex Toolbox · 我的个人工具库
 
+新增 [Windows 共用控制器（实验版）](plugins/windows-cowork/README.md) **0.1.0**：复用 Windows-MCP 的 UIA 核心，默认在普通桌面启动任务栏可见窗口，不请求激活或置顶；多个聊天通过窗口租约避免交叉编辑。支持标准控件后台消息、UIA 查询和拥有窗口截图，明确选择时可使用私有桌面。shared 下禁止可能自行聚焦的纯 UIA 写入，不能保证所有软件都支持后台控制。已实测两个普通窗口并发操作和任务栏合并图标，以及两个 private WPF 窗口；未安装本机。
+
+
 当前问题修复版本：git-publisher **0.2.4**、plugin-importer **0.3.3**、isolated-browser / antigravity-bridge / owner-ops **0.1.2**、toolbox-manager **0.2.7**。覆盖 Gogs 共享认证、移动视口、CLI续接、Windows长命令和并发安装；验收见 [打开问题修复记录](docs/open-issues-20261217.md)。历史发布记录保留。
 
 仓库已转至个人账号 **zhang-yj**：[当前仓库](https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox)。本次全部上架插件已更新地址与补丁版本，见[迁移与版本记录](docs/owner-migration.md)。已安装旧副本需要按新主源更新；发布本身不修改客户端配置。

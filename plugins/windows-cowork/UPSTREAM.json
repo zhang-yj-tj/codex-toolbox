@@ -1,0 +1,19 @@
+{
+  "windows_mcp": {
+    "repository": "https://github.com/CursorTouch/Windows-MCP",
+    "commit": "b4733e65edf49b401cb3dd507e6a8ef1daa4284d",
+    "version": "0.9.1",
+    "subset": "src/windows_mcp/uia; real snapshot and semantic-action runtime",
+    "changes": [
+      "Separate process per desktop/call; no Desktop/Input tools, approvals UI or analytics",
+      "Only white-listed control patterns exposed; no physical input/clipboard/focus API in facade",
+      "Generated COM cache redirected to plugin runtime; 3.12 tested instead of upstream package Python>=3.14"
+    ],
+    "source_archive_sha256": "dfe600ef21b0b07303f178c2cd55e6c6800a10d00fd550d80577babaa494dfec"
+  },
+  "comtypes": {
+    "version": "1.4.15",
+    "url": "https://files.pythonhosted.org/packages/03/2f/ca9029d5da14b5a3a103d6061149a4a94a54ab848f56c7d2809dbb36f48c/comtypes-1.4.15-py3-none-any.whl",
+    "sha256": "cda90486de8762ec57d7ce04e68721920911f3f03415cb29afdf7609c427c7e3"
+  }
+}

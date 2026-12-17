@@ -1,0 +1,90 @@
+"""Windows background sharing MCP; no global mouse/keyboard or focus commands."""
+from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+import argparse,json,sys,threading
+from cowork.engine import Engine
+from cowork.state import home
+
+def tools():
+ s={'type':'string'};i={'type':'integer'};b={'type':'boolean'};cap={'session_id':s,'session_key':s};window={**cap,'window_lease':s};write={**window,'request_id':s}
+ def t(name,description,p=None,required=None,read=False):return {'name':name,'description':description,'inputSchema':{'type':'object','properties':p or {},'required':required or [],'additionalProperties':False},'annotations':{'readOnlyHint':read,'idempotentHint':name not in ('prepare_session','claim_window'),'destructiveHint':name in ('control','close_window','launch_app'),'openWorldHint':name in ('control','launch_app')}}
+ return [t('health','Read availability without starting apps, compiling, opening login or creating runtime state.',read=True),
+ t('prepare_session','Create a server-generated ticket for THIS conversation. Do not reuse another conversation ticket or capability.'),
+ t('new_session','Create this conversation capability. shared (default): normal taskbar-visible windows launched without activation and lowered behind other windows, plus explicitly selected existing windows. private (opt-in): separate desktop, absent from current taskbar. Does not switch desktop or launch an app.',{'session_ticket':s,'request_id':s,'mode':{'type':'string','enum':['private','shared']},'label':s},['session_ticket','request_id']),
+ t('session_status','Read this owned session leases, recent action states and artifact directories. A private desktop is not a VM or account/data isolation.',cap,list(cap),True),
+ t('list_windows','List windows only on this session desktop; returns short-lived opaque window_ref. No global screen capture or foreground activation.',cap,list(cap),True),
+ t('claim_window','Exclusively lease the selected window/owned-dialog group across MCP processes and conversations. A busy window is not stolen.',{**cap,'window_ref':s},[*cap,'window_ref']),
+ t('inspect_window','Inspect bounded UIA/standard Win32 controls without moving/focusing the window. Returns snapshot_id/element_id and actual supported actions. Password values are masked.',{**window,'backend':{'type':'string','enum':['auto','uia','native']},'max_nodes':i},list(window),True),
+ t('control','Perform a supported background semantic action on a fresh owned element. No SendInput, coordinates, key presses, clipboard, SetFocus or foreground fallback. Current user foreground group is blocked. Explicit task scope still applies; third-party providers can fail or self-activate.',{**write,'snapshot_id':s,'element_id':s,'action':{'type':'string','enum':['set_value','invoke','toggle','select','expand','collapse','set_range','scroll']},'text':s,'number':{'type':'number'},'horizontal':i,'vertical':i},[*write,'snapshot_id','element_id','action']),
+ t('screenshot','Capture only the owned window with PrintWindow, not the user display. No restore/activation of minimized windows. A blank/unsupported capture is reported, never passed off as a valid visual check.',write,list(write)),
+ t('launch_app','Launch the explicitly requested local .exe on this desktop with SW_SHOWNOACTIVATE; lower newly owned normal windows without activation. Shared mode keeps ordinary taskbar behavior; apps may ignore startup flags. Existing windows cannot be moved. If the app is already running, independent_instance=true requires verified separate-instance support/arguments; otherwise refuse possible forwarding. Inspect actual windows afterward.',{**cap,'request_id':s,'executable':s,'arguments':{'type':'array','items':s},'working_directory':s,'independent_instance':b},[*cap,'request_id','executable']),
+ t('operation_status','Read this owned action receipt. Unknown actions are not replayed, even with a new request ID. Completed means provider returned, not business-task acceptance.',{**cap,'operation_id':s},[*cap,'operation_id'],True),
+ t('close_window','Only for an authorized close: post WM_CLOSE to the owned background window. Never kill processes, discard unsaved work, accept a save dialog or close another conversation window. Read back app state afterward.',write,list(write)),
+ t('release_window','Release this owned lease, preserving the app and its files.',window,list(window)),
+ t('close_session','Close this capability after releasing its leases. Private windows must first be explicitly finished/closed; no process is killed, input desktop switched or output deleted.',cap,list(cap)),
+ t('resume_session','Resume only this conversation closed capability, for its preserved private work. Requires its original session_id/key; never takes over another conversation.',cap,list(cap))]
+
+def validate(name,args):
+ definitions={t['name']:t['inputSchema'] for t in tools()}
+ if name not in definitions or not isinstance(args,dict):raise ValueError('UNKNOWN_TOOL_OR_ARGUMENTS')
+ spec=definitions[name]
+ if set(args)-set(spec['properties']) or set(spec['required'])-set(args):raise ValueError('MISSING_OR_UNEXPECTED_ARGUMENTS')
+ for key,value in args.items():
+  typ=spec['properties'][key]['type']
+  if typ=='string' and (not isinstance(value,str) or len(value)>(65536 if key=='text' else 32768) or '\0' in value):raise ValueError('INVALID_TEXT_ARGUMENT')
+  if typ=='integer' and type(value)is not int:raise ValueError('INTEGER_REQUIRED')
+  if typ=='boolean' and type(value)is not bool:raise ValueError('BOOLEAN_REQUIRED')
+  if typ=='number' and type(value)not in (float,int):raise ValueError('NUMBER_REQUIRED')
+  if typ=='array' and (not isinstance(value,list) or len(value)>100 or any(not isinstance(v,str) or len(v)>8192 or '\0' in v for v in value)):raise ValueError('INVALID_ARGUMENT_LIST')
+  if 'enum' in spec['properties'][key] and value not in spec['properties'][key]['enum']:raise ValueError('INVALID_ENUM')
+
+def dispatch(engine,name,args):validate(name,args);return getattr(engine,name)(**args)
+
+def serve(engine):
+ output=threading.Lock()
+ def emit(value):
+  with output:print(json.dumps(value,ensure_ascii=False),flush=True)
+ def handle(request):
+  ident=request.get('id');method=request.get('method')
+  if ident is None:return
+  if method=='initialize':
+   version=request.get('params',{}).get('protocolVersion','2025-11-25')
+   if version not in ('2024-11-05','2025-03-26','2025-06-18','2025-11-25'):version='2025-11-25'
+   result={'protocolVersion':version,'capabilities':{'tools':{}},'serverInfo':{'name':'windows-cowork','version':'0.1.0'}}
+  elif method=='ping':result={}
+  elif method=='tools/list':result={'tools':tools()}
+  elif method=='tools/call':
+   params=request.get('params',{})
+   try:result={'content':[{'type':'text','text':json.dumps(dispatch(engine,params.get('name'),params.get('arguments',{})),ensure_ascii=False)}]}
+   except Exception as error:result={'isError':True,'content':[{'type':'text','text':str(error) if isinstance(error,(ValueError,OSError)) else 'WINDOWS_COWORK_INTERNAL_ERROR; no action was retried'}]}
+  else:emit({'jsonrpc':'2.0','id':ident,'error':{'code':-32601,'message':'Unknown method'}});return
+  emit({'jsonrpc':'2.0','id':ident,'result':result})
+ # Bound queued requests as well as active workers. No single global current window.
+ pending=threading.BoundedSemaphore(16)
+ with ThreadPoolExecutor(max_workers=4) as pool:
+  for line in sys.stdin:
+   try:
+    if len(line)>1000000:raise ValueError('MCP request too large')
+    request=json.loads(line)
+    if not isinstance(request,dict) or request.get('jsonrpc')!='2.0' or not isinstance(request.get('method'),str):raise ValueError('Invalid JSON-RPC request')
+    pending.acquire()
+    def job(value=request):
+     try:handle(value)
+     finally:pending.release()
+    pool.submit(job)
+   except (ValueError,TypeError):emit({'jsonrpc':'2.0','id':None,'error':{'code':-32700,'message':'Invalid request'}})
+
+def main():
+ parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--home',type=Path,default=home());parser.add_argument('--stdio',action='store_true');parser.add_argument('--request',type=Path);parser.add_argument('--request-stdin',action='store_true');args=parser.parse_args();engine=Engine(args.home)
+ try:
+  if args.stdio:serve(engine)
+  elif args.request or args.request_stdin:
+   raw=sys.stdin.buffer.read(1000001) if args.request_stdin else args.request.read_bytes()
+   if len(raw)>1000000:raise ValueError('REQUEST_TOO_LARGE')
+   data=json.loads(raw);print(json.dumps(dispatch(engine,data['name'],data.get('arguments',{})),ensure_ascii=False))
+  else:print(json.dumps(engine.health(),ensure_ascii=False))
+ finally:engine.shutdown()
+if __name__=='__main__':
+ try:main()
+ except Exception as error:
+  print(json.dumps({'error':str(error) if isinstance(error,(ValueError,OSError)) else 'WINDOWS_COWORK_STARTUP_FAILED'}),file=sys.stderr);raise SystemExit(1)

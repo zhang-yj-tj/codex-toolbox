@@ -1,0 +1,17 @@
+# Windows 共用控制器（实验版）0.1.0
+
+基于固定版本 [Windows-MCP](https://github.com/CursorTouch/Windows-MCP) 的真实 UI Automation 核心改造，增加每聊天能力凭据、跨进程独占窗口租约、幂等回执、超时和后台 Win32 适配。不是原版鼠标键盘工具的改名。
+
+**默认普通桌面窗口：保留任务栏入口，启动不激活、不置顶，置于其他窗口后面。** 不永久设置 NOACTIVATE；用户仍可正常点击窗口。每个聊天使用自己的窗口，其他聊天不能通过租约意外同时编辑同一窗口。当前前台窗口不写入。任务栏可按应用分组，工具窗口与单实例启动器不保证有独立按钮；启动会报告实际观察。
+
+shared 默认模式支持窗口列表、UIA 树、标准 Edit/按钮后台消息与拥有窗口截图；按钮直接发标准父窗口通知，避免 BM_CLICK 聚焦路径。**纯 UIA 写入在 shared 下禁用**：实测 WPF 的 SetValue/Invoke 会由 provider 自行激活窗口，不能仅靠不调用 SetFocus 保证后台安全。遇到这类控件用已安装的专用应用适配器，或在用户明确选择后使用 private；不会自动抢真实鼠标键盘。
+
+private 是明确可选的独立 Win32 桌面，不切换用户桌面，可使用 Windows-MCP 的 Value/Invoke/Toggle/Selection/Expand/Range/Scroll 模式；这些窗口不出现在当前任务栏。不把 private 当账户/文件/安全隔离，不把现有窗口搬过去。
+
+运行环境：Windows 交互用户会话、Python 3.12（实测3.12.10）、系统 Windows PowerShell/.NET Framework。管理器无需安装 Python 第三方依赖；包内附固定版本纯源码 comtypes，首次操作编译自有 C# 辅助程序并缓存到私有运行目录，不修改系统环境，不下载代码。健康查询不编译、不启动应用、不创建运行目录。没有安装/登录弹窗；宿主执行审批、OS 权限、UAC 与当前任务授权不能被插件关闭。
+
+通过既有 codex-toolbox 市场安装 `windows-cowork`，需要时新建聊天加载。此次上架不代表已安装或当前会话已加载。无参数 `python -B main.py` 仅查询健康，`--stdio` 为持久 MCP 入口；不提供任意 PowerShell/鼠标坐标/键盘注入/杀进程工具。
+
+运行数据默认 `%LOCALAPPDATA%/CodexToolbox/windows-cowork`，也可显式 `WINDOWS_COWORK_HOME` 或 `--home`。会话 key、窗口目标、控件快照及回执使用当前 Windows 用户 DPAPI 保存；截图/交接文件是该用户目录内普通文件。更新不删除运行数据/旧截图，也不杀应用。窗口租约默认15分钟、快照2分钟；超时不自动重放，不以截图存在代表视觉验证。
+
+已验收：两个普通任务栏资格测试窗口并发写入/按钮→文件读回与实际截图；两个 private WPF 窗口通过真正上游 UIA 实际操作。两组最终验收的输入桌面、前台和光标观察无变化。尚未对所有日常应用、高权限进程、自绘控件或 GPU 截图验收，不承诺任意应用完全无副作用。详见 [审查](IMPORT_REVIEW.md)、[验证](VALIDATION.json) 和 [来源许可](NOTICE.md)。

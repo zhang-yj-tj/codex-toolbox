@@ -1,0 +1,53 @@
+{
+  "status": "validated-for-marketplace",
+  "python_tested": "3.12.10",
+  "native_windows_shared": {
+    "sessions": 2,
+    "native_edit_and_button_file_readback": true,
+    "owned_screenshots_visually_reviewed": true,
+    "foreground_cursor_input_desktop_unchanged": true,
+    "taskbar_eligibility_styles": true,
+    "actual_taskbar_button_readback": true,
+    "taskbar_observation": "One grouped taskbar button named NativeTaskbarFixture.exe - 2 running windows"
+  },
+  "private_windows_mcp_wpf": {
+    "sessions": 2,
+    "real_upstream_value_and_invoke": true,
+    "file_readback": true,
+    "foreground_cursor_input_desktop_unchanged": true
+  },
+  "known_limits": [
+    "Shared pure UIA writes disabled after observed provider focus changes",
+    "Taskbar grouping, nonstandard apps, elevated apps and GPU rendering remain app-specific"
+  ],
+  "package_manual_confirmation_gates": 0,
+  "unresolved_checkpoint_ids": [],
+  "local_plugin_install_or_config_changes": false,
+  "unit_tests": {
+    "tests": 13,
+    "passed": 13,
+    "real_windows_dpapi": true
+  },
+  "repository_suite": {
+    "tests": 313,
+    "passed": 311,
+    "skipped": 2,
+    "failures": 0,
+    "errors": 0,
+    "duration_seconds": 340.901,
+    "note": "Final code; subsequent changes only validation documentation and content lock. Native Codex installation excluded."
+  },
+  "packaged_reproducible_runner": {
+    "shared": true,
+    "private": true,
+    "taskbar_group_readback": true,
+    "only_own_fixtures": true
+  },
+  "separate_process_broker": {
+    "processes": 2,
+    "acquired": 1,
+    "busy": 1,
+    "real_current_user_dpapi": true
+  },
+  "git_archive_content_pins_verified": true
+}

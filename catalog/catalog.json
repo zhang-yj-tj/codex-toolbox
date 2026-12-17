@@ -223,6 +223,18 @@
         "windows"
       ],
       "services": []
+    },
+    {
+      "id": "windows-cowork",
+      "version": "0.1.0",
+      "title": "Windows 共用控制器（实验版）",
+      "description": "普通任务栏窗口不激活启动、聊天独占窗口租约、后台控件与截图；Windows-MCP UIA，独立桌面可选。",
+      "path": "plugins/windows-cowork",
+      "sha256": "f2d2cade4b38e391231da0bde04c61e1566db873708e29d803fe13c9dfcd01d5",
+      "platforms": [
+        "windows"
+      ],
+      "services": []
     }
   ],
   "services": [

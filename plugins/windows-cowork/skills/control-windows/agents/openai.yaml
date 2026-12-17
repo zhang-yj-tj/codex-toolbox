@@ -1,0 +1,6 @@
+interface:
+  display_name: "Windows 共用控制"
+  short_description: "独立聊天窗口租约与不抢前台的后台控件操作"
+  default_prompt: "使用 $control-windows 在当前任务窗口执行已授权操作，保持任务栏可见并避免抢占前台、鼠标或键盘。"
+policy:
+  allow_implicit_invocation: true
