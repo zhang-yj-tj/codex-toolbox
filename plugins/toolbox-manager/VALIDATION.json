@@ -1,0 +1,41 @@
+{
+  "version": "0.3.0",
+  "status": "validated-for-marketplace",
+  "repository_suite": {
+    "tests": 333,
+    "passed": 331,
+    "skipped": 2,
+    "errors": 0,
+    "failures": 0,
+    "duration_seconds": 324.179
+  },
+  "targeted_optional_extension_tests": {
+    "tests": 20,
+    "passed": 20,
+    "includes_final_public_internal_source_pair_override": true
+  },
+  "optional_gate": {
+    "source_only_is_not_installation": true,
+    "prepared_only_is_not_installation": true,
+    "enabled_native_cache_verified": true,
+    "codex_bridge_package_stays_visible": true
+  },
+  "native_readonly_acceptance": {
+    "installed_count": 3,
+    "installed_versions": "0.1.1",
+    "enabled": true,
+    "strict_validate": true,
+    "gogs_resource_refresh": true,
+    "resource_commit": "8ba44772c6f13e90deaea3318bdf158955a1d9ac"
+  },
+  "gui": {
+    "conditional_widget_construction_tests": true,
+    "no_focus_visual_screenshot_verified": false,
+    "note": "Tk live fixture startup changed foreground; observer returned unknown, writes stopped, fixtures self-closed. No further live GUI retry. Compatibility observation tracked in Issue 13."
+  },
+  "production_install_uninstall_enable_disable_performed": false,
+  "local_manager_cache_or_registration_updated": false,
+  "model_calls": false,
+  "new_manual_approval_checkpoints": 0,
+  "unresolved_new_checkpoints": []
+}

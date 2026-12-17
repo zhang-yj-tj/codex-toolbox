@@ -1,3 +1,25 @@
+# 0.3.0 验证补充
+
+20项新增专项测试通过：可选入口、bridge自身的Codex可见性、准备与安装区分、原生清单为空/不可用、版本/启用状态、仓库外已装项、内容锁、原生strict校验、请求幂等/丢响应只读核对，以及公网/内网源对应同一Gogs仓库。当前Windows账号只读实测读到3个0.1.1原生包，全部启用；Gogs资源源读取到提交8ba44772c6f13e90deaea3318bdf158955a1d9ac；未安装、卸载或启停生产包，也未更新本机管理器缓存。
+
+GUI条件使用不创建窗口的控件构造测试验证。两次真实Tk夹具后台启动都触发前台变化，控制器返回unknown，测试已停止后续写入，夹具自行退出；未完成无抢焦点截图验收。该兼容性记录在[Issue 13](https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox/issues/13)，没有通过静默private切换或抢回焦点掩盖问题。全库结果及真实验证边界见VALIDATION.json。本次仍未新增人工审批断点。
+
+# 0.3.0 可选反重力管理最终审查
+
+本次所有者要求工具库管理器管理其反重力资源仓库并读取原生已装插件；进一步明确：未安装antigravity-bridge时隐藏相关反重力原生包及安装功能，但bridge本身仍是Codex插件，继续正常展示和安装。保留Codex默认行为，不把可选组件加入强制依赖，不更新本机安装或配置。
+
+实际入口追踪：main.py→toolbox/cli.py动态参数/平台分派；gui.py本地检测后才创建反重力控件；antigravity.py原生缓存/启用状态检测、独立资源索引、快照、source staging、持久操作和readback；antigravity_worker.py只开放health/list/validate/install/uninstall/enable/disable，调用内容校验过的已装bridge Engine/Runner，使用其既有CLI/登录与超时处理。无新增第三方库、MCP、hook或服务；全部Skill保持implicit invocation=true。不会执行资源库main.py或Skill正文来完成目录校验。
+
+| ID | 本次处理与授权依据 |
+|---|---|
+| MANAGE-MIGRATION-01 | 原Codex旧市场迁移仍需单独授权，条件不变；本次不迁移 |
+| MANAGE-AGY-OPTIONAL-01 | 明确要求可选及bridge仍可展示；只读本机启用信息+实际缓存，源码/已准备副本不算安装；缺失正常隐藏、不询问安装 |
+| MANAGE-AGY-WRITE-01 | 沿用bridge既定规则：用户明确包及安装/更新/卸载/启停后直接执行；不重复总确认；只读请求不扩为写入 |
+| MANAGE-AGY-AUTH-01 | 复用官方当前登录，认证、OS/宿主机制保留；本次不启动登录，不传Gogs密码给AGY |
+| MANAGE-AGY-CHECK-01 | 索引hash、原生strict校验、稳定request_id及unknown只读读回均为技术检查，不是人工审批；不提供绕过选项 |
+
+本次新增/删除人工审批0，待决0；既有Codex迁移边界保留，无新重复批准点。资源仓库选择是必要输入/明确设置，不改变原生官方市场或客户端来源。测试用临时HOME与合成bridge接口验证写操作，真实当前账号只读查询、资源校验与远端读取；没有为了验收安装/卸载/启停生产插件。实际原生安装状态不等于当前AGY会话加载。范围是两种管理界面的功能，不替反重力插件内容做新的导入审查。旧报告保留如下。
+
 # toolbox-manager 0.2.7：打开问题修复复核
 
 Issue #12：长持锁下并发请求不再受旧10秒窗口影响；减少写锁内只读工作并保留120秒截止。

@@ -1,5 +1,8 @@
 # Codex Toolbox · 我的个人工具库
 
+工具库管理器 **0.3.0** 新增[可选反重力管理](docs/toolbox-antigravity.md)：安装并启用Codex插件 `antigravity-bridge` 后，才显示反重力资源仓库、原生已装列表和安装/更新/卸载/启停。未安装时保留Codex界面，bridge自身仍正常列在Codex市场里；不自动安装依赖。实际安装状态来自原生CLI，显示名称与功能概述来自对应manifest。
+
+
 新增 [Windows 共用控制器（实验版）](plugins/windows-cowork/README.md) **0.1.0**：复用 Windows-MCP 的 UIA 核心，默认在普通桌面启动任务栏可见窗口，不请求激活或置顶；多个聊天通过窗口租约避免交叉编辑。支持标准控件后台消息、UIA 查询和拥有窗口截图，明确选择时可使用私有桌面。shared 下禁止可能自行聚焦的纯 UIA 写入，不能保证所有软件都支持后台控制。已实测两个普通窗口并发操作和任务栏合并图标，以及两个 private WPF 窗口；未安装本机。
 
 

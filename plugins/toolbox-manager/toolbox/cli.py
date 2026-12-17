@@ -18,21 +18,39 @@ def default_repo():
     return candidate if (candidate / "catalog/catalog.json").is_file() else None
 
 
-def parser():
+def parser(antigravity_available=None):
+    if antigravity_available is None:
+        from .antigravity import installed_bridge
+        antigravity_available=installed_bridge(default_repo()) is not None
     root = Parser(description="Personal Codex plugin and companion-service manager")
     root.add_argument("--repo", type=Path, default=default_repo(), help="Toolbox checkout or immutable source snapshot")
     root.add_argument("--home", type=Path, help="Installation/data root; defaults to TOOLBOX_HOME or user app data")
     root.add_argument("--json", action="store_true", help="Machine-readable result (also used on errors)")
+    root.set_defaults(platform="codex",resource_repo=None,bridge_home=None,antigravity_available=antigravity_available)
+    if antigravity_available:
+        root.add_argument("--platform", choices=["codex", "antigravity"], default="codex", help="Keep Codex and Antigravity catalogs/installations separate")
+        root.add_argument("--resource-repo", type=Path, help="Antigravity resource checkout or reviewed immutable snapshot")
+        root.add_argument("--bridge-home", type=Path, help="Explicit Antigravity bridge state for isolated tests; default reuses existing login/configuration")
     commands = root.add_subparsers(dest="command")
     listing = commands.add_parser("list", help="Discover catalog plugins")
     listing.add_argument("--query", default="")
+    if antigravity_available:
+        commands.add_parser("installed", help="Read actual native Antigravity installations, not prepared artifacts")
+        repository=commands.add_parser("repository", help="Show/select the Antigravity resource repository")
+        repository.add_argument("action", choices=["show","set"], nargs="?", default="show")
+        repository.add_argument("path", type=Path, nargs="?")
+        repository.add_argument("--source", help="Explicit Git source URL without credentials")
+        operation=commands.add_parser("operation-status", help="Read back an Antigravity mutation without replaying it")
+        operation.add_argument("request_id")
     for name in ["doctor", "status", "validate", "gui", "lock-catalog"]:
         commands.add_parser(name)
     release = commands.add_parser("bundle")
     release.add_argument("--output", type=Path, required=True)
-    for name in ["plan", "install", "update", "register", "verify", "rollback"]:
+    for name in ["plan", "install", "update", "register", "verify", "rollback"]+(["uninstall", "enable", "disable"] if antigravity_available else []):
         command = commands.add_parser(name)
         command.add_argument("plugin")
+        if antigravity_available and name in {"install", "update", "uninstall", "enable", "disable"}:
+            command.add_argument("--request-id", help="Stable Antigravity operation ID; reused for uncertain outcomes")
         if name in {"install", "update"}:
             mode = command.add_mutually_exclusive_group()
             mode.add_argument("--register-codex", dest="register_codex", action="store_true", help="Install through Codex from the configured Git source (default)")
@@ -49,6 +67,26 @@ def parser():
 
 
 def dispatch(args):
+    if args.platform == "antigravity":
+        from .antigravity import AntigravityManager
+        manager=AntigravityManager(args.repo,args.home,args.resource_repo,args.bridge_home)
+        command=args.command
+        if command=="list":return manager.list(args.query)
+        if command=="installed":return manager.installed()
+        if command=="status":return {"repository":manager.repositories(),"inventory":manager.installed()}
+        if command=="doctor":return manager.doctor()
+        if command=="validate":return manager.catalog().verify()
+        if command=="repository":
+            if args.action=="show":return manager.repositories()
+            if not args.path:raise ToolboxError("repository set requires PATH")
+            return manager.set_repository(args.path,args.source)
+        if command=="refresh":return manager.refresh(args.ref)
+        if command=="plan":return manager.plan(args.plugin)
+        if command=="verify":return manager.verify(args.plugin)
+        if command=="operation-status":return manager.operation(args.request_id)
+        if command in {"install","update","uninstall","enable","disable"}:
+            return manager.change(command,args.plugin,args.request_id,prepare_only=not getattr(args,'register_codex',True))
+        raise ToolboxError("This command is Codex-specific and is not supported for Antigravity")
     manager = Manager(args.repo, args.home)
     command = args.command
     if command == "list":
@@ -66,7 +104,10 @@ def dispatch(args):
             raise ToolboxError("--repo is required")
         return bundle(manager.repo, args.output)
     if command in {"doctor", "status"}:
-        return getattr(manager, command)()
+        result=getattr(manager, command)()
+        if command=="doctor" and args.antigravity_available:
+            result['optional_features']={'antigravity':{'available':True,'requires':'installed and enabled antigravity-bridge; no native CLI probe was performed'}}
+        return result
     if command in {"plan", "register", "verify"}:
         return getattr(manager, command)(args.plugin)
     if command in {"install", "update"}:
@@ -84,10 +125,16 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     args = None
     try:
-        args = parser().parse_args(argv)
+        # Honor explicitly selected homes while detecting the optional plugin;
+        # help alone must not probe the native CLI or create state directories.
+        probe=argparse.ArgumentParser(add_help=False)
+        probe.add_argument('--repo',type=Path,default=default_repo());probe.add_argument('--home',type=Path)
+        selected,_=probe.parse_known_args(argv)
+        from .antigravity import installed_bridge
+        args = parser(installed_bridge(selected.repo,selected.home) is not None).parse_args(argv)
         if args.command in {None, "gui"}:
             from .gui import launch
-            launch(args.repo, args.home)
+            launch(args.repo, args.home, args.platform, args.resource_repo, args.bridge_home)
             return 0
         result = dispatch(args)
         pending = (result.get("registration", {}).get("status") == "pending"
@@ -95,7 +142,8 @@ def main(argv=None):
         failed_check = args.command == "verify" and (not result.get("services_healthy", False)
                                                       or not result.get("native_registered", False))
         failed_restart = bool(result.get("restart_failures"))
-        code = 3 if pending or failed_check or failed_restart else 0
+        unavailable=args.platform=="antigravity" and (result.get('available') is False or result.get('state') in {'unknown','executing','failed','command_succeeded_readback_required'})
+        code = 3 if pending or failed_check or failed_restart or unavailable else 0
         print(json.dumps({"ok": code == 0, "result": result}, ensure_ascii=False, indent=2))
         return code
     except (ToolboxError, OSError, ValueError, KeyError, TypeError) as exc:
