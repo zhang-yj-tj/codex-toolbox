@@ -8,6 +8,8 @@
 
 把个人常用的 **Skill、MCP 插件和配套服务**放在自建 Gogs 的公开 Git 仓库，通过 Codex 对话按需发现、安装、配置、验证、更新和回滚。
 
+新增 [我的隔离浏览器](plugins/isolated-browser/README.md) **0.1.0**：23个本地MCP工具、两份自动选择Skill。每个对话独立浏览器进程，复用选定来源Cookie而不逐次审批；支持页面/iframe/开发者协议/网络结构、任意文件类型下载、正在播放的视频与HLS/DASH清单及分片，已有FFmpeg可选合并MP4。Chrome/Edge优先，Firefox来源实验性；不因上架安装本机副本，真实目标网站登录需验收。见[设计与接口](plugins/isolated-browser/DESIGN.md)。
+
 **管理器 v0.2.6，Windows 本机优先。** Python 3.11+，管理器运行时只使用标准库。管理器从 catalog 中配置的 `codex-toolbox` Git 市场安装插件，不再生成第二个本地市场。市场列表展示 ChatGPT 插件名称、版本和功能简介，保留 ID 供命令调用；名称和简介取自 manifest，缺失时回退目录信息。安装会复用已核实来源、版本、启用状态及完整缓存摘要的现有插件，避免同版本重复安装引发缓存备份错误。提供双击启动的桌面管理器、JSON CLI 和管理 Skill。当前支持用户级 Python HTTP 服务，Docker、系统服务和数据库迁移尚未实现。
 
 新增 [MifBlender · Blender 参数控制](plugins/mifblender/README.md) 0.1.1：独立接入官方 1.5.5 原包，覆盖建模、材质、节点、动画和渲染。固定关闭生成式，不分发修改版服务端；其 Windows x64/Python 3.12 配套环境由插件安装引导准备，不是管理器 python-http 服务。仅发布市场包不等于安装或 Blender 实测完成。

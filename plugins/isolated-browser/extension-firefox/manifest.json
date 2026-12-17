@@ -1,0 +1,38 @@
+{
+  "manifest_version": 3,
+  "name": "我的隔离浏览器 · 登录来源",
+  "version": "0.1.0",
+  "description": "只把你安装此扩展的指定配置Cookie同步到本机已配对的隔离浏览器；不上传远端。",
+  "permissions": [
+    "cookies",
+    "storage",
+    "alarms"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "scripts": [
+      "background.js"
+    ]
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "action": {
+    "default_title": "设置本地登录同步"
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "isolated-browser-login@zhang-yj.local",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": {
+        "required": [
+          "authenticationInfo",
+          "browsingActivity"
+        ]
+      }
+    }
+  }
+}

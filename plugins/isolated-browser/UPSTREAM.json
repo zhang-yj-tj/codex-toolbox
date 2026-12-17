@@ -1,0 +1,39 @@
+{
+  "implementation": "Original MIT local adapter and extension. Reuses own MIT Windows process-job helper; no code copied from the candidate MCP servers.",
+  "runtime_dependency": {
+    "name": "playwright-core",
+    "version": "1.66.0",
+    "license": "Apache-2.0",
+    "engines": {
+      "node": ">=20"
+    },
+    "url": "https://registry.npmjs.org/playwright-core/-/playwright-core-1.66.0.tgz",
+    "sha256": "48c71e982a7bfa578df2dd534f26aab915d19e85ea7aa931ea550da25ef30890",
+    "integrity": "sha512-VjAtmvoI0E5oNYeas7l4sVNybr2Q0fW67YLQGdXQgYvG4YV2DivtSDRaKnVuJuRYhqE6lBs/Mbq7B0FELupSjA=="
+  },
+  "candidate_references": {
+    "playwright-mcp": {
+      "repository": "https://github.com/microsoft/playwright-mcp.git",
+      "commit": "5b6f4fc2ab044b3029b0910bb187e1b2f34241d7",
+      "runtime_dependency": false,
+      "reviewed": "Primary README and public tool/isolation/configuration documentation; no code copied or executed"
+    },
+    "chrome-devtools-mcp": {
+      "repository": "https://github.com/ChromeDevTools/chrome-devtools-mcp.git",
+      "commit": "57eb74e3c917bbd9965a556230a962f35d92e49a",
+      "runtime_dependency": false,
+      "reviewed": "Primary README and public tool/isolation/configuration documentation; no code copied or executed"
+    }
+  },
+  "review_scope": "Official APIs, selected bundled browser/context/CDP/download client paths and archive safety/integrity; no installers run, no claim of line-by-line Chromium/Playwright review.",
+  "official_contracts": [
+    "https://playwright.dev/docs/api/class-browsercontext",
+    "https://playwright.dev/docs/api/class-cdpsession",
+    "https://playwright.dev/docs/network",
+    "https://developer.chrome.com/docs/extensions/reference/api/cookies",
+    "https://developer.chrome.com/blog/remote-debugging-port",
+    "https://www.rfc-editor.org/rfc/rfc8216",
+    "https://dashif.org/Guidelines-TimingModel/",
+    "https://ffmpeg.org/ffmpeg-protocols.html"
+  ]
+}

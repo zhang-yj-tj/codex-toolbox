@@ -1,0 +1,258 @@
+'use strict';
+// Only plugin-owned Chromium processes. No attachment to personal browser tabs.
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const http = require('http');
+const https = require('https');
+const readline = require('readline');
+const {pipeline} = require('stream/promises');
+const {chromium} = require(process.argv[2]);
+const media=require('./media.cjs');
+const ROOT = path.resolve(process.argv[3]);
+const EXECUTABLE = process.argv[4];
+const PYTHON=process.argv[5],FFMPEG=process.argv[6]||null;
+const sessions = new Map();
+const creations = new Map();
+const tickets = new Map();
+let pendingCreates=0;
+const id = () => crypto.randomBytes(16).toString('hex');
+const hash = v => crypto.createHash('sha256').update(JSON.stringify(v)).digest('hex');
+const redact = value => {
+  if (Array.isArray(value)) return value.map(redact);
+  if (value && typeof value === 'object') {
+    if(typeof value.name==='string'&&/^(authorization|proxy-authorization|cookie|set-cookie|password|access_token|refresh_token|secret|token|api[-_]?key|x-api-key|x-auth-token|x-csrf-token|csrf[-_]?token)$/i.test(value.name))return {...value,value:'[REDACTED]'};
+    return Object.fromEntries(Object.entries(value).map(([k,v]) => [k, /^(authorization|proxy-authorization|cookies?|set-cookie|password|access_token|refresh_token|secret|token|api[-_]?key|x-api-key|x-auth-token|x-csrf-token|csrf[-_]?token)$/i.test(k) ? '[REDACTED]' : redact(v)]));
+  }
+  if(typeof value==='string' && /^[\[{]/.test(value)) {try{return JSON.stringify(redact(JSON.parse(value)));}catch{}}
+  return typeof value === 'string' ? value.replace(/^(?:Cookie|Set-Cookie|Authorization|Proxy-Authorization|X-Api-Key|X-Auth-Token|X-Csrf-Token)\s*:.*$/gmi,'[REDACTED HEADER]').replace(/(Bearer\s+\S+|(?:access_token|refresh_token|password|secret|token|api[-_]?key|auth[-_]?key|signature|sig|key)=[^\s&]+)/gi,'[REDACTED]') : value;
+};
+function atomic(file, value) { const tmp=file+'.'+id()+'.tmp';fs.writeFileSync(tmp,JSON.stringify(value));fs.renameSync(tmp,file); }
+function filename(value) {
+  const name=path.basename(String(value || 'download.bin')).replace(/[<>:"/\\|?*\x00-\x1f]/g,'_').replace(/[. ]+$/,'').slice(0,160);
+  return !name || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name) ? 'download.bin' : name;
+}
+function webUrl(value) { const u=new URL(value);if(!['http:','https:'].includes(u.protocol)||u.username||u.password)throw Error('HTTP(S) URL without embedded credentials required');return u; }
+function checked(s, params) {
+  const current=sessions.get(params.session_id);
+  if(!current || typeof params.session_key!=='string' || params.session_key!==current.key)throw Error('SESSION_NOT_OWNED_OR_EXPIRED');
+  return current;
+}
+function pageOf(s, p) {const page=s.pages.get(p.page_id || s.active);if(!page||page.isClosed())throw Error('PAGE_NOT_OWNED_OR_CLOSED');return page;}
+function frameOf(s,p){const page=pageOf(s,p);if(!p.frame_id)return page;const frame=s.frames.get(p.frame_id);if(!frame||frame.page()!==page||frame.isDetached())throw Error('FRAME_NOT_OWNED_OR_DETACHED');return frame;}
+function output(s, name) {const file=path.join(s.dir, filename(name));if(fs.lstatSync(s.dir).isSymbolicLink())throw Error('Linked output directory');return file;}
+function record(s, category, value) {
+  fs.appendFileSync(path.join(s.dir,category+'.jsonl'),JSON.stringify(redact({time:Date.now(),...value}))+'\n');
+}
+function summary(s) {return {session_id:s.id,pages:[...s.pages].filter(([,p])=>!p.isClosed()).map(([page_id,p])=>({page_id,url:redact(p.url())})),output_dir:s.dir,closed:!!s.closed};}
+function har(s){return {log:{version:'1.2',creator:{name:'isolated-browser',version:'0.1.0'},entries:[...s.requests.values()].map(({row:r})=>({startedDateTime:new Date(r.started).toISOString(),time:-1,request:{method:r.method,url:r.url,httpVersion:'',headers:Object.entries(r.headers||{}).map(([name,value])=>({name,value})),queryString:[],cookies:[],headersSize:-1,bodySize:r.post_data?.length||0,postData:r.post_data?{mimeType:'',text:r.post_data}:undefined},response:{status:r.status||0,statusText:'',httpVersion:'',headers:Object.entries(r.response_headers||{}).map(([name,value])=>({name,value})),cookies:[],content:{size:r.body_bytes||0,mimeType:r.response_headers?.['content-type']||'',comment:r.body_skipped||'Body obtainable through the network tool'},redirectURL:'',headersSize:-1,bodySize:r.body_bytes||-1},cache:{},timings:{send:-1,wait:-1,receive:-1}}))}};}
+function writeHar(s){const file=path.join(s.dir,'network.har');fs.writeFileSync(file,JSON.stringify(redact(har(s))));return file;}
+function cookies(rows) {
+  return rows.filter(r=>!r.expirationDate || r.expirationDate>Date.now()/1000).map(r=>{
+    const c={name:r.name,value:r.value,httpOnly:!!r.httpOnly,secure:!!r.secure,sameSite:{no_restriction:'None',lax:'Lax',strict:'Strict'}[r.sameSite] || 'Lax'};
+    if(r.hostOnly) c.url=(r.secure?'https://':'http://')+r.domain.replace(/^\./,'')+r.path;
+    else {c.domain=r.domain;c.path=r.path;}
+    if(r.expirationDate)c.expires=r.expirationDate;
+    if(r.partitionKey?.topLevelSite)c.partitionKey=r.partitionKey.topLevelSite;
+    return c;
+  });
+}
+function attachPage(s, page) {
+  if(s.attachments.has(page))return s.attachments.get(page);
+  const pending=(async()=>{
+  const pid=id();s.pages.set(pid,page);s.active=pid;
+  page.on('console', msg=>{const v={page_id:pid,type:msg.type(),text:msg.text(),location:msg.location()};s.console.push(v);if(s.console.length>2000)s.console.shift();record(s,'console',v);});
+  page.on('pageerror', err=>record(s,'console',{page_id:pid,type:'pageerror',text:err.message}));
+  page.on('dialog', d=>{s.dialogs.set(pid,d);record(s,'dialogs',{page_id:pid,type:d.type(),message:d.message()});});
+  page.on('download', d=>{
+    const did=id();const file=output(s,did+'-'+d.suggestedFilename());const row={id:did,page_id:pid,state:'running',url:d.url(),path:file,source:'browser'};s.downloads.set(did,row);
+    d.saveAs(file).then(async()=>{const err=await d.failure();row.state=err?'failed':'completed';if(err)row.error='Browser download failed';else row.bytes=fs.statSync(file).size;record(s,'downloads',row);}).catch(()=>{row.state='failed';record(s,'downloads',row);});
+  });
+  page.on('websocket', ws=>{
+    const emit=(direction,event)=>record(s,'websockets',{page_id:pid,url:ws.url(),direction,payload:typeof event.payload==='string'?event.payload:Buffer.from(event.payload).toString('base64'),binary:typeof event.payload!=='string'});
+    ws.on('framesent',e=>emit('sent',e));ws.on('framereceived',e=>emit('received',e));
+  });
+  const cdp=await s.context.newCDPSession(page);s.cdp.set(pid,cdp);
+  await cdp.send('Network.enable');await cdp.send('Page.enable');await cdp.send('DOM.enable');
+  cdp.on('Network.eventSourceMessageReceived',e=>record(s,'eventsource',{page_id:pid,...e}));
+  cdp.on('Network.requestWillBeSentExtraInfo',e=>record(s,'network-extra',{page_id:pid,...e}));
+  cdp.on('Network.responseReceivedExtraInfo',e=>record(s,'network-extra',{page_id:pid,...e}));
+  })();s.attachments.set(page,pending);return pending;
+}
+async function create(p) {
+  if(!tickets.has(p.session_ticket) || (!creations.has(p.session_ticket) && Date.now()-tickets.get(p.session_ticket)>600000))throw Error('PREPARE_SESSION_REQUIRED: use this conversation own server-generated ticket');
+  if(!p.request_id)throw Error('Stable request_id required');
+  const signature=hash({...p,cookies:undefined,cookie_revision:undefined});
+  if(creations.has(p.session_ticket)){const previous=creations.get(p.session_ticket);if(previous.signature!==signature)throw Error('REQUEST_CONFLICT');return previous.promise;}
+  if([...sessions.values()].filter(s=>!s.closed).length+pendingCreates>=16)throw Error('SESSION_LIMIT: close an owned session before allocating more');
+  pendingCreates++;
+  let ownedServer,timedOut=false,timer;
+  const building=(async()=>{
+    const sid=id(),key=crypto.randomBytes(32).toString('hex'),dir=path.join(ROOT,sid);fs.mkdirSync(dir,{recursive:true});
+    const server=await chromium.launchServer({executablePath:EXECUTABLE,host:'127.0.0.1',headless:p.headless!==false,chromiumSandbox:true,timeout:30000});
+    ownedServer=server;if(timedOut){await server.kill();throw Error('SESSION_CREATE_TIMEOUT');}
+    const browser=await chromium.connect(server.wsEndpoint(),{timeout:15000});
+    const context=await browser.newContext({acceptDownloads:true,viewport:{width:1440,height:960}});
+    const rootCdp=await browser.newBrowserCDPSession();
+    const s={id:sid,key,dir,server,browser,context,rootCdp,pages:new Map(),frames:new Map(),frameIds:new WeakMap(),attachments:new WeakMap(),cdp:new Map(),dialogs:new Map(),requests:new Map(),requestIds:new WeakMap(),console:[],downloads:new Map(),operations:new Map(),queue:Promise.resolve(),pendingBodies:new Set(),bodyBytes:0,bodyLimit:p.body_limit_mb*1024*1024||16*1024*1024,bodyBudget:256*1024*1024,droppedRequests:0,events:[],subscriptions:new Set(),droppedEvents:0};
+    sessions.set(sid,s);
+    try {
+      if(p.cookies?.length)await context.addCookies(cookies(p.cookies));
+      context.on('request', req=>{
+        const rid=id();s.requestIds.set(req,rid);
+        if(s.requests.size>=10000){s.droppedRequests++;return;}
+        let page_id;try{const page=req.frame().page();page_id=[...s.pages].find(([,p])=>p===page)?.[0];}catch{}
+        const row={id:rid,url:req.url(),method:req.method(),type:req.resourceType(),page_id,started:Date.now(),post_data:req.postData(),headers:req.headers()};s.requests.set(rid,{row,request:req});record(s,'network',{event:'request',...row});
+      });
+      context.on('requestfailed',req=>{const entry=s.requests.get(s.requestIds.get(req));if(entry){entry.row.failed=req.failure()?.errorText;record(s,'network',{event:'failed',...entry.row});}});
+      context.on('response',resp=>{
+        const entry=s.requests.get(s.requestIds.get(resp.request()));if(!entry)return;
+        entry.response=resp;Object.assign(entry.row,{status:resp.status(),response_headers:resp.headers()});
+        const pending=(async()=>{
+          entry.row.headers=await resp.request().allHeaders();entry.row.response_headers=await resp.allHeaders();
+          try{entry.row.server_ip=(await resp.serverAddr())?.ipAddress;}catch{}
+          const size=Number(entry.row.response_headers['content-length']||0);
+          if(size>s.bodyLimit||s.bodyBytes+size>s.bodyBudget){entry.row.body_skipped='capture_limit; use download_url for full streaming file';return;}
+          try{const body=await resp.body();if(body.length>s.bodyLimit||s.bodyBytes+body.length>s.bodyBudget){entry.row.body_skipped='capture_limit; use download_url';return;}entry.body=body;s.bodyBytes+=body.length;entry.row.body_bytes=body.length;}catch{entry.row.body_skipped='body unavailable (redirect, cache, stream or closed request)';}
+        })().catch(()=>{entry.row.body_skipped='capture unavailable (closed context or request)';}).finally(()=>{record(s,'network',{event:'response',...entry.row});s.pendingBodies.delete(pending);});s.pendingBodies.add(pending);
+      });
+      context.on('page',page=>attachPage(s,page).catch(()=>record(s,'errors',{error:'page instrumentation unavailable'})));
+      const page=await context.newPage();await attachPage(s,page);
+      return {...summary(s),session_key:key,source_id:p.source_id||null,cookie_snapshot_time:p.cookie_revision||null,notice:'Independent Chromium process and context. Website account/server-side changes can still affect sessions sharing that account.'};
+    } catch(e){sessions.delete(sid);await server.kill();throw e;}
+  })();
+  building.catch(()=>{ownedServer?.kill().catch(()=>{});});
+  const pending=Promise.race([building,new Promise((_,reject)=>{timer=setTimeout(()=>{timedOut=true;ownedServer?.kill().catch(()=>{});reject(Error('SESSION_CREATE_TIMEOUT'));},45000);})]).finally(()=>clearTimeout(timer));
+  pending.then(()=>pendingCreates--,()=>pendingCreates--);creations.set(p.session_ticket,{signature,promise:pending});return pending;
+}
+async function operation(s,p,fn) {
+  if(!p.request_id||p.request_id.length>200)throw Error('Stable bounded request_id required');
+  const signature=hash(p),key=p.request_id;
+  const prev=s.operations.get(key);if(prev){if(prev.signature!==signature)throw Error('REQUEST_CONFLICT');return prev.promise;}
+  const journal=path.join(s.dir,'operation-'+hash(key)+'.json');
+  if(fs.existsSync(journal))throw Error('OPERATION_UNKNOWN: inspect the original result before retrying');
+  const promise=s.queue.then(async()=>{
+    if(s.closed)throw Error('SESSION_CLOSED');
+    if(s.uncertain)throw Error('SESSION_OPERATION_UNCERTAIN: inspect state or close this session; no blind replay');
+    atomic(journal,{state:'executing',signature});
+    let timer;
+    try {const result=await Promise.race([fn(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('OPERATION_TIMEOUT')),45000);})]);atomic(journal,{state:'completed',signature});return result;}
+    catch(e){if(e.message==='OPERATION_TIMEOUT')s.uncertain=true;atomic(journal,{state:'unknown',signature});throw e;}finally{clearTimeout(timer);}
+  });s.queue=promise.catch(()=>{});s.operations.set(key,{signature,promise});return promise;
+}
+async function download(s,p) {
+  const observed=p.network_id?s.requests.get(p.network_id):null;if(p.network_id&&!observed)throw Error('REQUEST_NOT_OWNED');
+  const url=webUrl(observed?observed.row.url:p.url).href;const did=id();const file=output(s,did+'-'+(p.filename||path.basename(new URL(url).pathname)||'download.bin'));
+  const entry={id:did,state:'running',url,path:file,bytes:0,source:'http'};s.downloads.set(did,entry);
+  const controller=new AbortController();entry.abort=()=>controller.abort();
+  const initial=[...s.requests.values()].find(e=>e.row.url===url);
+  let baseHeaders={};if(initial)for(const [k,v]of Object.entries(initial.row.headers||{}))if(['accept','authorization','referer','user-agent'].includes(k.toLowerCase()))baseHeaders[k]=v;
+  (async()=>{
+    let target=url,origin=new URL(url).origin;const timer=setTimeout(()=>controller.abort(),3600000);
+    try{
+      for(let redirect=0;redirect<16;redirect++){
+        const u=webUrl(target),headers={...baseHeaders};
+        if(u.origin!==origin){for(const k of Object.keys(headers))if(!['accept','user-agent'].includes(k.toLowerCase()))delete headers[k];}
+        const jar=await s.context.cookies(target);if(jar.length)headers.Cookie=jar.map(c=>c.name+'='+c.value).join('; ');
+        const response=await new Promise((resolve,reject)=>{const req=(u.protocol==='https:'?https:http).get(u,{headers,signal:controller.signal},resolve);req.setTimeout(45000,()=>req.destroy(Error('DOWNLOAD_IDLE_TIMEOUT')));req.on('error',reject);});
+        if([301,302,303,307,308].includes(response.statusCode)&&response.headers.location){response.resume();target=new URL(response.headers.location,target).href;continue;}
+        if(response.statusCode<200||response.statusCode>=300){response.resume();throw Error('DOWNLOAD_HTTP_'+response.statusCode);}
+        entry.partial=response.statusCode===206;entry.content_range=response.headers['content-range'];
+        entry.content_type=response.headers['content-type'];entry.content_disposition=response.headers['content-disposition'];
+        response.on('data',buf=>entry.bytes+=buf.length);
+        await pipeline(response,fs.createWriteStream(file+'.part',{flags:'wx'}));fs.renameSync(file+'.part',file);entry.state='completed';entry.final_url=target;record(s,'downloads',entry);return;
+      }
+      throw Error('DOWNLOAD_REDIRECT_LIMIT');
+    }catch(e){entry.state=controller.signal.aborted?'cancelled':'failed';entry.error=/^DOWNLOAD_[A-Z0-9_]+$/.test(e.message)?e.message:'DOWNLOAD_FAILED';record(s,'downloads',entry);}finally{clearTimeout(timer);delete entry.abort;}
+  })();return {download_id:did,state:'running',path:file,notice:'Streamed asynchronously; query downloads before retrying. Files are never executed.'};
+}
+async function act(s,p) {
+  const page=pageOf(s,p),target=frameOf(s,p);page.setDefaultTimeout(15000);
+  switch(p.action){
+    case 'navigate':await page.goto(webUrl(p.url).href,{waitUntil:'domcontentloaded',timeout:30000});break;
+    case 'new_page':{const child=await s.context.newPage();await attachPage(s,child);if(p.url)await child.goto(webUrl(p.url).href,{waitUntil:'domcontentloaded',timeout:30000});break;}
+    case 'close_page':await page.close();break;
+    case 'click':await target.locator(p.selector).click();break;
+    case 'fill':await target.locator(p.selector).fill(p.value);break;
+    case 'press':await target.locator(p.selector||'body').press(p.value);break;
+    case 'select':await target.locator(p.selector).selectOption(p.value);break;
+    case 'hover':await target.locator(p.selector).hover();break;
+    case 'back':await page.goBack({waitUntil:'domcontentloaded',timeout:30000});break;
+    case 'scroll':await page.mouse.wheel(0,Number(p.value)||600);break;
+    case 'upload':await target.locator(p.selector).setInputFiles(p.files);break;
+    case 'dialog':{const d=s.dialogs.get(p.page_id||s.active);if(!d)throw Error('No pending dialog');if(p.value==='dismiss')await d.dismiss();else await d.accept(p.value||'');s.dialogs.delete(p.page_id||s.active);break;}
+    default:throw Error('Unknown browser action');
+  }return summary(s);
+}
+async function call(name,p){
+  if(name==='prepare_session'){for(const [key,created]of tickets)if(!creations.has(key)&&Date.now()-created>600000)tickets.delete(key);if(tickets.size>1000)throw Error('TICKET_LIMIT');const ticket=crypto.randomBytes(32).toString('hex');tickets.set(ticket,Date.now());return {session_ticket:ticket,expires_in_seconds:600,notice:'Keep this ticket within this conversation. Identical human-chosen request IDs in different conversations never share a browser.'};}
+  if(name==='new_session')return create(p);
+  const s=checked(null,p);
+  if(name==='close_session'){
+    if(s.closed)return {closed:true,output_dir:s.dir,har_path:path.join(s.dir,'network.har')};
+    for(const d of s.downloads.values())if(d.abort)d.abort();
+    try{await Promise.race([s.browser.close(),new Promise(resolve=>setTimeout(resolve,5000))]);}finally{await s.server.kill();s.closed=true;writeHar(s);}
+    return {closed:true,output_dir:s.dir,har_path:path.join(s.dir,'network.har')};
+  }
+  if(s.closed && name!=='session_status' && name!=='downloads')throw Error('SESSION_CLOSED');
+  if(name==='media_streams')return media.inspect(s,PYTHON,p);
+  if(name==='session_status')return {...summary(s),downloads:[...s.downloads.values()].map(({abort,...v})=>redact(v)),capture:{requests:s.requests.size,dropped:s.droppedRequests,body_bytes:s.bodyBytes,body_limit_bytes:s.bodyLimit},pending_dialogs:[...s.dialogs].map(([page_id,d])=>({page_id,type:d.type(),message:redact(d.message())}))};
+  if(name==='network'){
+      if(p.network_id){const e=s.requests.get(p.network_id);if(!e)throw Error('REQUEST_NOT_OWNED');const value={...e.row,body_base64:e.body?.toString('base64')};return p.raw?{private_capture:value}:redact({...e.row,body_preview:e.body?.subarray(0,12000).toString('utf8')});}
+    const start=p.offset||0;return {requests:[...s.requests.values()].slice(start,start+100).map(e=>redact(e.row)),total:s.requests.size,offset:start,dropped:s.droppedRequests,log:path.join(s.dir,'network.jsonl')};
+  }
+  if(name==='console')return {messages:redact(s.console.slice(p.offset||0,(p.offset||0)+100)),log:path.join(s.dir,'console.jsonl')};
+  if(name==='devtools_events'){const rows=s.events.slice(p.offset||0,(p.offset||0)+(p.limit||25));return p.raw?{private_capture:{events:rows,dropped:s.droppedEvents}}:{events:redact(rows),total:s.events.length,dropped:s.droppedEvents,log:path.join(s.dir,'devtools-events.jsonl')};}
+  if(name==='downloads')return {downloads:[...s.downloads.values()].map(({abort,...v})=>redact(v))};
+  return operation(s,{...p,method:name},async()=>{
+    const page=pageOf(s,p);
+    if(name==='action')return act(s,p);
+    if(name==='snapshot'){
+      const target=frameOf(s,p),dom=await target.content(),aria=await target.locator('body').ariaSnapshot();const file=output(s,id()+'-dom.html');fs.writeFileSync(file,dom);
+      const frames=[];for(const f of page.frames()){let fid=s.frameIds.get(f);if(!fid){fid=id();s.frameIds.set(f,fid);s.frames.set(fid,f);}const row={frame_id:fid,name:f.name(),url:redact(f.url())};try{const name=output(s,id()+'-frame.html');fs.writeFileSync(name,await f.content());row.dom_path=name;}catch{row.unavailable='frame navigated or detached';}frames.push(row);}return {url:redact(page.url()),title:await page.title(),aria:aria.slice(0,24000),aria_truncated:aria.length>24000,dom_path:file,frames};
+    }
+    if(name==='screenshot'){const file=output(s,id()+'.png');await page.screenshot({path:file,fullPage:p.full_page!==false,timeout:20000});return {path:file};}
+    if(name==='evaluate'){const result=await frameOf(s,p).evaluate(p.expression);return {value:redact(result)};}
+    if(name==='devtools'){
+      if(!/^[A-Za-z]+\.[A-Za-z]+$/.test(p.command))throw Error('Use a CDP Domain.method name');
+      const channel=p.target==='browser'||(p.target!=='page'&&/^(Browser|Target|SystemInfo|Schema|Tracing)\./.test(p.command))?s.rootCdp:s.cdp.get(p.page_id||s.active);
+      const result=await channel.send(p.command,p.params||{});return p.raw?{private_capture:result}:{value:redact(result)};
+    }
+    if(name==='devtools_subscribe'){
+      for(const event of p.events){
+        if(!/^[A-Za-z]+\.[A-Za-z]+$/.test(event))throw Error('Use CDP Domain.event names');
+        const page_id=p.page_id||s.active;
+        const browserTarget=p.target==='browser'||(p.target!=='page'&&/^(Browser|Target|SystemInfo|Schema|Tracing)\./.test(event));
+        const key=(browserTarget?'browser':page_id)+':'+event;if(s.subscriptions.has(key))continue;
+        const channel=browserTarget?s.rootCdp:s.cdp.get(page_id);
+        channel.on(event,params=>{const row={event,page_id,params};s.events.push(row);if(s.events.length>1000){s.events.shift();s.droppedEvents++;}record(s,'devtools-events',row);});
+        s.subscriptions.add(key);
+      }return {subscribed:[...s.subscriptions],notice:'Enable the relevant CDP domain with devtools if required; events only concern this owned browser'};
+    }
+    if(name==='download_url')return download(s,p);
+    if(name==='download_stream'){
+      const result=await media.capture(s,p,{python:PYTHON,ffmpeg:FFMPEG,redact});
+      if(result.direct)return download(s,{...p,network_id:result.candidate.network_id,url:result.candidate.url});
+      return result;
+    }
+    if(name==='save_response'){
+      const entry=s.requests.get(p.network_id);if(!entry)throw Error('REQUEST_NOT_OWNED');
+      if(!entry.body)throw Error('BODY_NOT_AVAILABLE: inspect capture limits; GET resources can use streaming download_url without replaying POST');
+      const name=p.filename||path.basename(new URL(entry.row.url).pathname)||'response.bin';const file=output(s,id()+'-'+name);fs.writeFileSync(file,entry.body,{flag:'wx'});return {path:file,bytes:entry.body.length,network_id:p.network_id,refetched:false};
+    }
+    if(name==='export_capture'){
+      if(p.raw){const value={requests:[...s.requests.values()].map(e=>({...e.row,body_base64:e.body?.toString('base64')})),notice:'Per-response and total capture limits apply; skipped bodies are explicitly marked'};if(Buffer.byteLength(JSON.stringify(value))>8*1024*1024)throw Error('EXPORT_LIMIT: request individual raw network records');return {private_capture:value};}
+      const file=output(s,id()+'-capture.json');fs.writeFileSync(file,JSON.stringify(redact({requests:[...s.requests.values()].map(e=>e.row),console:s.console,dropped:s.droppedRequests}),null,2));return {path:file,websockets_path:path.join(s.dir,'websockets.jsonl'),eventsource_path:path.join(s.dir,'eventsource.jsonl'),har_path:writeHar(s),har_redacted:true};
+    }
+    throw Error('Unknown operation');
+  });
+}
+const input=readline.createInterface({input:process.stdin,crlfDelay:Infinity});
+let closing=false;
+input.on('line',line=>{
+  if(Buffer.byteLength(line)>12*1024*1024){process.stdout.write(JSON.stringify({id:null,error:'REQUEST_TOO_LARGE'})+'\n');return;}
+  let message;try{message=JSON.parse(line);}catch{return;}
+  Promise.resolve().then(()=>call(message.method,message.params||{})).then(result=>{const line=JSON.stringify({id:message.id,result});if(Buffer.byteLength(line)>24*1024*1024)throw Error('RESULT_LIMIT: request smaller/chunked protocol data; other sessions are unaffected');process.stdout.write(line+'\n');}).catch(err=>process.stdout.write(JSON.stringify({id:message.id,error:redact(String(err.message)).slice(0,1200)})+'\n'));
+});
+async function shutdown(){if(closing)return;closing=true;await Promise.allSettled([...sessions.values()].map(async s=>{for(const d of s.downloads.values())d.abort?.();await s.server.kill();writeHar(s);}));process.exit(0);}
+input.on('close',shutdown);process.on('SIGTERM',shutdown);process.on('SIGINT',shutdown);

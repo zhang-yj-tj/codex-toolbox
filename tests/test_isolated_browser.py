@@ -1,0 +1,459 @@
+"""Local synthetic HTTP/Chromium fixtures; never access real profiles or accounts."""
+from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import base64
+import hashlib
+import hmac
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+import uuid
+from urllib.parse import urlsplit
+
+ROOT = Path(__file__).resolve().parents[1]
+PLUGIN = ROOT / 'plugins/isolated-browser'
+sys.path.insert(0, str(PLUGIN))
+from browserkit.runtime import Driver, browser_path, package, ffmpeg_path
+from browserkit.mpd import plan as mpd_plan
+from browserkit.auth import Sources, validate_cookies
+from browserkit.state import seal, redact
+from browserkit.owned import process_alive
+
+
+class IsolatedProtocolTests(unittest.TestCase):
+    def test_extension_only_reads_its_selected_store_and_posts_loopback(self):
+        if not shutil.which('node'):
+            self.skipTest('Node required for extension API fixture')
+        script = r'''
+const fs=require('fs'),vm=require('vm'),nodeCrypto=require('crypto');let listener,filter,posted,readCount=0;
+const pairing={endpoint:'http://127.0.0.1:12345',source_id:'a'.repeat(32),secret:'fixture-pair-secret-'.repeat(3),store_id:'chosen-store'};
+const event=()=>({addListener:f=>{}});
+const api={storage:{local:{get:async()=>({pairing}),set:async()=>{}}},cookies:{getAll:async f=>{filter=f;readCount++;return [{name:'s',value:'fixture-cookie',domain:'localhost',path:'/'}]},onChanged:event()},alarms:{onAlarm:event(),create:()=>{}},action:{onClicked:event()},runtime:{id:'a'.repeat(32),getURL:()=> 'chrome-extension://'+'a'.repeat(32)+'/',onStartup:event(),onInstalled:event(),onMessage:{addListener:f=>listener=f},openOptionsPage:()=>{}}};
+const scope={browser:api,URL,setTimeout,clearTimeout,AbortSignal,crypto:nodeCrypto.webcrypto,TextEncoder,btoa,fetch:async(url,options)=>{posted={url,options};
+if(options.body.includes('fixture-cookie')||JSON.stringify(options.headers).includes(pairing.secret))throw Error('plaintext pairing/auth material in transport');
+const e=JSON.parse(options.body),d=nodeCrypto.createDecipheriv('aes-256-gcm',nodeCrypto.createHash('sha256').update(pairing.secret).digest(),Buffer.from(e.iv,'base64'));d.setAAD(Buffer.from(pairing.source_id+'|'+options.headers['X-Extension-Origin']));d.setAuthTag(Buffer.from(e.tag,'base64'));const payload=JSON.parse(Buffer.concat([d.update(Buffer.from(e.ciphertext,'base64')),d.final()]));
+const proof=nodeCrypto.createHmac('sha256',pairing.secret).update(payload.request_nonce+'|'+payload.issued_at).digest('hex');
+return {ok:true,json:async()=>({cookie_count:1,proof})}}};
+vm.runInNewContext(fs.readFileSync(process.argv[1],'utf8'),scope);
+(async()=>{const result=await new Promise(resolve=>listener({type:'sync'},{id:api.runtime.id},resolve));
+if(!result.synced||filter.storeId!=='chosen-store'||!posted.url.startsWith('http://127.0.0.1:12345/source/'))throw Error('extension scope failed');
+pairing.endpoint='https://untrusted.invalid';await new Promise(resolve=>listener({type:'sync'},{id:api.runtime.id},resolve));
+if(readCount!==1)throw Error('cookies were read for a non-loopback pairing');console.log('ok');})();
+'''
+        result = subprocess.run(['node', '-e', script, str(PLUGIN / 'extension/background.js')], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('ok', result.stdout)
+
+    def test_mcp_discovery_health_no_cookie_access_or_home_creation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / 'uncreated'
+            messages = [{'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-11-25'}}, {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list'}, {'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {'name': 'health', 'arguments': {}}}]
+            result = subprocess.run([sys.executable, '-B', str(PLUGIN / 'main.py'), '--home', str(home), '--stdio'], input='\n'.join(json.dumps(m) for m in messages) + '\n', capture_output=True, text=True, timeout=10, encoding='utf-8')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            rows = {r['id']: r['result'] for r in map(json.loads, result.stdout.splitlines())}
+            self.assertEqual(len(rows[2]['tools']), 23)
+            self.assertEqual(json.loads(rows[3]['content'][0]['text'])['version'], '0.1.0')
+            self.assertFalse(home.exists())
+
+    def test_snapshot_validation_and_common_secret_redaction(self):
+        row = {'name': 'session', 'value': 'synthetic-fixture-secret', 'domain': 'localhost', 'path': '/', 'secure': False}
+        self.assertEqual(validate_cookies([row]), [row])
+        for bad in [{}, {'name': 's', 'value': 'x', 'domain': '../other', 'path': '/'}]:
+            with self.assertRaises(ValueError):
+                validate_cookies([bad])
+        self.assertNotIn('fixture-secret', json.dumps(redact({'Cookie': 'fixture-secret', 'authorization': 'Bearer fixture-secret'})))
+
+    def test_dash_template_timeline_ranges_and_entity_rejection(self):
+        text='''<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT4S"><Period><AdaptationSet mimeType="video/mp4"><SegmentTemplate timescale="10" initialization="init-$RepresentationID$.mp4" media="part-$Time$-$Number%03d$.m4s"><SegmentTimeline><S t="20" d="10" r="-1"/></SegmentTimeline></SegmentTemplate><Representation id="v1" bandwidth="1200"/></AdaptationSet></Period></MPD>'''
+        result=mpd_plan(text,'https://example.test/path/stream.mpd',10)
+        rep=result['representations'][0]
+        self.assertEqual(rep['segments'][0]['url'],'https://example.test/path/part-20-001.m4s')
+        self.assertEqual(rep['initialization']['url'],'https://example.test/path/init-v1.mp4')
+        self.assertTrue(rep['segments'])
+        with self.assertRaises(ValueError):mpd_plan('<!DOCTYPE x [<!ENTITY e SYSTEM "file:///private">]><MPD/>','https://example.test/a')
+        protected=mpd_plan('<MPD><Period><AdaptationSet mimeType="video/mp4"><ContentProtection/><Representation id="v"><BaseURL>v.mp4</BaseURL></Representation></AdaptationSet></Period></MPD>','https://example.test/a')
+        self.assertTrue(protected['protected'])
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows native Tk setup')
+    def test_double_click_setup_builds_without_profile_or_service(self):
+        from browserkit.ui import window
+        with tempfile.TemporaryDirectory() as tmp:
+            window(Path(tmp) / 'state', smoke=True)
+            self.assertFalse((Path(tmp) / 'state/auth-runtime.json').exists())
+
+
+@unittest.skipUnless(os.name == 'nt' and browser_path() and shutil.which('node'), 'Windows current-user DPAPI and existing Chromium/Node required')
+class IsolatedBrowserTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.temp = tempfile.TemporaryDirectory(prefix='isolated-browser-test-')
+        cls.base = Path(cls.temp.name)
+        cls.home = cls.base / 'private'
+        cls.payload = b'synthetic binary fixture\x00\xff' * 5000
+        cls.media_dir=cls.base/'media';cls.media_dir.mkdir()
+        cls.ffmpeg=ffmpeg_path();cls.real_video=False
+        if cls.ffmpeg:
+            clip=cls.media_dir/'clip.mp4'
+            created=subprocess.run([cls.ffmpeg,'-nostdin','-v','error','-f','lavfi','-i','color=c=red:s=64x64:r=12','-f','lavfi','-i','sine=frequency=440:sample_rate=16000','-t','2','-c:v','libx264','-preset','ultrafast','-pix_fmt','yuv420p','-c:a','aac','-movflags','+faststart',str(clip)],capture_output=True,timeout=20)
+            if created.returncode==0:
+                cls.real_video=True
+                for args in [['-hls_time','1','-hls_list_size','0','-hls_segment_filename',str(cls.media_dir/'segment-%03d.ts'),str(cls.media_dir/'vod.m3u8')],['-f','dash','-seg_duration','1',str(cls.media_dir/'stream.mpd')]]:
+                    made=subprocess.run([cls.ffmpeg,'-nostdin','-v','error','-i',str(clip),'-c','copy',*args],cwd=cls.media_dir,capture_output=True,timeout=20)
+                    assert made.returncode==0,made.stderr.decode(errors='replace')
+        if not cls.real_video:
+            (cls.media_dir/'vod.m3u8').write_text('#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nsegment-000.ts\n#EXT-X-ENDLIST\n')
+            (cls.media_dir/'segment-000.ts').write_bytes(b'synthetic segment bytes')
+            (cls.media_dir/'stream.mpd').write_text('<MPD type="static" mediaPresentationDuration="PT1S"><Period><AdaptationSet mimeType="video/mp4"><SegmentTemplate timescale="1" duration="1" initialization="init.m4s" media="part-$Number$.m4s"/><Representation id="v" bandwidth="1000"/></AdaptationSet></Period></MPD>')
+            (cls.media_dir/'init.m4s').write_bytes(b'init');(cls.media_dir/'part-1.m4s').write_bytes(b'part')
+        (cls.media_dir/'master.m3u8').write_text('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=100000,RESOLUTION=64x64\nvod.m3u8?token=synthetic-stream-signature\n')
+        live=(cls.media_dir/'vod.m3u8').read_text().replace('#EXT-X-ENDLIST','')
+        (cls.media_dir/'live.m3u8').write_text(live)
+        (cls.media_dir/'protected.m3u8').write_text('#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="must-not-fetch.key",KEYFORMAT="com.apple.streamingkeydelivery"\n#EXTINF:1,\nsegment-000.ts\n#EXT-X-ENDLIST\n')
+        cls.key_requests=0
+        cls.unexpected_media_requests=0
+        cls.counts = {'post': 0, 'file': 0, 'browser_file': 0}
+        cls.forwarded = []
+        class Other(BaseHTTPRequestHandler):
+            def log_message(self, *_): pass
+            def do_GET(self):
+                if self.path == '/unexpected.ts':cls.unexpected_media_requests+=1
+                cls.forwarded.append(self.headers.get('Authorization'))
+                if self.path == '/frame':
+                    body=b'<html><body><input id="inner" value="original"><p>Cross-origin frame</p></body></html>'
+                    self.send_response(200);self.send_header('Content-Type','text/html');self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body);return
+                self.send_response(200);self.send_header('Content-Length', '2');self.end_headers();self.wfile.write(b'OK')
+        cls.other = ThreadingHTTPServer(('127.0.0.1', 0), Other)
+        threading.Thread(target=cls.other.serve_forever, daemon=True).start()
+        (cls.media_dir/'unobserved.m3u8').write_text('#EXTM3U\n#EXTINF:1,\nhttp://127.0.0.1:'+str(cls.other.server_port)+'/unexpected.ts\n#EXT-X-ENDLIST\n')
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_): pass
+            def respond(self, body, content='text/html', extra=None):
+                self.send_response(200);self.send_header('Content-Type', content);self.send_header('Content-Length', str(len(body)))
+                for k, v in (extra or {}).items():self.send_header(k, v)
+                self.end_headers();self.wfile.write(body)
+            def do_GET(self):
+                if self.path == '/':
+                    page='''<!doctype html><html><head><title>Owned fixture</title><style>#x{color:rgb(10,20,30)}</style></head><body><h1 id="x">Isolated fixture</h1><input id="text"><button id="send" onclick="fetch('/write',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:'synthetic-form-secret',message:document.querySelector('#text').value})})">Send</button><a id="download" href="/browser-file" download>Download</a><script>fetch('/api/data').then(r=>r.json()).then(d=>window.observed=d);console.log('fixture console');fetch('/redirect',{headers:{Authorization:'Bearer synthetic-observed-secret'}});let ws=new WebSocket('ws://'+location.host+'/ws');ws.onmessage=e=>{window.socketMessage=e.data;ws.close()};let es=new EventSource('/sse');es.onmessage=e=>{window.sseMessage=e.data;es.close()};</script></body></html>'''
+                    page=page.replace('<h1', '<iframe name="fixture-child" src="http://localhost:'+str(cls.other.server_port)+'/frame"></iframe><h1', 1)
+                    self.respond(page.encode())
+                elif urlsplit(self.path).path=='/player':
+                    html='''<html><body><video id="playing" autoplay muted loop src="/media/clip.mp4"></video><script>for(const name of ['master.m3u8','live.m3u8','protected.m3u8','stream.mpd','unobserved.m3u8'])fetch('/media/'+name+'?token=synthetic-stream-signature').then(r=>r.text()).catch(()=>{});</script></body></html>'''
+                    self.respond(html.encode())
+                elif urlsplit(self.path).path.startswith('/media/'):
+                    name=urlsplit(self.path).path.rsplit('/',1)[-1]
+                    if name=='must-not-fetch.key':cls.key_requests+=1
+                    if 'session=synthetic-login-secret' not in (self.headers.get('Cookie') or ''):
+                        self.send_response(403);self.send_header('Content-Length','0');self.end_headers();return
+                    file=cls.media_dir/name
+                    if not file.is_file():self.send_response(404);self.end_headers();return
+                    content={'.m3u8':'application/vnd.apple.mpegurl','.mpd':'application/dash+xml','.mp4':'video/mp4','.m4s':'video/mp4','.ts':'video/mp2t'}.get(file.suffix,'application/octet-stream')
+                    self.respond(file.read_bytes(),content)
+                elif self.path == '/api/data':
+                    self.respond(json.dumps({'cookie_seen': self.headers.get('Cookie'), 'structured': {'ok': True, 'n': 7}}).encode(), 'application/json')
+                elif self.path == '/file':
+                    cls.counts['file'] += 1;self.respond(cls.payload, 'application/octet-stream')
+                elif self.path == '/cookie-response':
+                    self.respond(b'ok','text/plain',{'Set-Cookie':'transient=synthetic-response-secret; HttpOnly; Path=/'})
+                elif self.path == '/browser-file':
+                    cls.counts['browser_file'] += 1;self.respond(cls.payload, 'application/octet-stream', {'Content-Disposition': 'attachment; filename="fixture-package.exe"'})
+                elif self.path == '/redirect':
+                    self.send_response(302);self.send_header('Location', 'http://localhost:' + str(cls.other.server_port) + '/target');self.send_header('Content-Length', '0');self.end_headers()
+                elif self.path == '/sse':
+                    self.respond(b'data: event fixture\n\n', 'text/event-stream')
+                elif self.path == '/ws':
+                    key = self.headers.get('Sec-WebSocket-Key', '')
+                    self.send_response(101);self.send_header('Upgrade', 'websocket');self.send_header('Connection', 'Upgrade');self.send_header('Sec-WebSocket-Accept', base64.b64encode(hashlib.sha1((key+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode());self.end_headers();self.wfile.write(b'\x81\x05hello');self.wfile.flush();time.sleep(.2)
+                else:
+                    self.respond(b'not found', 'text/plain')
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get('Content-Length', '0')))
+                cls.counts['post'] += 1;self.respond(b'{"accepted":true}', 'application/json')
+        cls.http = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=cls.http.serve_forever, daemon=True).start()
+        cls.url = 'http://127.0.0.1:' + str(cls.http.server_port)
+        cls.source = Sources(cls.home).create('Synthetic authorized Chrome profile')
+        cls.auth_process = subprocess.Popen([sys.executable, '-B', str(PLUGIN / 'main.py'), '--home', str(cls.home), '--auth-daemon'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+        for _ in range(80):
+            if (cls.home / 'auth-runtime.json').exists():break
+            time.sleep(.1)
+        cls.runtime = json.loads((cls.home / 'auth-runtime.json').read_text())
+        cls.origin = 'chrome-extension://' + 'a' * 32
+        cls.sync({'cookies': [{'name': 'session', 'value': 'synthetic-login-secret', 'domain': '127.0.0.1', 'path': '/', 'hostOnly': True, 'secure': False, 'httpOnly': True, 'sameSite': 'lax'}]})
+        cls.driver = Driver(cls.home)
+
+    @classmethod
+    def sync(cls, payload, origin=None, credential=True, stamp=None, tamper=False):
+        headers = {'Content-Type': 'application/json', 'Origin': origin or cls.origin}
+        nonce=uuid.uuid4().hex;issued=stamp if stamp is not None else int(time.time()*1000)
+        message={**payload,'request_nonce':nonce,'issued_at':issued}
+        if credential:
+            data={'mode':'encrypt','secret':cls.source['secret'],'source_id':cls.source['id'],'origin':origin or cls.origin,'payload':message}
+            result=subprocess.run(['node',str(PLUGIN/'auth-crypto.cjs')],input=json.dumps(data).encode(),capture_output=True,timeout=5)
+            assert result.returncode==0
+            envelope=json.loads(result.stdout)
+            if tamper:envelope['tag']=base64.b64encode(b'x'*16).decode()
+        else:envelope=message
+        req = urllib.request.Request('http://127.0.0.1:' + str(cls.runtime['port']) + '/source/' + cls.source['id'] + '/sync', data=json.dumps(envelope).encode(), headers=headers)
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=10) as r:
+            value=json.load(r)
+            assert value['proof']==hmac.new(cls.source['secret'].encode(),(nonce+'|'+str(issued)).encode(),hashlib.sha256).hexdigest()
+            return value
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.driver.close()
+        cls.auth_process.terminate();cls.auth_process.wait(timeout=10)
+        cls.http.shutdown();cls.http.server_close();cls.other.shutdown();cls.other.server_close()
+        cls.temp.cleanup()
+
+    def session(self, source=False, request_id=None):
+        kwargs = {'request_id': request_id or 'new-' + uuid.uuid4().hex, 'headless': True}
+        kwargs.update(self.driver.call('prepare_session', {}))
+        kwargs = {k: v for k, v in kwargs.items() if k in {'session_ticket', 'request_id', 'headless'}}
+        if source:kwargs['source_id'] = self.source['id']
+        value = self.driver.new(**kwargs)
+        self.addCleanup(lambda: self.driver.call('close_session', self.cap(value)))
+        return value
+
+    def cap(self, value):
+        return {k: value[k] for k in ['session_id', 'session_key']}
+
+    def call(self, name, session, **args):
+        return self.driver.call(name, {**self.cap(session), **args})
+
+    def navigate(self, s):
+        return self.call('action', s, action='navigate', url=self.url, request_id='nav')
+
+    def test_authorized_template_is_encrypted_and_web_origins_cannot_sync(self):
+        raw = Sources(self.home).path(self.source['id']).read_bytes()
+        self.assertNotIn(b'synthetic-login-secret', raw)
+        self.assertNotIn(self.source['secret'].encode(), raw)
+        for options in [{'origin': 'https://untrusted.invalid'}, {'credential': False}, {'origin': 'chrome-extension://' + 'b' * 32}]:
+            with self.assertRaises(urllib.error.HTTPError):self.sync({'cookies': []}, **options)
+        with self.assertRaises(urllib.error.HTTPError):self.sync({'cookies':[]},tamper=True)
+        previous=Sources(self.home).load(self.source['id'])
+        with self.assertRaises(urllib.error.HTTPError):self.sync({'cookies':[]},stamp=previous['last_issued_at']-1)
+        self.assertEqual(len(Sources(self.home).snapshot(self.source['id'])['cookies']), 1)
+        self.assertNotIn('secret', json.dumps(Sources(self.home).list()))
+
+    def test_duplicate_pairing_creation_reuses_the_original_credential(self):
+        with ThreadPoolExecutor(2) as pool:
+            a,b=[f.result() for f in [pool.submit(Sources(self.home).create,'Idempotent source','same-pairing-request'),pool.submit(Sources(self.home).create,'Idempotent source','same-pairing-request')]]
+        self.assertEqual(a['id'],b['id']);self.assertEqual(a['secret'],b['secret'])
+        with self.assertRaisesRegex(ValueError,'PAIRING_REQUEST_CONFLICT'):Sources(self.home).create('Different label','same-pairing-request')
+
+    def test_parallel_processes_isolate_login_storage_and_close(self):
+        with ThreadPoolExecutor(2) as pool:
+            a, b = [f.result() for f in [pool.submit(self.session, True, 'same-name-in-two-chats'), pool.submit(self.session, True, 'same-name-in-two-chats')]]
+        self.assertNotEqual(a['session_id'], b['session_id'])
+        self.navigate(a);self.navigate(b)
+        self.call('evaluate', a, request_id='storage-a', expression="localStorage.setItem('owner','first')")
+        result = self.call('evaluate', b, request_id='storage-b', expression="({owner:localStorage.getItem('owner'),logged:window.observed?.structured.ok})")
+        self.assertIsNone(result['value']['owner']);self.assertTrue(result['value']['logged'])
+        self.call('devtools', a, request_id='cookie-a', command='Network.setCookie', params={'name':'session','value':'only-first-session','url':self.url,'httpOnly':True})
+        observed=self.call('evaluate',b,request_id='cookie-b-still-original',expression="fetch('/api/data').then(r=>r.json()).then(j=>j.cookie_seen==='session=synthetic-login-secret')")
+        self.assertTrue(observed['value'])
+        pa = self.call('devtools', a, request_id='pid-a', command='SystemInfo.getProcessInfo')['value']['processInfo']
+        pb = self.call('devtools', b, request_id='pid-b', command='SystemInfo.getProcessInfo')['value']['processInfo']
+        a_pid = int(next(p['id'] for p in pa if p['type'] == 'browser'))
+        b_pid = int(next(p['id'] for p in pb if p['type'] == 'browser'))
+        self.assertNotEqual(a_pid, b_pid)
+        with self.assertRaisesRegex(ValueError, 'SESSION_NOT_OWNED'):
+            self.driver.call('session_status', {'session_id': a['session_id'], 'session_key': b['session_key']})
+        self.call('close_session', a)
+        self.assertTrue(self.call('evaluate', b, request_id='still-live', expression='true')['value'])
+        self.assertIsNot(process_alive(a_pid), True)
+        self.assertTrue(process_alive(b_pid))
+
+    def test_dom_network_console_websocket_sse_and_exact_encrypted_body(self):
+        s = self.session(True);self.navigate(s)
+        snap = self.call('snapshot', s, request_id='snapshot')
+        self.assertIn('Isolated fixture', snap['aria']);self.assertIn('id="send"', Path(snap['dom_path']).read_text())
+        child=next(f for f in snap['frames'] if f['name']=='fixture-child')
+        self.assertIn('Cross-origin frame',Path(child['dom_path']).read_text())
+        self.call('action',s,request_id='iframe-fill',frame_id=child['frame_id'],action='fill',selector='#inner',value='changed')
+        self.assertEqual(self.call('evaluate',s,request_id='iframe-read',frame_id=child['frame_id'],expression="document.querySelector('#inner').value")['value'],'changed')
+        self.assertIn('fixture console', json.dumps(self.call('console', s)))
+        css = self.call('devtools', s, request_id='dom-protocol', command='DOM.getDocument')
+        self.assertIn('root', css['value'])
+        self.call('devtools_subscribe', s, request_id='subscribe', events=['Runtime.consoleAPICalled'])
+        self.call('devtools', s, request_id='runtime-enable', command='Runtime.enable')
+        self.call('evaluate', s, request_id='console-event', expression="console.log('protocol-event')")
+        self.assertIn('protocol-event', json.dumps(self.call('devtools_events', s)))
+        for _ in range(50):
+            rows = self.call('network', s)['requests']
+            entry = next((r for r in rows if r['url'].endswith('/api/data') and r.get('body_bytes')), None)
+            if entry:break
+            time.sleep(.05)
+        self.assertIsNotNone(entry)
+        self.assertNotIn('synthetic-login-secret', json.dumps(rows))
+        saved = self.call('save_response', s, request_id='save-without-refetch', network_id=entry['id'], filename='response.json')
+        self.assertTrue(json.loads(Path(saved['path']).read_text())['structured']['ok'])
+        image = self.call('screenshot', s, request_id='screenshot')
+        self.assertTrue(Path(image['path']).read_bytes().startswith(b'\x89PNG'))
+        raw = self.call('network', s, network_id=entry['id'], raw=True)
+        file = Path(raw['encrypted_capture_path'])
+        self.assertNotIn(b'synthetic-login-secret', file.read_bytes())
+        decoded = json.loads(seal(file.read_bytes(), raw['encryption_label'], True))
+        body = json.loads(base64.b64decode(decoded['body_base64']))
+        self.assertIn('synthetic-login-secret', body['cookie_seen'])
+        for _ in range(40):
+            streams = list(Path(s['output_dir']).glob('*.jsonl'))
+            if any(p.name == 'websockets.jsonl' for p in streams) and any(p.name == 'eventsource.jsonl' for p in streams):break
+            time.sleep(.05)
+        self.assertIn('hello', (Path(s['output_dir']) / 'websockets.jsonl').read_text())
+        self.assertIn('event fixture', (Path(s['output_dir']) / 'eventsource.jsonl').read_text())
+        self.call('evaluate',s,request_id='response-cookie-headers',expression="fetch('/cookie-response').then(r=>r.text())")
+        self.call('export_capture',s,request_id='redacted-response-headers')
+        for file in Path(s['output_dir']).glob('*.jsonl'):
+            self.assertNotIn('synthetic-response-secret',file.read_text(),file.name)
+
+    def test_duplicate_submit_and_download_do_not_repeat_effects(self):
+        s = self.session();self.navigate(s)
+        before = self.counts.copy()
+        params = {'action': 'click', 'selector': '#send', 'request_id': 'same-submit'}
+        with ThreadPoolExecutor(2) as pool:
+            results = [f.result() for f in [pool.submit(self.call, 'action', s, **params), pool.submit(self.call, 'action', s, **params)]]
+        self.assertEqual(results[0], results[1])
+        self.assertEqual(self.counts['post'] - before['post'], 1)
+        first = self.call('download_url', s, request_id='same-file', url=self.url + '/file', filename='fixture.exe')
+        again = self.call('download_url', s, request_id='same-file', url=self.url + '/file', filename='fixture.exe')
+        self.assertEqual(first['download_id'], again['download_id'])
+        for _ in range(100):
+            row = next(r for r in self.call('downloads', s)['downloads'] if r['id'] == first['download_id'])
+            if row['state'] != 'running':break
+            time.sleep(.03)
+        self.assertEqual(row['state'], 'completed', row)
+        self.assertEqual(Path(row['path']).read_bytes(), self.payload)
+        self.assertEqual(self.counts['file'] - before['file'], 1)
+        self.call('action', s, request_id='browser-download', action='click', selector='#download')
+        for _ in range(100):
+            rows = [r for r in self.call('downloads', s)['downloads'] if r['source'] == 'browser']
+            if rows and rows[0]['state'] == 'completed':break
+            time.sleep(.03)
+        self.assertEqual(Path(rows[0]['path']).read_bytes(), self.payload)
+        self.assertEqual(self.counts['browser_file'] - before['browser_file'], 1)
+        capture = self.call('export_capture', s, request_id='har')
+        har = json.loads(Path(capture['har_path']).read_text())
+        self.assertEqual(har['log']['version'], '1.2')
+        self.assertNotIn('synthetic-form-secret', json.dumps(har))
+
+    def test_download_cross_origin_does_not_forward_observed_bearer(self):
+        s = self.session();self.navigate(s)
+        self.forwarded.clear()
+        observed=next(r['id'] for r in self.call('network',s)['requests'] if r['url'].endswith('/redirect'))
+        row = self.call('download_url', s, request_id='redirect-download', network_id=observed)
+        for _ in range(100):
+            item = next(r for r in self.call('downloads', s)['downloads'] if r['id'] == row['download_id'])
+            if item['state'] != 'running':break
+            time.sleep(.03)
+        self.assertEqual(item['state'], 'completed')
+        self.assertTrue(self.forwarded)
+        self.assertTrue(all(v is None for v in self.forwarded))
+
+    def test_unchanged_request_id_reuses_session_and_library_tamper_is_rejected(self):
+        ticket = self.driver.call('prepare_session', {})['session_ticket']
+        a = self.driver.new(session_ticket=ticket, request_id='deduplicated-session', headless=True)
+        b = self.driver.new(session_ticket=ticket, request_id='deduplicated-session', headless=True)
+        self.assertEqual(a['session_id'], b['session_id'])
+        self.call('close_session', a)
+        with self.assertRaisesRegex(ValueError, 'REQUEST_CONFLICT'):
+            self.driver.new(session_ticket=ticket, request_id='deduplicated-session', headless=False)
+        dest = package(self.home)
+        original = dest.read_bytes()
+        try:
+            dest.write_bytes(original + b'// tampered fixture')
+            with self.assertRaisesRegex(ValueError, 'Cached dependency changed'):package(self.home)
+        finally:dest.write_bytes(original)
+
+    def test_hung_page_call_can_be_closed_without_affecting_another_browser(self):
+        a = self.session();b = self.session()
+        with ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(self.driver.call, 'evaluate', {**self.cap(a), 'request_id': 'pending-evaluation', 'expression': 'new Promise(()=>{})'}, 12)
+            time.sleep(.2)
+            started = time.monotonic()
+            self.call('close_session', a)
+            self.assertLess(time.monotonic() - started, 8)
+            with self.assertRaises(ValueError):pending.result(timeout=10)
+        self.assertEqual(self.call('evaluate', b, request_id='other-still-works', expression='2+2')['value'], 4)
+
+    def media_session(self):
+        s=self.session(True)
+        self.call('action',s,request_id='player',action='navigate',url=self.url+'/player')
+        for _ in range(100):
+            info=self.call('media_streams',s)
+            if any(v['kind']=='hls' and v.get('variants') for v in info['streams']) and any(v['kind']=='dash' for v in info['streams']):return s,info
+            time.sleep(.05)
+        self.fail('Player manifests were not observed')
+
+    def wait_download(self,s,download_id):
+        for _ in range(200):
+            row=next(r for r in self.call('downloads',s)['downloads'] if r['id']==download_id)
+            if row['state']!='running':return row
+            time.sleep(.05)
+        self.fail('Media download remained pending')
+
+    def test_playing_video_and_hls_capture_reuses_login_and_remuxes_locally(self):
+        s,info=self.media_session()
+        if self.real_video:
+            for _ in range(40):
+                info=self.call('media_streams',s)
+                if any(p['current_time']>0 for p in info['players']):break
+                time.sleep(.05)
+            self.assertTrue(any(p['current_time']>0 and not p['paused'] for p in info['players']))
+        self.assertNotIn('synthetic-stream-signature',json.dumps(info))
+        stream=next(v for v in info['streams'] if v['kind']=='hls' and v.get('variants'))
+        first=self.call('download_stream',s,request_id='hls',stream_id=stream['stream_id'],remux=self.real_video)
+        duplicate=self.call('download_stream',s,request_id='hls',stream_id=stream['stream_id'],remux=self.real_video)
+        self.assertEqual(first['download_id'],duplicate['download_id'])
+        done=self.wait_download(s,first['download_id']);self.assertEqual(done['state'],'completed',done)
+        self.assertTrue(done['complete_vod']);self.assertGreater(done['segments'],0)
+        for file in Path(done['path']).glob('*.ts'):self.assertEqual(file.read_bytes(),(self.media_dir/file.name).read_bytes() if (self.media_dir/file.name).exists() else next(self.media_dir.glob('segment-*.ts')).read_bytes())
+        if self.real_video:
+            self.assertEqual(done['remux']['state'],'completed',done)
+            self.assertGreater(Path(done['mp4_path']).stat().st_size,1000)
+
+    def test_dash_clear_segments_and_live_window_are_not_claimed_as_full_live(self):
+        s,info=self.media_session()
+        dash=next(v for v in info['streams'] if v['kind']=='dash')
+        first=self.call('download_stream',s,request_id='dash',stream_id=dash['stream_id'])
+        done=self.wait_download(s,first['download_id']);self.assertEqual(done['state'],'completed',done)
+        self.assertTrue(done['complete_vod']);self.assertTrue(Path(done['manifest_path']).is_file())
+        live=next(v for v in info['streams'] if v['kind']=='hls' and '/live.m3u8' in v['url'])
+        record=self.call('download_stream',s,request_id='live-window',stream_id=live['stream_id'])
+        snapshot=self.wait_download(s,record['download_id']);self.assertEqual(snapshot['state'],'completed',snapshot)
+        self.assertTrue(snapshot['live_snapshot']);self.assertFalse(snapshot['complete_vod'])
+
+    def test_protected_stream_never_fetches_keys_or_claims_playable_video(self):
+        s,info=self.media_session();before=self.key_requests
+        protected=next(v for v in info['streams'] if v['kind']=='hls' and '/protected.m3u8' in v['url'])
+        self.assertTrue(protected['protected'])
+        capture=self.call('download_stream',s,request_id='protected',stream_id=protected['stream_id'])
+        done=self.wait_download(s,capture['download_id']);self.assertEqual(done['state'],'failed',done)
+        self.assertIn('PROTECTED',done['error']);self.assertEqual(self.key_requests,before)
+
+    def test_manifest_cannot_send_cookies_to_unobserved_private_media_origin(self):
+        s,info=self.media_session();before=self.unexpected_media_requests
+        for _ in range(40):
+            info=self.call('media_streams',s)
+            if any('/unobserved.m3u8' in v['url'] for v in info['streams']):break
+            time.sleep(.05)
+        stream=next(v for v in info['streams'] if '/unobserved.m3u8' in v['url'])
+        capture=self.call('download_stream',s,request_id='private-origin',stream_id=stream['stream_id'])
+        done=self.wait_download(s,capture['download_id'])
+        self.assertEqual(done['state'],'failed',done)
+        self.assertEqual(done['error'],'MEDIA_PRIVATE_ORIGIN_NOT_OBSERVED')
+        self.assertEqual(self.unexpected_media_requests,before)
+
+
+if __name__ == '__main__':unittest.main()

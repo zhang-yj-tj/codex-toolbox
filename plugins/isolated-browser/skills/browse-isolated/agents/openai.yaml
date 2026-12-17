@@ -1,0 +1,5 @@
+interface:
+  display_name: "独立浏览器与开发者工具"
+  short_description: "多对话隔离、登录快照、页面网络调试和各类资源下载"
+policy:
+  allow_implicit_invocation: true

@@ -189,6 +189,18 @@
         "authentication": "ON_USE"
       },
       "category": "Productivity"
+    },
+    {
+      "name": "isolated-browser",
+      "source": {
+        "source": "local",
+        "path": "./plugins/isolated-browser"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Developer Tools"
     }
   ]
 }

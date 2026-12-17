@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+*.dpapi
+*.lock
+auth-runtime.json
+auth-config.json
+sources/
+captures/
+sessions/
+dependencies/
+.env

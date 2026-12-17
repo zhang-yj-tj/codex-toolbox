@@ -211,6 +211,18 @@
         "windows"
       ],
       "services": []
+    },
+    {
+      "id": "isolated-browser",
+      "version": "0.1.0",
+      "title": "我的隔离浏览器",
+      "description": "多对话独立浏览器与选定登录复用，页面/网络/CDP调试、各类文件及正在播放视频的HLS/DASH抓取；已有FFmpeg可选合并。",
+      "path": "plugins/isolated-browser",
+      "sha256": "f5f865644196b5d13cd3ba88957a4776ea347251ddc501afa910ded0f95e88e7",
+      "platforms": [
+        "windows"
+      ],
+      "services": []
     }
   ],
   "services": [

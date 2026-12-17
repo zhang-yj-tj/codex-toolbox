@@ -1,0 +1,31 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "isolated-browser",
+  "version": "0.1.0",
+  "description": "Local multi-conversation isolated Chromium, user-paired browser login snapshots, DevTools/CDP/network inspection and unrestricted file-type resource downloads within authorized access.",
+  "author": {
+    "name": "zhang-yj"
+  },
+  "repository": "https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox",
+  "license": "MIT",
+  "extensions": {
+    "com.openai": {
+      "requires_local_executor": true,
+      "onboardingSkill": "./skills/manage-browser-auth/SKILL.md",
+      "interface": {
+        "displayName": "我的隔离浏览器",
+        "shortDescription": "多对话独立浏览器、选定登录复用、调试和资源下载",
+        "developerName": "zhang-yj",
+        "category": "Developer Tools",
+        "capabilities": [
+          "Read",
+          "Write"
+        ],
+        "defaultPrompt": [
+          "配置隔离浏览器，并让我选择有权复用的登录来源。",
+          "用独立浏览器检查这个网站的页面、网络和下载资源。"
+        ]
+      }
+    }
+  }
+}

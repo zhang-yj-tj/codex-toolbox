@@ -1,0 +1,5 @@
+interface:
+  display_name: "浏览器登录来源设置"
+  short_description: "首次选择浏览器配置，后续复用加密登录快照"
+policy:
+  allow_implicit_invocation: true
