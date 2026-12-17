@@ -67,7 +67,7 @@ if(readCount!==1)throw Error('cookies were read for a non-loopback pairing');con
             self.assertEqual(result.returncode, 0, result.stderr)
             rows = {r['id']: r['result'] for r in map(json.loads, result.stdout.splitlines())}
             self.assertEqual(len(rows[2]['tools']), 31)
-            self.assertEqual(json.loads(rows[3]['content'][0]['text'])['version'], '0.1.1')
+            self.assertEqual(json.loads(rows[3]['content'][0]['text'])['version'], '0.1.2')
             self.assertFalse(home.exists())
 
     def test_snapshot_validation_and_common_secret_redaction(self):
@@ -294,6 +294,20 @@ class IsolatedBrowserTests(unittest.TestCase):
 
     def navigate(self, s):
         return self.call('action', s, action='navigate', url=self.url, request_id='nav')
+
+    def test_mobile_metrics_survive_full_page_screenshot_and_other_sessions(self):
+        mobile=self.session();desktop=self.session();self.navigate(mobile);self.navigate(desktop)
+        self.call('evaluate',mobile,request_id='meta',expression="document.head.insertAdjacentHTML('beforeend','<meta name=viewport content=\"width=device-width,initial-scale=1\">')")
+        self.call('devtools',mobile,request_id='mobile',command='Emulation.setDeviceMetricsOverride',params={'width':390,'height':844,'deviceScaleFactor':1,'mobile':True})
+        self.call('devtools',mobile,request_id='touch',command='Emulation.setTouchEmulationEnabled',params={'enabled':True})
+        for index,full in enumerate((False,True,False)):
+            shot=self.call('screenshot',mobile,request_id='shot-'+str(index),full_page=full)
+            self.assertEqual(struct.unpack('>I',Path(shot['path']).read_bytes()[16:20])[0],390)
+            state=self.call('evaluate',mobile,request_id='metrics-'+str(index),expression="({width:innerWidth,coarse:matchMedia('(pointer:coarse)').matches})")['value']
+            self.assertEqual(state,{'width':390,'coarse':True})
+        self.assertEqual(self.call('evaluate',desktop,request_id='desktop',expression='innerWidth')['value'],1440)
+        self.call('devtools',mobile,request_id='clear-mobile',command='Emulation.clearDeviceMetricsOverride')
+        self.assertEqual(self.call('evaluate',mobile,request_id='reset',expression='innerWidth')['value'],1440)
 
     def test_authorized_template_is_encrypted_and_web_origins_cannot_sync(self):
         raw = Sources(self.home).path(self.source['id']).read_bytes()

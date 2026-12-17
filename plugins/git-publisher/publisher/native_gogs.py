@@ -83,14 +83,33 @@ class Gogs:
         except OSError:
             raise ValueError("Gogs response unavailable; reconcile before retrying") from None
 
-    def status(self,number,report_id):
+    def read_issue(self,number):
         page,url = self.request(REPO + "/issues/" + str(int(number)))
+        if not page.raw or page.status not in {"open","closed"}:
+            raise ValueError('Issue content/status unavailable; no login was cleared')
+        return {"number":int(number),"url":url,"html_url":url,"state":page.status,"title":page.title.strip(),"body":page.raw[0],"comments":page.raw[1:]}
+
+    def list_issues(self,state='open'):
+        if state not in ('open','closed','all'):raise ValueError('Use Issue state open/closed/all')
+        rows=[];visited=set()
+        for selected in ('open','closed') if state=='all' else (state,):
+            for index in range(1,101):
+                page,_=self.request(REPO+'/issues?'+urllib.parse.urlencode({'state':selected,'page':index}))
+                numbers={int(m[1]) for link in page.links if (m:=re.fullmatch(re.escape(REPO)+r'/issues/(\d+)',urllib.parse.urlsplit(link).path))}
+                fresh=numbers-visited
+                if not fresh:break
+                for number in sorted(fresh):
+                    visited.add(number);item=self.read_issue(number)
+                    if state=='all' or item['state']==state:rows.append(item)
+            else:raise ValueError('Issue pagination exceeded limit; inventory is incomplete')
+        return rows
+
+    def status(self,number,report_id):
+        current=self.read_issue(number)
         marker = "PLUGIN-FEEDBACK-ID: " + report_id
-        if not page.raw or not page.raw[0].startswith(marker + "\n"):
+        if not current['body'].startswith(marker + "\n"):
             raise ValueError("Issue does not match this problem report")
-        if page.status not in {"open","closed"}:
-            raise ValueError("Issue status is not recognized; inspect it manually, never infer a close")
-        return {"number":int(number),"url":url,"state":page.status,"title":page.title.strip(),"body":page.raw[0],"comments":page.raw[1:]}
+        return current
 
     def find(self,report_id):
         # Both states, paginated. Search by exact marker, not a guessed numeric Issue ID.

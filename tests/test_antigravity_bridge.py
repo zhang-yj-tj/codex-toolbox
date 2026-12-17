@@ -4,6 +4,7 @@ from unittest.mock import patch
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -167,6 +168,29 @@ class BridgeTests(unittest.TestCase):
             self.engine.assess(task['task_id'], 'improved', 'A fabricated reset')
         self.assertEqual(self.engine.task(task['task_id'])['no_progress'], 1)
 
+    def test_capability_recovery_preserves_long_exact_command_artifacts_and_assessment(self):
+        task=self.create();original=self.fake.run;command='python -c "print(\''+'x'*2400+'\')"'
+        def denied(args,**kwargs):
+            folder=Path(kwargs['cwd']);(folder/'output/turn-1/available.svg').write_text('<svg/>')
+            kwargs['event']({'event':'step_update','step_update':{'step_type':'tool','tool_name':'run_command','step_index':1,'state':'ERROR','tool_info':{'parameters':{'CommandLine':command}}}})
+            return {'exit_code':1,'stdout':'','stderr':'permission denied: headless mode cannot prompt'}
+        self.fake.run=denied;self.start(task['task_id']);result=self.engine.run(task['task_id'])
+        self.assertEqual(result['state'],'needs_capability');self.assertTrue(result['artifacts_available']);self.assertTrue(result['verification_incomplete'])
+        self.assertEqual(result['failed_command_requests'],[command]);self.assertTrue(result['capability_requests'][0]['can_grant_exactly'])
+        self.assertEqual(json.loads(Path(result['capability_requests_path']).read_text())[0]['command'],command)
+        self.assertTrue(result['continuation']['assessment_required'])
+        self.engine.assess(task['task_id'],'blocked','Read the actual generated SVG; command verification remains blocked')
+        self.assertTrue(self.engine.status(task['task_id'])['continuation']['already_assessed'])
+        entry_spec=importlib.util.spec_from_file_location('bridge_entry_review',PLUGIN/'main.py');entry=importlib.util.module_from_spec(entry_spec);entry_spec.loader.exec_module(entry)
+        args={'task_id':task['task_id'],'request_id':'turn-2','feedback':'Use the same exact authorized command','commands':[command]}
+        entry.validate('continue_task',args)
+        self.start(task['task_id'],'turn-2',feedback=args['feedback'],commands=[command]);self.fake.run=original
+        self.assertEqual(self.engine.run(task['task_id'])['state'],'completed')
+        settings=json.loads((Path(task['shared_dir'])/'session-settings-2.json').read_text())
+        rule=next(value for value in settings['permissions']['allow'] if value.startswith('command(regex:'))
+        pattern=rule[len('command(regex:'):-1]
+        self.assertIsNotNone(re.fullmatch(pattern,command));self.assertIsNone(re.fullmatch(pattern,command+' && other'))
+
     def test_timeout_and_stale_worker_never_remain_in_progress(self):
         task = self.create()
         self.start(task['task_id'])
@@ -270,7 +294,7 @@ class BridgeTests(unittest.TestCase):
         self.assertNotIn('route_task', definitions)
         self.assertNotIn('kind', definitions['create_task']['inputSchema']['properties'])
         self.assertIn('set_session_enabled', definitions)
-        self.assertEqual(json.loads(rows[2]['result']['content'][0]['text'])['version'], '0.1.1')
+        self.assertEqual(json.loads(rows[2]['result']['content'][0]['text'])['version'], '0.1.2')
         self.assertFalse(home.exists())
 
     def test_real_pipe_watchdog_handles_unread_large_input(self):

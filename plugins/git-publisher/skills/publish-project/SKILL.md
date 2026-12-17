@@ -11,7 +11,7 @@ description: Independently publish projects to GitHub and custom Gogs/Gitea serv
 
 安装引导必须运行 ENTRY setup，显示本机多平台账号窗口。首次安装/使用缺少账号时调用 login；密码、令牌和 Cookie 不进聊天、MCP 参数、源码或命令参数。用户可在平台账号设置页生成个人访问令牌并在遮罩字段输入，也可复用可选 GitHub CLI 已有登录；Git/平台 API 的发布过程完全独立于 gh 和 OpenAI 连接器。首次引导依赖宿主执行 onboardingSkill；若宿主未执行，首次使用补做，不声称仅 manifest 就保证安装 UI 自动弹出。
 
-accounts(probe=true) 核对实际身份；同一服务器可存多个账号，默认账号按服务器分别记录。正常使用直接复用；401 才需要重新认证，403 检查权限，网络/重定向/DPAPI/服务错误不清凭据、不反复索要密码。仅用户明确要求时 switch_account 或 logout；退出只处理指定账号，不注销其他平台，也不宣称撤销服务器令牌。已有项目切换账号时传 project，保持原仓库 owner/name，不把切号当迁仓。
+accounts(probe=true) 核对实际身份；同一服务器可存多个账号，默认账号按服务器分别记录。正常使用直接复用；Token 身份的401才提示重新认证；共享 Gogs 密码在 Token-only 接口的401返回 API_TOKEN_REQUIRED，不误报密码过期。固定市场的 list_issues/read_issue 自动走本插件原生 Gogs HTTP；其他仓库/未适配 API 明确说明 Token 要求，不静默创建 Token。403 检查权限，网络/重定向/DPAPI/服务错误不清凭据、不反复索要密码。仅用户明确要求时 switch_account 或 logout；退出只处理指定账号，不注销其他平台，也不宣称撤销服务器令牌。已有项目切换账号时传 project，保持原仓库 owner/name，不把切号当迁仓。
 
 ## 连接故障
 

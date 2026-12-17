@@ -3,6 +3,7 @@ from pathlib import Path
 from unittest.mock import patch
 import copy,importlib.util,io,json,os,subprocess,sys,tempfile,unittest
 from urllib.parse import urlsplit,parse_qs
+from urllib.error import HTTPError
 ROOT=Path(__file__).resolve().parents[1];PLUGIN=ROOT/'plugins/git-publisher';sys.path.insert(0,str(PLUGIN))
 sys.path.insert(0,str(ROOT/'plugins/toolbox-manager'))
 from publisher.forge import Forge
@@ -71,6 +72,27 @@ class ForgeTests(unittest.TestCase):
   return self.forge.prepare('github','demo-owner','example',kind,payload,request_id,'Authorized synthetic integration task')
  def execute(self,kind,payload,request_id='fixture'):
   plan=self.prepare(kind,payload,request_id);return self.forge.execute(plan['operation_id'])
+ def test_shared_gogs_issue_read_uses_native_transport_and_refuses_other_repositories(self):
+  from publisher.legacy import ORIGIN,USERNAME
+  account={'id':'shared','provider':'gogs','origin':ORIGIN,'login':USERNAME,'token':'synthetic-only','credential_source':'plugin-importer-gogs'}
+  store=Store(self.home);store.save_accounts({'accounts':{'shared':account},'active':{ORIGIN:'shared'},'epoch':'fixture'})
+  forge=Forge(self.home)
+  with patch('publisher.native_gogs.Gogs') as native:
+   native.return_value.list_issues.return_value=[{'number':2,'state':'open'}]
+   native.return_value.read_issue.return_value={'number':2,'state':'open','body':'fixture','comments':['later observation']}
+   self.assertEqual(forge.dispatch('list_issues',{'account_id':'shared','owner':USERNAME,'repository':'codex-toolbox','state':'all'}),[{'number':2,'state':'open'}])
+   value=forge.dispatch('read_issue',{'account_id':'shared','owner':USERNAME,'repository':'codex-toolbox','number':2})
+   self.assertEqual(value['comments'],[{'body':'later observation'}]);self.assertEqual(value['transport'],'gogs-native')
+   with self.assertRaisesRegex(ValueError,'API_TOKEN_REQUIRED'):forge.dispatch('list_issues',{'account_id':'shared','owner':'other','repository':'unrelated'})
+   native.return_value.list_issues.assert_called_once_with('all')
+ def test_legacy_token_only_api_rejection_never_claims_saved_password_expired(self):
+  from publisher.legacy import ORIGIN,USERNAME
+  account={'provider':'gogs','origin':ORIGIN,'login':USERNAME,'token':'synthetic-only','credential_source':'plugin-importer-gogs'}
+  with patch('publisher.remote.urllib.request.build_opener') as opener:
+   opener.return_value.open.side_effect=HTTPError(ORIGIN,401,'token required',{},None)
+   with self.assertRaisesRegex(ValueError,'API_TOKEN_REQUIRED'):Client(account).request('/user')
+   request=opener.return_value.open.call_args.args[0];self.assertFalse(request.has_header('Authorization'))
+   with self.assertRaisesRegex(ValueError,'AUTH_EXPIRED'):Client({**account,'credential_source':'native-token'}).request('/user')
  def test_issue_auto_create_edit_supplement_and_verified_close_no_manual_gate(self):
   opened=self.execute('issue_create',{'title':'Synthetic error','body':'Detailed steps, expected and observed result'});self.assertEqual(opened['state'],'completed')
   self.assertEqual(self.execute('issue_update',{'number':1,'body':'Reproduced via the isolated fixture; confirmed cause and patch plan','labels':['bug']})['state'],'completed')

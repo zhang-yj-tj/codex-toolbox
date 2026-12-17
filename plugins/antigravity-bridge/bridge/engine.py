@@ -68,6 +68,12 @@ class Engine:
         if len(result.get('response', '')) > 4000:
             result['response'] = result['response'][:4000]
             result['response_truncated'] = True
+        pending=bool(value['rounds'] and not value['rounds'][-1].get('assessment_digest'))
+        halted=value['state'].startswith('stopped_') or value['state'] in {'cancelled','timed_out','failed'}
+        result['continuation']={'assessment_required':pending,'next_action':'task_status' if value['state'] in {'queued','running'} else 'none' if halted else 'assess_task OR start_task/continue_task with inline assessment' if pending else 'start_task/continue_task WITHOUT assessment or observation',
+                                'already_assessed':bool(value['rounds'] and not pending)}
+        result['artifacts_available']=bool(value.get('artifacts'))
+        result['verification_incomplete']=bool(value.get('artifacts') and value['state']!='completed')
         return result
 
     def create(self, original_request, objective, request_id, session_id, files=None, plugins=None):
@@ -167,7 +173,7 @@ class Engine:
             raise ValueError('Use a bounded CLI model name')
         if context not in {'auto', 'reuse', 'new'}:
             raise ValueError('Use context=auto/reuse/new; never resume an unrelated most-recent conversation')
-        if len(feedback) > 24000 or any(not isinstance(c, str) or len(c) > 2000 or any(x in c for x in ['\n', '\r', '\x00', '*']) for c in commands or []):
+        if len(feedback) > 24000 or any(not isinstance(c, str) or len(c) > 16384 or any(x in c for x in ['\n', '\r', '\x00', '*']) for c in commands or []):
             raise ValueError('Use bounded exact task command grants, never global wildcard rules')
         if any(not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', name) for name in mcp_tools or []):
             raise ValueError('Grant exact MCP server/tool names only')
@@ -186,7 +192,7 @@ class Engine:
             if assessment:
                 self.assess_locked(value, assessment, observation)
             elif value['rounds'] and not value['rounds'][-1].get('assessment_digest'):
-                raise ValueError('ASSESS_RESULT_REQUIRED: evaluate the actual previous output before another turn')
+                raise ValueError('ASSESS_RESULT_REQUIRED: inspect output, then EITHER include assessment+observation in start_task/continue_task OR call assess_task first and omit those fields on the next launch')
             if value['no_progress'] >= 2:
                 value['state'] = 'stopped_no_progress'
                 self.store.save_task(value)
@@ -211,7 +217,7 @@ class Engine:
             value.update(turn=value['turn'] + 1, state='queued', feedback=feedback, model=model, context=context,
                          commands=commands or [], mcp_tools=mcp_tools or [], last_launch_request=request_id,
                          last_launch_digest=intent, cancel_requested=False, queued_at=time.time())
-            for field in ['error', 'response', 'artifacts', 'events', 'stderr_notice', 'failed_command_requests']:
+            for field in ['error', 'response', 'artifacts', 'events', 'stderr_notice', 'failed_command_requests','capability_requests','capability_requests_path']:
                 value.pop(field, None)
             if context == 'new':
                 value.pop('conversation_id', None)
@@ -237,7 +243,7 @@ class Engine:
         if row.get('assessment_digest'):
             if row['assessment_digest'] == signature:
                 return
-            raise ValueError('ASSESSMENT_ALREADY_RECORDED: do not rewrite evidence to reset the stop counter')
+            raise ValueError('ASSESSMENT_ALREADY_RECORDED: call start_task/continue_task WITHOUT assessment or observation; keep the recorded evidence and stop counter')
         row.update(assessment=assessment, observation=observation, assessment_digest=signature)
         if not row.get('automatic_no_progress'):
             value['no_progress'] = value['no_progress'] + 1 if assessment in {'unchanged', 'regressed', 'blocked'} else 0
@@ -291,7 +297,7 @@ class Engine:
             output.mkdir(parents=True, exist_ok=True)
             settings = folder / ('session-settings-' + str(value['turn']) + '.json')
             allow = ['read_file(' + folder.as_posix() + ')', 'write_file(' + output.as_posix() + ')']
-            allow += ['command(regex:' + re.escape(c) + ')' for c in value['commands']]
+            allow += ['command(regex:^' + re.escape(c) + '$)' for c in value['commands']]
             allow += ['mcp(' + c + ')' for c in value['mcp_tools']]
             deny = ['write_file(' + (folder / 'input').as_posix() + ')']
             deny += ['write_file(' + p.as_posix() + ')' for p in (folder / 'output').iterdir() if p != output]
@@ -322,10 +328,14 @@ class Engine:
                         if step.get('tool_name') == 'run_command':
                             parameters = step.get('tool_info', {}).get('parameters', {})
                             command = parameters.get('CommandLine') or parameters.get('command')
-                            if isinstance(command, str) and len(command) <= 2000:
-                                requested_commands[step.get('step_index')] = clean(command)
+                            if isinstance(command, str) and len(command) <= 16384:
+                                safe=clean(command)
+                                requested_commands[step.get('step_index')] = {'command':safe,'can_grant_exactly':safe==command and not any(x in command for x in ('\n','\r','\x00','*'))}
                             if step.get('state') == 'ERROR' and step.get('step_index') in requested_commands:
-                                value.setdefault('failed_command_requests', []).append(requested_commands[step['step_index']])
+                                request=requested_commands[step['step_index']]
+                                if request not in value.setdefault('capability_requests',[]) and len(value['capability_requests'])<16:
+                                    value['capability_requests'].append(request)
+                                    value.setdefault('failed_command_requests', []).append(request['command'])
                 if time.time() - value['heartbeat'] > 1:
                     value['heartbeat'] = time.time()
                     # Preserve concurrent cancellation; never overwrite it with an older worker copy.
@@ -350,6 +360,9 @@ class Engine:
                 inventory_file = folder / ('turn-' + str(value['turn']) + '-artifacts.json')
                 atomic(inventory_file, value['artifacts'])
                 value['artifacts_path'] = str(inventory_file)
+                if value.get('capability_requests'):
+                    request_file=folder/('turn-'+str(value['turn'])+'-capability-requests.json')
+                    atomic(request_file,value['capability_requests']);value['capability_requests_path']=str(request_file)
                 value['conversation_id'] = result.get('conversation_id') or value.get('conversation_id')
                 value['stderr_notice'] = re.sub(r'Alternatively,[^\n]*dangerously[^\n]*', '', wire['stderr'])[:4000]
                 value['usage'] = {k: v for k, v in result.get('usage', {}).items() if type(v) in (int, float)}

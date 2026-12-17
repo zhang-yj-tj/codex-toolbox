@@ -1,3 +1,7 @@
+# isolated-browser 0.1.2
+
+Issue #7：CDP 指标同步到 Playwright 并在截图后恢复；清除还原原视口，其他页面/会话不变。 真实与隔离验收范围见仓库 docs/open-issues-20261217.md；市场发布不等于本机已安装或当前会话加载。
+
 # 我的隔离浏览器 0.1.1
 
 本地Codex插件：31个MCP功能工具、两份可自动发现的Skill、双击main.py设置窗口。运行前提Python3.11+标准库、Node20+、已有Chrome/Edge；Apache-2.0的固定Playwright-core 1.66.0原包随源码提供，无npm/pip安装步骤、云端服务或第三方收费接口。

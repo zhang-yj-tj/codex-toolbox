@@ -11,7 +11,7 @@ description: Inspect actual Skill/MCP plugin packages before importing or updati
 
 ## 首次安装、Git 依赖与凭据
 
-本插件 onboardingSkill 指向本 Skill。首次安装引导必须先选定现有 Gogs 市场 checkout，调用工具库管理器安装/复用 **git-publisher 0.2.3+**，核对版本、内容摘要、原生登记与实际工具加载；不能把 prepared 说成已加载。然后运行本插件根 `main.py setup --repo <市场根>`。setup 的依赖引导会通过管理器注册 Git 插件，不另建市场；已匹配的安装复用，不反复安装。宿主未执行 onboarding 时首次使用补做，不声称靠 manifest 即可强制安装窗口自动出现。当前任务仅更新市场时，不为测试触发真实安装。
+本插件 onboardingSkill 指向本 Skill。首次安装引导必须先选定现有 Gogs 市场 checkout，调用工具库管理器安装/复用 **git-publisher 0.2.4+**，核对版本、内容摘要、原生登记与实际工具加载；不能把 prepared 说成已加载。然后运行本插件根 `main.py setup --repo <市场根>`。setup 的依赖引导会通过管理器注册 Git 插件，不另建市场；已匹配的安装复用，不反复安装。宿主未执行 onboarding 时首次使用补做，不声称靠 manifest 即可强制安装窗口自动出现。当前任务仅更新市场时，不为测试触发真实安装。
 
 `publisher_bridge.py` 从明确选定的市场 catalog 或管理器真实回执发现 Git 插件，并校验内容摘要和最低版本；不猜缓存路径、不编辑缓存。MCP 尚未加载时调用同一个已校验插件的 JSON stdin CLI，不回退浏览器或 OpenAI GitHub 插件。缺少市场 checkout 时先按 manage-toolbox 选择/取得既有 Gogs 主源，再继续安装；不静默采用 GitHub 或第二个本地市场。
 

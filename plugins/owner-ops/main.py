@@ -41,7 +41,7 @@ def mcp(home):
    if ident is None:continue
    if method=='initialize':
     requested=request.get('params',{}).get('protocolVersion');supported={'2024-11-05','2025-03-26','2025-06-18','2025-11-25'}
-    value={'protocolVersion':requested if requested in supported else '2025-03-26','capabilities':{'tools':{}},'serverInfo':{'name':'owner-ops','version':'0.1.1'}}
+    value={'protocolVersion':requested if requested in supported else '2025-03-26','capabilities':{'tools':{}},'serverInfo':{'name':'owner-ops','version':'0.1.2'}}
    elif method=='ping':value={}
    elif method=='tools/list':value={'tools':tools()}
    elif method=='tools/call':

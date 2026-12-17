@@ -39,7 +39,9 @@ class Client:
                 return {'data':value,'headers':dict(response.headers)} if with_headers else value
         except urllib.error.HTTPError as error:
             if missing and error.code==404:return None
-            if error.code==401:raise ValueError('AUTH_EXPIRED: reauthenticate this account; saved credentials were preserved') from None
+            if error.code==401:
+                if legacy:raise ValueError('API_TOKEN_REQUIRED: this endpoint does not accept the shared Gogs password; use supported native marketplace Issue operations or an existing platform token. The saved password was not shown to be expired') from None
+                raise ValueError('AUTH_EXPIRED: reauthenticate this account; saved credentials were preserved') from None
             if error.code==403:raise ValueError('PERMISSION_DENIED: check token scope or server policy; do not replace passwords on a network error') from None
             raise ValueError('API_HTTP_'+str(error.code)+': inspect the existing operation before retrying a mutation') from None
         except (urllib.error.URLError,TimeoutError,OSError):raise ValueError('API_UNAVAILABLE: retain login and inspect status; no browser publication fallback') from None

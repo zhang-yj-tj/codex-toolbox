@@ -22,9 +22,10 @@ create_task传用户本次完整原文original_request及简短objective；后�
 1. health/account_status检查运行环境及登录；首次安装或缺登录用manage-antigravity，已有账号直接复用。
 2. create_task使用稳定request_id和当前session_id，同一请求沿用同一任务。此步骤只交接文件，不调用模型。可用plugins指定已安装Skill命令，先读取真实插件列表核对名称；消息点名和实际执行证据分别报告。
 3. 用户所选调用范围明确后start_task。context支持auto/reuse/new，只能续接当前任务自己的conversation_id，不能使用全局continue。工具没有kind、领域白名单或任务分类接口；简单问答、后端、媒体或文档等都可作为用户选定的任务输入。
-4. commands/mcp_tools仅提供任务内必要的精确命令或server/tool，不用全局通配，不传skip-permissions，不改全局设置。needs_capability可按原授权补充精确能力后继续，不增加例行人工确认；环境Deny/组织限制仍有效。
-5. task_status读取进度和结果，不重复start_task。查看实际文件、回应和工具事件后，再用assess_task记录效果或continue_task给集中反馈。不要倾倒内部推演或隐藏思考。
-6. 连续两轮无改善、退步或阻塞强制停止，换会话或ID不能重置；不得编造improved。单轮及空闲时间有上限，总任务最多8轮、2小时。取消只停止本任务拥有的进程，保留文件与其他会话。
+4. commands 必须是含全部参数和引号的完整字面命令，单条最多16384字符；python、node或powershell等程序名不能代替带参数的命令。插件转义并锚定整行；mcp_tools 只给精确 server/tool，不用全局通配、skip-permissions，也不改全局设置。needs_capability 的 capability_requests_path 保存完整脱敏请求；仅 can_grant_exactly=true 且确在任务授权内的命令可复制到下一轮 commands，不能把已脱敏或截断的文本冒充精确授权。
+5. task_status读取进度和结果，不重复start_task。查看实际文件、回应和工具事件后，每轮评估二选一：在 start_task/continue_task 中内联传 assessment+observation；或先 assess_task，随后 start_task/continue_task 必须省略这两个字段。两条路径互斥，不重写已记录评估；读取 continuation.next_action 决定下一步。不要倾倒内部推演或隐藏思考。
+6. response为空也要检查 artifacts_available、artifacts_path 和 verification_incomplete；已有文件可由 Codex 取回实际验证，不因最终命令受阻就重复生成。needs_capability 不等于文件无效，也不证明已有文件已验收。
+7. 连续两轮无改善、退步或阻塞强制停止，换会话或ID不能重置；不得编造improved。单轮及空闲时间有上限，总任务最多8轮、2小时。取消只停止本任务拥有的进程，保留文件与其他会话。
 
 ## 额度和会话暂停
 

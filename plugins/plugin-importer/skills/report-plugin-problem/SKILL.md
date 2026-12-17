@@ -9,7 +9,7 @@ description: Automatically record, sanitize, submit, edit and supplement detaile
 
 目标固定为Gogs的codex-toolbox仓库，代码仍直接修改main，不为反馈创建分支或PR。ENTRY为相对本文件的../../main.py。首次引导、固定zhang-yj账号和Git依赖见[导入Skill](../import-plugin/SKILL.md)；远端发布和Issue传输统一由git-publisher执行。兼容feedback CLI仅保存脱敏草稿/回执并代理Git插件，不用浏览器、OpenAI连接器或第二套远端凭据。
 
-Git插件通过引用复用原%LOCALAPPDATA%/CodexToolbox/credentials/plugin-importer-gogs.dpapi；全部导入器Skill共用，不再输入第二遍密码。401才处理认证过期；网络、权限、DPAPI或接口问题不清旧凭据。Skill正文、命令参数及报告均不存密码/Token/Cookie。
+Git插件通过引用复用原%LOCALAPPDATA%/CodexToolbox/credentials/plugin-importer-gogs.dpapi；全部导入器Skill共用，不再输入第二遍密码。仅在匹配的认证接口确实拒绝凭据时处理过期；Token-only API 的401不证明共享密码失效。普通 list_issues/read_issue 对固定市场复用 Git 发布器原生 Gogs HTTP，不要求重输密码或创建 Token。网络、权限、DPAPI或接口问题不清旧凭据。Skill正文、命令参数及报告均不存密码/Token/Cookie。
 
 ## 详细问题规范
 

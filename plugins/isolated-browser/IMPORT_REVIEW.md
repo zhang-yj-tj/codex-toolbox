@@ -1,3 +1,21 @@
+# isolated-browser 0.1.2：打开问题修复复核
+
+Issue #7：CDP 指标同步到 Playwright 并在截图后恢复；清除还原原视口，其他页面/会话不变。
+
+所有者本次明确要求修复全部打开 Issue，实测修复后关闭；既有自动反馈、凭据复用、Gogs-only main 规则适用。逐项重新追踪修改入口、对应 Skill、MCP/CLI、状态与实际传输。
+
+| ID | 最终处理与触发条件 |
+|---|---|
+| IB-SOURCE-01 / IB-ACCOUNT-01 | 来源选择、账号范围及既定配对复用规则保留 |
+| IB-EXT-01 | 浏览器/网站强制安装或认证保留为外部事实 |
+| IB-CONTEXT-01 / IB-BOUNDS-01 | 页面/会话隔离、稳定操作ID、有限运行和 unknown 不重发保留；仿真状态仅属于原页面 |
+| IB-WRITE-01 | 点击/发送/提交仅在明确授权任务内，无额外例行批准 |
+| IB-DOWNLOAD-01 / IB-MEDIA-01 / IB-TRACE-01 | 已授权资源、凭据脱敏、DRM/来源和容量边界保留 |
+| IB-ADDON-01 / IB-DEV-01 / IB-SCRIPT-01 | 指定扩展/脚本及必要范围、独立开发配置、兼容性检查保留 |
+| IB-SCOPE-01 | 已接受原固定 Playwright 原包范围，无新依赖；本次实测临时 Chromium 移动视口 |
+
+新增人工审批0，删除人工审批0，未决项0。上述保留/技术调整均依据现有所有者决定和本次修复目标，不推断未来审批移除。所有运行 Skill 继续 allow_implicit_invocation=true。本次无新第三方依赖、常驻服务、全局权限或本机安装/缓存更改；发布只到既有 Gogs main。原完整审查和来源保留如下，当前变更与真实/夹具验收见 docs/open-issues-20261217.md。
+
 # isolated-browser 0.1.1 最终包审查
 
 ## 状态

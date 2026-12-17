@@ -19,3 +19,22 @@ CLI：python ENTRY --request REQUEST.json；或--request-stdin读取一份JSON�
 参考：[官方Headless](https://antigravity.google/docs/cli/headless/)、[执行模式](https://antigravity.google/docs/cli/modes/)、[官方额度](https://antigravity.google/docs/cli/commands/usage/)、[权限](https://antigravity.google/docs/permissions/)。
 
 调用范围来自用户指令，本接口不分类任务、不按媒体扩展名触发。create_task不调用模型；start_task执行已选任务。旧route_task和kind/explicit_request已删除；set_session_enabled提供会话暂停/恢复，恢复只允许后续调用，不自行启动。
+
+
+## needs_capability 的两种互斥续接
+
+先实际读取 task_status、文件及失败请求，再任选一种，不能混用：
+
+```json
+{"name":"continue_task","arguments":{"task_id":"TASK","request_id":"turn-2","context":"reuse","assessment":"blocked","observation":"真实前轮只读命令被拒绝，输出已检查","feedback":"按同一授权继续","commands":["Get-Content -LiteralPath \"D:/shared/input/example.txt\""]}}
+```
+
+或者先调用 assess_task(task_id,assessment="blocked",observation="真实观察")，然后调用以下请求，省略 assessment 和 observation：
+
+```json
+{"name":"start_task","arguments":{"task_id":"TASK","request_id":"turn-2","context":"reuse","feedback":"按同一授权继续","commands":["Get-Content -LiteralPath \"D:/shared/input/example.txt\""]}}
+```
+
+commands 是完整命令，不是程序前缀；上述命令不会授权其他路径、不同引号、额外参数或拼接命令。Windows 的全行匹配见[官方权限说明](https://antigravity.google/docs/permissions/)。桥接转义并锚定字面命令，不放宽全局权限。单条16384字符，失败命令超过工具展示长度时读取 capability_requests_path；标为不可精确授权的脱敏请求不能直接执行。
+
+已有产物时，artifacts_available=true；最终校验受阻会显示 verification_incomplete=true，即使 response 为空也能读取 artifacts_path 中的文件。两轮没有改善仍强制停止，不通过换ID、会话或重新生成绕过。

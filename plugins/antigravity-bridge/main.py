@@ -35,9 +35,9 @@ def tools():
         tool('create_task', 'Stage authorized inputs in a shared handoff and preserve the verbatim user request. No model call. Stable request_id/session_id deduplicates retries; do not copy credentials or reference original input paths from AGY.',
              {'original_request': text, 'objective': text, 'request_id': text, 'session_id': text, 'files': strings,
               'plugins': strings}, ['original_request', 'objective', 'request_id', 'session_id']),
-        tool('start_task', 'Execute one bounded asynchronous official-CLI turn within the user-selected scope. No extra approval for an already authorized call. Read task_status; do not repeatedly start.', launch, ['task_id', 'request_id']),
-        tool('continue_task', 'After inspecting the actual result, provide an evidence-based assessment and concise feedback. Context is auto/reuse/new. Two consecutive unchanged/regressed results stop the same task permanently; never reset the task just to bypass that stop.', launch, ['task_id', 'request_id', 'assessment', 'observation', 'feedback']),
-        tool('task_status', 'Read durable progress, public tool events, real artifact paths, quota notice and result. Does not send another prompt; stale workers become bounded timeouts.', task, ['task_id'], True),
+        tool('start_task', 'Execute one bounded turn. Continuation: EITHER pass inline assessment+observation OR assess_task first then omit both fields. commands are full literal command lines, including arguments/quotes (not executable prefixes), escaped and anchored; no wildcard. Inspect task_status before retrying.', launch, ['task_id', 'request_id']),
+        tool('continue_task', 'Inspect output, then EITHER give assessment+observation here OR, if assess_task already recorded them, OMIT both fields. Include concise feedback and only full exact task command grants. Two no-progress rounds hard-stop; never reset through new task/context.', launch, ['task_id', 'request_id', 'feedback']),
+        tool('task_status', 'Read progress, continuation next_action, full sanitized capability request file, actual artifact paths and verification_incomplete. Empty response with needs_capability can still contain usable artifacts; inspect them without another model turn. No prompt is sent.', task, ['task_id'], True),
         tool('assess_task', 'Record an actual output assessment with concrete evidence. Two consecutive no-improvement turns hard-stop; do not invent improvement or rewrite prior evidence.',
              {**task, 'assessment': launch['assessment'], 'observation': text}, ['task_id', 'assessment', 'observation']),
         tool('cancel_task', 'Stop only this bridge-owned task and its CLI process tree; preserve artifacts and other AGY sessions.', task, ['task_id']),
@@ -58,7 +58,7 @@ def validate(name, args):
             raise ValueError('Use bounded nonempty text')
         if field['type'] == 'boolean' and type(value) is not bool:
             raise ValueError('Use boolean values')
-        if field['type'] == 'array' and (not isinstance(value, list) or len(value) > 200 or any(not isinstance(v, str) or not v or len(v) > 4000 for v in value)):
+        if field['type'] == 'array' and (not isinstance(value, list) or len(value) > 200 or any(not isinstance(v, str) or not v or len(v) > (16384 if key=='commands' else 4000) for v in value)):
             raise ValueError('Use a bounded list of paths/names')
         if 'enum' in field and value not in field['enum']:
             raise ValueError('Unsupported argument value')

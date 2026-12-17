@@ -44,11 +44,14 @@ class Ops:
   return {'listeners':[{k:v for k,v in listener.items() if k in ('id','name','host','port','tls','enabled','routes')} for listener in cfg['listeners']]}
  def prepare_command(self,device,command,requested_scope,readback_command,expect=None,working_directory=None):
   if not requested_scope or not readback_command:raise ValueError('Requested task scope and a readback command are required')
+  if any(not isinstance(code,str) or not code.strip() or len(code)>200000 for code in (command,readback_command)):raise ValueError('Command and readback must be nonempty and at most 200000 characters')
   p=self.profile()
-  if self.store.redact(command)!=command:raise ValueError('Do not place a saved password/token in a command; use a remote existing secret or private setup')
-  with transport.ssh(p,self.store,device) as client:key=transport.fingerprint(client)
+  if any(self.store.redact(code)!=code for code in (command,readback_command)):raise ValueError('Do not place a saved password/token in a command; use a remote existing secret or private setup')
   directory=working_directory or p['devices'][device].get('project_root')
   if directory and any(v in directory for v in ('\n','\r','\0')):raise ValueError('Invalid working directory')
+  prefix=("Set-Location -LiteralPath '"+directory.replace("'","''")+"';") if directory and p['devices'][device].get('os')=='windows' else ''
+  if any(len(prefix+code)>200000 for code in (command,readback_command)):raise ValueError('Script including working directory exceeds 200000 characters')
+  with transport.ssh(p,self.store,device) as client:key=transport.fingerprint(client)
   return self.journal.prepare({'kind':'command','device':device,'command':command,'requested_scope':requested_scope,'readback_command':readback_command,'expect':expect,'working_directory':directory,'profile_hash':digest(p),'fingerprint':key})
  def prepare_gateway(self,service,target,public_sso=None,internal_only=False,lan_route_id=None,public_route_id=None):
   if not re.fullmatch('[a-z][a-z0-9-]{0,50}',service):raise ValueError('Use a service hostname label')
@@ -119,12 +122,12 @@ class Ops:
     if plan['kind']=='command':
      with transport.ssh(p,self.store,plan['device']) as client:
       if transport.fingerprint(client)!=plan['fingerprint']:raise ValueError('Target fingerprint changed since preview')
-      def wire(code):
+      def execute(code):
        directory=plan.get('working_directory')
-       if p['devices'][plan['device']].get('os')=='windows':return transport.powershell(("Set-Location -LiteralPath '"+directory.replace("'","''")+"';" if directory else '')+code)
-       return ('cd '+shlex.quote(directory)+' &&\n' if directory else '')+code
-      result=transport.run(client,wire(plan['command']))
-      readback=transport.run(client,wire(plan['readback_command']));result['readback']=readback
+       if p['devices'][plan['device']].get('os')=='windows':return transport.run_powershell(client,("Set-Location -LiteralPath '"+directory.replace("'","''")+"';" if directory else '')+code)
+       return transport.run(client,('cd '+shlex.quote(directory)+' &&\n' if directory else '')+code)
+      result=execute(plan['command'])
+      readback=execute(plan['readback_command']);result['readback']=readback
       passed=result['exit_code']==0 and readback['exit_code']==0 and (plan['expect'] is None or plan['expect'] in readback['stdout'])
       result['verified']=passed
     elif plan['kind']=='gateway':

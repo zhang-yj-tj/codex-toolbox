@@ -44,3 +44,5 @@ export_capture输出脱敏JSON/HAR；需要准确敏感协议数据时raw=true�
 同一MCP最多16个活动或正在创建的独立浏览器，达到上限时需关闭自己不再使用的会话，不会自动关闭其他对话。详见[设计与接口](../../DESIGN.md)。
 
 用户要求搜索、加载或管理Chrome扩展/油猴脚本时，读取[扩展和脚本流程](references/addons.md)。搜索与实际加载分开；用户已指定内容后不重复确认。支持的内置DOM脚本与真实脚本管理器需如实区分，不声称所有GM接口均由内置执行器实现。
+
+页面级 Emulation.setDeviceMetricsOverride 会同步 Playwright 的视口并在截图后恢复该页 CDP 指标；移动验收要读取实际页面尺寸并查看截图。清除指标恢复该页原视口，不影响其他页面或会话。网页没有 viewport meta 时移动布局可能采用网页自身的布局宽度，不能把 screen.width 与 innerWidth 混为一谈。

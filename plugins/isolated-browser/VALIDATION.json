@@ -26,30 +26,6 @@
       }
     }
   },
-  "targeted_latest": {
-    "Edge 159": {
-      "tests": 24,
-      "passed": 24
-    },
-    "Chrome 158": {
-      "tests": 24,
-      "passed": 24,
-      "method": "Latest full native repository run includes all 24 isolated-browser tests"
-    }
-  },
-  "full_repository_run": {
-    "tests": 286,
-    "passed": 284,
-    "skipped": 2,
-    "failures": 0,
-    "errors": 0,
-    "duration_seconds": 273.981,
-    "note": "Final native Windows full run. Subsequent edits only finalize validation documentation/content locks, not runtime behavior.",
-    "skip_reasons": [
-      "Unprivileged Windows symlink fixture unavailable",
-      "Real native Codex installation not enabled"
-    ]
-  },
   "mcp_tools": 31,
   "runtime_skills": 2,
   "package_manual_authorization_gates": 0,
@@ -76,5 +52,57 @@
     "Firefox source remains experimental and unsigned",
     "Native Codex installation and real personal login migration not performed"
   ],
-  "paid_third_party_services": false
+  "paid_third_party_services": false,
+  "previous_release_0_1_1": {
+    "targeted_latest": {
+      "Edge 159": {
+        "tests": 24,
+        "passed": 24
+      },
+      "Chrome 158": {
+        "tests": 24,
+        "passed": 24,
+        "method": "Latest full native repository run includes all 24 isolated-browser tests"
+      }
+    },
+    "full_repository_run": {
+      "tests": 286,
+      "passed": 284,
+      "skipped": 2,
+      "failures": 0,
+      "errors": 0,
+      "duration_seconds": 273.981,
+      "note": "Final native Windows full run. Subsequent edits only finalize validation documentation/content locks, not runtime behavior.",
+      "skip_reasons": [
+        "Unprivileged Windows symlink fixture unavailable",
+        "Real native Codex installation not enabled"
+      ]
+    }
+  },
+  "latest_release": {
+    "version": "0.1.2",
+    "mobile_reproduction": {
+      "before_screenshot_width": 1440,
+      "after_screenshot_width": 390,
+      "page_inner_width_after_screenshot": 390,
+      "full_page_and_viewport_capture": true,
+      "clear_restores_default": 1440,
+      "other_session_unchanged": true
+    },
+    "full_repository_results": "300 tests: 298 passed, 2 environment skips, no failures/errors; see docs/open-issues-20261217.md",
+    "installation_changed": false
+  },
+  "full_repository_run": {
+    "tests": 300,
+    "passed": 298,
+    "skipped": 2,
+    "failures": 0,
+    "errors": 0,
+    "duration_seconds": 317.149,
+    "note": "Final native Windows run for the six Issue repair versions. Later edits only finalize validation metadata and content locks, not runtime behavior.",
+    "skip_reasons": [
+      "'Windows cannot create an unprivileged symlink fixture'",
+      "'Set TOOLBOX_CODEX_EXE for isolated native Codex integration'"
+    ]
+  }
 }

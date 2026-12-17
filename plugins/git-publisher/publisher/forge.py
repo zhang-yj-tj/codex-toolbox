@@ -65,6 +65,15 @@ class Forge:
             value=client.request('/search/'+args['kind'],query={'q':args['query'],'per_page':50,'page':args.get('page',1)})
             return {'results':value,'page':args.get('page',1),'complete_inventory':False,'search_cap':1000}
         base=repo_path(args['owner'],args['repository'])
+        if name in ('list_issues','read_issue') and client.provider=='gogs' and client.account.get('credential_source')=='plugin-importer-gogs':
+            from .legacy import ORIGIN,USERNAME
+            from .native_gogs import Gogs,REPO
+            if client.provider!='gogs' or client.origin!=ORIGIN or client.account['login']!=USERNAME or base!='/repos'+REPO:
+                raise ValueError('API_TOKEN_REQUIRED: shared marketplace password is restricted to its fixed repository')
+            remote=Gogs(client.account['token'])
+            if name=='list_issues':return remote.list_issues(args.get('state','open'))
+            issue=remote.read_issue(args['number'])
+            return {'issue':issue,'comments':[{'body':text} for text in issue['comments']],'transport':'gogs-native'}
         if name=='repository_read':
             view=args['view'];revision=args.get('ref');path=args.get('path','')
             if '\\' in path or '..' in path.split('/'):raise ValueError('Invalid repository path')

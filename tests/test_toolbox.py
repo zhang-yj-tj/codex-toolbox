@@ -9,6 +9,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import patch
 import urllib.error
@@ -506,6 +508,22 @@ class ToolboxTests(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as executor:
             values = list(executor.map(lambda _: Manager(self.repo, self.home).install("local-echo", register=False), range(2)))
         self.assertEqual(sum(item["changed"] for item in values), 1)
+
+    def test_slow_duplicate_install_waits_past_old_lock_limit_without_replay(self):
+        original=Manager._stage;entered=threading.Event();release=threading.Event()
+        def stage(manager,item,kind):
+            if kind=='plugins' and not entered.is_set():
+                entered.set();release.wait(45)
+            return original(manager,item,kind)
+        with patch.object(Manager,'_stage',stage),ThreadPoolExecutor(max_workers=2) as executor:
+            first=executor.submit(Manager(self.repo,self.home).install,'local-echo',False)
+            self.assertTrue(entered.wait(30))
+            second=executor.submit(Manager(self.repo,self.home).install,'local-echo',False)
+            try:time.sleep(10.5)
+            finally:release.set()
+            values=[first.result(timeout=45),second.result(timeout=45)]
+        self.assertEqual(sum(item['changed'] for item in values),1)
+        self.assertEqual(len(list((self.home/'history/local-echo').glob('*.json'))),1)
 
     @unittest.skipUnless(os.name == "nt", "Windows-specific npm shim")
     def test_official_npm_shim_is_invoked_without_shell(self):

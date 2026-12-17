@@ -1,3 +1,19 @@
+# git-publisher 0.2.4：打开问题修复复核
+
+Issue #2/#10：固定市场 list_issues/read_issue 直接复用原生 Gogs HTTP/CSRF 适配；API 认证方式与凭据失效分别处理。
+
+所有者本次明确要求修复全部打开 Issue，实测修复后关闭；既有自动反馈、凭据复用、Gogs-only main 规则适用。逐项重新追踪修改入口、对应 Skill、MCP/CLI、状态与实际传输。
+
+| ID | 最终处理与触发条件 |
+|---|---|
+| GIT-CREATE-01 | 首次建仓预览与批准保留；公开默认/明确私有、查重和脱敏规则不变 |
+| FEEDBACK-OPEN-01 | 新建/编辑/补充后 open 与自动重开保留，无人工等待 |
+| FEEDBACK-CLOSE-01 | 原场景实测和最新问题核对后才单独关闭，无人工批准 |
+| GIT-AUTH-01 | 固定市场共享密码可原生列出/读取 Issue；其他 Token-only API 明确 API_TOKEN_REQUIRED，不误报密码过期，不新建 Token |
+| GIT-PR-01 | PR 等写操作仍只执行用户明确要求，必要身份/参数不是例行批准 |
+
+新增人工审批0，删除人工审批0，未决项0。上述保留/技术调整均依据现有所有者决定和本次修复目标，不推断未来审批移除。所有运行 Skill 继续 allow_implicit_invocation=true。本次无新第三方依赖、常驻服务、全局权限或本机安装/缓存更改；发布只到既有 Gogs main。原完整审查和来源保留如下，当前变更与真实/夹具验收见 docs/open-issues-20261217.md。
+
 # 0.2.3：补充问题后重开同一 Issue
 
 所有者明确要求“所有提出或增补的 Issue，提出问题后是打开状态”，并报告关闭后的新实测没有重开。实读原 Issue #2 确认该情况；旧代码回归复现返回 closed。

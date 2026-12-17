@@ -39,3 +39,5 @@ Read [command and state reference](references/operations.md) for exit codes, Win
 Finish with the versions prepared, native registration state, running/healthy services, actual verification performed, and any required new session or user input.
 
 Source changes do not authorize switching an existing native marketplace or removing plugins. If Codex reports the same market name is already registered from another URL, report the conflict; migrate the client only when the user requests it. `refresh` fetches the configured catalog source, not an unrelated checkout origin.
+
+安装准备的全库只读校验在写锁外执行，所选包/依赖在落盘时仍按固定摘要复检；写入最长排队120秒，重复请求拿到锁后重新读取回执，只切换一次。不因等待而重复发安装命令或并行覆盖；超过上限仍明确返回忙，先查已有状态。

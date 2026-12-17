@@ -40,10 +40,10 @@ class OwnerMigrationTests(unittest.TestCase):
     def test_old_git_dependency_refused_before_execution(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            for version in ('0.2.0', '0.2.1', '0.2.2'):
+            for version in ('0.2.0', '0.2.1', '0.2.2', '0.2.3'):
                 with self.subTest(version=version):
                     (root / 'plugin.json').write_text(json.dumps({'name': 'git-publisher', 'version': version}))
-                    with self.assertRaisesRegex(ValueError, r'0\.2\.3\+'):
+                    with self.assertRaisesRegex(ValueError, r'0\.2\.4\+'):
                         publisher_bridge.verify_root(root, 'unused')
 
     @unittest.skipUnless(os.name == 'nt', 'Windows current-user DPAPI required')

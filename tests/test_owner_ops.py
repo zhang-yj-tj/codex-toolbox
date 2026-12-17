@@ -146,6 +146,24 @@ class FramingTests(unittest.TestCase):
    with self.assertRaisesRegex(ValueError,'not a configured'):frames.audit({'policy':{'allowed_web_origins':['https://www.example.test']}},'https://outside.invalid')
    opener.assert_not_called()
 
+class WindowsCommandTests(unittest.TestCase):
+ def test_long_unicode_script_uses_stdin_and_short_bootstrap(self):
+  code='#'+('中文验收'*1000)+"\nWrite-Output 'fixture-only'"
+  self.assertGreater(len(transport.powershell(code)),8191)
+  with patch('ownerops.transport.run',return_value={'exit_code':0}) as run:
+   transport.run_powershell(object(),code)
+   self.assertLess(len(run.call_args.args[1]),7500)
+   payload=base64.b64decode(run.call_args.kwargs['input_data']).decode('utf-16-le')
+   self.assertIn(code,payload);self.assertIn("$ErrorActionPreference='Stop'",payload)
+   self.assertNotIn(code,run.call_args.args[1]);run.assert_called_once()
+ def test_stdin_is_sent_once_closed_and_legacy_windows_error_is_readable(self):
+  channel=Mock();channel.recv_ready.side_effect=[False,False];channel.recv_stderr_ready.side_effect=[True,False,False]
+  channel.recv_stderr.return_value='命令行太长。'.encode('gbk');channel.exit_status_ready.return_value=True;channel.recv_exit_status.return_value=1
+  client=Mock();client.get_transport.return_value.open_session.return_value=channel
+  result=transport.run(client,'fixture-only',input_data=b'c3ludGhldGlj')
+  self.assertEqual(result['stderr'],'命令行太长。');self.assertEqual(result['stderr_encoding'],'gb18030')
+  channel.sendall.assert_called_once_with(b'c3ludGhldGlj');channel.shutdown_write.assert_called_once();channel.close.assert_called_once()
+
 class PackagingTests(unittest.TestCase):
  def test_unprepared_mcp_never_installs_or_creates_home(self):
   with tempfile.TemporaryDirectory() as directory:

@@ -124,11 +124,15 @@ class Manager:
 
     def install(self, plugin_id, register=True):
         plugin_id = identifier(plugin_id)
-        with mutation_lock(self.home):
+        # Hashing every package is read-only and can be slow on Windows disks.
+        # Keep it outside the mutation queue; _stage rechecks every selected
+        # payload against this reviewed catalog before changing any pointers.
+        catalog = self.catalog()
+        catalog.verify()
+        with mutation_lock(self.home, timeout=120):
             self._recover()
-            catalog, before = self.catalog(), self.state()
+            before = self.state()
             catalog.plan(plugin_id, before)
-            catalog.verify()
             dependencies = catalog.dependencies(plugin_id)
             wanted = {s["id"]: s["sha256"] for s in dependencies}
             self._conflicts(before, plugin_id, wanted)

@@ -6,11 +6,11 @@
   "plugins": [
     {
       "id": "git-publisher",
-      "version": "0.2.3",
+      "version": "0.2.4",
       "title": "我的 Git 发布器",
       "description": "独立GitHub/Gogs发布与仓库查重，搜索、Issue自动编辑/补充/验证关闭、PR、分支、Release及CI。",
       "path": "plugins/git-publisher",
-      "sha256": "5fc2948f0cf339c93af25c32579976af0b50d43a69080f8082b80b3d5a959243",
+      "sha256": "61e49e50b06ed04646d5d05672aee57ec3a7662afdb51ea54db0468db0ebad68",
       "platforms": [
         "windows"
       ],
@@ -18,11 +18,11 @@
     },
     {
       "id": "antigravity-bridge",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "title": "反重力协作中枢",
       "description": "官方反重力CLI登录、消息与共享文件、插件管理、额度查询和防卡死；使用时机与范围由用户决定。",
       "path": "plugins/antigravity-bridge",
-      "sha256": "e240d8d12a5eb05bbb690d5b025e300b6553867b717a9bf8dbcf58f22ac8535c",
+      "sha256": "d246038d9ed31f0915971f82a589eb06184fc64e1f4f70d2e18279d043d5d703",
       "platforms": [
         "windows"
       ],
@@ -30,11 +30,11 @@
     },
     {
       "id": "toolbox-manager",
-      "version": "0.2.6",
+      "version": "0.2.7",
       "title": "工具库管理器",
       "description": "通过自然语言查询、安装、更新和验证个人工具库。",
       "path": "plugins/toolbox-manager",
-      "sha256": "1225a1fa66051bb57e960dbc9301b34851cc2023dfd8779247c2c38c359f98d3",
+      "sha256": "1c4e9543622571e81b9cb30642c8918868919ade3cbabcb72236335ad6be6541",
       "platforms": [
         "windows",
         "linux",
@@ -44,11 +44,11 @@
     },
     {
       "id": "plugin-importer",
-      "version": "0.3.2",
+      "version": "0.3.3",
       "title": "插件导入与改造",
       "description": "首次引导安装Git发布器；审查导入插件，自动维护详细可复现Issue，实际复验后补充修复思路并关闭。",
       "path": "plugins/plugin-importer",
-      "sha256": "106d9ac6e96c2c51d12d01b2137f17d83822247e5424ada7c9fa17fe11860807",
+      "sha256": "be19f389f0219d1b18af5b61efcc060431d566d3261e4a25c7885e721a0c08a7",
       "platforms": [
         "windows",
         "linux",
@@ -190,11 +190,11 @@
     },
     {
       "id": "owner-ops",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "title": "我的运维工具箱（实验版）",
       "description": "个人设备与服务盘点、共享加密凭据、SSH 运维、原生分流监控/转发、双入口代理、SSO 及 iframe 维护。",
       "path": "plugins/owner-ops",
-      "sha256": "88eaa8bcdc71dad1916186b0ddbad4d9e97c3cab1583d9796644122f29a6585c",
+      "sha256": "2ec930da9d5acc1d271d63f8b45b355a24443f7fff97e631af625e644bfcb6dd",
       "platforms": [
         "windows"
       ],
@@ -214,11 +214,11 @@
     },
     {
       "id": "isolated-browser",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "title": "我的隔离浏览器",
       "description": "多对话独立浏览器、选定登录复用、调试与视频流抓取；搜索Chrome扩展库和Greasy Fork，按用户指定加载/卸载扩展及脚本。",
       "path": "plugins/isolated-browser",
-      "sha256": "2e96eba503bdac289cb86b3cd9a906da41487972355e775fd4e45763182b0b86",
+      "sha256": "2488407d3759278bbbb7062cdad439dbb505b91dc2e5a955e2e4551b73cc4109",
       "platforms": [
         "windows"
       ],

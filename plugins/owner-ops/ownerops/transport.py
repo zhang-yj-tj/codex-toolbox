@@ -24,10 +24,20 @@ def ssh(profile,store,device):
  except (paramiko.SSHException,OSError):raise ValueError('SSH_UNAVAILABLE_OR_UNTRUSTED: inspect network and existing host identity; do not ask for a new password on network failure') from None
  finally:client.close()
 def fingerprint(client):return 'SHA256:'+base64.b64encode(hashlib.sha256(client.get_transport().get_remote_server_key().asbytes()).digest()).decode().rstrip('=')
-def run(client,command,timeout=60):
+def decode_output(data):
+ if data.startswith((b'\xff\xfe',b'\xfe\xff')):return data.decode('utf-16'), 'utf-16'
+ for encoding in ('utf-8-sig','gb18030','cp1252'):
+  try:return data.decode(encoding),encoding
+  except UnicodeDecodeError:pass
+ return data.decode('utf-8','replace'),'utf-8-replacement'
+
+def run(client,command,timeout=60,input_data=None):
  if not isinstance(command,str) or not command.strip() or len(command)>200000:raise ValueError('Invalid command')
+ if input_data is not None and (not isinstance(input_data,bytes) or len(input_data)>2*1024*1024):raise ValueError('Bounded encoded script input required')
  channel=client.get_transport().open_session(timeout=8);channel.exec_command(command);out=bytearray();err=bytearray();deadline=time.monotonic()+timeout
  try:
+  if input_data is not None:
+   channel.settimeout(timeout);channel.sendall(input_data);channel.shutdown_write()
   while True:
    if channel.recv_ready():out.extend(channel.recv(65536))
    if channel.recv_stderr_ready():err.extend(channel.recv_stderr(65536))
@@ -35,9 +45,19 @@ def run(client,command,timeout=60):
    if channel.exit_status_ready() and not channel.recv_ready() and not channel.recv_stderr_ready():break
    if time.monotonic()>deadline:raise ValueError('Command timed out; result unknown, do not repeat automatically')
    time.sleep(.02)
-  return {'exit_code':channel.recv_exit_status(),'stdout':out.decode('utf-8-sig','replace'),'stderr':err.decode('utf-8-sig','replace')}
+  stdout,out_encoding=decode_output(bytes(out));stderr,err_encoding=decode_output(bytes(err))
+  return {'exit_code':channel.recv_exit_status(),'stdout':stdout,'stderr':stderr,'stdout_encoding':out_encoding,'stderr_encoding':err_encoding}
  finally:channel.close()
 def powershell(code):return 'powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand '+base64.b64encode(("$ErrorActionPreference='Stop';[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);"+code+";if ((Test-Path variable:LASTEXITCODE) -and $LASTEXITCODE -ne 0) {exit $LASTEXITCODE}").encode('utf-16-le')).decode()
+
+def run_powershell(client,code,timeout=60):
+ if not isinstance(code,str) or not code.strip() or len(code)>200000:raise ValueError('PowerShell script must be nonempty and at most 200000 characters')
+ command=powershell(code)
+ if len(command.encode('utf-16-le'))//2<=7500:return run(client,command,timeout=timeout)
+ # SSH transports stdin separately from cmd.exe's command line. Only base64
+ # ASCII crosses stdin; the same reviewed script and error policy execute once.
+ bootstrap='powershell.exe -NoLogo -NoProfile -NonInteractive -Command "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);$opsScript=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd()));& ([ScriptBlock]::Create($opsScript))"'
+ return run(client,bootstrap,timeout=timeout,input_data=command.rsplit(' ',1)[1].encode('ascii'))
 def gateway(profile,store,method='GET',body=None,operation_id=None):
  node=profile['gateway']
  if method not in ('GET','PUT'):raise ValueError('Unsupported gateway method')

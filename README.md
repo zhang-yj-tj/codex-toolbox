@@ -1,5 +1,7 @@
 # Codex Toolbox · 我的个人工具库
 
+当前问题修复版本：git-publisher **0.2.4**、plugin-importer **0.3.3**、isolated-browser / antigravity-bridge / owner-ops **0.1.2**、toolbox-manager **0.2.7**。覆盖 Gogs 共享认证、移动视口、CLI续接、Windows长命令和并发安装；验收见 [打开问题修复记录](docs/open-issues-20261217.md)。历史发布记录保留。
+
 仓库已转至个人账号 **zhang-yj**：[当前仓库](https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox)。本次全部上架插件已更新地址与补丁版本，见[迁移与版本记录](docs/owner-migration.md)。已安装旧副本需要按新主源更新；发布本身不修改客户端配置。
 
 [我的 Git 发布器](plugins/git-publisher/README.md) 0.2.3：新仓库默认公开，明确指定时允许私有；独立GitHub/Gogs/Gitea连接，补齐搜索、Issue编辑补充/验证关闭、PR/分支/Release/CI与快进拉取；个人仓库查重纳入首次建仓确认，后续修复自动同步；保留脱敏历史、SQLite虚构示例及镜像原站说明。不依赖OpenAI GitHub插件，不回退网页上传。第一版Windows、可检查文本源码，其他数据库/二进制需适配后才发布。

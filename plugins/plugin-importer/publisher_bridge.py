@@ -29,7 +29,7 @@ def checkout(repo=None):
 
 def verify_root(root,expected):
     root=Path(root).resolve();manifest=json.loads((root/'plugin.json').read_text(encoding='utf-8'))
-    if manifest.get('name')!='git-publisher' or not re.fullmatch(r'\d+\.\d+\.\d+',manifest.get('version','')) or tuple(map(int,manifest['version'].split('.')))<(0,2,3):raise ValueError('Git publisher 0.2.3+ is required')
+    if manifest.get('name')!='git-publisher' or not re.fullmatch(r'\d+\.\d+\.\d+',manifest.get('version','')) or tuple(map(int,manifest['version'].split('.')))<(0,2,4):raise ValueError('Git publisher 0.2.4+ is required')
     if tree(root)!=expected:raise ValueError('Git publisher content differs from its verified catalog/receipt')
     return root
 
