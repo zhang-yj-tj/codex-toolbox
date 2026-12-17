@@ -38,3 +38,5 @@ CLI：python ENTRY --request REQUEST.json；或--request-stdin读取一份JSON�
 commands 是完整命令，不是程序前缀；上述命令不会授权其他路径、不同引号、额外参数或拼接命令。Windows 的全行匹配见[官方权限说明](https://antigravity.google/docs/permissions/)。桥接转义并锚定字面命令，不放宽全局权限。单条16384字符，失败命令超过工具展示长度时读取 capability_requests_path；标为不可精确授权的脱敏请求不能直接执行。
 
 已有产物时，artifacts_available=true；最终校验受阻会显示 verification_incomplete=true，即使 response 为空也能读取 artifacts_path 中的文件。两轮没有改善仍强制停止，不通过换ID、会话或重新生成绕过。
+
+当前对话实际调用过反重力后，正式回答最后报告实际剩余额度。回答前查询quota；同一交付流程已有操作后的查询可复用。按模型组/限制窗口展示，不合并为虚构总百分比；失败明确“暂无法查询”，不为报告额度登录或调用模型。具体规则见上级Skill的“正式回答末尾报告额度”。

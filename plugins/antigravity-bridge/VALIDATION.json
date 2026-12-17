@@ -1,0 +1,38 @@
+{
+  "version": "0.1.3",
+  "change_type": "Skill instructions, quota tool description and release metadata",
+  "quota_engine_and_authentication_changed": false,
+  "footer_enforcement": "Skill-guided; not automatic host injection",
+  "runtime_skills": {
+    "delegate-to-antigravity": "structure validation passed",
+    "manage-antigravity": "structure validation passed"
+  },
+  "repository_suite_initial": {
+    "tests": 333,
+    "passed": 330,
+    "skipped": 2,
+    "errors": 0,
+    "failures": 1,
+    "duration_seconds": 332.675,
+    "failure": "Old test pinned the previous release number 0.1.2; no runtime failure"
+  },
+  "affected_module_after_test_metadata_fix": {
+    "tests": 22,
+    "passed": 21,
+    "skipped": 1,
+    "errors": 0,
+    "failures": 0,
+    "duration_seconds": 6.198
+  },
+  "coverage_after_rerun": {
+    "unique_tests": 333,
+    "passed": 331,
+    "skipped": 2,
+    "remaining_failures": 0,
+    "note": "Only the stale test assertion changed after full run; initialization and health now compare with manifest version. No runtime changes after full run."
+  },
+  "new_manual_approval_checkpoints": 0,
+  "unresolved_checkpoints": [],
+  "local_installation_or_configuration_modified": false,
+  "real_model_calls_for_this_update": false
+}

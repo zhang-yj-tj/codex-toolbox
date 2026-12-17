@@ -29,7 +29,7 @@ def tools():
         tool('account_status', 'Read official agy login status, without exposing the account email or cached credentials.', read=True),
         tool('setup', 'On explicit installation/setup: create the shared folder and open the visual official-login manager. Reuse an existing login.', {'shared_dir': text}),
         tool('login', 'Open the visual manager and official browser OAuth flow; the user signs in directly. Never request a password/token in chat.'),
-        tool('quota', 'Read official model-group limits. Below 30 percent: notify and continue by default. Zero applicable quota: stop. Never auto-buy credits.', {'model': text}, read=True),
+        tool('quota', 'Read official model-group limits. Below 30 percent: notify and continue by default. Zero applicable quota: stop. Never auto-buy credits. After AGY is used in this conversation, report actual remaining quota at the very end of formal replies. Unknown stays unknown; this query does not call a model.', {'model': text}, read=True),
         tool('plugins', 'Read installed AGY plugins, or perform an explicitly requested install/uninstall/enable/disable using the native CLI. Reuse request_id; uncertain writes are never replayed.',
              {'action': {'type': 'string', 'enum': ['list', 'install', 'uninstall', 'enable', 'disable']}, 'target': text, 'request_id': text}, ['action']),
         tool('create_task', 'Stage authorized inputs in a shared handoff and preserve the verbatim user request. No model call. Stable request_id/session_id deduplicates retries; do not copy credentials or reference original input paths from AGY.',

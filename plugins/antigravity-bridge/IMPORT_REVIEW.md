@@ -1,3 +1,11 @@
+# antigravity-bridge 0.1.3：正式回答额度说明
+
+所有者明确要求：当前对话调用过反重力，正式回答最后说明剩余额度。实际审查两份运行Skill、消息流程引用、main.py quota工具说明及原quota/Runner实现；仅增加输出规则与工具描述，复用既有只读官方usage接口，不增加任务选择、常驻任务、登录、写操作或外部服务。
+
+AG-QUOTA-REPORT-01：新增交付说明，不是人工审批。当前对话实际调用后持续适用，文件编辑不算调用；正式答复前一次真实查询，同交付流程已有最后操作后的查询可复用；按组/窗口报告，不虚构总百分比/重置时间，失败标未知，不强制登录或反复查询。AG-QUOTA-LOW-01 / ZERO-01、LOGIN/PLUGIN/CONTEXT/PROGRESS/CAPABILITY等既有边界及所有者决定不变；不引入Codex/反重力分工。
+
+新增/删除人工审批0，待决0；两份Skill继续allow_implicit_invocation=true。更新仅发布既有Gogs市场，不更新本机安装、缓存、账号或全局AGENTS。指令约束模型交付，不声称宿主会机械注入回复。版本与内容锁一起更新，验证结果见VALIDATION.json。旧审查保留如下。
+
 # antigravity-bridge 0.1.2：打开问题修复复核
 
 Issue #8：互斥评估/续接示例、精确命令能力说明与完整请求文件、已有产物及未验收标识。

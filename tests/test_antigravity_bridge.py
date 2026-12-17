@@ -294,7 +294,9 @@ class BridgeTests(unittest.TestCase):
         self.assertNotIn('route_task', definitions)
         self.assertNotIn('kind', definitions['create_task']['inputSchema']['properties'])
         self.assertIn('set_session_enabled', definitions)
-        self.assertEqual(json.loads(rows[2]['result']['content'][0]['text'])['version'], '0.1.2')
+        published_version = json.loads((PLUGIN / 'plugin.json').read_text(encoding='utf-8'))['version']
+        self.assertEqual(rows[0]['result']['serverInfo']['version'], published_version)
+        self.assertEqual(json.loads(rows[2]['result']['content'][0]['text'])['version'], published_version)
         self.assertFalse(home.exists())
 
     def test_real_pipe_watchdog_handles_unread_large_input(self):
