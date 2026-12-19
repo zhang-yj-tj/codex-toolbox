@@ -5,6 +5,18 @@
   "marketplace_source": "https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox.git",
   "plugins": [
     {
+      "id": "network-capture",
+      "version": "0.1.0",
+      "title": "本机网络抓包台（实验版）",
+      "description": "Npcap与dumpcap独立采集、TShark实时解析；用户界面手动启停，Codex打开界面并按游标读取实时结果，不改Clash路由。",
+      "path": "plugins/network-capture",
+      "sha256": "3dff56eaa75e1bc037ac4760e974e0ca8e5f45ea60ae79953f7afd5f1b3212c4",
+      "platforms": [
+        "windows"
+      ],
+      "services": []
+    },
+    {
       "id": "git-publisher",
       "version": "0.3.0",
       "title": "我的 Git 发布器",

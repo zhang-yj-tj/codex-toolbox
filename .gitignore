@@ -14,3 +14,8 @@ transaction.json
 
 # Encrypted user credentials are local state, never marketplace content.
 *.dpapi
+
+# Packet captures contain local user traffic and are never marketplace content.
+*.pcap
+*.pcapng
+*.etl

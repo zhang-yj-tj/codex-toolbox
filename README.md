@@ -4,6 +4,8 @@
 >
 > **非 GitHub 平台声明：此为镜像站。** 在 Gogs 等平台查看本项目时可通过上述地址访问 GitHub 原站。
 
+新增 [本机网络抓包台（实验版）](plugins/network-capture/README.md) **0.1.0**：Npcap 与 dumpcap 独立采集，TShark 实时解析；用户在 Windows 界面点击开始和停止，Codex 打开界面、读取状态并按游标查询实时结果。多聊天共享同次抓包的只读结果，不接管 Clash/VPN 路由。需已有官方 Wireshark/Npcap 环境；上架不安装驱动或本机插件。覆盖与验收范围见插件说明。
+
 工具库管理器 **0.3.0** 新增[可选反重力管理](docs/toolbox-antigravity.md)：安装并启用Codex插件 `antigravity-bridge` 后，才显示反重力资源仓库、原生已装列表和安装/更新/卸载/启停。未安装时保留Codex界面，bridge自身仍正常列在Codex市场里；不自动安装依赖。实际安装状态来自原生CLI，显示名称与功能概述来自对应manifest。
 
 

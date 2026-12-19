@@ -1,0 +1,6 @@
+interface:
+  display_name: "本机网络抓包"
+  short_description: "打开本机抓包窗口并实时查询协议元数据和解析状态"
+  default_prompt: "使用 $inspect-network-capture 打开抓包窗口，实时读取当前会话的捕获结果。"
+policy:
+  allow_implicit_invocation: true
