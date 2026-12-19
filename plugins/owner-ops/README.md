@@ -1,3 +1,9 @@
+# owner-ops 0.1.5
+
+Issue #9 新增 POSIX 长脚本修复。完整脚本（含工作目录前缀）超过 4096 个 UTF-8 字节时，通过短 SSH 命令和独立 stdin 发送；远端收到结束标记后才执行，保留多行脚本、中文和结尾换行。脚本本身的 stdin 已结束，`read` 不会读取后续脚本正文。工作目录进入失败时终止脚本。Windows 原短 EncodedCommand 和长 PowerShell stdin 路径继续使用。
+
+SSH 命令传输失败返回 `SSH_COMMAND_FAILED`、`ssh_stage` 和 `exception_type`，异常回执包含可读诊断和未知状态。命令超时、缺失退出状态或旧回执仅记录空错误时均须独立读回，原操作 ID 保持不重放。旧回执展示 `LEGACY_ERROR_DETAILS_UNAVAILABLE`，原始 journal 保持原样。详见 [主机维护 Skill](skills/maintain-servers/SKILL.md) 与 [运维 Skill](skills/manage-operations/SKILL.md)。
+
 # owner-ops 0.1.4
 
 Issue #19：另一进程持有 operation.lock 时，`operation_status` 仍可读取所指定 operation_id 的本地已提交回执。返回 `lock_busy=true`、`snapshot_only=true`，需要网关读回则同时返回 `reconciliation_deferred=true`。锁空闲后正常对账；有副作用操作继续使用互斥锁，未知或已运行的操作不能重放。忙状态仅证明查询时锁被占用，无法据此确定持有者或持续时间。详见 [运维 Skill](skills/manage-operations/SKILL.md)。

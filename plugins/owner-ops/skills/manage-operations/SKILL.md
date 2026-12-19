@@ -17,6 +17,10 @@ description: Inspect the owner private infrastructure inventory and route operat
 
 `apply_plan` 等有副作用调用出现该错误或不确定回执时，先在原用户上下文读取对应 `operation_status` 并独立检查实际效果。原有 `operation_id` 的 running/unknown/completed 状态不能重放；不得把只读恢复步骤套用为自动重试写操作。
 
+## SSH 命令传输错误
+
+`SSH_COMMAND_FAILED` 提供 `ssh_stage` 和 `exception_type`，例如 exec_command 阶段的 EOFError。超时、输出超限、连接中断或缺少退出状态时，传输结果未知，先查看原回执并采用独立读命令核验实际效果。只在任务仍有授权并明确核实当前状态后准备新的操作。旧版本持久化的空错误回执显示 `LEGACY_ERROR_DETAILS_UNAVAILABLE`，表示当时未记录具体原因，不能从旧回执还原异常类型或阶段。原 journal 保持原样，原操作 ID 不能重放。
+
 ## 并发操作状态
 
 `apply_plan` 报告另一操作运行中时，使用原 operation_id 调用 `operation_status`。锁被占用时，`lock_busy=true` 和 `snapshot_only=true` 表示查询返回该操作的本地已提交回执，可据此查看 prepared/running/unknown/completed；这不证明远端效果或持锁者的身份。`reconciliation_deferred=true` 表示网关对账需要等操作锁空闲。锁空闲后可再次调用同一 status 执行正常读回，不能强制解除其他操作的锁、终止其进程或重放 running/unknown/completed 操作。prepared 回执仍须根据当前任务授权、计划哈希及实际基线执行既有校验。

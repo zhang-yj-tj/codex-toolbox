@@ -16,7 +16,7 @@ def tools():
   tool('inspect_device','Read a fixed live host view; no configuration changes.',{'device':s,'view':{'type':'string','enum':['identity','services','listeners','projects']}},['device'],True),
   tool('router_read','Read inspected native router rules, cflow live flow monitoring, forwards, WireGuard or system logs; never clears logs.',{'family':s,'param':obj},['family'],True),
   tool('gateway_routes','Read current listeners/routes from the real gateway; secret values are redacted.',readonly=True),
-  tool('prepare_command','Prepare PowerShell code (Windows) or POSIX shell code for the explicit task and its readback. Uses the configured project root unless the user specifies another working directory; does not execute during preview.',{'device':s,'command':s,'requested_scope':s,'readback_command':s,'expect':s,'working_directory':s},['device','command','requested_scope','readback_command']),
+  tool('prepare_command','Prepare PowerShell code (Windows) or POSIX shell code for the explicit task and its readback. Long scripts use a short exec request and SSH stdin. Uses the configured project root unless the user specifies another working directory; does not execute during preview.',{'device':s,'command':s,'requested_scope':s,'readback_command':s,'expect':s,'working_directory':s},['device','command','requested_scope','readback_command']),
   tool('prepare_gateway','Plan paired internal/public routes. Internal has no SSO. Public SSO needs the owner explicit choice unless already recorded. internal_only disables the corresponding public exposure.',{'service':s,'target':s,'public_sso':{'type':'boolean'},'internal_only':{'type':'boolean'},'lan_route_id':s,'public_route_id':s},['service','target']),
   tool('prepare_forward','Plan native port forwarding from current firmware data; no write occurs during preview.',{'action':{'type':'string','enum':['add','edit','delete']},'fields':obj,'rule_id':{'type':'integer'}},['action']),
   tool('apply_plan','Apply only an explicitly authorized, matching preview once. Never replays unknown/running effects; reads back the result.',{'operation_id':s,'plan_hash':s},['operation_id','plan_hash']),
@@ -41,7 +41,7 @@ def mcp(home):
    if ident is None:continue
    if method=='initialize':
     requested=request.get('params',{}).get('protocolVersion');supported={'2024-11-05','2025-03-26','2025-06-18','2025-11-25'}
-    value={'protocolVersion':requested if requested in supported else '2025-03-26','capabilities':{'tools':{}},'serverInfo':{'name':'owner-ops','version':'0.1.4'}}
+    value={'protocolVersion':requested if requested in supported else '2025-03-26','capabilities':{'tools':{}},'serverInfo':{'name':'owner-ops','version':'0.1.5'}}
    elif method=='ping':value={}
    elif method=='tools/list':value={'tools':tools()}
    elif method=='tools/call':

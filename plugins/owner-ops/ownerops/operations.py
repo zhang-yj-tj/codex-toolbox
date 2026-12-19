@@ -5,6 +5,19 @@ from .state import Store,Journal,profile,digest,lock,atomic,protect
 from . import transport
 
 READ_FAMILIES={'homepage','dnat','stream_ipport','stream_domain','wireguard','static_rt','syslog-sysevent','cflow'}
+def command_prefix(node,directory):
+ if not directory:return ''
+ if node.get('os')=='windows':return "Set-Location -LiteralPath '"+directory.replace("'","''")+"';"
+ return 'cd '+shlex.quote(directory)+' || exit 1\n'
+
+def receipt_with_legacy_diagnostic(item):
+ result=item.get('result')
+ if item['state']=='unknown' and isinstance(result,dict) and isinstance(result.get('error'),str) and not result['error'].strip():
+  # Historical receipts did not record the exception type or stage. Explain
+  # this at read time without rewriting the original journal or guessing.
+  return {**item,'result':{**result,'error':'LEGACY_ERROR_DETAILS_UNAVAILABLE: the original receipt recorded no error details; result unknown, inspect the actual effect before any new submission','error_code':'LEGACY_ERROR_DETAILS_UNAVAILABLE'}}
+ return item
+
 class Ops:
  def __init__(self,home):self.home=Path(home);self.store=Store(home);self.journal=Journal(home)
  def profile(self):return profile(self.home)
@@ -47,10 +60,12 @@ class Ops:
   if any(not isinstance(code,str) or not code.strip() or len(code)>200000 for code in (command,readback_command)):raise ValueError('Command and readback must be nonempty and at most 200000 characters')
   p=self.profile()
   if any(self.store.redact(code)!=code for code in (command,readback_command)):raise ValueError('Do not place a saved password/token in a command; use a remote existing secret or private setup')
-  directory=working_directory or p['devices'][device].get('project_root')
+  node=p['devices'][device];directory=working_directory or node.get('project_root')
   if directory and any(v in directory for v in ('\n','\r','\0')):raise ValueError('Invalid working directory')
-  prefix=("Set-Location -LiteralPath '"+directory.replace("'","''")+"';") if directory and p['devices'][device].get('os')=='windows' else ''
+  prefix=command_prefix(node,directory)
   if any(len(prefix+code)>200000 for code in (command,readback_command)):raise ValueError('Script including working directory exceeds 200000 characters')
+  if node.get('os')!='windows':
+   for code in (command,readback_command):transport.posix_script_bytes(prefix+code)
   with transport.ssh(p,self.store,device) as client:key=transport.fingerprint(client)
   return self.journal.prepare({'kind':'command','device':device,'command':command,'requested_scope':requested_scope,'readback_command':readback_command,'expect':expect,'working_directory':directory,'profile_hash':digest(p),'fingerprint':key})
  def prepare_gateway(self,service,target,public_sso=None,internal_only=False,lan_route_id=None,public_route_id=None):
@@ -114,18 +129,18 @@ class Ops:
   with lock(self.home):
    item=self.journal.get(operation_id)
    if item['plan_hash']!=plan_hash:raise ValueError('Preview hash mismatch')
-   if item['state']!='prepared':return item # Never replay running/unknown/completed effects.
+   if item['state']!='prepared':return receipt_with_legacy_diagnostic(item) # Never replay running/unknown/completed effects.
    p=self.profile();plan=item['plan']
    if digest(p)!=plan['profile_hash']:raise ValueError('Inventory changed since preview; prepare a new plan')
-   if not self.journal.claim(operation_id,plan_hash):return self.journal.get(operation_id)
+   if not self.journal.claim(operation_id,plan_hash):return receipt_with_legacy_diagnostic(self.journal.get(operation_id))
    try:
     if plan['kind']=='command':
      with transport.ssh(p,self.store,plan['device']) as client:
       if transport.fingerprint(client)!=plan['fingerprint']:raise ValueError('Target fingerprint changed since preview')
       def execute(code):
-       directory=plan.get('working_directory')
-       if p['devices'][plan['device']].get('os')=='windows':return transport.run_powershell(client,("Set-Location -LiteralPath '"+directory.replace("'","''")+"';" if directory else '')+code)
-       return transport.run(client,('cd '+shlex.quote(directory)+' &&\n' if directory else '')+code)
+       node=p['devices'][plan['device']];script=command_prefix(node,plan.get('working_directory'))+code
+       if node.get('os')=='windows':return transport.run_powershell(client,script)
+       return transport.run_posix(client,script)
       result=execute(plan['command'])
       readback=execute(plan['readback_command']);result['readback']=readback
       passed=result['exit_code']==0 and readback['exit_code']==0 and (plan['expect'] is None or plan['expect'] in readback['stdout'])
@@ -165,7 +180,7 @@ class Ops:
    return self.journal.get(operation_id)
  def operation_status(self,operation_id):
   with lock(self.home,allow_busy=True) as acquired:
-   result=self.journal.get(operation_id);plan=result['plan']
+   result=receipt_with_legacy_diagnostic(self.journal.get(operation_id));plan=result['plan']
    needs_reconciliation=result['state'] in ('unknown','running') and plan['kind']=='gateway'
    if not acquired:
     # The journal provides a committed receipt even while an independent

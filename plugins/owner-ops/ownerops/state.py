@@ -14,6 +14,15 @@ class DPAPIUnavailable(ValueError):
  def payload(self):
   return {'error':str(self),'error_code':self.code,'dpapi_operation':self.operation,'winerror':self.winerror,'recovery':self.recovery}
 
+class SSHCommandFailure(ValueError):
+ code='SSH_COMMAND_FAILED'
+ def __init__(self,stage,error_type,detail=None):
+  self.stage=stage;self.error_type=error_type
+  message=detail or 'SSH command transport failed'
+  super().__init__(f'{self.code}: {message} during {stage} ({error_type}); result unknown, inspect operation_status before retrying')
+ def payload(self):
+  return {'error':str(self),'error_code':self.code,'ssh_stage':self.stage,'exception_type':self.error_type}
+
 def default_home():
  return Path(os.environ.get('OWNER_OPS_HOME') or str(Path(os.environ.get('LOCALAPPDATA',Path.home()/'AppData/Local'))/'CodexToolbox/owner-ops')).resolve()
 def digest(value):return hashlib.sha256(json.dumps(value,sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
@@ -82,10 +91,12 @@ class Store:
   p=self.path(target);return json.loads(protect(p.read_bytes(),target,True)) if p.exists() else None
  def save(self,target,value):atomic(self.path(target),protect(json.dumps(value).encode(),target),True)
  def error_payload(self,error):
-  # The typed DPAPI error contains only fixed guidance and a numeric Windows
-  # error code. Do not try decrypting every saved credential to redact it.
-  if isinstance(error,DPAPIUnavailable):return error.payload()
-  return {'error':self.redact(str(error))}
+  # These typed errors contain fixed diagnostics and safe metadata only.
+  # Do not try decrypting every saved credential to redact them.
+  if isinstance(error,(DPAPIUnavailable,SSHCommandFailure)):return error.payload()
+  message=str(error)
+  if not message.strip():message=type(error).__name__+' (no error message)'
+  return {'error':self.redact(message)}
  def redact(self,value):
   secrets=[]
   for p in self.root.glob('*.dpapi') if self.root.exists() else []:

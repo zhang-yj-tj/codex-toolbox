@@ -1,3 +1,29 @@
+# owner-ops 0.1.5：POSIX 长命令及传输回执复核
+
+真实只读验收已补齐：已安装 0.1.4 在原 OpenWrt 目标对全新精确 10,212 字节纯注释/输出脚本复现空文本 EOFError 和 unknown，未重放。修复源 0.1.5 通过真实 MCP initialize/tools/list/prepare/apply/status，两个 OpenWrt 新操作分别传输 10,212 和 28,000 字节，后者含 Unicode、引号、heredoc 和 EOF read，独立读回均为 12,000 字节；Windows 新操作执行 14,000 字节 PowerShell 并核对数字 42。每项仅一次执行、正文及读回 exit 0、唯一标记各一次、两次状态查询均 completed。没有远端文件、服务或配置写入，没有 SFTP，也未读取或重放旧业务部署脚本。设备具体 SSH 产品/长度上限仍未知。此为修复源实测，本机原生版本及发布状态另核对。
+
+Issue #9 新增 OpenWrt POSIX 长脚本接收失败的真实报告，准备阶段接受约 10 KiB 脚本，执行返回空错误及 unknown。旧传输直接把完整脚本放入 SSH exec 请求，部分 SSH 服务实现有较小的长度上限；设备的具体上限及原异常类型尚未确认。旧 Windows 长脚本的 stdin 方案继续使用。
+
+本次 POSIX 路径按完整脚本（包括工作目录前缀）的 UTF-8 字节数计长，4096 字节及以下走原 exec，超过则通过短命令及 SSH stdin 发送脚本与独立随机结束标记。远端全部读取后先核验结束标记再 eval，在原 shell 执行，保留脚本结尾换行，脚本 stdin 已达到 EOF；传输截断时返回失败并阻止执行。准备阶段检查编码、NUL 和完整脚本字符数。POSIX 工作目录进入失败时终止整个脚本，防止后续语句在错误目录运行。Windows 原有路径和脚本约束保持。执行和独立读回共用分流规则。
+
+`transport.run` 将 channel 打开、exec、stdin 发送与结束、输出和退出状态纳入阶段诊断。命令超时关闭本次 channel，覆盖 Paramiko exec 确认等待及 stdin 传输的停顿；连接打开仍使用原 SSH session 超时。异常回执仅包含固定错误文本、阶段和类型，避免携带原异常内可能存在的命令或数据。清理尝试覆盖 exec 失败，缺少远端退出状态判为未知。channel 和 SSHClient 清理中的二次异常保留首要诊断，单独的 SSHClient 清理失败也提供脱敏阶段错误。原绑定计划、独立读回、锁、unknown 与不重放规则继续生效。历史持久化空错误通过只读回执视图说明 `LEGACY_ERROR_DETAILS_UNAVAILABLE`，保留原 journal 内容，不推测缺失的异常阶段或类型。未新增远端脚本文件、SSH 依赖、服务端改动或信任机制。
+
+最终审查沿 plugin.json / mcp.json → main.py CLI/stdio 工具入口 → operations.py prepare_command、apply 和 operation_status → transport.py 严格 SSH、run、run_posix、run_powershell → state.py 结构化错误、脱敏、锁和 journal。复核 setup_ui.py 凭据、runtime.py 离线准备、四份 Skill 及隐式选择配置；未修改设置入口、准备机制、网关和路由授权规则。两份仓库 AGENTS.md 最终复核均无需修改。根开发规则原已覆盖包版本、策略、测试、摘要及发布，传输内部修复无需新增构建、安装或审批规范；分发模板的运维触发场景、账号复用、授权范围及协作偏好仍准确，本次不添加业务能力或变更这些条件。
+
+| ID | 最终处理 | 所有者决定与适用范围 |
+|---|---|---|
+| OPS-PUBLIC-SSO-01 | 保留公网逐服务 SSO 决定与内网无 SSO | 沿用已明确的代理规则 |
+| OPS-DATA-01 | 保留已授权对象直接执行、超范围操作明确选择的条件 | 沿用已明确的数据保护与任务范围 |
+| OPS-AUTH-INPUT-01 / OPS-DPAPI-01 | 保留凭据共享、必要认证输入及原用户恢复指引 | 沿用已授权的凭据复用与真实宿主权限范围 |
+| OPS-MISSING-INPUT-01 | 保留必要设备和对象信息输入 | 沿用明确的运维目标和信息要求 |
+| OPS-IFRAME-01 / OPS-SETUP-01 | 保留已确认内嵌修复规则和明确安装请求条件 | 本次修复无需额外人工许可 |
+| OPS-STDIN-01 | 扩展既有长脚本传输至 POSIX，添加完整接收校验与目录失败终止 | Issue #9 修复目标；原命令范围、主机身份、读回及不重放保护沿用 |
+| OPS-STATUS-01 | 保留锁竞争只读回执与对账规则；补充旧空错误的只读说明 | 沿用 Issue #19 锁竞争约束及 Issue #9 非空错误反馈范围，旧回执及原操作 ID 保留 |
+
+最终保留两类条件式人工授权边界（公网 SSO 决定、未授权数据/范围变更），新增人工审批 0、删除人工审批 0、未决项 0。认证输入和外部宿主授权单列。全部四份运行 Skill 继续允许隐式选择；原凭据、主机信任和数据库结构保持。
+
+专项验证在原 Windows 用户上下文运行，共 40 项，39 项通过、1 项不适用平台跳过，0 失败/错误，耗时 6.461 秒。涵盖真实 Windows DPAPI 合成凭据、并发操作锁、Windows 短/长通路及旧中文编码、POSIX UTF-8 字节边界、实际本地 POSIX shell 中的多行脚本、heredoc 和 stdin EOF、完整结束标记及截断阻止执行、含引号目录和目录失败、计划/独立读回绑定、空异常与无退出状态诊断、exec 确认超时及不重放、channel 和 SSHClient 同时清理失败时的首要诊断、单独 SSHClient 清理失败时的脱敏诊断、旧回执只读展示及隐式选择配置。本地与合成传输测试未执行原部署脚本。真实远端只读验收与发布、安装、实际加载另行核实。
+
 # owner-ops 0.1.4：并发状态查询复核
 
 Issue #19：独立进程的 apply_plan 占用全局操作锁时，原 `operation_status` 同样因锁竞争失败。现有操作锁仍为独占、非阻塞，所有 apply 及网关对账仍须持锁；状态调用仅在实际锁竞争时使用 SQLite 已提交的指定操作回执。返回 `lock_busy`、`snapshot_only` 及 `reconciliation_deferred`；对账延后期间不读取远端网关、不修改 SSO 决定或回执。锁空闲后恢复原有读回规则。锁本身未记录持有者及开始时间，因此忙状态不推测其他操作的身份、计划内容或时长。其他文件权限和 I/O 错误仍按实际错误报告。

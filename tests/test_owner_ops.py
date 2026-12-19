@@ -1,4 +1,4 @@
-import base64,copy,io,json,os,subprocess,sys,tempfile,time,unittest
+import base64,copy,io,json,os,shutil,subprocess,sys,tempfile,threading,time,unittest
 from pathlib import Path
 from contextlib import contextmanager
 from unittest.mock import patch,Mock
@@ -6,8 +6,8 @@ from unittest.mock import patch,Mock
 ROOT=Path(__file__).resolve().parents[1]
 PLUGIN=ROOT if (ROOT/'ownerops').is_dir() else ROOT/'plugins/owner-ops'
 sys.path.insert(0,str(PLUGIN))
-from ownerops.state import DPAPIUnavailable,Store,Journal,atomic,digest,profile,protect
-from ownerops.operations import Ops
+from ownerops.state import DPAPIUnavailable,SSHCommandFailure,Store,Journal,atomic,digest,profile,protect
+from ownerops.operations import Ops,command_prefix
 from ownerops import transport,frames
 import importlib.util
 spec=importlib.util.spec_from_file_location('owner_ops_entry',PLUGIN/'main.py');entry=importlib.util.module_from_spec(spec);spec.loader.exec_module(entry)
@@ -189,6 +189,58 @@ with patch('ownerops.operations.transport.ssh',ssh),patch('ownerops.operations.t
    p=self.ops.prepare_command('server','Write-Output effect','explicit fixture task','Write-Output result')
    with self.assertRaises(TimeoutError):self.ops.apply(p['operation_id'],p['plan_hash'])
    self.ops.apply(p['operation_id'],p['plan_hash']);self.assertEqual(run.call_count,1)
+ def test_posix_plan_uses_complete_script_and_independent_readback_in_bound_directory(self):
+  self.p['devices']['server'].update(os='openwrt',project_root='/fixture space/one');atomic(self.home/'inventory.json',self.p)
+  code='#'+('中文验收'*1000)+"\nprintf '%s\\n' effect\n";readback="printf '%s\\n' verified-result"
+  directory="/fixture space/owner's directory"
+  @contextmanager
+  def ssh(*args):yield object()
+  with patch('ownerops.operations.transport.ssh',ssh),patch('ownerops.operations.transport.fingerprint',return_value='fixture-pin'),patch('ownerops.operations.transport.run',side_effect=[{'exit_code':0,'stdout':'effect','stderr':''},{'exit_code':0,'stdout':'verified-result','stderr':''}]) as run:
+   plan=self.ops.prepare_command('server',code,'explicit fixture task',readback,'verified-result',working_directory=directory)
+   run.assert_not_called()
+   self.assertEqual(plan['preview']['command'],code);self.assertEqual(plan['preview']['working_directory'],directory)
+   result=self.ops.apply(plan['operation_id'],plan['plan_hash']);self.assertEqual(result['state'],'completed')
+   self.assertTrue(result['result']['verified'])
+   prefix=command_prefix(self.p['devices']['server'],directory)
+   effect,verify=run.call_args_list
+   self.assertLess(len(effect.args[1].encode('utf-8')),transport.POSIX_EXEC_MAX_BYTES)
+   self.assertTrue(effect.kwargs['input_data'].startswith((prefix+code).encode('utf-8')))
+   self.assertEqual(verify.args[1],prefix+readback);self.assertNotIn('input_data',verify.kwargs)
+   self.assertEqual(self.ops.apply(plan['operation_id'],plan['plan_hash']),result);self.assertEqual(run.call_count,2)
+ def test_posix_validation_checks_directory_and_nul_before_ssh(self):
+  self.p['devices']['server'].update(os='linux',project_root='/fixture');atomic(self.home/'inventory.json',self.p)
+  with patch('ownerops.operations.transport.ssh') as ssh:
+   for code,readback,directory in [('printf ok\0','true',None),('true','printf ok\0',None),('true','true','/'+('x'*200000)),('true','printf \ud800',None)]:
+    with self.subTest(code=repr(code)[:20],readback=repr(readback)[:20],directory_length=len(directory or '')):
+     with self.assertRaises(ValueError):self.ops.prepare_command('server',code,'fixture task',readback,working_directory=directory)
+   ssh.assert_not_called()
+ def test_empty_transport_failure_reports_stage_in_mcp_and_unknown_receipt_without_replay(self):
+  self.p['devices']['server'].update(os='openwrt',project_root='/fixture');atomic(self.home/'inventory.json',self.p)
+  channel=Mock();channel.exec_command.side_effect=EOFError()
+  client=Mock();client.get_transport.return_value.open_session.return_value=channel
+  @contextmanager
+  def ssh(*args):yield client
+  with patch('ownerops.operations.transport.ssh',ssh),patch('ownerops.operations.transport.fingerprint',return_value='fixture-pin'):
+   plan=self.ops.prepare_command('server','#'+('字'*4000)+'\ntrue','fixture task','true')
+   request={'jsonrpc':'2.0','id':1,'method':'tools/call','params':{'name':'apply_plan','arguments':{'operation_id':plan['operation_id'],'plan_hash':plan['plan_hash']}}}
+   output=io.StringIO()
+   with patch.object(sys,'stdin',io.StringIO(json.dumps(request))),patch.object(sys,'stdout',output):entry.mcp(self.home)
+   response=json.loads(output.getvalue())['result'];self.assertTrue(response['isError'])
+   payload=response['structuredContent'];self.assertEqual(payload['error_code'],'SSH_COMMAND_FAILED');self.assertEqual(payload['ssh_stage'],'exec_command');self.assertEqual(payload['exception_type'],'EOFError')
+   self.assertIn('operation_status',response['content'][0]['text']);self.assertTrue(payload['error'])
+   status=self.ops.operation_status(plan['operation_id']);self.assertEqual(status['state'],'unknown');self.assertEqual(status['result'],{**payload,'retry_mutation':False})
+   self.assertEqual(self.ops.apply(plan['operation_id'],plan['plan_hash']),status)
+   channel.exec_command.assert_called_once();channel.sendall.assert_not_called();channel.close.assert_called_once()
+ def test_legacy_empty_command_receipt_explained_without_rewrite_or_replay(self):
+  @contextmanager
+  def ssh(*args):yield object()
+  with patch('ownerops.operations.transport.ssh',ssh),patch('ownerops.operations.transport.fingerprint',return_value='fixture-pin'),patch('ownerops.operations.transport.run') as run:
+   plan=self.ops.prepare_command('server','Write-Output effect','fixture task','Write-Output result')
+   previous={'error':'','retry_mutation':False};self.ops.journal.finish(plan['operation_id'],'unknown',previous)
+   status=self.ops.operation_status(plan['operation_id']);self.assertEqual(status['state'],'unknown');self.assertEqual(status['result']['error_code'],'LEGACY_ERROR_DETAILS_UNAVAILABLE')
+   self.assertNotIn('ssh_stage',status['result']);self.assertNotIn('exception_type',status['result'])
+   self.assertEqual(self.ops.apply(plan['operation_id'],plan['plan_hash']),status)
+   self.assertEqual(self.ops.journal.get(plan['operation_id'])['result'],previous);run.assert_not_called()
  def test_dpapi_error_after_claim_has_status_guidance_and_never_replays(self):
   error=DPAPIUnavailable('unprotect',13)
   @contextmanager
@@ -267,6 +319,11 @@ class DpapiRecoveryTests(unittest.TestCase):
   self.assertIn('operation_status',first['content'][0]['text'])
   self.assertEqual(first['structuredContent']['dpapi_operation'],'unprotect')
   self.assertEqual(second,{'isError':True,'content':[{'type':'text','text':'CREDENTIAL_REQUIRED: fixture'}]})
+ def test_generic_empty_error_has_type_without_fabricating_ssh_stage(self):
+  with tempfile.TemporaryDirectory() as directory:
+   store=Store(directory)
+   self.assertEqual(store.error_payload(TimeoutError()),{'error':'TimeoutError (no error message)'})
+   self.assertEqual(store.error_payload(ValueError('  ')),{'error':'ValueError (no error message)'})
 
 class FramingTests(unittest.TestCase):
  def test_outer_ancestry_does_not_block_its_children(self):
@@ -281,6 +338,11 @@ class FramingTests(unittest.TestCase):
    opener.assert_not_called()
 
 class WindowsCommandTests(unittest.TestCase):
+ def test_short_encoded_command_remains_unchanged(self):
+  code="Write-Output 'fixture'"
+  with patch('ownerops.transport.run',return_value={'exit_code':0}) as run:
+   client=object();transport.run_powershell(client,code)
+   run.assert_called_once_with(client,transport.powershell(code),timeout=60)
  def test_long_unicode_script_uses_stdin_and_short_bootstrap(self):
   code='#'+('中文验收'*1000)+"\nWrite-Output 'fixture-only'"
   self.assertGreater(len(transport.powershell(code)),8191)
@@ -297,6 +359,94 @@ class WindowsCommandTests(unittest.TestCase):
   result=transport.run(client,'fixture-only',input_data=b'c3ludGhldGlj')
   self.assertEqual(result['stderr'],'命令行太长。');self.assertEqual(result['stderr_encoding'],'gb18030')
   channel.sendall.assert_called_once_with(b'c3ludGhldGlj');channel.shutdown_write.assert_called_once();channel.close.assert_called_once()
+
+class PosixCommandTests(unittest.TestCase):
+ @staticmethod
+ def shell():
+  shell=shutil.which('sh')
+  if shell is None and os.name=='nt':
+   git=shutil.which('git')
+   if git:
+    candidate=Path(git).resolve().parents[1]/'usr/bin/sh.exe'
+    if candidate.is_file():shell=str(candidate)
+  return shell
+ def test_utf8_byte_boundary_and_payload_preserves_source_exactly(self):
+  limit=transport.POSIX_EXEC_MAX_BYTES
+  exact='#'+('字'*((limit-1)//3))+('x'*((limit-1)%3))
+  long_code=exact+'\n'+"printf '%s\\n' \"fixture: '$()'\"\n\n"
+  self.assertEqual(len(exact.encode('utf-8')),limit);self.assertLess(len(long_code),limit)
+  client=object()
+  with patch('ownerops.transport.run',return_value={'exit_code':0}) as run:
+   transport.run_posix(client,exact);run.assert_called_once_with(client,exact,timeout=60);run.reset_mock()
+   transport.run_posix(client,long_code);run.assert_called_once()
+   bootstrap=run.call_args.args[1];payload=run.call_args.kwargs['input_data'];original=long_code.encode('utf-8');marker=payload[len(original):]
+   self.assertLess(len(bootstrap.encode('utf-8')),limit);self.assertNotIn(long_code,bootstrap)
+   self.assertEqual(payload,original+marker);self.assertIn(marker.decode('ascii'),bootstrap)
+   self.assertNotIn(marker,original)
+ def test_bootstrap_real_shell_preserves_heredoc_utf8_stdin_eof_and_blocks_truncation(self):
+  shell=self.shell()
+  if not shell:self.skipTest('A POSIX shell is not available on this host')
+  original='#'+('中文验收'*1000)+"\nif IFS= read -r from_stdin; then printf 'unexpected input\\n'; else printf 'eof\\n'; fi\ncat <<'DATA'\n引号'\" $dollar `literal`\nDATA\nprintf '%s\\n' end\n\n"
+  with patch('ownerops.transport.run') as run:
+   transport.run_posix(object(),original)
+  bootstrap=run.call_args.args[1];payload=run.call_args.kwargs['input_data']
+  env={**os.environ,'PATH':str(Path(shell).parent)+os.pathsep+os.environ.get('PATH','')}
+  def execute(code,data):return subprocess.run([shell,'-c',code],input=data,capture_output=True,timeout=10,env=env)
+  direct=execute(original,b'');long=execute(bootstrap,payload)
+  self.assertEqual(direct.returncode,0,direct.stderr);self.assertEqual(long.returncode,0,long.stderr);self.assertEqual(direct.stderr,b'');self.assertEqual(long.stderr,b'')
+  self.assertEqual(long.stdout,direct.stdout);self.assertIn(b'eof',long.stdout);self.assertIn(b'end',long.stdout)
+  truncated=execute(bootstrap,payload[:-1]);self.assertEqual(truncated.returncode,125);self.assertEqual(truncated.stdout,b'');self.assertIn(b'SSH_POSIX_STDIN_INCOMPLETE',truncated.stderr)
+  with tempfile.TemporaryDirectory(prefix="ops fixture ' ") as directory:
+   existing=Path(directory).as_posix();missing=existing+'/missing-subdir'
+   script="\nprintf 'unexpected-after-cd-failure\\n'\n"
+   for location in (existing,missing):
+    source=command_prefix({'os':'linux'},location)+original+script
+    with patch('ownerops.transport.run') as run:transport.run_posix(object(),source)
+    result=execute(run.call_args.args[1],run.call_args.kwargs['input_data'])
+    if location==existing:self.assertEqual(result.returncode,0,result.stderr);self.assertIn(b'unexpected-after-cd-failure',result.stdout)
+    else:self.assertEqual(result.returncode,1,result.stderr);self.assertEqual(result.stdout,b'')
+
+class SSHCommandTransportTests(unittest.TestCase):
+ def channel(self):
+  channel=Mock();channel.recv_ready.return_value=False;channel.recv_stderr_ready.return_value=False;channel.exit_status_ready.return_value=True;channel.recv_exit_status.return_value=0
+  client=Mock();client.get_transport.return_value.open_session.return_value=channel
+  return client,channel
+ def test_stage_errors_close_once_and_never_include_exception_text(self):
+  for stage,method in [('exec_command','exec_command'),('stdin_send','sendall'),('stdin_eof','shutdown_write'),('receive_output','recv_ready'),('exit_status','recv_exit_status')]:
+   with self.subTest(stage=stage):
+    client,channel=self.channel();getattr(channel,method).side_effect=EOFError('fixture-command-or-secret');channel.close.side_effect=RuntimeError('fixture-close-secret')
+    with self.assertRaises(SSHCommandFailure) as error:transport.run(client,'fixture-command-or-secret',input_data=b'fixture-input')
+    self.assertEqual(error.exception.stage,stage);self.assertEqual(error.exception.error_type,'EOFError');self.assertNotIn('fixture-',str(error.exception));channel.close.assert_called_once()
+    if stage=='exec_command':channel.sendall.assert_not_called()
+ def test_ssh_client_cleanup_preserves_primary_error_and_sanitizes_standalone_failure(self):
+  client,channel=self.channel()
+  paramiko=Mock();paramiko.SSHClient.return_value=client
+  paramiko.AuthenticationException=type('AuthenticationException',(Exception,),{})
+  paramiko.BadHostKeyException=type('BadHostKeyException',(Exception,),{})
+  paramiko.SSHException=type('SSHException',(Exception,),{})
+  profile={'devices':{'fixture':{'host':'192.0.2.1','credential_ref':'fixture-ssh'}}}
+  store=Mock();store.load.return_value={'username':'fixture','password':'fixture-synthetic-secret'}
+  client.close.side_effect=OSError('fixture-synthetic-secret');channel.close.side_effect=OSError('fixture-synthetic-secret');channel.exec_command.side_effect=EOFError()
+  with patch.dict(sys.modules,{'paramiko':paramiko}):
+   with self.assertRaises(SSHCommandFailure) as error:
+    with transport.ssh(profile,store,'fixture') as connected:transport.run(connected,'fixture-command')
+   self.assertEqual(error.exception.stage,'exec_command');self.assertEqual(error.exception.error_type,'EOFError');self.assertNotIn('fixture-',str(error.exception))
+   client.close.assert_called_once();channel.close.assert_called_once();channel.sendall.assert_not_called()
+   client.close.reset_mock()
+   with self.assertRaises(SSHCommandFailure) as error:
+    with transport.ssh(profile,store,'fixture'):pass
+   self.assertEqual(error.exception.stage,'client_close');self.assertEqual(error.exception.error_type,'OSError');self.assertNotIn('fixture-',str(error.exception));client.close.assert_called_once()
+ def test_exec_ack_timeout_closes_only_channel_and_does_not_submit_stdin(self):
+  client,channel=self.channel();closed=threading.Event();channel.close.side_effect=closed.set
+  def stalled_exec(command):
+   if not closed.wait(2):raise AssertionError('SSH exec wait was not released by channel close')
+  channel.exec_command.side_effect=stalled_exec
+  with self.assertRaises(SSHCommandFailure) as error:transport.run(client,'fixture-only',timeout=.1,input_data=b'fixture-input')
+  self.assertEqual(error.exception.stage,'exec_command');self.assertEqual(error.exception.error_type,'TimeoutError');self.assertIn('timed out',str(error.exception));channel.close.assert_called_once();channel.sendall.assert_not_called()
+ def test_missing_exit_status_is_unknown_even_when_channel_closed(self):
+  client,channel=self.channel();channel.recv_exit_status.return_value=-1
+  with self.assertRaises(SSHCommandFailure) as error:transport.run(client,'fixture-only')
+  self.assertEqual(error.exception.stage,'exit_status');self.assertEqual(error.exception.error_type,'MissingExitStatus');channel.close.assert_called_once()
 
 class PackagingTests(unittest.TestCase):
  def test_unprepared_mcp_never_installs_or_creates_home(self):
