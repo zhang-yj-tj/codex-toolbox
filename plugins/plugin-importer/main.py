@@ -1,4 +1,4 @@
-"""Windows onboarding and fixed-destination Gogs publishing; Python stdlib only."""
+"""Windows onboarding and configured marketplace publication; Python stdlib only."""
 from pathlib import Path
 import argparse
 import base64
@@ -188,47 +188,12 @@ def git(repo,*arguments,password=None,timeout=45):
     return result.stdout.strip()
 
 
-def publish(repo,store):
-    repo = Path(repo).resolve()
-    top = Path(git(repo,"rev-parse","--show-toplevel")).resolve()
-    if top != repo:
-        raise ValueError("Pass the actual marketplace repository root")
-    catalog = json.loads((repo / "catalog/catalog.json").read_text(encoding="utf-8"))
-    if catalog.get("marketplace_source") != SOURCE or catalog.get("marketplace") != "codex-toolbox":
-        raise ValueError("Catalog must point to the fixed self-hosted Gogs marketplace")
-    for args in [("remote","get-url","origin"),("remote","get-url","--push","origin")]:
-        if git(repo,*args) != SOURCE:
-            raise ValueError("Origin fetch/push must match the fixed Gogs URL; do not publish to GitHub")
-    if git(repo,"status","--porcelain"):
-        raise ValueError("Commit reviewed changes before publishing")
-    branch = git(repo,"branch","--show-current")
-    if branch != BRANCH:
-        raise ValueError("Publish the reviewed main branch only")
-    head = git(repo,"rev-parse","HEAD")
-    def remote_head():
-        lines = git(repo,"ls-remote",SOURCE,"refs/heads/main").split()
-        if len(lines) != 2:
-            raise ValueError("Expected existing Gogs main branch")
-        return lines[0]
-    if remote_head() == head:
-        return {"published":True,"changed":False,"commit":head,"source":SOURCE}
-    password = store.load()
-    if not password:
-        raise ValueError("Run setup first; it asks for the password once and saves it encrypted")
-    check_password(password)
-    # No force and no push --all/tags. A non-fast-forward is refused by Gogs.
-    failed = False
-    try:
-        git(repo,"push",SOURCE,"HEAD:refs/heads/main",password=password,timeout=120)
-    except (ValueError,subprocess.TimeoutExpired):
-        failed = True
-    try:
-        verified = remote_head() == head
-    except (ValueError,subprocess.TimeoutExpired):
-        verified = False
-    if not verified:
-        raise ValueError("Publication not verified. Re-read Gogs main before retrying; do not assume a timeout means failure")
-    return {"published":True,"changed":True,"commit":head,"source":SOURCE,"reconciled_after_transport_error":failed}
+def publish(repo,platforms=None):
+    """Delegate all marketplace publication to the verified Git publisher."""
+    import publisher_bridge
+    args={'repository_root':str(Path(repo).resolve())}
+    if platforms is not None:args['platforms']=platforms
+    return publisher_bridge.invoke('publish_marketplace',args,repo=repo)
 
 
 def main():
@@ -236,6 +201,7 @@ def main():
     parser.add_argument("action",choices=["setup","status","publish","feedback"],nargs="?",default="setup")
     parser.add_argument("feedback_action",nargs="?",choices=["draft","preview","list","check","submit","sync","update","prepare-close","close"])
     parser.add_argument("--repo",type=Path)
+    parser.add_argument("--platform",action="append",help="Explicit publication subset only; repeat for several configured platforms")
     parser.add_argument("--credential-file",type=Path,help="Isolated credential file for testing; never use a repository path for real credentials")
     parser.add_argument("--feedback-home",type=Path,help="Explicit isolated feedback data directory")
     parser.add_argument("--input",type=Path,help="Report or fix-evidence JSON; no passwords")
@@ -258,8 +224,7 @@ def main():
     else:
         if not args.repo:
             raise ValueError("publish requires --repo with the reviewed marketplace checkout")
-        import publisher_bridge
-        result = publisher_bridge.invoke('publish_marketplace',{'repository_root':str(args.repo.resolve())},repo=args.repo)
+        result = publish(args.repo,args.platform)
     print(json.dumps(result,ensure_ascii=True))
 
 

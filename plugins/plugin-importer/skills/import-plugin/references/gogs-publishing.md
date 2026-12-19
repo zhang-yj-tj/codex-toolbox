@@ -1,8 +1,8 @@
 # 统一Git发布依赖与Gogs凭据
 
-唯一市场来源为https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox.git，main；固定用户zhang-yj。此市场后续只更新Gogs，不向旧GitHub推送、建PR或Release；不是新项目建仓流程，不给旧市场增加虚构GitHub原站。
+唯一安装主源为 https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox.git，main，固定用户 zhang-yj。发布使用已确认长期平台清单；既有 GitHub 同源仓为 https://github.com/zhang-yj-tj/codex-toolbox.git，main。明确单次平台可用 --platform，省略时全部。
 
-首次引导：选择已存在的该市场checkout，经工具库管理器安装/核实git-publisher 0.2.4+，再运行：
+首次引导：选择已存在的该市场checkout，经工具库管理器安装/核实git-publisher 0.2.5+，再运行：
 
 ```text
 python ENTRY setup --repo REPO
@@ -18,7 +18,7 @@ setup通过管理器注册Git插件，核对版本、摘要、原生登记；原
 python ENTRY publish --repo REPO
 ```
 
-此兼容命令只通过校验过的Git插件stdin CLI调用publish_marketplace：确认真实checkout、catalog来源、origin fetch/push、干净main、既有远端ref；仅非强制推送main并读回。保留市场既有已发布历史，不把它重建为独立新仓或镜像。普通用户项目仍用Git发布器的脱敏副本、独立历史和首次建仓确认规则。
+此兼容命令只通过校验过的Git插件stdin CLI调用publish_marketplace：确认真实checkout、catalog来源、origin fetch/push、干净main、既有远端ref；按已确认平台清单逐端预检，仅非强制推送选定既有目标并读回。保留市场既有已发布历史，保留同源既有公开历史并核对每一端；新建仓仍需原首次预览批准。普通用户项目仍用Git发布器的脱敏副本、独立历史和首次建仓确认规则。
 
 publisher_bridge从明确市场catalog或管理器真实state回执发现可执行包，核对摘要与最低版本；不猜缓存、不信同名目录。MCP未加载复用同一包CLI，不回退浏览器、OpenAI连接器或导入器旧远端实现。首次没有checkout时先由manage-toolbox选取/取得已配置Gogs主源；缺失信息说明必要输入，不建第二市场。
 

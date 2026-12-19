@@ -1,3 +1,20 @@
+# plugin-importer 0.3.4：长期平台清单与多平台发布
+
+下列历史 Gogs-only 规则由当前所有者明确的新规则替代。安装仍走唯一既定 Gogs 市场；发布委托 git-publisher 0.2.5+，默认已确认的全部平台，允许用户明确指定单次子集。
+
+| ID | 当前处理及依据 |
+|---|---|
+| IMPORT-CHECKPOINT-01 | 实际包及依赖审查；逐项按所有者决定，既有规则保留。 |
+| IMPORT-PUBLISH-01 | 废弃单端直推路径；main publish 与兼容函数均走校验后的 publisher_bridge，用户最新长期平台规则覆盖旧 Gogs-only。 |
+| GIT-DEPENDENCY-01 / IMPORT-AUTH-01 | 最低 Git 插件 0.2.5，固定摘要，引导安装/原 DPAPI 凭据复用保留。长期清单确认由 Git 插件统一执行，避免重复。 |
+| FEEDBACK-OPEN-01 / FEEDBACK-CLOSE-01 / FEEDBACK-EDIT-01 | 真实问题自动提出、增补后核验打开，原场景复验通过才关闭，继续保留。 |
+
+导入器本身无新增人工断点，真实平台/目标确认使用 Git 插件同一流程；隐式选择仍启用。本次源码更新不自动安装插件或修改真实账号。重新追踪 main.py setup/publish/feedback → publisher_bridge → Git 依赖，从原有真实 catalog/管理器回执核对摘要并执行同一 stdin CLI。
+
+### 验证
+
+导入器 12 项、Git 发布器 34 项、Git 协作 27 项、账号迁移 5 项全部通过；完整 Windows 回归 341 项，339 通过、2 项环境原因或隔离注册集成未启用而跳过，0 失败或错误。验证了默认发布委托与显式子集透传、固定依赖摘要/最低版本、隔离 DPAPI 兼容、原共享账号复用与真实本地 Git 多平台结果。当前用户的长期平台清单已通过 Git 发布器真实保存和读回；目录18插件/2服务及三份运行 Skill 显式自动选择验证通过。本机原生安装缓存未更新，生产多端故障与真实首次建仓未做写入测试。详见 [验证记录](../../docs/validation.md)。
+
 # plugin-importer 0.3.3：打开问题修复复核
 
 Issue #2/#10：同步认证说明与最低 Git 依赖；Issue #11 的 0.3.2 自动重开修复继续保留。

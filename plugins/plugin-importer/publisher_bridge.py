@@ -29,7 +29,7 @@ def checkout(repo=None):
 
 def verify_root(root,expected):
     root=Path(root).resolve();manifest=json.loads((root/'plugin.json').read_text(encoding='utf-8'))
-    if manifest.get('name')!='git-publisher' or not re.fullmatch(r'\d+\.\d+\.\d+',manifest.get('version','')) or tuple(map(int,manifest['version'].split('.')))<(0,2,4):raise ValueError('Git publisher 0.2.4+ is required')
+    if manifest.get('name')!='git-publisher' or not re.fullmatch(r'\d+\.\d+\.\d+',manifest.get('version','')) or tuple(map(int,manifest['version'].split('.')))<(0,2,5):raise ValueError('Git publisher 0.2.5+ is required')
     if tree(root)!=expected:raise ValueError('Git publisher content differs from its verified catalog/receipt')
     return root
 
@@ -63,7 +63,7 @@ def invoke(name,arguments,repo=None,publisher_root=None):
     root=Path(publisher_root) if publisher_root else locate(repo)
     request=json.dumps({'name':name,'arguments':arguments},ensure_ascii=False).encode()
     if len(request)>1024*1024:raise ValueError('Publisher request too large')
-    try:result=subprocess.run([sys.executable,'-B',str(root/'main.py'),'--request-stdin'],input=request,capture_output=True,timeout=240)
+    try:result=subprocess.run([sys.executable,'-B',str(root/'main.py'),'--request-stdin'],input=request,capture_output=True,timeout=600 if name=='publish_marketplace' else 240)
     except subprocess.TimeoutExpired:raise ValueError('PUBLISHER_TIMEOUT: reconcile the existing remote action; never assume it failed') from None
     try:value=json.loads(result.stdout)
     except (ValueError,UnicodeDecodeError):raise ValueError('Publisher returned an invalid response; no alternative transport was used') from None

@@ -4,13 +4,27 @@ import os,queue,shutil,subprocess,threading,uuid
 from .state import Store,digest,lock
 from .remote import Client,origin
 
-def save_login(home,provider,server,token):
+def save_login(home,provider,server,token,expected_login=None,select=True):
     if provider not in ('github','gogs','gitea') or not token or any(c.isspace() for c in token):raise ValueError('Select a provider and a valid personal access token')
     account={'provider':provider,'origin':origin(server),'token':token};account['login']=Client(account).identity()
+    if expected_login and account['login']!=expected_login:raise ValueError('ACCOUNT_IDENTITY_MISMATCH: the existing CLI login belongs to a different account')
     account['id']=digest({'origin':account['origin'],'provider':provider,'login':account['login']})[:24]
     with lock(home):
-        store=Store(home);value=store.accounts();value['accounts'][account['id']]=account;value['active'][account['origin']]=account['id'];value['epoch']=uuid.uuid4().hex;store.save_accounts(value)
+        store=Store(home);value=store.accounts();value['accounts'][account['id']]=account
+        if select or account['origin'] not in value['active']:value['active'][account['origin']]=account['id']
+        value['epoch']=uuid.uuid4().hex;store.save_accounts(value)
     return {k:v for k,v in account.items() if k!='token'}
+
+def reuse_github_cli_login(home,expected_login=None,select=False):
+    """Reuse the official local CLI login in memory and the existing DPAPI store."""
+    executable=shutil.which('gh')
+    if not executable:raise ValueError('GH_NOT_AVAILABLE: GitHub CLI is optional; use an existing saved publisher account')
+    env={k:v for k,v in os.environ.items() if k.upper() not in ('GH_TOKEN','GITHUB_TOKEN','GH_ENTERPRISE_TOKEN','GITHUB_ENTERPRISE_TOKEN')}
+    flags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0
+    try:value=subprocess.run([executable,'auth','token','--hostname','github.com'],env=env,capture_output=True,timeout=15,creationflags=flags)
+    except (OSError,subprocess.TimeoutExpired):raise ValueError('GH_LOGIN_UNAVAILABLE: preserve saved accounts and inspect the local CLI') from None
+    if value.returncode:raise ValueError('GH_LOGIN_UNAVAILABLE: no usable CLI credential was returned; existing accounts were preserved')
+    return save_login(home,'github','https://github.com',value.stdout.decode().strip(),expected_login,select)
 
 def alive(pid):
     if not isinstance(pid,int) or pid<=0:return False
@@ -73,15 +87,7 @@ def gui(home):
     def signin():
         p,s,t=provider.get(),server.get(),token.get();action(lambda:save_login(home,p,s,t))
     def gh_login():
-        def worker():
-            executable=shutil.which('gh')
-            if not executable:raise ValueError('未安装 GitHub CLI；可直接使用上面的个人访问令牌，插件不强制依赖 gh。')
-            env={k:v for k,v in os.environ.items() if k.upper() not in ('GH_TOKEN','GITHUB_TOKEN','GH_ENTERPRISE_TOKEN','GITHUB_ENTERPRISE_TOKEN')}
-            flags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0
-            value=subprocess.run([executable,'auth','token','--hostname','github.com'],env=env,capture_output=True,timeout=15,creationflags=flags)
-            if value.returncode:raise ValueError('GitHub CLI 尚未登录；请使用上面的个人访问令牌登录。原有插件凭据不变。')
-            return save_login(home,'github','https://github.com',value.stdout.decode().strip())
-        action(worker)
+        action(lambda:reuse_github_cli_login(home,select=True))
     bar=ttk.Frame(frame);bar.pack(fill='x')
     for label,callback in [('验证并保存账号',signin),('复用 GitHub CLI 已登录账号',gh_login),('查看所有账号',lambda:show(Store(home).list_accounts()))]:
         button=ttk.Button(bar,text=label,command=callback);button.pack(side='left',padx=4);buttons.append(button)

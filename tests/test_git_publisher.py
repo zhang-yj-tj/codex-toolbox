@@ -8,6 +8,7 @@ sys.path.insert(0,str(PLUGIN))
 from publisher.state import Store,protect,digest
 from publisher.remote import Client,git,origin
 from publisher.engine import Engine
+from publisher.policy import configure, status
 from publisher.sanitize import build,findings,check_sqlite
 from publisher.examples import create
 from publisher.ui import save_login
@@ -31,7 +32,7 @@ class FakeHost:
     key=self.key(owner,name);host.creates+=1
     if key in host.repos:raise ValueError('DUPLICATE_CREATE')
     directory=host.root/str(len(host.repos));directory.mkdir(parents=True);git(directory,'init','--bare','--quiet')
-    host.repos[key]={'private':private,'directory':str(directory),'description':'此为镜像站；GitHub 原站：'+github_source if account['provider']!='github' else ''}
+    host.repos[key]={'private':private,'directory':str(directory),'description':'此为镜像站；GitHub 原站：'+github_source if account['provider']!='github' and github_source else ''}
    def mirror_notice(self,owner,name,source,metadata):
     if account['provider']=='github':return 'github-original'
     metadata['description']='此为镜像站；GitHub 原站：'+source;return 'description-and-readme'
@@ -42,6 +43,8 @@ class FakeHost:
   return self.repos[(account['origin'],owner,name)]['directory']
  def head(self,repo,account,url,branch):
   data=git(repo,'ls-remote','--heads',self.target(account,url),'refs/heads/'+branch).decode().strip();return data.split()[0] if data else None
+ def dry_run(self,repo,account,url,branch,commit):
+  git(repo,'push','--dry-run',self.target(account,url),commit+':refs/heads/'+branch)
  def push(self,repo,account,url,branch,commit):
   self.pushes+=1
   if account['origin'] in self.fail_before:raise ValueError('GIT_TIMEOUT: synthetic network loss before ref update')
@@ -57,6 +60,7 @@ class PublisherTests(unittest.TestCase):
    self.accounts[name]={'id':name,'provider':provider,'origin':url,'login':'demo-owner','token':'synthetic-'+name+'-credential-value'}
   self.store.save_accounts({'accounts':self.accounts,'active':{a['origin']:a['id'] for a in self.accounts.values()},'epoch':'fixture-epoch'})
   self.host=FakeHost(self.root/'remotes');self.engine=Engine(self.home,self.host.client,self.host)
+  configure(self.home,['original','mirror'],configure(self.home,['original','mirror'])['confirmation_digest'])
  def tearDown(self):self.temp.cleanup()
  def enroll(self):return self.engine.enroll(str(self.project),'demo-project')
  def publish(self):
@@ -111,6 +115,46 @@ class PublisherTests(unittest.TestCase):
   result=self.engine.sync(str(self.project),['gogs']);self.assertEqual(result['state'],'published');self.assertEqual(self.host.pushes,3)
   result=self.engine.sync(str(self.project));self.assertEqual(result['state'],'published');self.assertEqual(self.host.pushes,5)
   targets=self.engine.project_status(str(self.project))['targets'];self.assertEqual(targets[0]['expected'],targets[1]['expected'])
+ def test_scope_requires_real_initial_confirmation_and_ignores_new_login(self):
+  self.store.home.joinpath('publication-platforms.json').unlink()
+  with self.assertRaisesRegex(ValueError,'PUBLICATION_PLATFORMS_REQUIRED'):self.enroll()
+  preview=configure(self.home,['original','mirror']);self.assertFalse(status(self.store)['configured'])
+  with self.assertRaisesRegex(ValueError,'PLATFORM_CONFIRMATION_CHANGED'):configure(self.home,['original','mirror'],'wrong')
+  configure(self.home,['original','mirror'],preview['confirmation_digest'])
+  third={'id':'extra','provider':'gitea','origin':'https://extra.example.invalid','login':'demo-owner','token':'synthetic-extra-token'}
+  saved=self.store.accounts();saved['accounts']['extra']=third;saved['active'][third['origin']]='extra';self.store.save_accounts(saved)
+  self.enroll();self.assertEqual(len(self.engine.prepare(str(self.project))['preview']['targets']),2)
+  configure(self.home,['original','mirror','extra'],configure(self.home,['original','mirror','extra'])['confirmation_digest'])
+  with self.assertRaisesRegex(ValueError,'PROJECT_TARGETS_REQUIRED'):self.engine.prepare(str(self.project))
+  self.engine.switch('extra',str(self.project));plan=self.engine.prepare(str(self.project))
+  self.assertEqual(len(plan['preview']['targets']),3);self.assertEqual(self.engine.execute(plan['operation_id'],plan['plan_hash'])['state'],'published')
+  self.assertEqual(self.host.pushes,3)
+ def test_confirmed_gogs_only_publishes_without_inventing_github_url(self):
+  configure(self.home,['mirror'],configure(self.home,['mirror'])['confirmation_digest'])
+  plan=self.publish();self.assertEqual(plan['state'],'published');self.assertEqual(self.host.pushes,1)
+  self.assertIsNone(plan['preview']['github_source'])
+ def test_old_subset_readback_reconciles_without_skipping_any_default_target(self):
+  self.publish();write(self.project/'main.py','print("next version")')
+  original=self.host.head;fail=[False]
+  def head(repo,account,url,branch):
+   if fail[0] and account['provider']=='github':raise ValueError('GIT_TIMEOUT')
+   return original(repo,account,url,branch)
+  push=self.host.push
+  def push_and_lose_readback(repo,account,url,branch,commit):
+   push(repo,account,url,branch,commit);fail[0]=True
+  with patch.object(self.host,'head',side_effect=head),patch.object(self.host,'push',side_effect=push_and_lose_readback):
+   first=self.engine.sync(str(self.project),['github'])
+   self.assertEqual(first['state'],'unknown')
+  result=self.engine.sync(str(self.project))
+  self.assertEqual(result['state'],'published');self.assertEqual(len(result['preview']['targets']),2)
+  self.assertEqual(len(set(t['expected'] for t in self.engine.project_status(str(self.project))['targets'])),1)
+ def test_pending_multi_platform_plan_does_not_override_explicit_subset(self):
+  self.host.fail_before.add('https://git.example.invalid');first=self.publish();self.assertEqual(first['state'],'partial')
+  self.host.fail_before.clear();before=self.host.pushes
+  result=self.engine.sync(str(self.project),['github']);self.assertEqual(result['state'],'pending_scope_conflict');self.assertEqual(self.host.pushes,before)
+  configure(self.home,['original'],configure(self.home,['original'])['confirmation_digest'])
+  with self.assertRaisesRegex(ValueError,'PENDING_SCOPE_CONFLICT'):self.engine.resume(first['operation_id'])
+  self.assertEqual(before,self.host.pushes)
  def test_live_sqlite_needs_runnable_synthetic_replacement_and_original_is_preserved(self):
   database=self.project/'data/app.db';database.parent.mkdir()
   with closing(sqlite3.connect(database)) as db:
@@ -163,7 +207,7 @@ class PublisherTests(unittest.TestCase):
  def test_switch_preserves_other_accounts_and_repository_owner_but_invalidates_preview(self):
   self.enroll();plan=self.engine.prepare(str(self.project));value=self.store.accounts();value['accounts']['alternate']={**self.accounts['original'],'id':'alternate','login':'demo-second'};self.store.save_accounts(value)
   self.engine.switch('alternate',str(self.project));self.assertEqual(len(self.store.accounts()['accounts']),3)
-  target=self.engine.project_status(str(self.project))['targets'][0];self.assertEqual(target['owner'],'demo-owner');self.assertEqual(target['account_id'],'alternate')
+  target=next(t for t in self.engine.project_status(str(self.project))['targets'] if t['origin']=='https://github.com');self.assertEqual(target['owner'],'demo-owner');self.assertEqual(target['account_id'],'alternate')
   with self.assertRaisesRegex(ValueError,'ACCOUNT_CHANGED'):self.engine.execute(plan['operation_id'],plan['plan_hash'])
   self.assertEqual(self.host.creates,0)
  def test_credentials_are_encrypted_and_login_failure_never_replaces_them(self):
@@ -177,6 +221,78 @@ class PublisherTests(unittest.TestCase):
   result=subprocess.run([sys.executable,'-B',str(PLUGIN/'main.py'),'--home',str(home),'--stdio'],input='\n'.join(json.dumps(x) for x in messages)+'\n',text=True,capture_output=True,timeout=20)
   self.assertEqual(result.returncode,0,result.stderr);responses=[json.loads(line) for line in result.stdout.splitlines()];self.assertTrue({'health','search_github','prepare_forge_action','pull_requests'}.issubset({t['name'] for t in responses[1]['result']['tools']}))
   health=json.loads(responses[2]['result']['content'][0]['text']);self.assertFalse(health['openai_github_required']);self.assertFalse(health['browser_publication_fallback']);self.assertFalse(home.exists())
+
+@unittest.skipUnless(os.name=='nt','Current-user encrypted credentials require Windows')
+class MarketplacePublicationTests(unittest.TestCase):
+ def setUp(self):
+  from publisher.marketplace import ORIGIN,SOURCE
+  self.temp=tempfile.TemporaryDirectory();self.root=Path(self.temp.name);self.repo=self.root/'market';self.repo.mkdir()
+  self.home=self.root/'private';self.store=Store(self.home);self.host=FakeHost(self.root/'remotes')
+  self.accounts={
+   'dogs':{'id':'dogs','provider':'gogs','origin':ORIGIN,'login':'zhang-yj','token':'synthetic-dogs-credential'},
+   'github':{'id':'github','provider':'github','origin':'https://github.com','login':'zhang-yj-tj','token':'synthetic-github-credential'},
+   'extra':{'id':'extra','provider':'gitea','origin':'https://extra.example.invalid','login':'demo-owner','token':'synthetic-extra-credential'}}
+  self.store.save_accounts({'accounts':self.accounts,'active':{a['origin']:a['id'] for a in self.accounts.values()},'epoch':'market-fixture'})
+  self.confirm(['dogs','github'])
+  git(self.repo,'init','--quiet','-b','main');git(self.repo,'remote','add','origin',SOURCE)
+  write(self.repo/'catalog/catalog.json',json.dumps({'marketplace':'codex-toolbox','marketplace_source':SOURCE}));write(self.repo/'README.md','# Fixture')
+  self.before=self.commit('Initial synthetic market')
+  self.urls={}
+  for ident,account in self.accounts.items():
+   client=self.host.client(account);name='codex-toolbox' if ident!='extra' else 'existing-market'
+   client.create(account['login'],name,False);url=client.git_url(account['login'],name);self.urls[ident]=url
+   self.host.push(self.repo,account,url,'main',self.before)
+  self.head=self.commit('Synthetic new release','print("synthetic market update")')
+  # Old marketplace already current in Gogs; GitHub still needs its update.
+  self.host.push(self.repo,self.accounts['dogs'],self.urls['dogs'],'main',self.head)
+ def tearDown(self):self.temp.cleanup()
+ def confirm(self,ids):configure(self.home,ids,configure(self.home,ids)['confirmation_digest'])
+ def commit(self,message,source=None):
+  if source:write(self.repo/'main.py',source)
+  git(self.repo,'add','--all');git(self.repo,'-c','user.name=Demo','-c','user.email=demo@example.invalid','commit','--quiet','-m',message)
+  return git(self.repo,'rev-parse','HEAD').decode().strip()
+ def publish(self,platforms=None):
+  from publisher.marketplace import publish
+  return publish(self.repo,self.home,platforms,self.host.client,self.host)
+ def test_existing_current_gogs_does_not_skip_github_and_repeat_is_noop(self):
+  before=self.host.pushes;result=self.publish()
+  self.assertTrue(result['published']);self.assertEqual(self.host.pushes,before+1)
+  self.assertEqual(len(result['results']),2);self.assertTrue(all(r['remote_head']==self.head for r in result['results'].values()))
+  self.assertFalse(self.publish()['changed']);self.assertEqual(self.host.pushes,before+1)
+ def test_partial_keeps_exact_frozen_commit_and_explicit_scope_never_expands(self):
+  # Make a new update with both destinations initially behind.
+  self.publish();head=self.commit('Next release','print("next")')
+  self.host.fail_before.add('https://github.com')
+  result=self.publish();self.assertEqual(result['state'],'partial')
+  self.host.fail_before.clear();next_head=self.commit('Later release','print("later")')
+  before=self.host.pushes;self.assertEqual(self.publish(['github'])['state'],'pending_scope_conflict');self.assertEqual(self.host.pushes,before)
+  recovered=self.publish();self.assertTrue(recovered['published']);self.assertEqual(recovered['commit'],head);self.assertTrue(recovered['pending_new_commit'])
+  self.assertEqual(self.publish()['commit'],next_head)
+ def test_third_platform_requires_explicit_binding_and_subset_is_preserved(self):
+  from publisher.marketplace import bind
+  self.confirm(['dogs','github','extra']);before=self.host.pushes
+  with self.assertRaisesRegex(ValueError,'MARKETPLACE_TARGET_REQUIRED'):self.publish()
+  self.assertEqual(before,self.host.pushes)
+  kwargs={'repository_root':self.repo,'account_id':'extra','owner':'demo-owner','repository':'existing-market','home':self.home,'client_factory':self.host.client,'transport':self.host}
+  preview=bind(**kwargs);self.assertFalse(preview['bound'])
+  self.assertTrue(bind(**kwargs,confirmation_digest=preview['confirmation_digest'])['bound'])
+  self.assertEqual(len(self.publish()['results']),3)
+  self.commit('Scoped release','print("scope")');before=self.host.pushes
+  self.assertEqual(list(self.publish(['gitea'])['results']),['https://extra.example.invalid']);self.assertEqual(self.host.pushes,before+1)
+ def test_secret_history_or_renamed_runtime_file_blocks_before_write(self):
+  # Reuse a blob already present on both remotes under a forbidden path.
+  (self.repo/'.env').write_bytes((self.repo/'README.md').read_bytes());self.commit('Bad path')
+  before=self.host.pushes
+  with self.assertRaisesRegex(ValueError,'SENSITIVE_PATH'):self.publish()
+  self.assertEqual(before,self.host.pushes)
+ def test_commit_message_is_scanned_even_without_new_blob(self):
+  git(self.repo,'-c','user.name=Demo','-c','user.email=demo@example.invalid','commit','--allow-empty','--quiet','-m','password=fixture-no-secret')
+  before=self.host.pushes
+  # Use an actual known synthetic credential in the message.
+  git(self.repo,'-c','user.name=Demo','-c','user.email=demo@example.invalid','commit','--allow-empty','--quiet','-m',self.accounts['github']['token'])
+  with self.assertRaisesRegex(ValueError,'COMMIT_MESSAGE_REVIEW_REQUIRED'):self.publish()
+  self.assertEqual(before,self.host.pushes)
+
 
 class ScannerTests(unittest.TestCase):
  def test_git_credentials_use_only_scoped_ephemeral_environment(self):

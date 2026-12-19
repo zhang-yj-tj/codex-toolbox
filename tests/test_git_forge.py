@@ -244,6 +244,8 @@ class RepositoryChecks(unittest.TestCase):
  def setUp(self):
   self.temp=tempfile.TemporaryDirectory();self.root=Path(self.temp.name);self.project=self.root/'demo';self.project.mkdir();write(self.project/'main.py','print("synthetic")\n');write(self.project/'README.md','# Messaging robot\nEmail SMS gateway notifications\n')
   self.home=self.root/'private';self.account={'id':'github','provider':'github','origin':'https://github.com','login':'demo-owner','token':'synthetic-token'};Store(self.home).save_accounts({'accounts':{'github':self.account},'active':{'https://github.com':'github'},'epoch':'fixture'})
+  from publisher.policy import configure
+  configure(self.home,['github'],configure(self.home,['github'])['confirmation_digest'])
   self.host=FakeHost(self.root/'remotes')
   from publisher.engine import Engine
   self.engine=Engine(self.home,self.host.client,self.host)

@@ -34,7 +34,7 @@ class ImporterTests(unittest.TestCase):
         import sys
         sys.path.insert(0,sys_path)
         import publisher_bridge
-        with tempfile.TemporaryDirectory() as directory,patch.object(module.sys,'argv',['main.py','publish','--repo',directory]),patch.object(publisher_bridge,'invoke',return_value={'published':True,'transport':'git-publisher'}) as invoke,patch.object(module,'publish',side_effect=AssertionError('old transport must not run')),patch.object(module.sys,'stdout',io.StringIO()):
+        with tempfile.TemporaryDirectory() as directory,patch.object(module.sys,'argv',['main.py','publish','--repo',directory]),patch.object(publisher_bridge,'invoke',return_value={'published':True,'transport':'git-publisher'}) as invoke,patch.object(module,'git',side_effect=AssertionError('old Git transport must not run')),patch.object(module.sys,'stdout',io.StringIO()):
             module.main()
         self.assertEqual(invoke.call_args.args[0],'publish_marketplace')
     def test_first_install_bootstrap_precedes_shared_login_and_never_uses_a_second_password(self):
@@ -154,45 +154,14 @@ class ImporterTests(unittest.TestCase):
         self.assertEqual(env["GIT_CONFIG_KEY_2"],"http." + module.SOURCE + ".extraHeader")
         self.assertNotIn("synthetic-not-real",json.dumps(env))
 
-    def test_github_destination_rejected_before_credentials(self):
-        with tempfile.TemporaryDirectory(prefix="importer-publish-") as directory:
-            repo = Path(directory)
-            (repo / "catalog").mkdir()
-            (repo / "catalog/catalog.json").write_text(json.dumps({"marketplace":"codex-toolbox","marketplace_source":module.SOURCE}))
-            calls = []
-            def fake_git(path,*args,**kwargs):
-                calls.append(args)
-                if args == ("rev-parse","--show-toplevel"):
-                    return str(repo)
-                return "https://github.com/owner/market.git"
-            with patch.object(module,"git",fake_git),patch.object(module.Store,"load",side_effect=AssertionError("credential must not be read")):
-                with self.assertRaisesRegex(ValueError,"Gogs URL"):
-                    module.publish(repo,module.Store(repo / "unused"))
-            self.assertFalse(any(args[0] == "push" for args in calls))
-
-    def test_publish_lost_response_reconciles_and_repeat_is_noop(self):
-        with tempfile.TemporaryDirectory(prefix="importer-publish-") as directory:
-            repo = Path(directory)
-            (repo / "catalog").mkdir()
-            (repo / "catalog/catalog.json").write_text(json.dumps({"marketplace":"codex-toolbox","marketplace_source":module.SOURCE}))
-            remote = ["a"*40]
-            pushes = []
-            def fake_git(path,*args,**kwargs):
-                if args == ("rev-parse","--show-toplevel"): return str(repo)
-                if args[0] == "remote": return module.SOURCE
-                if args[0] == "status": return ""
-                if args[0] == "branch": return "main"
-                if args == ("rev-parse","HEAD"): return "b"*40
-                if args[0] == "ls-remote": return remote[0] + "\trefs/heads/main"
-                if args[0] == "push":
-                    self.assertEqual(args,("push",module.SOURCE,"HEAD:refs/heads/main"))
-                    self.assertEqual(kwargs["password"],"synthetic-password")
-                    pushes.append(args)
-                    remote[0] = "b"*40
-                    raise module.subprocess.TimeoutExpired("git",120)
-                raise AssertionError(args)
-            with patch.object(module,"git",fake_git),patch.object(module,"check_password",lambda value:None):
-                result = module.publish(repo,MemoryStore("synthetic-password"))
-                self.assertTrue(result["reconciled_after_transport_error"])
-                self.assertFalse(module.publish(repo,MemoryStore())["changed"])
-            self.assertEqual(len(pushes),1)
+    def test_publish_routes_default_and_explicit_scope_only_through_verified_git_plugin(self):
+        import sys
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as directory:
+            repo=Path(directory)
+            with patch.dict(sys.modules,{'publisher_bridge':SimpleNamespace(invoke=lambda *args,**kwargs: (args,kwargs))}):
+                args,kwargs=module.publish(repo)
+                self.assertEqual(args,('publish_marketplace',{'repository_root':str(repo.resolve())}))
+                self.assertEqual(kwargs,{'repo':repo})
+                args,kwargs=module.publish(repo,['github'])
+                self.assertEqual(args[1]['platforms'],['github'])

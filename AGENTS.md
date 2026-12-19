@@ -1,6 +1,6 @@
 # Codex Toolbox development
 
-- Release destination: the owner's self-hosted Gogs only (`https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox.git`, main). The owner ended GitHub mirroring on 2026-12-14. Do not push updates, releases or plugin imports to GitHub. Existing GitHub history is an archive; validate locally rather than requiring a new GitHub Actions run. This does not authorize changing installed clients or their marketplace configuration.
+- Release destinations: use git-publisher and the owner’s confirmed persistent publication platform list. Default to every confirmed platform; explicit task-specific subsets and a confirmed single platform are supported. Established codex-toolbox repositories are Gogs (installation source, origin and main) and GitHub (existing main). Additional platforms require an actual configured repository and identity. Publish only reviewed same-history fast-forwards; verify each selected ref. Local installation/configuration is a separate task.
 - Windows-first, Python 3.11+, standard library only at runtime. Root `main.py` is the canonical desktop/CLI entry. Keep the management plugin independently runnable using its own `main.py`.
 - Read `docs/architecture.md` and `docs/catalog-format.md` before changing installation state or recipes.
 - Do not run user-level installs, native Codex registration, login startup, or real server deployment merely to test code. Use explicit `--home` paths in a disposable test directory.

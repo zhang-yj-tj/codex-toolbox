@@ -16,19 +16,23 @@ def tools():
       tool('login','Open/reuse the native multi-platform login window. Enter tokens only there; never send passwords/tokens through chat or tool arguments.'),
       tool('switch_account','On explicit account-switch request, select a saved identity. Optional project switches its credentials for this origin, preserving its exact repository owner; adding a new origin requires first-publication approval.',{'account_id':s,'project':s},['account_id']),
       tool('logout','Only on explicit logout request: remove this one saved account, retaining every other platform/account. Does not revoke the server token.',{'account_id':s},['account_id']),
-      tool('enroll_project','On first explicit publication request, register this project and every currently active platform. New repositories default to public; private=true is allowed only on the user\'s explicit private-repository request. Persist an AGENTS.md rule for automatic updates after future verified fixes. Non-GitHub targets need an exact GitHub original URL; derive it from the GitHub target or supply github_source. No remote write.',{'project':s,'name':s,'private':{'type':'boolean','default':False,'description':'Public by default. Set true only when the user explicitly requests a private repository.'},'github_source':s},['project','name']),
+      tool('publication_platforms','Read the confirmed persistent publication platform/account list and saved identities, without secrets.',read=True),
+      tool('configure_publication_platforms','On the owner’s one-time or explicit revised platform selection, prepare the exact account list; save only with the provided confirmation_digest after the owner approves it. Ordinary login never expands the list.',{'account_ids':platforms,'confirmation_digest':s},['account_ids']),
+      tool('reuse_github_cli_login','Reuse the official local GitHub CLI credential, validate the actual identity and save encrypted. Does not change an existing default identity or publication scope.',{'expected_login':s}),
+      tool('enroll_project','On first explicit publication request, register this project and every confirmed publication platform. New repositories default to public; private=true is allowed only on the user\'s explicit private-repository request. Persist an AGENTS.md rule for automatic updates after future verified fixes. Derive GitHub original URL from its target when configured; otherwise use an actual original if known. No remote write.',{'project':s,'name':s,'private':{'type':'boolean','default':False,'description':'Public by default. Set true only when the user explicitly requests a private repository.'},'github_source':s},['project','name']),
       tool('project_status','Read project targets and continuous-publication enrollment.',{'project':s},['project'],True),
       tool('scan_project','Build and scan a temporary source-only export; no upload, original database deletion, Git history copy or browser.',{'project':s},['project'],True),
       tool('create_database_example','Read only SQLite table metadata, generate new synthetic rows and a double-click main.py example, validate it in memory, and register its paths. Never reads/copies live application rows or overwrites an existing example.',{'project':s,'database':s,'output':s},['project','database']),
-      tool('prepare_publish','Scan/freeze source and verify every bound target by default. Only use platforms (provider names or exact origins) if the user explicitly limits this publication. No remote mutation.',{'project':s,'platforms':platforms},['project']),
+      tool('prepare_publish','Scan/freeze source and verify every confirmed applicable target by default. Use platforms (provider names or exact origins) only for an explicit subset. No remote mutation.',{'project':s,'platforms':platforms},['project']),
       tool('publish_project','Execute the exact sanitized plan. First publication/repository creation needs real user approval of its full preview, expressed by that plan_hash; never invent this approval. Subsequent approved-target code updates do not need confirmation.',{'operation_id':s,'confirmation_digest':s},['operation_id']),
-      tool('sync_project','After completing authorized project fixes and checks, update every bound platform by default. platforms may restrict this call only on explicit user instruction. First publication returns a human-approval preview.',{'project':s,'platforms':platforms},['project']),
+      tool('sync_project','After completing authorized project fixes and checks, update every confirmed publication platform by default. platforms may restrict this call only on explicit user instruction. First publication returns a human-approval preview.',{'project':s,'platforms':platforms},['project']),
       tool('publication_status','Read back existing remote refs without publishing or creating another repository.',{'operation_id':s},['operation_id'],True),
       tool('resume_publication','Read the existing target first, then resume only the same approved commit/repository unique owner-name key. Never creates a differently named retry repository, changes identity, or force-pushes.',{'operation_id':s},['operation_id']),
       tool('check_similar_repositories','Compare complete owned personal GitHub inventories including private visibility, project name/README and candidate READMEs. New repository confirmation must include this report.',{'project':s},['project'],True),
       tool('bind_existing_repository','On explicit reuse choice, bind an existing repository using an empty sanitized branch. Preserves existing branches/history; first-publication preview is still required.',{'project':s,'account_id':s,'owner':s,'name':s,'branch':s},['project','account_id','owner','name']),
       tool('reuse_importer_login','Reuse the original encrypted Gogs importer credential by reference, without asking or copying a password. Fixed owner marketplace only.'),
-      tool('publish_marketplace','Publish reviewed existing codex-toolbox main to its fixed Gogs origin using this Git plugin. Does not enroll, create, mirror to GitHub or upload unrelated source.',{'repository_root':s},['repository_root']),
+      tool('publish_marketplace','Publish the reviewed codex-toolbox commit to all confirmed existing marketplace repositories by default; explicit platforms may limit this call. Checks all remote heads, permissions and ancestry before a non-force push and verifies each ref.',{'repository_root':s,'platforms':platforms},['repository_root']),
+      tool('bind_marketplace_repository','Prepare or save an explicitly chosen existing marketplace repository/branch for a confirmed platform. Verify the real account, visibility, same-history ancestry and exact preview. Never creates a repository.',{'repository_root':s,'account_id':s,'owner':s,'repository':s,'branch':s,'confirmation_digest':s},['repository_root','account_id','owner','repository']),
       tool('marketplace_feedback','Remote Issue transport for the importer: read/find/create/update/append/reopen/verified close in the fixed Gogs repository. Problem writes finish OPEN, reopening closed reports automatically. Automatic policy; no human confirmation. Requires report identity markers, sanitized content and verification for closure.',{'action':{'type':'string','enum':['find','status','create','update','append','reopen','close']},'record':{'type':'object'}},['action','record']),
       tool('pull_project','On explicit pull request, fetch the exact authenticated source and fast-forward the clean current branch. No stash/reset, merge commits, forced checkout, or source overwrite when dirty.',{'project':s,'account_id':s,'owner':s,'repository':s,'branch':s},['project','account_id','owner','repository'])]
     from publisher.forge import tools as forge_tools
@@ -69,10 +73,19 @@ def dispatch(home,name,args):
             value['epoch']=uuid.uuid4().hex;store.save_accounts(value)
             return {'logged_out':bool(account),'other_accounts_preserved':True}
     engine=Engine(home)
+    if name=='publication_platforms':
+        from publisher.policy import status
+        return status(store)
+    if name=='configure_publication_platforms':
+        from publisher.policy import configure
+        return configure(home,**args)
+    if name=='reuse_github_cli_login':
+        from publisher.ui import reuse_github_cli_login
+        return reuse_github_cli_login(home,**args)
     if name=='reuse_importer_login':
         from publisher.legacy import reuse
         return reuse(home)
-    if name in ('publish_marketplace','marketplace_feedback','pull_project'):
+    if name in ('publish_marketplace','bind_marketplace_repository','marketplace_feedback','pull_project'):
         from publisher.marketplace import dispatch as market_dispatch
         return market_dispatch(home,name,args)
     if name=='scan_project':

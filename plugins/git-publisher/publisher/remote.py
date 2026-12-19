@@ -137,5 +137,7 @@ class Transport:
         sha=output.split()[0]
         if not re.fullmatch('[0-9a-f]{40,64}',sha):raise ValueError('Invalid remote reference response')
         return sha
+    def dry_run(self,repo,account,url,branch,commit):
+        return git(repo,'push','--dry-run','--porcelain',url,commit+':refs/heads/'+branch,account=account,remote=url,timeout=120)
     def push(self,repo,account,url,branch,commit):
-        return git(repo,'push','--porcelain',url,commit+':refs/heads/'+branch,account=account,remote=url)
+        return git(repo,'push','--porcelain',url,commit+':refs/heads/'+branch,account=account,remote=url,timeout=120)

@@ -1,4 +1,4 @@
-# git-publisher 0.2.4
+# git-publisher 0.2.5
 
 Issue #2/#10：固定市场 list_issues/read_issue 直接复用原生 Gogs HTTP/CSRF 适配；API 认证方式与凭据失效分别处理。 真实与隔离验收范围见仓库 docs/open-issues-20261217.md；市场发布不等于本机已安装或当前会话加载。
 
@@ -15,7 +15,9 @@ Issue #2/#10：固定市场 list_issues/read_issue 直接复用原生 Gogs HTTP/
 
 Issue两个人工断点已取消：允许自动提出、编辑、补充；原复现实际验证修复后记录思路和证据再自动关闭。未验证只补充并保持打开。PR等操作明确要求后执行，不重复确认。动作加密回执、逻辑request_id和marker处理重复/丢响应；状态不明先核验，不新ID重发。
 
-导入器0.3.0首次引导安装本插件，所有后续发布/Issue由本插件执行。固定旧市场密码按引用复用原DPAPI文件，不重复输入；市场仍只更新Gogs main，不自动变为Github镜像。Gogs原生表单使用HTTP/CSRF，无浏览器上传；Token不足或未知API明确报告。GitHub常用能力不等于全部管理员/安全/Projects等产品功能；Gogs PR/Actions当前不支持。
+导入器0.3.0首次引导安装本插件，所有后续发布/Issue由本插件执行。固定旧市场密码按引用复用原DPAPI文件，不重复输入；市场安装继续取Gogs，发布默认同步所有确认平台，包含既有同源GitHub main。Gogs原生表单使用HTTP/CSRF，无浏览器上传；Token不足或未知API明确报告。GitHub常用能力不等于全部管理员/安全/Projects等产品功能；Gogs PR/Actions当前不支持。
+
+由所有者首次确认并持久保存实际发布的平台清单，以后默认同步全部；明确单次选择子集与长期只有一个平台均受支持。身份复用可通过 reuse_github_cli_login 调用现有官方 gh 登录。
 
 独立的本地 MCP + 自动选择 Skill。通过自己的 Git/API 发布到 GitHub、Gogs/Gitea；不要求 OpenAI GitHub 插件，不通过浏览器上传源码。
 

@@ -1,16 +1,20 @@
 # Codex Toolbox · 我的个人工具库
 
+> **GitHub 原站**：[zhang-yj-tj/codex-toolbox](https://github.com/zhang-yj-tj/codex-toolbox)
+>
+> **非 GitHub 平台声明：此为镜像站。** 在 Gogs 等平台查看本项目时可通过上述地址访问 GitHub 原站。
+
 工具库管理器 **0.3.0** 新增[可选反重力管理](docs/toolbox-antigravity.md)：安装并启用Codex插件 `antigravity-bridge` 后，才显示反重力资源仓库、原生已装列表和安装/更新/卸载/启停。未安装时保留Codex界面，bridge自身仍正常列在Codex市场里；不自动安装依赖。实际安装状态来自原生CLI，显示名称与功能概述来自对应manifest。
 
 
 新增 [Windows 共用控制器（实验版）](plugins/windows-cowork/README.md) **0.1.0**：复用 Windows-MCP 的 UIA 核心，默认在普通桌面启动任务栏可见窗口，不请求激活或置顶；多个聊天通过窗口租约避免交叉编辑。支持标准控件后台消息、UIA 查询和拥有窗口截图，明确选择时可使用私有桌面。shared 下禁止可能自行聚焦的纯 UIA 写入，不能保证所有软件都支持后台控制。已实测两个普通窗口并发操作和任务栏合并图标，以及两个 private WPF 窗口；未安装本机。
 
 
-当前问题修复版本：git-publisher **0.2.4**、plugin-importer **0.3.3**、isolated-browser / antigravity-bridge / owner-ops **0.1.2**、toolbox-manager **0.2.7**。覆盖 Gogs 共享认证、移动视口、CLI续接、Windows长命令和并发安装；验收见 [打开问题修复记录](docs/open-issues-20261217.md)。历史发布记录保留。
+当前问题修复版本：git-publisher **0.2.5**、plugin-importer **0.3.4**、isolated-browser / antigravity-bridge / owner-ops **0.1.2**、toolbox-manager **0.2.7**。覆盖 Gogs 共享认证、移动视口、CLI续接、Windows长命令和并发安装；验收见 [打开问题修复记录](docs/open-issues-20261217.md)。历史发布记录保留。
 
 仓库已转至个人账号 **zhang-yj**：[当前仓库](https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox)。本次全部上架插件已更新地址与补丁版本，见[迁移与版本记录](docs/owner-migration.md)。已安装旧副本需要按新主源更新；发布本身不修改客户端配置。
 
-[我的 Git 发布器](plugins/git-publisher/README.md) 0.2.3：新仓库默认公开，明确指定时允许私有；独立GitHub/Gogs/Gitea连接，补齐搜索、Issue编辑补充/验证关闭、PR/分支/Release/CI与快进拉取；个人仓库查重纳入首次建仓确认，后续修复自动同步；保留脱敏历史、SQLite虚构示例及镜像原站说明。不依赖OpenAI GitHub插件，不回退网页上传。第一版Windows、可检查文本源码，其他数据库/二进制需适配后才发布。
+[我的 Git 发布器](plugins/git-publisher/README.md) 0.2.5：新仓库默认公开，明确指定时允许私有；独立GitHub/Gogs/Gitea连接，补齐搜索、Issue编辑补充/验证关闭、PR/分支/Release/CI与快进拉取；个人仓库查重纳入首次建仓确认，后续修复自动同步；保留脱敏历史、SQLite虚构示例及镜像原站说明。不依赖OpenAI GitHub插件，不回退网页上传。第一版Windows、可检查文本源码，其他数据库/二进制需适配后才发布。
 
 新增 [反重力协作中枢](plugins/antigravity-bridge/README.md) **0.1.1**：官方 agy CLI 的独立 MCP、两份功能 Skill 和可双击登录界面；提供消息、共享文件、原生插件管理、额度及防卡死。使用时机与任务范围由用户决定，不预设任务分类或双方分工。低于30%提示后继续已授权调用，耗尽或连续两轮无改善停止。见[方案与验证](docs/antigravity-bridge.md)。
 
@@ -22,7 +26,7 @@
 
 新增 [MifBlender · Blender 参数控制](plugins/mifblender/README.md) 0.1.1：独立接入官方 1.5.5 原包，覆盖建模、材质、节点、动画和渲染。固定关闭生成式，不分发修改版服务端；其 Windows x64/Python 3.12 配套环境由插件安装引导准备，不是管理器 python-http 服务。仅发布市场包不等于安装或 Blender 实测完成。
 
-plugin-importer 0.3.2 首次引导安装Git发布器，发布和Issue统一代理；复用原DPAPI密码文件。Issue提出、关闭的人工断点已取消，自动维护详细可复现报告；新建/编辑/补充后保证打开，关闭的原条目自动重开，新内容使旧关闭依据失效。单独重新实测当前问题后才关闭。chaoxing-toolbox / chaoxing-browser 0.1.1 修复登录后课程菜单、作业导航和瞬时 iframe 读取错误；仍保留学生最终提交确认，真实学校租户兼容性需测试账号复验。
+plugin-importer 0.3.4 首次引导安装Git发布器，发布和Issue统一代理；复用原DPAPI密码文件。Issue提出、关闭的人工断点已取消，自动维护详细可复现报告；新建/编辑/补充后保证打开，关闭的原条目自动重开，新内容使旧关闭依据失效。单独重新实测当前问题后才关闭。chaoxing-toolbox / chaoxing-browser 0.1.1 修复登录后课程菜单、作业导航和瞬时 iframe 读取错误；仍保留学生最终提交确认，真实学校租户兼容性需测试账号复验。
 
 chaoxing-toolbox / chaoxing-browser **0.3.1** 支持共享账号的无头后台：临时可见窗口完成认证后转后台，两端读取课程作业；后台退出或服务重启后恢复当前会话。保留 0.2.0 的当前 shared 配置，支持显式退出换号、模式请求去重及旧计划失效；平台角色权限和学生提交确认不变。Windows 会话恢复检查点使用当前用户 DPAPI；仍需 Chrome/Edge，真实平台无头兼容性需分别验收。更新时需同时更新插件与服务。见[共享账号与后台设计](docs/chaoxing-shared-account.md)。
 
@@ -86,7 +90,7 @@ codex plugin add toolbox-manager@codex-toolbox
 
 它会先读取实际包及调用链，统一将所有运行时 Skill 设置为允许自动选择，再报告 Skill、MCP、脚本和服务中的人工确认断点。发现断点后，由所有者决定保留导入、具体改造或暂缓；外部实现不可检查的限制也会报告。导入记录保存在插件的 `IMPORT_REVIEW.md`，不会因此自动安装本机插件。
 
-允许自动选择不保证每次对话都会调用，也不关闭 Codex 或账号的外部审批。详见 [导入 Skill](plugins/plugin-importer/skills/import-plugin/SKILL.md)。该流程依赖实际包审阅和所有者决定，静态搜索不能证明不存在任何运行时断点。0.1.3 固定 Gogs 发布地址和用户名 zhang-yj；首次安装引导以本地遮罩窗口询问密码，当前 Windows 用户 DPAPI 加密保存后复用，不再同步 GitHub。详见 [Gogs 发布与凭据](plugins/plugin-importer/skills/import-plugin/references/gogs-publishing.md)。
+允许自动选择不保证每次对话都会调用，也不关闭 Codex 或账号的外部审批。详见 [导入 Skill](plugins/plugin-importer/skills/import-plugin/SKILL.md)。该流程依赖实际包审阅和所有者决定，静态搜索不能证明不存在任何运行时断点。0.1.3 固定 Gogs 发布地址和用户名 zhang-yj；首次安装引导以本地遮罩窗口询问密码，当前 Windows 用户 DPAPI 加密保存后复用。0.3.4 起默认同步已确认平台清单。详见 [Gogs 发布与凭据](plugins/plugin-importer/skills/import-plugin/references/gogs-publishing.md)。
 
 0.1.1 增加最终包发布门槛：改造后重新审查全部断点及新增/删除项；每项处理对应可核对的所有者决定；有未决项或不符合所有者数量/触发条件限定时只保留草稿。满足已有发布请求后自主发布，不另加一次总审批。
 
@@ -190,7 +194,9 @@ MIT License。
 
 ## 自建 Git 主源
 
-唯一更新与发布地址为 https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox.git 。所有者于 2026-12-14 停止 GitHub 镜像同步；GitHub 仅保留已有历史，后续插件导入、修改、版本和发布均只进入自建 Gogs。`catalog/catalog.json` 的 `marketplace_source` 可配置为其他 HTTP(S)/SSH Git 地址；不在 URL 中存密码或 token。管理器 0.2.1 将来源保存到准备记录，register 使用相同来源；refresh 从配置来源 fetch，不依赖 checkout 的 origin。插件仍只有一个逻辑市场，不生成本地市场。
+**安装主源**：Gogs https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox.git 。
+
+发布由 Git 发布器按所有者确认并持久保存的长期平台清单执行。默认同步每个平台，明确指定时可临时选择子集；本市场已知的既有同历史目标为 Gogs/GitHub 的 main。新增平台必须绑定实际仓库。catalog.marketplace_source 用于安装并维持唯一逻辑市场。
 
 已注册 GitHub 来源的客户端不会在这次服务器部署中被修改。以后切换同名市场来源需单独执行客户端迁移；不要把两个地址当成两套市场同时安装同名插件。
 

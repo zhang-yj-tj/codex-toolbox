@@ -25,9 +25,15 @@ def local_context(root,name):
         except ValueError:pass
     return {'name':name,'description':description,'readme':readme,'root_name':root.name}
 
-def audit(home,project,name,client_factory=Client):
-    store=Store(home);saved=store.accounts();profiles=[store.account(ident) for ident in saved['accounts'] if saved['accounts'][ident]['provider']=='github']
-    if not profiles:raise ValueError('GITHUB_INVENTORY_REQUIRED: log in to personal GitHub before a new repository preview; no partial/no-login absence claim')
+def audit(home,project,name,client_factory=Client,platforms=None):
+    store=Store(home)
+    from .policy import configured,scope
+    # A restricted publication still checks the actual configured personal
+    # GitHub account(s) before first creation. Exact non-GitHub destinations
+    # are checked by Engine.prepare; legacy Gogs has no full token inventory.
+    github=[choice for choice in configured(store) if choice['provider']=='github']
+    choices=github or scope(store,platforms)
+    profiles=[store.account(choice['id']) for choice in choices]
     context=local_context(project,name);wanted=terms(name+' '+context['root_name']+' '+context['description']+' '+context['readme'][:12000]);inventories=[];candidates=[]
     normalized=lambda value:re.sub(r'[^a-z0-9\u4e00-\u9fff]','',value.casefold())
     for account in profiles:
@@ -52,7 +58,7 @@ def audit(home,project,name,client_factory=Client):
             if similarity>=.55 or score>=.35 or len(shared)>=6:
                 candidates.append({'account_id':account['id'],'full_name':account['login']+'/'+repo['name'],'url':client.origin+'/'+account['login']+'/'+repo['name'],'private':bool(repo.get('private')),'archived':bool(repo.get('archived')),'description':repo.get('description') or '',
                   'score':round(score,3),'reasons':{'name_similarity':round(similarity,3),'shared_terms':sorted(overlap|shared)[:16],'readme_inspected':True},'readme_digest':digest(text)})
-        inventories.append({'account_id':account['id'],'origin':account['origin'],'login':account['login'],'repository_count':len(repos),'metadata_digest':digest(sorted(metadata,key=lambda r:r['name']))})
-    return {'complete':True,'checked_at':time.time(),'accounts':inventories,'candidates':sorted(candidates,key=lambda r:r['score'],reverse=True),'local_context_digest':digest(context),'method':'all owned repository metadata + top 12 candidate READMEs per account','choice':'reuse an existing repository or explicitly create a new one in the first-publication approval'}
+        inventories.append({'account_id':account['id'],'origin':account['origin'],'login':account['login'],'repository_count':len(repos),'visibility_coverage':'verified-public-and-private-counts' if account['provider']=='github' else 'provider-inventory-visible-to-account','metadata_digest':digest(sorted(metadata,key=lambda r:r['name']))})
+    return {'complete':True,'checked_at':time.time(),'accounts':inventories,'candidates':sorted(candidates,key=lambda r:r['score'],reverse=True),'local_context_digest':digest(context),'method':'all visible owned repository metadata + top 12 candidate READMEs per checked account; GitHub public/private coverage verified when applicable','choice':'reuse an existing repository or explicitly create a new one in the first-publication approval'}
 
 def fingerprint(report):return digest({k:v for k,v in report.items() if k!='checked_at'})

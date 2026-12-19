@@ -5,13 +5,13 @@ description: Inspect actual Skill/MCP plugin packages before importing or updati
 
 # 插件导入与改造
 
-本工具库唯一更新地址为 **Gogs（所有者称 dogs）`https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox.git`**，分支 `main`，原生市场名 `codex-toolbox`，发布用户名固定为 **`zhang-yj`**。后续导入、修改、更新只发布到此 Gogs，不推送 GitHub、不创建 GitHub PR/Release、不继续镜像；旧 GitHub 仅保留历史。`catalog/catalog.json.marketplace_source` 及 checkout 的 origin fetch/push 地址应与上述来源一致；不匹配时报告未完成，不静默改目标或客户端配置。本 Skill 负责检查、改造和入库，不因普通导入安装被导入插件；所有者明确要求的例外是本导入器首次引导安装 git-publisher 依赖。不创建第二个本地市场。
+本工具库唯一安装主源为 **Gogs（所有者称 dogs）[codex-toolbox](https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox.git)**，分支 main，原生市场名 codex-toolbox，账号 zhang-yj。发布调用 Git 发布器已确认的长期平台清单，默认同步所有平台；用户明确指定时才临时选择子集，长期只有一个平台也正常运行。现有同历史仓库包括上述 Gogs 和 [GitHub 原站](https://github.com/zhang-yj-tj/codex-toolbox)，已明确决定的平台无需重复确认。新增目标需真实身份与已有仓库预览，首次建仓沿原批准规则。catalog.marketplace_source 与 checkout origin 始终维持既定 Gogs 安装源，不创建第二个本地市场。普通导入不安装业务插件；首次引导安装 git-publisher 依赖为已授权行为。
 
 用户反馈市场插件故障，或当前任务遇到插件失败时，使用同包的 [问题反馈与修复跟踪](../report-plugin-problem/SKILL.md) 自动整理本地脱敏草稿；所有者已明确改用 Gogs Issue，不创建反馈分支或 PR，代码修改直接在 main 原源码进行。所有者最新决定取消 Issue 提出、关闭两个人工断点：可自动提出、编辑和补充真实问题；实际复验修复后记录修复思路和证据再关闭。提出、再次提交、编辑或增补后必须读回 open，关闭的原条目自动重开；补充使旧关闭依据失效。未复验只补充进展、不关闭，不把提版本当修复。
 
 ## 首次安装、Git 依赖与凭据
 
-本插件 onboardingSkill 指向本 Skill。首次安装引导必须先选定现有 Gogs 市场 checkout，调用工具库管理器安装/复用 **git-publisher 0.2.4+**，核对版本、内容摘要、原生登记与实际工具加载；不能把 prepared 说成已加载。然后运行本插件根 `main.py setup --repo <市场根>`。setup 的依赖引导会通过管理器注册 Git 插件，不另建市场；已匹配的安装复用，不反复安装。宿主未执行 onboarding 时首次使用补做，不声称靠 manifest 即可强制安装窗口自动出现。当前任务仅更新市场时，不为测试触发真实安装。
+本插件 onboardingSkill 指向本 Skill。首次安装引导必须先选定现有 Gogs 市场 checkout，调用工具库管理器安装/复用 **git-publisher 0.2.5+**，核对版本、内容摘要、原生登记与实际工具加载；不能把 prepared 说成已加载。然后运行本插件根 `main.py setup --repo <市场根>`。setup 的依赖引导会通过管理器注册 Git 插件，不另建市场；已匹配的安装复用，不反复安装。宿主未执行 onboarding 时首次使用补做，不声称靠 manifest 即可强制安装窗口自动出现。当前任务仅更新市场时，不为测试触发真实安装。
 
 `publisher_bridge.py` 从明确选定的市场 catalog 或管理器真实回执发现 Git 插件，并校验内容摘要和最低版本；不猜缓存路径、不编辑缓存。MCP 尚未加载时调用同一个已校验插件的 JSON stdin CLI，不回退浏览器或 OpenAI GitHub 插件。缺少市场 checkout 时先按 manage-toolbox 选择/取得既有 Gogs 主源，再继续安装；不静默采用 GitHub 或第二个本地市场。
 
@@ -66,7 +66,7 @@ Git 插件的 `reuse_importer_login` 按引用共用上述原文件，不复制�
 - 按市场现有 portable `plugin.json`、`skills/`、`mcp.json`、服务契约适配；服务所需路径/凭据使用公开支持的配置机制，不改 Codex 缓存。缺少必要信息时如实列出。
 - 在插件包保存 `IMPORT_REVIEW.md`（模板生成的事实报告，去掉说明占位文字），记录检查覆盖、自动调用变更、逐项决定、实际改造和验证结果。不要写入密钥、用户私有路径或对话原文。无断点也要记录检查范围及“在该范围内未发现”。
 - 更新 `.agents/plugins/marketplace.json` 与 `catalog/catalog.json`，提升变更插件的版本并保留原包许可。遵守实际目录规范，不用修改同名本机插件代替发布。
-- 检查/测试通过且最终断点无未决项后，在市场 checkout 提交本次已审阅文件，再运行插件根 `main.py publish --repo <市场根目录>`。兼容入口由 Git 插件复用原加密凭据，仅快进推送既有 Gogs main 并读回远端提交；禁止 force、GitHub 镜像和无关 refs。超时先查远端提交，不能因返回超时重复推送或报告失败。
+- 检查/测试通过且最终断点无未决项后，在市场 checkout 提交本次已审阅文件，再运行插件根 `main.py publish --repo <市场根目录>`。兼容入口由 Git 插件复用原加密凭据，先核对长期平台清单，逐端验证固定提交和同源历史，仅快进推送所选既有仓库并读回；部分完成保留同一冻结提交及范围，不重推成功端。禁止 force 和无关 refs。超时先查远端提交，不能因返回超时重复推送或报告失败。
 - 运行根 `main.py lock-catalog`、`main.py validate`、相关 Skill 结构校验和仓库要求的测试。按实际改动验证允许自动选择的配置、所有运行时 Skill、保留/改造断点、服务失败和重复操作。测试使用临时 HOME/CODEX_HOME；未经安装请求不操作用户真实配置。
 - 发布前执行上面的最终包门槛，不能用“所有断点已覆盖”的总括结论替代逐项依据。所有运行时 Skill 明确允许自动选择；审批断点/无法审查项的适用决定与最终包、依赖、版本相符；未决项为零并符合所有者限定后才发布。用户只要检查或草稿时不发布。
 - 完成相关插件修复/更新和验证后，主动运行插件根 `main.py feedback check --repo <市场根>`，检查已有问题记录并用 sync 只读核对；发现适用的已修复问题，按同包反馈 Skill 自动编辑/补充记录，实际复验修复后写入修复思路、提交与验证再关闭；未验证保留打开。不得仅因版本提升自动关闭，不再设置 Issue 人工等待点。

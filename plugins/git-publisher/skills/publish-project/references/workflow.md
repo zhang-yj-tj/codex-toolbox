@@ -6,7 +6,7 @@ Windows、Python3.11+、Git for Windows。运行时只用 Python 标准库。无
 
 双击插件根 main.py 进入原生账号管理窗口；安装引导执行同一 main.py setup。平台支持 GitHub.com、GitHub Enterprise、HTTPS 根地址的 Gogs/Gitea。当前不支持 SSH 私钥认证、子路径部署或任意 Git 托管商的未知 API；不能把一个 Git URL 假当所有厂商 API 均兼容。
 
-正常路径：health → accounts(probe=true) → 必要时 login → 首次 enroll_project → 必要时 create_database_example → prepare_publish → 展示预览/用户首次批准 → publish_project。后续代码修复且检查通过：sync_project。platforms 可选 provider（github/gogs/gitea）或已绑定完整 origin，仅按用户本次明确范围传；省略则全部。
+正常路径：health → accounts(probe=true) → 必要时 login → publication_platforms → 首次确认/保存 configure_publication_platforms → 首次 enroll_project → 必要时 create_database_example → prepare_publish → 展示预览/用户首次批准 → publish_project。后续代码修复且检查通过：sync_project。platforms 可选 provider（github/gogs/gitea）或已确认且绑定的完整 origin，仅按用户本次明确范围传；省略则已确认长期清单全部。
 
 MCP 尚未加载时，复用实际安装目录 ENTRY 的同一 CLI；保存不含秘密的请求文件：
 
@@ -16,7 +16,7 @@ MCP 尚未加载时，复用实际安装目录 ENTRY 的同一 CLI；保存不�
 
 调用 `python -B ENTRY --request REQUEST.json`。登录令牌不进入该文件。自定义 `--home` 必须在源码目录之外；验收使用临时 home，不能使用真实 Codex 安装来替代隔离测试。普通用户直接双击主入口即可，不要求先打开终端登录。
 
-私有状态默认在当前用户 LOCALAPPDATA/CodexToolbox/git-publisher：accounts.dpapi 共用多账号，projects.json 保存项目登记，plans 保存回执，exports 保存不可变脱敏副本，history 保存独立 Git 历史。更新不清理任何旧回执或凭据。DPAPI 不可用保留旧文件，不能改成明文或反复覆盖密码。认证过期不会自动注销。
+私有状态默认在当前用户 LOCALAPPDATA/CodexToolbox/git-publisher：accounts.dpapi 共用多账号，publication-platforms.json 保存已确认平台实例/身份引用，projects.json 保存项目登记，plans 保存回执，exports 保存不可变脱敏副本，history 保存独立 Git 历史。更新不清理任何旧回执或凭据。DPAPI 不可用保留旧文件，不能改成明文或反复覆盖密码。认证过期不会自动注销。
 
 第一次发布只从扫描通过的当前源码建立提交；后续提交以独立历史为父级。原 .git 不导入，不能把旧密码、作者邮箱和数据库随历史推上去。远端有外部提交即拒绝覆盖；Git 的非强制 ref 更新和 owner/name 唯一键用于重复/响应丢失处理。多个平台无法跨服务原子提交，必须逐一报告。
 
@@ -37,7 +37,7 @@ MCP 尚未加载时，复用实际安装目录 ENTRY 的同一 CLI；保存不�
 
 SQLite 示例需每张表有新生成记录，禁用真实账号凭据。外键/约束不适用时停下修复样例；不运行数据库内触发器或读取原记录。当前只校验 SQLite：其他引擎和原始数据格式应由后续适配覆盖，不能简单换 engine 字段。二进制、压缩包、超过2MiB的单文件或48MiB源码总量、超过20000个文件等明确阻止；没有上传豁免开关。
 
-原站与镜像：主 README 在所有平台展示统一的原站链接及“在非 GitHub 平台查看时，此为镜像站”条件说明，使源码提交保持相同。非 GitHub create/可用 edit API 另外写简介；旧 Gogs 无通用简介编辑 API 时回执注明 readme-api-edit-unavailable。没有 GitHub 登录的自建 Git 项目仍须提供真实 github_source；不造假链接。
+原站与镜像：主 README 在所有平台展示统一的原站链接及“在非 GitHub 平台查看时，此为镜像站”条件说明，使源码提交保持相同。非 GitHub create/可用 edit API 另外写简介；旧 Gogs 无通用简介编辑 API 时回执注明 readme-api-edit-unavailable。仅自建 Git 且实际存在 GitHub 原站时提供真实 github_source；没有原站则保留真实发布情况。
 
 只验证 API 身份不证明有建仓/写入/工作流权限。实际 token 权限应按平台文档设置，不关闭 TLS 或认证：
 
@@ -59,6 +59,6 @@ personal查重使用/user/repos完整分页（包括私库），核对/user的pu
 
 复用已有仓库可bind_existing_repository到新脱敏分支（缺省codex-published），不覆盖原分支，也不宣称独立根历史可直接合并PR；继续新建则用户在原建仓确认里作决定。
 
-导入器兼容入口通过publisher_bridge把命令经stdin送给同一个校验包，不落临时明文请求文件。reuse_importer_login按引用共用原密码文件；publish_marketplace和marketplace_feedback是既有固定Gogs主市场特例，不登记新项目、不向Github镜像。旧native HTTP/CSRF路径已实际只读核对；不使用浏览器。
+导入器兼容入口通过publisher_bridge把命令经stdin送给同一个校验包，不落临时明文请求文件。reuse_importer_login按引用共用原密码文件；publish_marketplace 用长期平台清单、捕获的同历史 main SHA 和持久回执发布至已绑定市场仓库；bind_marketplace_repository 支持经真实目标预览确定的其它已有仓库。marketplace_feedback 仍固定Gogs Issue。旧native HTTP/CSRF路径已实际只读核对；不使用浏览器。
 
 支持的协作写操作字段由prepare_forge_action固定白名单限制，不是任意API代理。Issue/评论/PR/Release使用marker或状态读回、稳定request_id；相同逻辑id内容不同会拒绝，应编辑原Issue。发出后unknown不补POST。快进pull不stash/reset、不改脏工作区或运行未知checkout filter。Gogs/Gitea未知PR/Actions明确报不支持；不冒用Github端点。
