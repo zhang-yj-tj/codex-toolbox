@@ -1,4 +1,4 @@
-import base64,copy,json,os,subprocess,sys,tempfile,unittest
+import base64,copy,io,json,os,subprocess,sys,tempfile,unittest
 from pathlib import Path
 from contextlib import contextmanager
 from unittest.mock import patch,Mock
@@ -6,7 +6,7 @@ from unittest.mock import patch,Mock
 ROOT=Path(__file__).resolve().parents[1]
 PLUGIN=ROOT if (ROOT/'ownerops').is_dir() else ROOT/'plugins/owner-ops'
 sys.path.insert(0,str(PLUGIN))
-from ownerops.state import Store,Journal,atomic,digest,profile
+from ownerops.state import DPAPIUnavailable,Store,Journal,atomic,digest,profile
 from ownerops.operations import Ops
 from ownerops import transport,frames
 import importlib.util
@@ -96,6 +96,21 @@ class OperationsTests(unittest.TestCase):
    p=self.ops.prepare_command('server','Write-Output effect','explicit fixture task','Write-Output result')
    with self.assertRaises(TimeoutError):self.ops.apply(p['operation_id'],p['plan_hash'])
    self.ops.apply(p['operation_id'],p['plan_hash']);self.assertEqual(run.call_count,1)
+ def test_dpapi_error_after_claim_has_status_guidance_and_never_replays(self):
+  error=DPAPIUnavailable('unprotect',13)
+  @contextmanager
+  def ssh(*args):yield object()
+  with patch('ownerops.operations.transport.ssh',ssh),patch('ownerops.operations.transport.fingerprint',return_value='fixture-pin'):
+   plan=self.ops.prepare_command('server','Write-Output effect','explicit fixture task','Write-Output result')
+  with patch('ownerops.operations.transport.ssh',side_effect=error) as connection,patch('ownerops.operations.transport.run') as run:
+   with self.assertRaises(DPAPIUnavailable):self.ops.apply(plan['operation_id'],plan['plan_hash'])
+   status=self.ops.operation_status(plan['operation_id'])
+   self.assertEqual(status['state'],'unknown')
+   self.assertEqual(status['result']['error_code'],'DPAPI_UNAVAILABLE')
+   self.assertIs(status['result']['retry_mutation'],False)
+   self.assertIn('operation_status',status['result']['recovery'])
+   self.assertEqual(self.ops.apply(plan['operation_id'],plan['plan_hash']),status)
+   connection.assert_called_once();run.assert_not_called()
  def test_forward_fields_validate_without_mutation(self):
   with patch.object(self.ops,'router_read',return_value={'results':{'data':[]}}):
    with self.assertRaisesRegex(ValueError,'Invalid single port'):self.ops.prepare_forward('add',{'wan_port':70000})
@@ -131,8 +146,34 @@ class SharedCredentialTests(unittest.TestCase):
    value=a.redact({'message':'admin synthetic-private-password synthetic-hash synthetic-encoded-secret','password':'anything'})
    self.assertEqual(value['password'],'[REDACTED]');self.assertIn('admin',value['message']);self.assertNotIn('synthetic-',value['message'])
    a.path('device-ssh').write_bytes(b'corrupted')
-   with self.assertRaises(ValueError):b.load('device-ssh')
+   with self.assertRaises(DPAPIUnavailable) as error:b.load('device-ssh')
+   self.assertEqual(error.exception.operation,'unprotect')
+   self.assertIsInstance(error.exception.winerror,int)
    self.assertEqual(a.path('device-ssh').read_bytes(),b'corrupted')
+
+class DpapiRecoveryTests(unittest.TestCase):
+ def test_typed_dpapi_error_payload_never_attempts_decryption_for_redaction(self):
+  with tempfile.TemporaryDirectory() as directory:
+   store=Store(directory);error=DPAPIUnavailable('unprotect',13)
+   with patch.object(store,'redact',side_effect=AssertionError('No additional DPAPI attempt')):
+    payload=store.error_payload(error)
+   self.assertEqual(payload['error_code'],'DPAPI_UNAVAILABLE')
+   self.assertEqual(payload['dpapi_operation'],'unprotect')
+   self.assertEqual(payload['winerror'],13)
+   self.assertIn('do not re-enter credentials',payload['error'])
+   self.assertIn('original Windows user context',payload['recovery'])
+   self.assertIn('operation_status',payload['recovery'])
+ def test_mcp_reports_structured_dpapi_failure_and_preserves_ordinary_error_contract(self):
+  requests='\n'.join(json.dumps({'jsonrpc':'2.0','id':i,'method':'tools/call','params':{'name':'devices','arguments':{}}}) for i in (1,2))
+  output=io.StringIO()
+  with tempfile.TemporaryDirectory() as directory,patch.object(sys,'stdin',io.StringIO(requests)),patch.object(sys,'stdout',output),patch.object(entry,'dispatch',side_effect=[DPAPIUnavailable('unprotect',13),ValueError('CREDENTIAL_REQUIRED: fixture')]):
+   entry.mcp(directory)
+  first,second=[json.loads(line)['result'] for line in output.getvalue().splitlines()]
+  self.assertTrue(first['isError'])
+  self.assertIn('DPAPI_UNAVAILABLE',first['content'][0]['text'])
+  self.assertIn('operation_status',first['content'][0]['text'])
+  self.assertEqual(first['structuredContent']['dpapi_operation'],'unprotect')
+  self.assertEqual(second,{'isError':True,'content':[{'type':'text','text':'CREDENTIAL_REQUIRED: fixture'}]})
 
 class FramingTests(unittest.TestCase):
  def test_outer_ancestry_does_not_block_its_children(self):

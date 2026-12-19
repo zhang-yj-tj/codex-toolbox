@@ -4,6 +4,7 @@ import hashlib,json,os,secrets,struct,subprocess,uuid
 from .state import State,home,digest
 from . import VERSION
 from .backend import Backend,BackendError,plain
+from .tk_preflight import check_shared_tk
 
 class Engine:
  def __init__(self,folder=None,backend=None,state=None):
@@ -82,6 +83,7 @@ class Engine:
   if len(command)>30000:raise ValueError('APP_COMMAND_LINE_TOO_LONG')
   intent={'operation':'launch','executable':str(path),'arguments':arguments,'working_directory':str(directory)}
   def preflight():
+   if session['mode']=='shared':check_shared_tk(path,arguments,directory)
    if not independent_instance and self.backend.call(session,'processes',executable=str(path))['running_count']:raise ValueError('APP_ALREADY_RUNNING: use background attachment or verified separate-instance arguments; do not risk single-instance forwarding')
   return self.perform(session_id,session_key,request_id,session,'launch',intent,preflight=preflight,executable=str(path),command_line=command,working_directory=str(directory))
  def close_session(self,session_id,session_key):

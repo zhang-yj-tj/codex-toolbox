@@ -23,6 +23,10 @@ description: Use for Windows desktop-app GUI tasks, including opening apps, insp
 8. 只截取拥有窗口的 `screenshot`，用本地看图能力实际查看；空白、不支持、最小化截图如实说明，不恢复/激活窗口来截图。截图、输入输出和记录位于本聊天目录。
 9. 结束时保留用户文件；只有任务明确允许关闭时 `close_window`，随后核对窗口/保存对话框，不能强杀或丢弃未保存内容。`release_window` 不关软件，`close_session` 不终止进程或删除产物。释放 private 会话前必须处理其剩余窗口，必要时沿用本聊天凭据恢复会话。
 
+## Python/Tk 启动限制
+
+即使先 withdraw，Tk 首次创建顶层窗口时也可能影响前台。shared 对已识别的直接 Tk 根窗入口返回 `rejected / SHARED_TK_STARTUP_UNSAFE`，进程没有启动。用专用接口或无界面检查，不改参数绕过拒绝、不静默切换 private。已知使用 Tk 的入口不能因为预检未命中就试启动。详见 [检查范围](../../README.md)。
+
 ## 能力边界
 
 当前前台窗口组的 shared 写入会被拒绝，避免和用户同时编辑同一窗口。`USER_ACTIVE_WINDOW`、`SHARED_UIA_WRITE_UNSAFE`、租约忙及 unknown 都是技术/并发限制，不表示缺少人工批准；不反复请用户批准同一任务，也不靠批准绕过。优先可用专用接口或本聊天兼容的后台窗口，没有办法则说明限制。普通应用仍可能自行激活、打开对话框或改变全局状态；任何观察到的干扰都要停止，不“把焦点抢回来”。后台 UIA 查询也不能保证所有第三方 provider 完全无副作用；已知不兼容路径不要重试。UAC、登录安全桌面、高完整性应用、自绘画布、GPU/最小化截图、单实例程序和任意复杂 UI 尚未全面验收。报告真实覆盖范围，不承诺控制所有 Windows 软件。

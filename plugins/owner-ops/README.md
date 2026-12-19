@@ -1,3 +1,7 @@
+# owner-ops 0.1.3
+
+Issue #15：当前用户 DPAPI 调用失败以 `DPAPI_UNAVAILABLE` 报告，CLI 和 MCP 提供 Windows 数字错误、操作类型和恢复指引。受限身份中的已授权读取使用同一验证过的插件入口，在宿主支持的原 Windows 用户上下文中恢复；不会自动重认证、安装、修改 OS 保护或凭据。缓存盘点与实时 SSH 分开核验。有副作用操作仍须先检查现有回执，详见 [运维 Skill](skills/manage-operations/SKILL.md)。
+
 # owner-ops 0.1.2
 
 Issue #9：超过短命令安全长度自动走 SSH stdin，兼容中文旧编码错误，计划/读回/幂等边界保留。 真实与隔离验收范围见仓库 docs/open-issues-20261217.md；市场发布不等于本机已安装或当前会话加载。

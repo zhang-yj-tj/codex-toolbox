@@ -88,5 +88,64 @@
       "final_status": "All original failing checks pass in the affected-module rerun; remaining full-run checks passed or were explicitly skipped. This is composite validation, not a new clean full-suite invocation.",
       "note": "Only the affected test module changed after the full run; plugin runtime unchanged. Subsequent package edits complete validation records and content locks. No real user plugin installation."
     }
+  },
+  "shared_tk_preflight": {
+    "version": "0.1.2",
+    "issue": 13,
+    "status": "mitigation-only-keep-open",
+    "test_count": 17,
+    "passed": 17,
+    "real_windows_dpapi": true,
+    "old_fixture_preflight": {
+      "version": "0.1.2",
+      "mode": "shared",
+      "state": "rejected",
+      "error": "SHARED_TK_STARTUP_UNSAFE",
+      "backend_calls": 0,
+      "replay_and_status_match": true,
+      "closed": true
+    },
+    "unreleased_experiment": {
+      "included_in_plugin": false,
+      "tk": "8.6.15",
+      "first_shared_trial": "input activity and transient foreground deviation, attribution unavailable",
+      "second_shared_trial": {
+        "launch": "unknown",
+        "foreground_changed": true,
+        "foreground_samples": 666,
+        "fixture_foreground_samples": 0,
+        "null_samples": 149,
+        "input_tick_changes": 0,
+        "cursor_deviations": 0,
+        "desktop_changed": false
+      },
+      "both_fixtures_exited_on_timer": true,
+      "shared_tk_taskbar_and_screenshot_verified": false
+    },
+    "manual_approvals_added": 0,
+    "unresolved_checkpoint_ids": []
+  },
+  "release_20261219": {
+    "full_repository": {
+      "tests": 349,
+      "passed": 347,
+      "skipped": 2,
+      "failures": 0,
+      "errors": 0,
+      "duration_seconds": 368.674,
+      "exit_code": 0
+    },
+    "earlier_run": {
+      "tests": 349,
+      "passed": 346,
+      "skipped": 2,
+      "errors": 1,
+      "failures": 0,
+      "cause": "CRLF normalized by Git caused a pinned package content mismatch"
+    },
+    "correction": "LF format aligned with .gitattributes; decoded text unchanged; catalog relocked. Original snapshot test passed alone and in the fresh full run.",
+    "post_full_changes": "Validation documentation and catalog content locks only.",
+    "shared_tk_issue_13": "open; mitigation only",
+    "local_plugin_install_or_config_changed": false
   }
 }

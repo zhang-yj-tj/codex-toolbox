@@ -1,3 +1,23 @@
+# windows-cowork 0.1.2 · Issue #13 预防性拒绝
+
+变更范围为 plugin.json / mcp.json → main.py → Engine.launch_app → perform → tk_preflight.check_shared_tk，以及运行 Skill、README、验证记录。版本由 manifest 和 cowork.VERSION 统一。检查只分析有界的直接入口，不执行或导入目标脚本，不输出其源码。未命中时沿用原 backend、NativeWorker、交互观察及 unknown 回执，不改变 private 启动路径。未增加第三方依赖、后台服务、系统钩子或配置变更。原有 vendor 许可、未覆盖项及应用兼容性边界沿用 0.1.1。Skill 保留 allow_implicit_invocation=true。
+
+| ID | 最终处理和依据 |
+|---|---|
+| WC-INPUT-01 | 修改后保留。按所有者禁止抢前台、真实输入和恢复焦点的要求，对识别出的 shared Tk 根窗启动返回技术拒绝。无需审批，不能用审批绕过。|
+| WC-DESKTOP-01 | 保留。用户指定的 shared 默认、任务栏入口及仅明确选择 private 的边界不变，不自动换桌面。|
+| WC-CONSENT-01 / WC-SCOPE-01 | 保留。按既有任务内窗口操作授权，不增加人工确认，仍需真实任务目标、启动参数和会话所有权。|
+| WC-DATA-01 | 保留。用户既有数据、覆盖、丢弃和外发范围不因本次变更而扩大。|
+| WC-OS-01 / WC-ENTRY-01 | 保留。系统权限、宿主限制、原有同一实现入口、会话和租约均不变。|
+
+新增、删除及未决人工审批均为 0。实验适配器未进入分发包，未改真实安装。此次只降低已知入口重演风险，**#13 未通过 shared 无干扰显示验收，保持打开**。
+
+## 证据与边界
+
+- [Tk 8.6.15 官方源码 UpdateWrapper](https://github.com/tcltk/tk/blob/core-8-6-15/win/tkWinWm.c#L2207-L2212) 的首窗分支显式请求激活。在非输入测试桌面，Tk 8.6.15 两种自有夹具都在 withdraw 后的 update_idletasks 期间、窗口仍不可见时出现一次激活和两次焦点请求，早于手工设置 NOACTIVATE。源码与事件顺序吻合，未借此推定每次前台变化的唯一成因。
+- 仅实验的自有 UI 线程首帧拦截在非输入桌面下得到可见且非活动的窗口。真实 shared 第一次有输入活动及短暂前台偏离，无法归因。第二次在输入稳定后运行，666 个样本中目标前台 0 次，但空前台 149 次，控制器返回 unknown。无输入时钟、光标或输入桌面变化。停止写入，两次夹具均按 45 秒定时器自行退出。未通过任务栏和截图验收，不再重试。
+- 最终包针对原管理器测试脚本使用临时 HOME、真实 DPAPI 和 Engine.launch_app。安全断言禁止到达后端，实际调用数为 0。返回 rejected / SHARED_TK_STARTUP_UNSAFE，同请求和 operation_status 读回一致。专项 17 项通过。检查可能漏掉间接、动态或打包入口，也可能拦截未执行的代码分支，不能代替真实应用验收。
+
 # windows-cowork 0.1.1：桌面任务发现与授权说明复核
 
 本次所有者要求：所指应用的任务内控制不重复审批，新建任务窗口常规使用不重复审批；排查优先选择通用 Chrome/Computer Use 的原因。已实际核对安装配置和包摘要、原生工具清单、持久 stdio 握手、同实现 dispatch 会话流程；安装/启用与当前聊天加载分别报告。未加载本身是正常缺失，不报成包损坏；不把源码入口检查当原生聊天加载成功。

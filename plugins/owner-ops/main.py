@@ -11,7 +11,7 @@ def tools():
  def tool(name,description,properties=None,required=None,readonly=False):
   return {'name':name,'description':description,'inputSchema':{'type':'object','properties':properties or {},'required':required or [],'additionalProperties':False},'annotations':{'readOnlyHint':readonly,'destructiveHint':not readonly}}
  s={'type':'string'};obj={'type':'object'}
- return [tool('devices','List configured private device endpoints and shared credential availability.',readonly=True),
+ return [tool('devices','List configured private device endpoints and shared credential availability. DPAPI_UNAVAILABLE means the current-user DPAPI operation failed; see recovery guidance.',readonly=True),
   tool('services','Read the observed service inventory, explicitly marked cached.',{'device':s},readonly=True),
   tool('inspect_device','Read a fixed live host view; no configuration changes.',{'device':s,'view':{'type':'string','enum':['identity','services','listeners','projects']}},['device'],True),
   tool('router_read','Read inspected native router rules, cflow live flow monitoring, forwards, WireGuard or system logs; never clears logs.',{'family':s,'param':obj},['family'],True),
@@ -41,14 +41,18 @@ def mcp(home):
    if ident is None:continue
    if method=='initialize':
     requested=request.get('params',{}).get('protocolVersion');supported={'2024-11-05','2025-03-26','2025-06-18','2025-11-25'}
-    value={'protocolVersion':requested if requested in supported else '2025-03-26','capabilities':{'tools':{}},'serverInfo':{'name':'owner-ops','version':'0.1.2'}}
+    value={'protocolVersion':requested if requested in supported else '2025-03-26','capabilities':{'tools':{}},'serverInfo':{'name':'owner-ops','version':'0.1.3'}}
    elif method=='ping':value={}
    elif method=='tools/list':value={'tools':tools()}
    elif method=='tools/call':
     params=request.get('params',{})
     try:
      result=dispatch(home,params.get('name'),params.get('arguments',{}));value={'content':[{'type':'text','text':json.dumps(result,ensure_ascii=False)}]}
-    except Exception as error:value={'isError':True,'content':[{'type':'text','text':str(store.redact(str(error)))}]}
+    except Exception as error:
+     payload=store.error_payload(error);message=payload['error']
+     if 'recovery' in payload:message+='\n'+payload['recovery']
+     value={'isError':True,'content':[{'type':'text','text':message}]}
+     if 'error_code' in payload:value['structuredContent']=payload
    else:
     print(json.dumps({'jsonrpc':'2.0','id':ident,'error':{'code':-32601,'message':'Unknown method'}}),flush=True);continue
    print(json.dumps({'jsonrpc':'2.0','id':ident,'result':value},ensure_ascii=False),flush=True)
@@ -68,7 +72,7 @@ def gui(home):
   show({'status':'处理中，请勿重复操作'})
   def worker():
    try:events.put(fn())
-   except Exception as error:events.put({'error':Store(home).redact(str(error))})
+   except Exception as error:events.put(Store(home).error_payload(error))
   threading.Thread(target=worker,daemon=True).start()
  def poll():
   nonlocal busy
@@ -124,7 +128,7 @@ if __name__=='__main__':
  if hasattr(sys.stdout,'reconfigure'):sys.stdout.reconfigure(encoding='utf-8')
  try:raise SystemExit(main())
  except Exception as error:
-  print(json.dumps({'ok':False,'error':Store(CURRENT_HOME).redact(str(error))},ensure_ascii=False),file=sys.stderr)
+  print(json.dumps({'ok':False,**Store(CURRENT_HOME).error_payload(error)},ensure_ascii=False),file=sys.stderr)
   if len(sys.argv)==1:
    try:input('按 Enter 关闭……')
    except EOFError:pass

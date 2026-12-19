@@ -161,7 +161,7 @@ class Ops:
     if passed:self.remember_sso(plan)
     safe=self.store.redact(result);self.journal.finish(operation_id,'completed' if passed else 'unknown',safe)
    except Exception as error:
-    self.journal.finish(operation_id,'unknown',{'error':self.store.redact(str(error)),'retry_mutation':False});raise
+    self.journal.finish(operation_id,'unknown',{**self.store.error_payload(error),'retry_mutation':False});raise
    return self.journal.get(operation_id)
  def operation_status(self,operation_id):
   with lock(self.home):

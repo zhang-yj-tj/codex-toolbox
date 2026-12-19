@@ -3,6 +3,17 @@ from pathlib import Path
 from contextlib import contextmanager
 import ctypes,hashlib,json,os,re,sqlite3,tempfile,time,uuid
 
+class DPAPIUnavailable(ValueError):
+ code='DPAPI_UNAVAILABLE'
+ recovery=('Use the same plugin entry point in the original Windows user context via the supported host authorization mechanism. '
+           'Retry authorized reads only; for an operation with possible effects, check operation_status before any further submission. '
+           'If the error persists there, inspect the Windows DPAPI profile and encrypted file integrity.')
+ def __init__(self,operation,winerror):
+  self.operation=operation;self.winerror=winerror
+  super().__init__('DPAPI_UNAVAILABLE: DPAPI unavailable for the current execution context; use the original Windows user, do not re-enter credentials')
+ def payload(self):
+  return {'error':str(self),'error_code':self.code,'dpapi_operation':self.operation,'winerror':self.winerror,'recovery':self.recovery}
+
 def default_home():
  return Path(os.environ.get('OWNER_OPS_HOME') or str(Path(os.environ.get('LOCALAPPDATA',Path.home()/'AppData/Local'))/'CodexToolbox/owner-ops')).resolve()
 def digest(value):return hashlib.sha256(json.dumps(value,sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
@@ -42,7 +53,8 @@ def protect(data,target,decrypt=False):
  crypt=ctypes.WinDLL('crypt32',use_last_error=True);fn=crypt.CryptUnprotectData if decrypt else crypt.CryptProtectData
  fn.argtypes=[ctypes.POINTER(Blob),ctypes.c_void_p,ctypes.POINTER(Blob),ctypes.c_void_p,ctypes.c_void_p,wintypes.DWORD,ctypes.POINTER(Blob)];fn.restype=wintypes.BOOL
  kernel=ctypes.WinDLL('kernel32',use_last_error=True);kernel.LocalFree.argtypes=[ctypes.c_void_p];kernel.LocalFree.restype=ctypes.c_void_p
- if not fn(ctypes.byref(source),None,ctypes.byref(entropy),None,None,1,ctypes.byref(output)):raise ValueError('DPAPI unavailable in this execution identity; use the original Windows user, do not re-enter credentials')
+ if not fn(ctypes.byref(source),None,ctypes.byref(entropy),None,None,1,ctypes.byref(output)):
+  raise DPAPIUnavailable('unprotect' if decrypt else 'protect',ctypes.get_last_error())
  try:return ctypes.string_at(output.data,output.size)
  finally:kernel.LocalFree(output.data)
 class Store:
@@ -56,6 +68,11 @@ class Store:
  def load(self,target):
   p=self.path(target);return json.loads(protect(p.read_bytes(),target,True)) if p.exists() else None
  def save(self,target,value):atomic(self.path(target),protect(json.dumps(value).encode(),target),True)
+ def error_payload(self,error):
+  # The typed DPAPI error contains only fixed guidance and a numeric Windows
+  # error code. Do not try decrypting every saved credential to redact it.
+  if isinstance(error,DPAPIUnavailable):return error.payload()
+  return {'error':self.redact(str(error))}
  def redact(self,value):
   secrets=[]
   for p in self.root.glob('*.dpapi') if self.root.exists() else []:
