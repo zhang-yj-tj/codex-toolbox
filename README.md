@@ -167,6 +167,7 @@ python main.py --json verify grill-me
 - [架构与职责](docs/architecture.md)
 - [从首次接入到更新、失败恢复的完整流程](docs/workflows.md)
 - [目录格式、服务契约与新增插件](docs/catalog-format.md)
+- [Codex 全局指令模板（AGENTS.md）](docs/templates/AGENTS.md)，随工具库维护，可与本机的全局指令比较后按需合并。
 - [开发与发布](CONTRIBUTING.md)
 - [测试范围和已知限制](docs/validation.md)
 - [安全边界](SECURITY.md)
