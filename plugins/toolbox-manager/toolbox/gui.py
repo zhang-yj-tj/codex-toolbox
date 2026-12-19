@@ -1,5 +1,4 @@
-"""A one-click desktop launcher; worker results are handed back to Tk's UI thread."""
-from pathlib import Path
+"""Desktop manager with independent Codex, optional Antigravity and AGENTS.md pages."""
 import json
 import queue
 import threading
@@ -7,14 +6,14 @@ import uuid
 import tkinter as tk
 from tkinter import filedialog, ttk
 
+from .agents import AgentsManager, preview_token, unified_diff
 from .manager import Manager
 from .storage import default_home
 
 
 def launch(repo=None, home=None, platform="codex", resource_repo=None, bridge_home=None, root_factory=None):
-    from .antigravity import AntigravityManager,installed_bridge
-    optional=installed_bridge(repo,home) is not None
-    if not optional:platform="codex"
+    from .antigravity import AntigravityManager, installed_bridge
+    optional = installed_bridge(repo, home) is not None
     root = tk.Tk() if root_factory is None else root_factory()
     root.title("Codex Toolbox · 个人工具库")
     root.geometry("980x680")
@@ -22,130 +21,324 @@ def launch(repo=None, home=None, platform="codex", resource_repo=None, bridge_ho
     frame = ttk.Frame(root, padding=16)
     frame.pack(fill="both", expand=True)
     ttk.Label(frame, text="Codex Toolbox", font=("Segoe UI", 22, "bold")).pack(anchor="w")
-    ttk.Label(frame, text="Codex / 反重力 · 仓库目录 · 实际安装清单 · 更新管理" if optional else "市场发现 · 插件准备 · 配套服务 · 更新与回滚").pack(anchor="w", pady=(0, 12))
-    platform_var=tk.StringVar(value=platform)
-    if optional:
-        platform_row=ttk.Frame(frame);platform_row.pack(fill="x",pady=3)
-        ttk.Label(platform_row,text="目标宿主",width=20).pack(side="left")
-        platform_box=ttk.Combobox(platform_row,textvariable=platform_var,values=["codex","antigravity"],state="readonly",width=20)
-        platform_box.pack(side="left")
+
     repo_var = tk.StringVar(value=str(repo) if repo else "")
     home_var = tk.StringVar(value=str(home or default_home()))
-    selected_resource=AntigravityManager(repo,home,resource_repo,bridge_home).repo if optional else None
-    resource_var=tk.StringVar(value=str(selected_resource) if selected_resource else "")
-    fields=[("Codex 源码 / 快照", repo_var)]+([("反重力资源目录", resource_var)] if optional else [])+[("安装与数据目录", home_var)]
-    for label, variable in fields:
-        row = ttk.Frame(frame)
-        row.pack(fill="x", pady=3)
-        ttk.Label(row, text=label, width=20).pack(side="left")
-        ttk.Entry(row, textvariable=variable).pack(side="left", fill="x", expand=True)
-        ttk.Button(row, text="选择", command=lambda v=variable: choose(v)).pack(side="right", padx=5)
-    selection = tk.StringVar(value="grill-me")
-    row = ttk.Frame(frame)
-    row.pack(fill="x", pady=10)
-    ttk.Label(row, text="插件 ID", width=20).pack(side="left")
-    ttk.Entry(row, textvariable=selection).pack(side="left", fill="x", expand=True)
-    prepare_only = tk.BooleanVar(value=False)
-    ttk.Checkbutton(frame, text="仅准备文件（不安装到所选宿主）", variable=prepare_only).pack(anchor="w")
-    controls = ttk.Frame(frame)
-    controls.pack(fill="x", pady=10)
-    output = tk.Text(frame, wrap="word", font=("Consolas", 10), state="disabled")
-    output.pack(fill="both", expand=True)
-    status = tk.StringVar(value="就绪。先查询目录，再选择插件。")
-    ttk.Label(frame, textvariable=status).pack(anchor="w", pady=(8, 0))
     results = queue.Queue()
-    buttons, busy, button_actions = [], False, []
-
-    def update_controls(event=None):
-        agy=platform_var.get()=="antigravity"
-        for button,action in button_actions:
-            unsupported=(agy and action in {"start","stop","rollback"}) or (not agy and action in {"installed","save-repo","uninstall","enable","disable"})
-            button.configure(state="disabled" if busy or unsupported else "normal")
-    if optional:platform_box.bind('<<ComboboxSelected>>',update_controls)
+    buttons, entries, busy = [], [], False
+    preview = None
+    editor_baseline = ""
 
     def choose(variable):
         value = filedialog.askdirectory(parent=root)
         if value:
             variable.set(value)
 
-    def run(action):
+    def directory_row(parent, label, variable):
+        row = ttk.Frame(parent)
+        row.pack(fill="x", pady=3)
+        ttk.Label(row, text=label, width=20).pack(side="left")
+        entry = ttk.Entry(row, textvariable=variable)
+        entry.pack(side="left", fill="x", expand=True)
+        entries.append(entry)
+        button = ttk.Button(row, text="选择", command=lambda: choose(variable))
+        button.pack(side="right", padx=5)
+        buttons.append(button)
+
+    directory_row(frame, "Codex 源码 / 快照", repo_var)
+    directory_row(frame, "安装与数据目录", home_var)
+    notebook = ttk.Notebook(frame)
+    notebook.pack(fill="both", expand=True, pady=(10, 0))
+    status = tk.StringVar(value="就绪。选择管理页后查询或操作。")
+    ttk.Label(frame, textvariable=status).pack(anchor="w", pady=(8, 0))
+
+    def scroll_text(parent, *, editable=False):
+        holder = ttk.Frame(parent)
+        holder.pack(fill="both", expand=True)
+        text = tk.Text(holder, wrap="word", font=("Consolas", 10), state="normal" if editable else "disabled", width=35)
+        scrollbar = ttk.Scrollbar(holder, orient="vertical", command=text.yview)
+        scrollbar.pack(side="right", fill="y")
+        text.configure(yscrollcommand=scrollbar.set)
+        text.pack(side="left", fill="both", expand=True)
+        return text
+
+    def write_text(widget, value, editable=False):
+        widget.configure(state="normal")
+        widget.delete("1.0", "end")
+        widget.insert("end", value)
+        widget.configure(state="normal" if editable else "disabled")
+
+    pages = {}
+
+    def run_plugin(target, action):
+        # Capture all Tk values on the UI thread.
+        if busy:
+            return
+        chosen_repo, chosen_home = repo_var.get(), home_var.get()
+        page = pages[target]
+        plugin = page["selection"].get()
+        native = not page["prepare_only"].get()
+        resource = page["resource"].get() if target == "antigravity" else None
+        request_id = uuid.uuid4().hex
+
+        def work():
+            if target == "antigravity":
+                manager = AntigravityManager(chosen_repo or None, chosen_home, resource or None, bridge_home)
+                if action == "list": result = manager.list()
+                elif action == "installed": result = manager.installed()
+                elif action == "doctor": result = manager.doctor()
+                elif action == "status": result = {"repository": manager.repositories(), "inventory": manager.installed()}
+                elif action == "plan": result = manager.plan(plugin)
+                elif action == "verify": result = manager.verify(plugin)
+                elif action == "refresh": result = manager.refresh()
+                elif action == "save-repo": result = manager.set_repository(resource)
+                elif action in {"install", "uninstall", "enable", "disable"}:
+                    result = manager.change(action, plugin, request_id, prepare_only=action == "install" and not native)
+                else: raise ValueError("未知的反重力管理操作。")
+                ok = result.get("available") is not False and result.get("state") not in {
+                    "unknown", "failed", "executing", "command_succeeded_readback_required"
+                }
+                return ok, result
+            manager = Manager(chosen_repo or None, chosen_home)
+            if action == "list": result = manager.list()
+            elif action == "doctor": result = manager.doctor()
+            elif action == "status": result = manager.status()
+            elif action == "plan": result = manager.plan(plugin)
+            elif action == "install": result = manager.install(plugin, native)
+            elif action == "verify": result = manager.verify(plugin)
+            elif action == "rollback": result = manager.rollback(plugin)
+            elif action == "refresh": result = manager.refresh()
+            elif action in {"start", "stop"}:
+                ids = list(manager.state()["plugins"].get(plugin, {}).get("requires", {}))
+                result = {"services": [manager.service(action, key) for key in ids]}
+            else: raise ValueError("未知的 Codex 管理操作。")
+            return True, result
+
+        submit(target, action, work)
+
+    def plugin_page(target, title, actions, resource=None):
+        page = ttk.Frame(notebook, padding=10)
+        notebook.add(page, text=title)
+        if resource is not None:
+            directory_row(page, "反重力资源目录", resource)
+        selection = tk.StringVar(value="grill-me" if target == "codex" else "")
+        row = ttk.Frame(page)
+        row.pack(fill="x", pady=6)
+        ttk.Label(row, text="插件 ID", width=20).pack(side="left")
+        entry = ttk.Entry(row, textvariable=selection)
+        entry.pack(side="left", fill="x", expand=True)
+        entries.append(entry)
+        prepare_only = tk.BooleanVar(value=False)
+        check = ttk.Checkbutton(page, text="仅准备文件（不安装到所选宿主）", variable=prepare_only)
+        check.pack(anchor="w")
+        entries.append(check)
+        controls = ttk.Frame(page)
+        controls.pack(fill="x", pady=6)
+        for index, (label, action) in enumerate(actions):
+            button = ttk.Button(controls, text=label, command=lambda t=target, a=action: run_plugin(t, a))
+            button.grid(row=index // 5, column=index % 5, padx=2, pady=3, sticky="ew")
+            buttons.append(button)
+        output = scroll_text(page)
+        pages[target] = {
+            "page": page, "resource": resource, "selection": selection,
+            "prepare_only": prepare_only, "output": output,
+        }
+
+    plugin_page("codex", "Codex插件", [
+        ("查询目录", "list"), ("环境检查", "doctor"), ("安装计划", "plan"),
+        ("安装 / 更新", "install"), ("启动服务", "start"), ("停止服务", "stop"),
+        ("验证", "verify"), ("状态", "status"), ("本地文件回滚", "rollback"), ("刷新仓库", "refresh"),
+    ])
+    if optional:
+        resource_error = None
+        try:
+            selected_resource = AntigravityManager(repo, home, resource_repo, bridge_home).repo
+        except Exception as exc:
+            selected_resource = None
+            resource_error = str(exc)
+        resource_var = tk.StringVar(value=str(selected_resource) if selected_resource else "")
+        plugin_page("antigravity", "反重力插件", [
+            ("查询目录", "list"), ("环境检查", "doctor"), ("安装计划", "plan"),
+            ("安装 / 更新", "install"), ("反重力已安装", "installed"),
+            ("验证", "verify"), ("状态", "status"), ("刷新仓库", "refresh"),
+            ("保存反重力仓库", "save-repo"), ("反重力卸载", "uninstall"),
+            ("反重力启用", "enable"), ("反重力禁用", "disable"),
+        ], resource_var)
+        if resource_error:
+            write_text(pages["antigravity"]["output"], resource_error)
+        if platform == "antigravity":
+            notebook.select(pages["antigravity"]["page"])
+
+    agents_page = ttk.Frame(notebook, padding=10)
+    notebook.add(agents_page, text="AGENTS.md")
+    source_label = tk.StringVar()
+    local_label = tk.StringVar()
+    agents_state = tk.StringVar(value="尚未检查。")
+    ttk.Label(agents_page, textvariable=source_label, wraplength=880).pack(anchor="w")
+    ttk.Label(agents_page, textvariable=local_label, wraplength=880).pack(anchor="w")
+    ttk.Label(agents_page, textvariable=agents_state, wraplength=880).pack(anchor="w", pady=(4, 0))
+    agents_controls = ttk.Frame(agents_page)
+    agents_controls.pack(fill="x", pady=7)
+    reload_button = ttk.Button(agents_controls, text="读取状态与差异", command=lambda: run_agents("preview"))
+    reload_button.pack(side="left", padx=2)
+    buttons.append(reload_button)
+    copy_button = ttk.Button(agents_controls, text="将模板放入编辑区", command=lambda: copy_template())
+    copy_button.pack(side="left", padx=2)
+    compare_button = ttk.Button(agents_controls, text="预览编辑差异", command=lambda: compare_edited())
+    compare_button.pack(side="left", padx=2)
+    merge_button = ttk.Button(agents_controls, text="应用编辑结果", command=lambda: run_agents("merge"))
+    merge_button.pack(side="left", padx=2)
+    replace_button = ttk.Button(agents_controls, text="按模板完整替换", command=lambda: run_agents("replace"))
+    replace_button.pack(side="left", padx=2)
+
+    editors = ttk.Frame(agents_page)
+    editors.pack(fill="both", expand=True)
+    diff_panel = ttk.Frame(editors)
+    diff_panel.pack(side="left", fill="both", expand=True, padx=(0, 6))
+    diff_heading = tk.StringVar(value="本机与仓库模板的差异")
+    ttk.Label(diff_panel, textvariable=diff_heading).pack(anchor="w")
+    diff_output = scroll_text(diff_panel)
+    edit_panel = ttk.Frame(editors)
+    edit_panel.pack(side="left", fill="both", expand=True)
+    ttk.Label(edit_panel, text="合并编辑（初始为本机内容，缺失时为模板）").pack(anchor="w")
+    edit_output = scroll_text(edit_panel)
+    ttk.Label(agents_page, text="应用会保留旧文件备份，并核对预览时的文件摘要。").pack(anchor="w", pady=(5, 0))
+
+    def show_paths():
+        manager = AgentsManager(repo_var.get() or None)
+        source_label.set(f"仓库分发模板：{manager.template_path or '请选定 Codex 源码 / 快照'}")
+        local_label.set(f"本机全局指令：{manager.local_path}")
+
+    def update_controls():
+        state = "disabled" if busy else "normal"
+        for widget in buttons + entries:
+            widget.configure(state=state)
+        preview_state = "normal" if not busy and preview and preview["ready_for_preview"] else "disabled"
+        for widget in (copy_button, compare_button, merge_button, replace_button, edit_output):
+            widget.configure(state=preview_state)
+
+    def invalidate_preview(*_):
+        nonlocal preview
+        preview = None
+        show_paths()
+        agents_state.set("源码目录已变更，请重新读取差异。")
+        update_controls()
+
+    def copy_template():
+        if preview and not busy:
+            write_text(edit_output, preview["template_text"], editable=True)
+
+    def compare_edited():
+        if preview and not busy:
+            current = (preview["local_text"] or "").encode("utf-8")
+            desired = edit_output.get("1.0", "end-1c").encode("utf-8")
+            diff_heading.set("编辑区差异（点击重新预览）")
+            write_text(diff_output, unified_diff(current, desired, "merged/AGENTS.md") or "内容一致。")
+
+    def run_agents(action):
+        if busy:
+            return
+        chosen_repo = repo_var.get()
+        merged = None
+        token = None
+        draft = None
+        if action == "preview":
+            edited = edit_output.get("1.0", "end-1c")
+            if edited != editor_baseline:
+                draft = edited
+        if action != "preview":
+            if not preview or not preview["ready_for_preview"]:
+                return
+            if action == "replace":
+                token = preview["preview_id"]
+            else:
+                merged = edit_output.get("1.0", "end-1c").encode("utf-8")
+                token = preview_token(preview["snapshot_id"], "merge", merged)
+
+        def work():
+            manager = AgentsManager(chosen_repo or None)
+            if action == "preview":
+                return True, {"preview": manager.preview(include_text=True), "draft": draft}
+            result = manager.apply(token, merged)
+            return True, {"applied": result, "preview": manager.preview(include_text=True)}
+
+        submit("agents", action, work)
+
+    def render_agents(result):
+        nonlocal preview, editor_baseline
+        preview = result["preview"]
+        local, template = preview["local"], preview["template"]
+        labels = {"present": "存在", "missing": "缺失", "invalid": "不可用", "unavailable": "未指定"}
+        state_labels = {
+            "matches_template": "本机与模板一致", "different": "本机与模板存在差异",
+            "local_missing": "本机文件缺失", "unavailable": "无法比较",
+        }
+        message = state_labels[preview["state"]]
+        message += f" · 模板 {labels[template['state']]}"
+        if template["sha256"]:
+            message += f" SHA-256 {template['sha256']}"
+        message += f"\n本机 {labels[local['state']]}"
+        if local["sha256"]:
+            message += f" SHA-256 {local['sha256']}"
+        if result.get("applied"):
+            applied = result["applied"]
+            message += "\n" + ("已应用，备份：" + str(applied["backup"] or "初次创建，无旧文件") if applied["changed"] else "内容一致，无需写入。")
+        draft = result.get("draft")
+        if draft is not None:
+            message += "\n已保留未提交的编辑，请对照最新差异复核。"
+        agents_state.set(message)
+        diff_heading.set("本机与仓库模板的差异")
+        if not preview["ready_for_preview"]:
+            write_text(diff_output, "\n".join(filter(None, [template["error"], local["error"], "请选择含 docs/templates/AGENTS.md 的已审阅源码或快照。"])))
+            write_text(edit_output, draft if draft is not None else "")
+            editor_baseline = ""
+            return
+        write_text(diff_output, preview["diff"] or "内容一致。")
+        local_text = preview["local_text"]
+        editor_baseline = preview["template_text"] if local_text is None else local_text
+        write_text(edit_output, draft if draft is not None else editor_baseline)
+
+    def submit(target, action, work):
         nonlocal busy
         if busy:
             return
         busy = True
-        for button in buttons:
-            button.configure(state="disabled")
-        if optional:platform_box.configure(state="disabled")
+        update_controls()
         status.set("正在执行，请稍候…")
-        # Capture every Tk value before the worker starts.
-        chosen_repo, chosen_home = repo_var.get(), home_var.get()
-        chosen_platform,chosen_resource=platform_var.get(),resource_var.get()
-        plugin, native = selection.get(), not prepare_only.get()
-        request_id=uuid.uuid4().hex
+
         def worker():
             try:
-                if chosen_platform=="antigravity":
-                    manager=AntigravityManager(chosen_repo or None,chosen_home,chosen_resource or None,bridge_home)
-                    if action=="list":result=manager.list()
-                    elif action=="installed":result=manager.installed()
-                    elif action=="doctor":result=manager.doctor()
-                    elif action=="status":result={"repository":manager.repositories(),"inventory":manager.installed()}
-                    elif action=="plan":result=manager.plan(plugin)
-                    elif action=="verify":result=manager.verify(plugin)
-                    elif action=="refresh":result=manager.refresh()
-                    elif action=="save-repo":result=manager.set_repository(chosen_resource)
-                    elif action in {"install","uninstall","enable","disable"}:result=manager.change(action,plugin,request_id,prepare_only=action=="install" and not native)
-                    else:raise ValueError("所选操作仅适用于 Codex；反重力使用原生安装、卸载和启停。")
-                    results.put((result.get('available') is not False and result.get('state') not in {'unknown','failed','executing'},result))
-                    return
-                manager = Manager(chosen_repo or None, chosen_home)
-                if action == "list": result = manager.list()
-                elif action == "doctor": result = manager.doctor()
-                elif action == "status": result = manager.status()
-                elif action == "plan": result = manager.plan(plugin)
-                elif action == "install": result = manager.install(plugin, native)
-                elif action == "verify": result = manager.verify(plugin)
-                elif action == "rollback": result = manager.rollback(plugin)
-                elif action == "refresh": result = manager.refresh()
-                elif action in {"start", "stop"}:
-                    ids = list(manager.state()["plugins"].get(plugin, {}).get("requires", {}))
-                    result = {"services": [manager.service(action, key) for key in ids]}
-                results.put((True, result))
+                ok, result = work()
+                results.put((target, action, ok, result))
             except Exception as exc:
-                results.put((False, {"error": str(exc)}))
+                results.put((target, action, False, {"error": str(exc)}))
+
         threading.Thread(target=worker, daemon=True).start()
 
-    actions=[("查询目录", "list"), ("环境检查", "doctor"), ("安装计划", "plan"),
-                          ("安装 / 更新", "install"), ("启动服务", "start"), ("停止服务", "stop"),
-                          ("验证", "verify"), ("状态", "status"), ("本地文件回滚", "rollback"),("刷新仓库", "refresh")]
-    if optional:actions += [("反重力已安装", "installed"),("保存反重力仓库", "save-repo"),
-                          ("反重力卸载", "uninstall"),("反重力启用", "enable"),("反重力禁用", "disable")]
-    for index,(title, action) in enumerate(actions):
-        button = ttk.Button(controls, text=title, command=lambda a=action: run(a))
-        button.grid(row=index//5,column=index%5,padx=2,pady=3,sticky="ew")
-        buttons.append(button)
-        button_actions.append((button,action))
-    update_controls()
-
     def poll():
-        nonlocal busy
+        nonlocal busy, preview
         try:
-            ok, result = results.get_nowait()
+            target, action, ok, result = results.get_nowait()
         except queue.Empty:
             pass
         else:
-            output.configure(state="normal")
-            output.delete("1.0", "end")
-            output.insert("end", json.dumps(result, ensure_ascii=False, indent=2))
-            output.configure(state="disabled")
-            readiness = result.get("capture_readiness") or result.get("registration", {}).get("capture_readiness")
-            if ok and readiness and readiness["ready"] is not True:
-                status.set("抓包尚未就绪，请按结果中的依赖准备或验证步骤处理。")
+            if target == "agents":
+                if ok:
+                    render_agents(result)
+                    status.set("AGENTS.md 已读取，请查看差异。" if action == "preview" else "AGENTS.md 操作完成，已读回文件。")
+                else:
+                    preview = None
+                    agents_state.set(result["error"])
+                    status.set("AGENTS.md 操作失败，请先重新读取差异。")
             else:
-                status.set("执行结束，请查看结果中的注册状态和服务状态。" if ok else "执行失败，详情见上方。")
+                write_text(pages[target]["output"], json.dumps(result, ensure_ascii=False, indent=2))
+                readiness = result.get("capture_readiness") or result.get("registration", {}).get("capture_readiness")
+                if ok and readiness and readiness["ready"] is not True:
+                    status.set("抓包尚未就绪，请按结果中的依赖准备或验证步骤处理。")
+                else:
+                    status.set("执行结束，请查看结果中的注册状态和服务状态。" if ok else "执行失败，详情见上方。")
             busy = False
             update_controls()
-            if optional:platform_box.configure(state="readonly")
         root.after(100, poll)
 
     def close():
@@ -153,6 +346,10 @@ def launch(repo=None, home=None, platform="codex", resource_repo=None, bridge_ho
             status.set("操作仍在进行，请等待完成后关闭窗口。")
         else:
             root.destroy()
+
+    show_paths()
+    repo_var.trace_add("write", invalidate_preview)
+    update_controls()
     root.protocol("WM_DELETE_WINDOW", close)
     root.after(100, poll)
     root.mainloop()

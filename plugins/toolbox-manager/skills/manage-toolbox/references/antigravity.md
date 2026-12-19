@@ -2,7 +2,7 @@
 
 工具库管理器0.3.0保留原有Codex管理能力。`antigravity-bridge`始终是Codex市场里的普通插件，可搜索、查看和按明确要求安装。
 
-只有确认本机已安装并启用bridge、且实际缓存可校验时，才显示反重力宿主选择、资源仓库、原生包列表与安装/卸载/启停入口。源码目录或准备文件不算安装；未安装时不探测CLI、不提示登录、不自动安装依赖。原生包数量为0不代表bridge缺失，因此不会隐藏已经可用的管理入口。安装、启用或卸载bridge后，重新打开管理器会重新判断。
+只有确认本机已安装并启用bridge、且实际缓存可校验时，才显示独立的反重力插件页、资源仓库、原生包列表与安装/卸载/启停入口。Codex插件与 AGENTS.md 页始终可用。源码目录或准备文件不算安装；未安装时不探测CLI、不提示登录、不自动安装依赖。原生包数量为0不代表bridge缺失，因此不会隐藏已经可用的管理入口。安装、启用或卸载bridge后，重新打开管理器会重新判断。
 
 反重力资源源为Gogs同账号的antigravity-toolbox：[公网](https://git.home.zhangyjfile.top:8088/zhang-yj/antigravity-toolbox)、[内网](https://git.lhome.zhangyjfile.top/zhang-yj/antigravity-toolbox)。它是自定义资源索引，不注册为另一个Codex市场，也不冒充反重力官方市场协议。刷新保留原checkout及已装插件，只生成校验后的快照。
 

@@ -147,11 +147,23 @@ class OptionalTests(unittest.TestCase):
             def __init__(self,value=None,**kwargs):self.value=value
             def get(self):return self.value
             def set(self,value):self.value=value
+            def trace_add(self,*args):pass
         class Widget:
-            def __init__(self,*args,**kwargs):self.options=kwargs;nodes.append(self)
+            def __init__(self,*args,**kwargs):
+                self.options=kwargs
+                self.parent=args[0] if args else None
+                self.pages=[]
+                self.selected=None
+                nodes.append(self)
             def pack(self,**kwargs):pass
             def grid(self,**kwargs):pass
             def configure(self,**kwargs):self.options.update(kwargs)
+            def add(self,page,**kwargs):self.pages.append((page,kwargs))
+            def select(self,page):self.selected=page
+            def set(self,*args):pass
+            def yview(self,*args):pass
+            def insert(self,*args):pass
+            def delete(self,*args):pass
             def bind(self,*args):pass
             def title(self,*args):pass
             def geometry(self,*args):pass
@@ -165,7 +177,7 @@ class OptionalTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             with patch('toolbox.antigravity.installed_bridge',return_value={} if available else None), \
                  patch.object(gui.tk,'Tk',default_root),patch.object(gui.tk,'StringVar',Variable),patch.object(gui.tk,'BooleanVar',Variable),patch.object(gui.tk,'Text',Widget):
-                with patch.multiple(gui.ttk,**{name:Widget for name in ('Frame','Label','Combobox','Entry','Button','Checkbutton')}):
+                with patch.multiple(gui.ttk,**{name:Widget for name in ('Frame','Label','Notebook','Scrollbar','Entry','Button','Checkbutton')}):
                     gui.launch(ROOT,Path(temp)/'manager',platform,root_factory=Widget if use_factory else None)
         return nodes
 
@@ -177,12 +189,26 @@ class OptionalTests(unittest.TestCase):
         nodes=self.render_widgets_without_opening_windows(False)
         texts=[w.options.get('text','') for w in nodes]
         self.assertFalse(any('反重力' in text for text in texts));self.assertIn('安装 / 更新',texts);self.assertIn('查询目录',texts)
+        notebook=next(node for node in nodes if node.pages)
+        self.assertEqual([opts['text'] for _,opts in notebook.pages],['Codex插件','AGENTS.md'])
+        self.assertIn('读取状态与差异',texts)
 
-    def test_gui_shows_native_controls_and_disables_codex_service_buttons(self):
+    def test_gui_shows_independent_native_and_codex_controls(self):
         nodes=self.render_widgets_without_opening_windows(True,'antigravity')
         buttons={w.options['text']:w.options for w in nodes if 'text' in w.options}
         self.assertIn('反重力资源目录',buttons);self.assertIn('反重力已安装',buttons)
-        self.assertEqual(buttons['启动服务']['state'],'disabled');self.assertEqual(buttons['反重力卸载']['state'],'normal')
+        self.assertEqual(buttons['启动服务']['state'],'normal');self.assertEqual(buttons['反重力卸载']['state'],'normal')
+        notebook=next(node for node in nodes if node.pages)
+        pages={opts['text']:page for page,opts in notebook.pages}
+        self.assertEqual(list(pages),['Codex插件','反重力插件','AGENTS.md'])
+        self.assertIs(notebook.selected,pages['反重力插件'])
+        for label, tab in [('启动服务','Codex插件'),('反重力卸载','反重力插件'),('应用编辑结果','AGENTS.md')]:
+            widget=next(node for node in nodes if node.options.get('text')==label)
+            ancestor=widget
+            while ancestor.parent is not notebook:
+                ancestor=ancestor.parent
+            self.assertIs(ancestor,pages[tab])
+        self.assertEqual(buttons['应用编辑结果']['state'],'disabled')
 
     def test_optional_cli_features_hidden_without_bridge_and_bridge_remains_in_codex_catalog(self):
         with tempfile.TemporaryDirectory() as temp,patch.dict(os.environ,{'CODEX_HOME':temp}):

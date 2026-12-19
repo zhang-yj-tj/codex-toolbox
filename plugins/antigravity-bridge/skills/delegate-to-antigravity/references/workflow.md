@@ -21,7 +21,7 @@ CLI：python ENTRY --request REQUEST.json；或--request-stdin读取一份JSON�
 调用范围来自用户指令，本接口不分类任务、不按媒体扩展名触发。create_task不调用模型；start_task执行已选任务。旧route_task和kind/explicit_request已删除；set_session_enabled提供会话暂停/恢复，恢复只允许后续调用，不自行启动。
 
 
-## needs_capability 的两种互斥续接
+## 已捕获精确命令的两种互斥续接
 
 先实际读取 task_status、文件及失败请求，再任选一种，不能混用：
 
@@ -37,6 +37,10 @@ CLI：python ENTRY --request REQUEST.json；或--request-stdin读取一份JSON�
 
 commands 是完整命令，不是程序前缀；上述命令不会授权其他路径、不同引号、额外参数或拼接命令。Windows 的全行匹配见[官方权限说明](https://antigravity.google/docs/permissions/)。桥接转义并锚定字面命令，不放宽全局权限。单条16384字符，失败命令超过工具展示长度时读取 capability_requests_path；标为不可精确授权的脱敏请求不能直接执行。
 
-已有产物时，artifacts_available=true；最终校验受阻会显示 verification_incomplete=true，即使 response 为空也能读取 artifacts_path 中的文件。两轮没有改善仍强制停止，不通过换ID、会话或重新生成绕过。
+## 无法交互授权的 MCP 工具
+
+官方无头模式对需要交互授权的 MCP 调用可能自动拒绝（包括退出码0），且实际拒绝信息可能只给出权限种类和 `mcp(<target>)` 占位。task_status 对该情况返回 `needs_capability`、`MCP_HEADLESS_AUTHORIZATION_UNAVAILABLE` 和 `capability_status`。`headless_prompt_supported=false`、`can_grant_exactly=false`、`model_turn_completed=false` 表明当前回执无精确 MCP 授权请求且模型轮次的请求目标尚未完成，即使 CLI 本身已退出也可能存在未完成的工具操作。`observed_failed_tools` 只包含实际观察到的失败工具名及步骤，不能证明哪条调用被权限拒绝。同轮捕获的命令请求仍单独保留，其中 can_grant_exactly 只描述字面命令、不能证明命令未执行或被拒绝。`mcp_tools` 仅接收已独立核实的 server/tool，权限为官方工具级规则，无法约束调用参数。不要猜测下划线分隔、伪造授权目标、修改全局配置或重放被拒调用。
+
+已有产物时，artifacts_available=true；最终校验受阻会显示 verification_incomplete=true，即使 response 为空也能读取 artifacts_path 中的文件。`continuation.next_action=inspect_existing_artifacts_no_replay` 时先由宿主实际检查文件，按 `assessment_required` 记录所需评估。如果已足够就整合交付，剩余事项可使用任务授权内独立可行的途径处理。旧任务的相同拒绝会在状态查询时显示这一诊断，不改写原任务或已记录评估。两轮没有改善仍强制停止，不通过换ID、会话或重新生成绕过。
 
 只有本轮实际进行反重力任务协作（包括继续推进已委派任务或取回并使用新结果）时，在本轮正式交付末尾报告实际剩余额度。配置、安装、插件管理、状态或纯额度查询、代码或Skill阅读修改、仅Codex子Agent协作和旧轮调用均不触发页脚。显式额度问题在正文回答。复用本轮正常协作流程中最后一次实际取得的额度，按模型组/限制窗口展示并注明必要的检查时点；无结果就写本轮未取得，不专为页脚查询quota或派发任务。具体规则见上级Skill的“正式回答末尾报告额度”。

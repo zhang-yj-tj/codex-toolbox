@@ -9,6 +9,7 @@ sys.path.insert(0, str(PLUGIN))
 from cowork.tk_preflight import check_shared_tk
 
 if sys.platform == "win32":
+    import ctypes
     import tkinter as tk
     from cowork import tk_host
 
@@ -118,6 +119,103 @@ class ContainerMessageTests(unittest.TestCase):
         self.assertEqual(host._proc(1, tk_host.WM_CLOSE, 0, 0), 0)
         self.assertTrue(host.close_requested)
         host.u.DestroyWindow.assert_not_called()
+
+
+@unittest.skipUnless(sys.platform == "win32", "Windows native host only")
+class WakeTimerTests(unittest.TestCase):
+    def setUp(self):
+        self.user = Mock()
+        self.user.GetActiveWindow.return_value = 0
+        self.user.LoadCursorW.return_value = 1
+        self.user.RegisterClassW.return_value = 1
+        self.user.CreateWindowExW.side_effect = [101, 102]
+        self.user.GetParent.return_value = 101
+        self.user.GetWindowLongW.return_value = tk_host.WS_CHILD
+        self.user.SendMessageW.side_effect = [102, 1]
+        self.user.SetTimer.return_value = 123
+        self.user.KillTimer.return_value = 1
+        self.user.DestroyWindow.return_value = 1
+        self.user.UnregisterClassW.return_value = 1
+        self.user.IsWindow.return_value = 1
+        api = patch.object(tk_host, "_api", return_value=(self.user, 1, 2))
+        self.addCleanup(api.stop)
+        api.start()
+
+    def test_timer_uses_own_frame_no_callback_and_requested_id_on_cleanup(self):
+        host = tk_host._Host()
+        self.addCleanup(host.destroy)
+        self.user.SetTimer.assert_called_once_with(101, tk_host.WAKE_TIMER_ID, 100, None)
+        self.assertTrue(host.wake_timer_active)
+        self.assertEqual(host._proc(101, tk_host.WM_TIMER, tk_host.WAKE_TIMER_ID, 0), 0)
+        self.user.DefWindowProcW.assert_not_called()
+        self.assertFalse(host.activated)
+        host.destroy()
+        self.user.KillTimer.assert_called_once_with(101, tk_host.WAKE_TIMER_ID)
+        calls = [call[0] for call in self.user.mock_calls]
+        self.assertLess(calls.index("KillTimer"), calls.index("DestroyWindow"))
+        self.assertLess(calls.index("DestroyWindow"), calls.index("UnregisterClassW"))
+        self.assertFalse(host.wake_timer_active)
+        self.assertNotIn(host, tk_host._Host._registered_hosts)
+        host.destroy()
+        self.user.KillTimer.assert_called_once()
+
+    def test_unrelated_timer_messages_follow_existing_default_proc(self):
+        host = tk_host._Host()
+        self.addCleanup(host.destroy)
+        self.user.DefWindowProcW.return_value = 7
+        unrelated_id = tk_host.WAKE_TIMER_ID + 1
+        self.assertEqual(host._proc(101, tk_host.WM_TIMER, unrelated_id, 0), 7)
+        self.user.DefWindowProcW.assert_called_with(101, tk_host.WM_TIMER, unrelated_id, 0)
+        self.assertEqual(host._proc(102, tk_host.WM_TIMER, tk_host.WAKE_TIMER_ID, 0), 7)
+        self.user.DefWindowProcW.assert_called_with(102, tk_host.WM_TIMER, tk_host.WAKE_TIMER_ID, 0)
+
+    def test_timer_creation_failure_releases_hidden_frame_and_class(self):
+        self.user.SetTimer.return_value = 0
+        registered_before = set(tk_host._Host._registered_hosts)
+        with self.assertRaisesRegex(RuntimeError, "TK_WAKE_TIMER_UNAVAILABLE"):
+            tk_host._Host()
+        self.user.KillTimer.assert_not_called()
+        self.user.DestroyWindow.assert_called_once_with(101)
+        self.user.UnregisterClassW.assert_called_once()
+        self.assertEqual(tk_host._Host._registered_hosts, registered_before)
+
+    def test_kill_timer_failure_still_destroys_frame_and_reports_error(self):
+        host = tk_host._Host()
+        self.addCleanup(host.destroy)
+        self.user.KillTimer.return_value = 0
+        with self.assertRaises(OSError):
+            host.destroy()
+        self.user.DestroyWindow.assert_called_once_with(101)
+        self.user.UnregisterClassW.assert_called_once()
+        self.assertFalse(host.wake_timer_active)
+        self.assertIsNone(host.frame)
+        self.assertNotIn(host, tk_host._Host._registered_hosts)
+
+    def test_cleanup_failure_preserves_callback_and_timer_until_retry(self):
+        host = tk_host._Host()
+        self.user.KillTimer.return_value = 0
+        self.user.DestroyWindow.return_value = 0
+        with self.assertRaises(OSError) as failed:
+            host.destroy()
+        self.assertTrue(any("wake timer cleanup failed" in note for note in failed.exception.__notes__))
+        self.assertEqual(host.frame, 101)
+        self.assertTrue(host.wake_timer_active)
+        self.assertIn(host, tk_host._Host._registered_hosts)
+        self.user.UnregisterClassW.assert_not_called()
+        self.user.KillTimer.return_value = 1
+        self.user.DestroyWindow.return_value = 1
+        host.destroy()
+        self.assertFalse(host.wake_timer_active)
+        self.assertNotIn(host, tk_host._Host._registered_hosts)
+
+
+@unittest.skipUnless(sys.platform == "win32", "Windows native host only")
+class TimerApiTests(unittest.TestCase):
+    def test_native_timer_ids_have_pointer_width(self):
+        user, _, _ = tk_host._api()
+        self.assertEqual(ctypes.sizeof(user.SetTimer.restype), ctypes.sizeof(ctypes.c_void_p))
+        self.assertEqual(ctypes.sizeof(user.SetTimer.argtypes[1]), ctypes.sizeof(ctypes.c_void_p))
+        self.assertEqual(ctypes.sizeof(user.KillTimer.argtypes[1]), ctypes.sizeof(ctypes.c_void_p))
 
 
 if __name__ == "__main__":

@@ -32,6 +32,16 @@ def parser(antigravity_available=None):
         root.add_argument("--resource-repo", type=Path, help="Antigravity resource checkout or reviewed immutable snapshot")
         root.add_argument("--bridge-home", type=Path, help="Explicit Antigravity bridge state for isolated tests; default reuses existing login/configuration")
     commands = root.add_subparsers(dest="command")
+    agents = commands.add_parser("agents", help="Compare and explicitly manage the global AGENTS.md")
+    agents_actions = agents.add_subparsers(dest="agents_action", required=True)
+    agents_actions.add_parser("status", help="Read source and local file state")
+    diff = agents_actions.add_parser("diff", help="Preview exact changes without writing any files")
+    diff.add_argument("--merged", type=Path, help="Reviewed merged content file (default previews the repository template)")
+    apply = agents_actions.add_parser("apply", help="Apply an explicitly reviewed version after checking the preview ID")
+    apply.add_argument("--preview-id", required=True)
+    content = apply.add_mutually_exclusive_group(required=True)
+    content.add_argument("--replace", action="store_true", help="Explicitly replace the local file with the repository template")
+    content.add_argument("--merged", type=Path, help="Apply the merged content file from the preview")
     listing = commands.add_parser("list", help="Discover catalog plugins")
     listing.add_argument("--query", default="")
     if antigravity_available:
@@ -67,6 +77,15 @@ def parser(antigravity_available=None):
 
 
 def dispatch(args):
+    if args.command == "agents":
+        from .agents import AgentsManager, read_merged_file
+        manager = AgentsManager(args.repo)
+        if args.agents_action == "status":
+            return manager.status()
+        merged = read_merged_file(args.merged) if args.merged else None
+        if args.agents_action == "diff":
+            return manager.preview(merged)
+        return manager.apply(args.preview_id, merged)
     if args.platform == "antigravity":
         from .antigravity import AntigravityManager
         manager=AntigravityManager(args.repo,args.home,args.resource_repo,args.bridge_home)
@@ -146,8 +165,9 @@ def main(argv=None):
             failed_check = not result.get("services_healthy", False) or not capture_readiness["native_install_verified"]
         capture_incomplete = capture_readiness is not None and capture_readiness["ready"] is not True
         failed_restart = bool(result.get("restart_failures"))
-        unavailable=args.platform=="antigravity" and (result.get('available') is False or result.get('state') in {'unknown','executing','failed','command_succeeded_readback_required'})
-        code = 3 if pending or failed_check or failed_restart or unavailable or capture_incomplete else 0
+        unavailable=args.command!="agents" and args.platform=="antigravity" and (result.get('available') is False or result.get('state') in {'unknown','executing','failed','command_succeeded_readback_required'})
+        agents_unavailable = args.command == "agents" and args.agents_action == "diff" and not result["ready_for_preview"]
+        code = 3 if pending or failed_check or failed_restart or unavailable or capture_incomplete or agents_unavailable else 0
         print(json.dumps({"ok": code == 0, "result": result}, ensure_ascii=False, indent=2))
         return code
     except (ToolboxError, OSError, ValueError, KeyError, TypeError) as exc:

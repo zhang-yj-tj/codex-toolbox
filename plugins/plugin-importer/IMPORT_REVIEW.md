@@ -1,3 +1,23 @@
+# plugin-importer 0.3.6：每次改动同步审查 AGENTS.md
+
+本次更新实际两份运行 Skill、导入审查模板及两份引用说明、manifest 和 README。复核现有 main.py setup/publish/feedback → publisher_bridge/Git 插件与自动选择策略，保留其运行逻辑，继续使用固定来源和已核对的 Git 依赖。
+
+| ID | 最终处理及依据 |
+|---|---|
+| IMPORT-CHECKPOINT-01 / IMPORT-VISIBILITY-01 | 保留所有者的逐项检查、最终审查、无法检查区域报告及未决项不得发布约定。已明确覆盖的安装许可与必要权限继续依原实际用户决定复用。 |
+| IMPORT-GIT-BOOTSTRAP-01 / IMPORT-AUTH-01 / IMPORT-OS-01 | 保留最低 Git 依赖及引导、现有凭据复用、实际身份输入与外部系统授权机制。 |
+| IMPORT-PUBLISH-01 / FEEDBACK-OPEN-01 / FEEDBACK-CLOSE-01 / FEEDBACK-EDIT-01 | 保留已确认平台发布、Issue 自动提出/编辑/增补后读回 open 与原场景复验后关闭，首次建仓按既定 Git 插件决定。 |
+| IMPORT-AGENTS-REVIEW-01 | 按所有者本次要求新增每次导入、更新、融合及修复的两份仓库 AGENTS.md 实际审查、必要源码同步、逐份结论记录。此为自动审查步骤；本次仓库同步无需额外人工批准，本机全局指令通过独立已授权操作管理。 |
+
+两份 Skill 保持隐式选择。新增人工审批断点 0，删除 0，待决 0。当前改动只调整市场源码的审阅流程，不为测试执行真实安装、认证、发布或 Issue 写入。
+
+| AGENTS.md 审查路径 | 结论 | 实际更新及复核 |
+|---|---|---|
+| 仓库根 `AGENTS.md` | 需修改 | 本批开发规则已经强化每次修改须检查两份文件，要求记录结论及必要同步。 |
+| `docs/templates/AGENTS.md` | 需修改 | 插件导入与改造的能力及使用时机已增加 AGENTS.md 同步审查，工具箱管理器的三项独立功能亦已更新。 |
+
+报告模板已增加独立审查表，修复 Skill 及其引用进入相同审查流程；现有审批断点和自动问题提交/关闭规则未增加等待条件。仓库开发规则与分发模板路径已复核，模板保持可分发。
+
 # plugin-importer 0.3.5：复用明确的安装许可授权
 
 本次复核两份运行 Skill 及自动选择配置、审查分类引用与模板、`main.py setup/publish/feedback` → `publisher_bridge` 的引导与实际决定边界；只修改审查说明和版本标识。

@@ -50,6 +50,8 @@ def _api():
         ("GetWindowRect", w.BOOL, [w.HWND, c.POINTER(w.RECT)]),
         ("AdjustWindowRectEx", w.BOOL, [c.POINTER(w.RECT), w.DWORD, w.BOOL, w.DWORD]),
         ("SendMessageW", c.c_ssize_t, [w.HWND, w.UINT, w.WPARAM, w.LPARAM]),
+        ("SetTimer", c.c_size_t, [w.HWND, c.c_size_t, w.UINT, c.c_void_p]),
+        ("KillTimer", w.BOOL, [w.HWND, c.c_size_t]),
     ):
         fn = getattr(user, name)
         fn.argtypes, fn.restype = args, result
@@ -62,6 +64,8 @@ SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW = 0x10, 4, 0x40
 SWP_NOSIZE, SWP_NOMOVE, SWP_NOOWNERZORDER = 1, 2, 0x200
 GWL_EXSTYLE, GWL_STYLE, HWND_BOTTOM = -20, -16, 1
 WM_SIZE, WM_CLOSE, WM_ACTIVATE, WM_ACTIVATEAPP, WM_SETFOCUS = 5, 16, 6, 28, 7
+WM_TIMER = 0x0113
+WAKE_TIMER_ID, WAKE_INTERVAL_MS = 1, 100
 # Tk 8.6 win/tkWin.h and win/tkWinEmbed.c. Do not pass an unverified
 # container to Tk. Legacy containers may cause a blocking warning dialog.
 TK_GEOMETRYREQ, TK_ATTACHWINDOW, TK_DETACHWINDOW, TK_MOVEWINDOW = 0x401, 0x402, 0x403, 0x404
@@ -86,6 +90,7 @@ class _Host:
             raise RuntimeError("TK_REQUIRES_FRESH_GUI_THREAD")
         self.frame = self.container = self.child = None
         self.registered = self.close_requested = self.shown = False
+        self.wake_timer_active = False
         self.activated = False
         self.error = None
         self.name = "CoWorkTkHost_" + str(self.tid)
@@ -108,6 +113,12 @@ class _Host:
                     or self.u.SendMessageW(box, TK_INFO, TK_CONTAINER_VERIFY, 0) != box
                     or self.u.SendMessageW(box, TK_INFO, TK_CONTAINER_ISAVAILABLE, 0) != 1):
                 raise RuntimeError("TK_CONTAINER_NOT_VERIFIED")
+            # Tcl 8.6's Windows notifier can wait in GetMessage after a
+            # message observed by PeekMessage is no longer pending. Keep a
+            # low-priority native message available on our own frame.
+            if not self.u.SetTimer(self.frame, WAKE_TIMER_ID, WAKE_INTERVAL_MS, None):
+                raise RuntimeError("TK_WAKE_TIMER_UNAVAILABLE") from c.WinError(c.get_last_error())
+            self.wake_timer_active = True
         except BaseException as exc:
             try:
                 self.destroy()
@@ -121,6 +132,8 @@ class _Host:
                     or msg == WM_SETFOCUS):
                 self.activated = True
             if hwnd == self.frame:
+                if msg == WM_TIMER and wp == WAKE_TIMER_ID:
+                    return 0
                 if msg == WM_CLOSE:
                     self.close_requested = True
                     return 0
@@ -211,13 +224,30 @@ class _Host:
         self.shown = True
 
     def destroy(self):
-        if self.frame and self.u.IsWindow(self.frame):
-            _check(self.u.DestroyWindow(self.frame))
-        self.frame = self.container = self.child = None
-        if self.registered:
-            _check(self.u.UnregisterClassW(self.name, self.instance))
-            self.registered = False
-            self._registered_hosts.remove(self)
+        timer_error = None
+        if self.wake_timer_active and self.frame and self.u.IsWindow(self.frame):
+            try:
+                _check(self.u.KillTimer(self.frame, WAKE_TIMER_ID))
+                self.wake_timer_active = False
+            except Exception as exc:
+                timer_error = exc
+        try:
+            # DestroyWindow also removes timers associated with the frame.
+            # Still dispose of the native frame if KillTimer failed.
+            if self.frame and self.u.IsWindow(self.frame):
+                _check(self.u.DestroyWindow(self.frame))
+            self.frame = self.container = self.child = None
+            self.wake_timer_active = False
+            if self.registered:
+                _check(self.u.UnregisterClassW(self.name, self.instance))
+                self.registered = False
+                self._registered_hosts.remove(self)
+        except Exception as exc:
+            if timer_error is not None:
+                exc.add_note(f"Native Tk wake timer cleanup failed: {timer_error}")
+            raise
+        if timer_error is not None:
+            raise timer_error
 
 
 class BackgroundTk(tk.Tk):

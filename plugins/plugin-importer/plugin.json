@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "plugin-importer",
-  "version": "0.3.5",
-  "description": "Inspect marketplace plugins, bootstrap the independent Git publisher, and automatically maintain detailed reproducible Gogs Issues with editing, supplements and verified closure.",
+  "version": "0.3.6",
+  "description": "Inspect and adapt marketplace plugins, maintain the repository AGENTS.md rules and distributable template, and manage reproducible Gogs Issues through the independent Git publisher.",
   "author": {
     "name": "zhang-yj-tj"
   },
@@ -14,7 +14,7 @@
       "requires_local_executor": true,
       "interface": {
         "displayName": "插件导入与改造",
-        "shortDescription": "审查导入插件，自动记录可复现Issue并经Git发布器更新市场",
+        "shortDescription": "审查导入与修复插件，同步仓库 AGENTS.md，自动记录问题并更新市场",
         "developerName": "zhang-yj-tj",
         "category": "Developer Tools",
         "capabilities": [

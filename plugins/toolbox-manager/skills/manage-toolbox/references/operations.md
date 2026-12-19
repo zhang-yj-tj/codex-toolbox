@@ -31,3 +31,19 @@ python ENTRY --home HOME --json rollback grill-me
 - Code artifacts are retained. Uninstallation, garbage collection, automatic startup at login, and data purges are intentionally not implemented in v1.
 
 The optional catalog `marketplace_source` is an HTTP(S) or SSH Git URL without embedded credentials. Preparation saves it per plugin receipt, including when only source metadata changed. Native register validates the exact selected Git source and can work without a source checkout. Legacy receipts/catalogs use the original GitHub URL. Refresh fetches this configured source; it does not silently use checkout origin. Existing client source changes are not automatic.
+
+## Global AGENTS.md management
+
+```text
+python ENTRY --repo REPO --json agents status
+python ENTRY --repo REPO --json agents diff
+python ENTRY --repo REPO --json agents diff --merged REVIEWED_FILE
+python ENTRY --repo REPO --json agents apply --merged REVIEWED_FILE --preview-id ID
+python ENTRY --repo REPO --json agents apply --replace --preview-id ID
+```
+
+The source is the explicitly selected checkout or snapshot's `docs/templates/AGENTS.md`. Local instructions are `CODEX_HOME/AGENTS.md` (default `~/.codex/AGENTS.md`); the root development rules in REPO/AGENTS.md and the manager's `--home` are separate. A cache-only manager with no selected source reports the template unavailable. The agents commands are independent of the optional `--platform` selector and do not perform plugin installation, native CLI calls or remote refreshes.
+
+Status reads presence, paths, exact byte SHA-256, sizes and comparison state. Diff returns `ready_for_preview`, a unified diff and `preview_id` bound to the source and destination paths and bytes, mode and proposed content. Exit 3 on unavailable diff; status still reports missing or invalid files. The apply modes are mutually exclusive and must use the preview for that exact mode and data. Merge mode preserves owner-specific rules when included in REVIEWED_FILE; full replacement is a distinct explicit action. The caller must have the user's actual authorization for the intended change.
+
+Status, diff, plugin updates and normal startup do not create or update the local instruction file. Apply checks source and local content again under a target-specific lock, preserves the old bytes under `CODEX_HOME/.toolbox-agents/backups/` before changing them, stages the new data beside the target, verifies the preview again, and verifies the result after writing. An unchanged target creates no backup. Missing source, invalid UTF-8, links/junctions, non-regular files and inconsistent previews stop the requested write. A concurrent creation of a missing target is rejected. Tests must set CODEX_HOME to a disposable directory.

@@ -36,6 +36,8 @@ Git插件通过引用复用原%LOCALAPPDATA%/CodexToolbox/credentials/plugin-imp
 
 ## 修复、实测与自动关闭
 
+本次修改插件源码或配套组件时，按 [导入 Skill 的 AGENTS.md 同步审查](../import-plugin/SKILL.md#每次改动同步审查-agentsmd) 先读取仓库根开发规则与分发模板，修复后判断是否需要同步修改，并在对应 `IMPORT_REVIEW.md` 分别记录结论。有影响的仓库文件与修复进入同一源码变更。保持原断点与 Issue 自动处理决定，本机全局 AGENTS.md 不随修复自动改写。
+
 完成相关修复/更新后主动feedback check并sync当前问题。按原复现步骤实际验证，记录原因、修复思路、实际文件/行为变化、提交/版本、复现前后观察、检查方法和剩余限制。修复后只测了模拟夹具而未验证原平台故障时，明确该边界，先补充开放Issue，不制造“生产验收通过”。
 
 实际确认原故障已修复时，prepare-close写入resolution、validation、root_cause、changes、fix_commit/fixed_version及verification：passed=true、original_reproduction、after_fix、method，均需有真实工具执行证据。然后直接close --id ID，Git插件写入修复记录并关闭，再读回确认；不等待人工批准。缺证据或远端问题内容改变属于技术拒绝，应继续排查/补充，不询问“是否绕过”。

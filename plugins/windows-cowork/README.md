@@ -1,3 +1,11 @@
+# windows-cowork 0.2.2：合作式 Tk 事件循环唤醒
+
+修复自有合作式 Tk 8.6 应用在连续后台截图后定时器可能停止处理的问题（Issue #24）。实际合成应用中，第二次截图返回成功，此后 GUI 心跳与关闭定时器停顿；一次发送至该夹具自身外框的空消息立即恢复心跳。结合 Tcl 8.6.15 Windows notifier 的等待实现，原生消息等待是目前得到实测支持的原因。未取得确切 C 调用栈。
+
+在已验证的自有原生外框创建一个周期为 100 毫秒的原生窗口定时器。其定时消息只用于唤醒消息队列，不执行 Tcl 或应用动作。创建失败则回收隐藏外框并终止启动；关闭时取消定时器并回收窗口。此机制仅在显式使用 `BackgroundTk` 的合作式应用内运行，沿用任务栏、窗口租约、前台保护、原生 UAC 与 shared 控件限制。旧版原始 Tk 入口拒绝策略继续适用。
+
+相关实现和文档见 [Tcl Windows notifier](https://github.com/tcltk/tcl/blob/core-8-6-15/win/tclWinNotify.c#L440-L501)、[SetTimer](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-settimer) 及 [KillTimer](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-killtimer)。定向测试与真实验收状态见 [验证](VALIDATION.json)。
+
 # windows-cowork 0.2.1：管理员窗口的单次后台读写
 
 窗口列表和原生控件检查的 `access` 返回当前辅助程序和目标进程的完整性级别（RID）、提升状态、UIAccess、是否同用户及同会话，以及访问状态。普通辅助程序无法向更高完整性目标发送写入消息时，预检返回 `ELEVATION_REQUIRED`、`rejected` 和 `mutation_may_have_run=false`。无法核实身份、系统/受保护进程和不同用户/会话的目标会被拒绝。这个预检只根据 Windows 令牌状态判断能力，不能解释过去缺少 Win32 错误码的 unknown。

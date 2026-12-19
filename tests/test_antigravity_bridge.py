@@ -237,6 +237,90 @@ class BridgeTests(unittest.TestCase):
         self.fake.run = deny
         self.assertEqual(self.engine.run(task['task_id'])['state'], 'needs_capability')
 
+    def test_headless_mcp_denial_preserves_existing_output_without_inventing_grant(self):
+        task = self.create()
+        original = self.fake.run
+        command = 'python -c "print(1)"'
+        def denied(args, **kwargs):
+            folder = Path(kwargs['cwd'])
+            (folder / 'output/turn-1/available.svg').write_text('<svg/>', encoding='utf-8')
+            emit = kwargs['event']
+            emit({'event': 'step_update', 'step_update': {'step_type': 'tool', 'tool_name': 'mcp_fixture_server_apply_edits', 'step_index': 16,
+                                                        'state': 'ACTIVE', 'tool_info': {'parameters': {'private': 'synthetic-unrecorded-argument'}}}})
+            emit({'event': 'step_update', 'step_update': {'step_type': 'tool', 'tool_name': 'mcp_fixture_server_apply_edits', 'step_index': 16,
+                                                        'state': 'ERROR', 'tool_info': {'error': 'synthetic-unrecorded-error'}}})
+            emit({'event': 'step_update', 'step_update': {'step_type': 'tool', 'tool_name': 'run_command', 'step_index': 17, 'state': 'ERROR',
+                                                        'tool_info': {'parameters': {'CommandLine': command}}}})
+            return {'exit_code': 0, 'stdout': '', 'stderr': 'a tool required the "mcp" permission that headless mode cannot prompt for, so it was auto-denied. mcp(<target>)'}
+        self.fake.run = denied
+        self.start(task['task_id'])
+        result = self.engine.run(task['task_id'])
+        self.assertEqual(result['state'], 'needs_capability')
+        self.assertIn('MCP_HEADLESS_AUTHORIZATION_UNAVAILABLE', result['error'])
+        status = result['capability_status']
+        self.assertEqual(status['kind'], 'mcp')
+        self.assertFalse(status['headless_prompt_supported'])
+        self.assertFalse(status['can_grant_exactly'])
+        self.assertFalse(status['model_turn_completed'])
+        self.assertEqual(status['observed_failed_tools'], [{'step_index': 16, 'tool': 'mcp_fixture_server_apply_edits'}])
+        self.assertEqual(result['continuation']['next_action'], 'inspect_existing_artifacts_no_replay')
+        self.assertTrue(result['continuation']['assessment_required'])
+        self.assertFalse(result['response'])
+        self.assertTrue(result['artifacts_available'])
+        self.assertTrue(result['verification_incomplete'])
+        self.assertEqual(file_digest(result['artifacts'][0]['path']), result['artifacts'][0]['sha256'])
+        # A known command request remains separate; the MCP event yields no grant.
+        self.assertEqual(result['capability_requests'], [{'command': command, 'can_grant_exactly': True}])
+        self.assertEqual(result['mcp_tools'], [])
+        self.assertEqual(self.engine.task(task['task_id'])['capability_status'], status)
+        saved = (self.engine.home / 'tasks' / (task['task_id'] + '.json')).read_text(encoding='utf-8')
+        self.assertNotIn('synthetic-unrecorded-argument', saved)
+        self.assertNotIn('synthetic-unrecorded-error', saved)
+        self.engine.assess(task['task_id'], 'improved', 'Inspected the artifact, use a separate supported action for remaining work')
+        self.assertTrue(self.engine.status(task['task_id'])['continuation']['already_assessed'])
+        self.fake.run = original
+        queued = self.start(task['task_id'], 'turn-2', feedback='Use independently supported steps for remaining work')
+        self.assertNotIn('capability_status', queued)
+        self.assertNotIn('capability_requests_path', queued)
+        self.assertEqual(self.engine.run(task['task_id'])['state'], 'completed')
+
+    def test_legacy_headless_mcp_receipt_has_read_only_diagnostic_and_preserves_assessment(self):
+        task = self.create()
+        value = self.engine.task(task['task_id'])
+        value.update(state='needs_capability', turn=1, no_progress=1,
+                     error='TASK_CAPABILITY_DENIED: Codex may grant the exact authorized task action',
+                     stderr_notice='a tool required the "mcp" permission that headless mode cannot prompt for, so it was auto-denied. mcp(<target>)',
+                     events=[{'tool': 'mcp_fixture_ambiguous_name', 'state': 'ACTIVE', 'step_index': 3},
+                             {'tool': 'mcp_fixture_ambiguous_name', 'state': 'ERROR', 'step_index': 3}],
+                     rounds=[{'turn': 1, 'state': 'needs_capability', 'assessment': 'blocked', 'assessment_digest': 'fixture'}], response='')
+        self.engine.store.save_task(value)
+        source = self.engine.home / 'tasks' / (task['task_id'] + '.json')
+        before = source.read_bytes()
+        result = self.engine.status(task['task_id'])
+        self.assertIn('MCP_HEADLESS_AUTHORIZATION_UNAVAILABLE', result['error'])
+        self.assertEqual(result['continuation']['next_action'], 'inspect_existing_artifacts_no_replay')
+        self.assertTrue(result['continuation']['already_assessed'])
+        self.assertFalse(result['continuation']['assessment_required'])
+        self.assertEqual(result['capability_status']['target_details'], 'unavailable_in_receipt')
+        self.assertFalse(result['capability_status']['can_grant_exactly'])
+        self.assertEqual(result['capability_status']['observed_failed_tools'], [{'step_index': 3, 'tool': 'mcp_fixture_ambiguous_name'}])
+        self.assertNotIn('capability_requests', result)
+        self.assertNotIn('capability_requests_path', result)
+        self.assertEqual(source.read_bytes(), before)
+        self.assertEqual(self.fake.models, 0)
+
+    def test_mcp_tool_error_without_headless_denial_is_not_permission_evidence(self):
+        task = self.create()
+        original = self.fake.run
+        def tool_error(args, **kwargs):
+            kwargs['event']({'event': 'step_update', 'step_update': {'step_type': 'tool', 'tool_name': 'mcp_fixture_tool', 'step_index': 1, 'state': 'ERROR'}})
+            return original(args, **kwargs)
+        self.fake.run = tool_error
+        self.start(task['task_id'])
+        result = self.engine.run(task['task_id'])
+        self.assertEqual(result['state'], 'completed')
+        self.assertNotIn('capability_status', result)
+
     def test_links_and_credentials_are_not_shared(self):
         credential = self.base / '.env'
         credential.write_text('SYNTHETIC_SECRET=fixture')

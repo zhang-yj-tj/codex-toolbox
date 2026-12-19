@@ -353,5 +353,64 @@
     "exit_code": 0,
     "unittest_duration_seconds": 480.457,
     "subsequent_changes": "Validation evidence and root documentation only; catalog relocked and committed archive separately verified"
+  },
+  "shared_tk_repeated_capture_022": {
+    "version": "0.2.2",
+    "issue": 24,
+    "original_cooperative_fixture": {
+      "repeated_failures": 3,
+      "second_screenshot_completed": true,
+      "tcl_heartbeat_and_command_probe_stopped": true,
+      "python_stack_in_tk_mainloop": true,
+      "python_callback_error_observed": false,
+      "apply_attempted_in_failed_trials": false
+    },
+    "diagnostic_wakeup": {
+      "fixture_owned_frame_only": true,
+      "posted_messages": 1,
+      "message": "WM_NULL",
+      "elapsed_since_last_tick_seconds": 1.203,
+      "tcl_heartbeat_resumed_at_post_timestamp": true,
+      "subsequent_probe_completed": true,
+      "precise_native_stack_known": false
+    },
+    "workaround": {
+      "scope": "Cooperative BackgroundTk's own native frame",
+      "interval_ms": 100,
+      "callback_pointer_null": true,
+      "matches_frame_and_timer_id_only": true,
+      "tcl_or_application_action": false,
+      "native_window_timer_id_pointer_width": true,
+      "startup_failure_cleanup": true,
+      "kill_timer_failure_destroys_frame_and_reports_error": true,
+      "foreground_and_raw_tk_guards_retained": true
+    },
+    "focused_tests": {
+      "tests": 16,
+      "passed": 16,
+      "host_tests": 12,
+      "raw_tk_entry_tests": 4,
+      "added": 6,
+      "actual_windows_api_signature_loaded": true,
+      "window_launched": false
+    },
+    "new_host_original_scenario_gui_acceptance": {
+      "cases": ["bridge_absent", "verified_synthetic_bridge_present"],
+      "actual_shared_desktop_windows": 2,
+      "actual_screenshots": 11,
+      "post_repeated_screenshot_probes": 6,
+      "external_watchdog_or_wake_message": false,
+      "edited_agents_apply_and_original_crlf_backup_readback": true,
+      "actual_taskbar_visible_not_topmost": true,
+      "foreground_cursor_input_desktop_samples": 365,
+      "observed_interference": false,
+      "all_fixture_windows_and_processes_exited": true,
+      "timer_cleanup_verification": "Indirect through normal window destruction and process exit, not separate kernel timer enumeration",
+      "main_agent_visually_reviewed_screenshots": true,
+      "scope": "Synthetic isolated CODEX_HOME and manager home; no user file changes or AGY model calls; not a universal third-party GUI guarantee"
+    },
+    "manual_approval_gates_added": 0,
+    "unresolved_checkpoint_ids": [],
+    "real_user_global_agents_or_plugin_install_changed": false
   }
 }

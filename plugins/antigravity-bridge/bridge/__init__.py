@@ -1,2 +1,2 @@
 """Official-CLI collaboration bridge; no third-party Python dependencies."""
-VERSION = '0.1.4'
+VERSION = '0.1.5'

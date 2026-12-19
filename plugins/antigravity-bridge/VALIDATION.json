@@ -1,55 +1,69 @@
 {
-  "version": "0.1.4",
-  "change_type": "Current-turn collaboration footer rules in Skills, quota tool description and release metadata",
+  "version": "0.1.5",
+  "change_type": "Issue #23: report headless MCP denial without inventing an authorization request; read-only projection for existing task receipts",
+  "permission_rules_changed": false,
   "quota_engine_and_authentication_changed": false,
-  "footer_enforcement": "Skill-guided; not automatic host injection",
   "runtime_skills": {
     "delegate-to-antigravity": "structure validation passed",
-    "manage-antigravity": "structure validation passed"
+    "manage-antigravity": "structure validation passed",
+    "allow_implicit_invocation": true
   },
   "related_bridge_tests": {
-    "tests": 22,
-    "passed": 21,
+    "tests": 25,
+    "passed": 24,
     "skipped": 1,
     "errors": 0,
     "failures": 0,
-    "duration_seconds": 34.064,
+    "duration_seconds": 5.979,
     "skip_reason": "Windows cannot create an unprivileged symlink fixture",
-    "isolated_state": true
+    "isolated_state": true,
+    "new_event_regression": "synthetic known denial shape; mixed exact command and unknown MCP request; ordinary MCP tool error; legacy projection and next-turn clearing"
   },
   "mcp_stdio": {
     "initialize_version_matches_manifest": true,
     "tools_list_count": 13,
-    "quota_description_checked": true,
     "health_version_matches_manifest": true,
     "health_creates_state": false
   },
-  "global_preferences_applied": true,
-  "global_preferences_template_matches_updated_global": true,
-  "full_repository_suite": {
-    "tests": 342,
-    "passed": 340,
-    "skipped": 2,
-    "errors": 0,
-    "failures": 0,
-    "duration_seconds": 560.032,
-    "exit_code": 0,
-    "skip_reasons": [
-      "Windows cannot create an unprivileged symlink fixture",
-      "Set TOOLBOX_CODEX_EXE for isolated native Codex integration"
-    ],
-    "scope": "Frozen runtime and tests. Only review/validation records and the catalog digest were updated after the run."
-  },
-  "issue_17": {
-    "status_at_verification": "open",
-    "original_observation": "The 0.1.3 conversation-scoped instruction prompted a quota check and footer in a turn without AGY task collaboration.",
-    "verification_scope": "Updated instruction review, actual MCP initialize/tools/list/health and isolated regression suite",
-    "new_loaded_session_behavior_verified": false
+  "issue_23": {
+    "verification_scope": "actual historical receipt and separately reproduced 0.1.4 receipt, read using repaired 0.1.5 source MCP task_status",
+    "headless_denial_recognized_in_both": true,
+    "capability_status": {
+      "kind": "mcp",
+      "headless_prompt_supported": false,
+      "target_details": "unavailable_in_receipt",
+      "can_grant_exactly": false,
+      "model_turn_completed": false,
+      "next_action": "inspect_existing_artifacts_no_replay"
+    },
+    "original_receipt": {
+      "turn": 1,
+      "state": "needs_capability",
+      "observed_failed_tool_count": 1,
+      "response_empty": true,
+      "artifact_count": 1,
+      "artifact_sha256_and_size_verified": true,
+      "verification_incomplete": true,
+      "receipt_bytes_and_mtime_unchanged": true,
+      "prior_assessment_and_stop_counter_unchanged": true
+    },
+    "new_0_1_4_reproduction_receipt": {
+      "turn": 1,
+      "state": "needs_capability",
+      "observed_failed_tool_count": 1,
+      "response_empty": true,
+      "artifact_count": 0,
+      "verification_incomplete": false,
+      "receipt_bytes_and_mtime_unchanged": true,
+      "prior_assessment_and_stop_counter_unchanged": true
+    },
+    "repaired_source_real_model_calls": 0,
+    "repaired_source_real_quota_queries": 0,
+    "new_grants": 0,
+    "official_headless_permission_limitation_removed": false
   },
   "new_manual_approval_checkpoints": 0,
   "unresolved_checkpoints": [],
-  "local_plugin_installation_or_configuration_modified": false,
-  "installed_plugin_cache_updated": false,
-  "real_model_calls_for_this_update": false,
-  "real_quota_queries_for_this_update": false
+  "local_plugin_installation_or_configuration_modified_by_repair": false,
+  "installed_plugin_cache_updated_by_repair": false
 }

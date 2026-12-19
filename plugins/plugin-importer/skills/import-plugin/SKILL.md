@@ -1,6 +1,6 @@
 ---
 name: import-plugin
-description: Inspect actual Skill/MCP plugin packages before importing or updating them in the owner's configured codex-toolbox Git marketplace. Enable automatic Skill discovery, report human approval checkpoints, and adapt/publish according to the owner's decisions. Use for marketplace imports and package adaptation, not local plugin installation.
+description: Inspect actual Skill/MCP plugin packages before importing, updating, merging or repairing them in the owner's configured codex-toolbox Git marketplace. Review the repository AGENTS.md rules and distributable template, enable automatic Skill discovery, report human approval checkpoints, and adapt/publish according to the owner's decisions. Use for marketplace imports and package adaptation, not local plugin installation.
 ---
 
 # 插件导入与改造
@@ -42,6 +42,14 @@ Git 插件的 `reuse_importer_login` 按引用共用上述原文件，不复制�
 
 列出已读入口、追踪到的文件/分支和无法检查的部分。搜索仅用于定位，必须读取上下文确认触发条件；不能把“搜索无命中”当成没有断点。远程闭源 MCP、未获得的依赖或运行期分支标记为“无法验证”，明确询问是否在该限制下直接导入，不能宣称已完整审查。
 
+## 每次改动同步审查 AGENTS.md
+
+每次新增、更新、融合、修复市场插件或配套组件，都要在实际市场 checkout 先阅读仓库根 `AGENTS.md` 和 `docs/templates/AGENTS.md`，在最终改动完成后再次对照。前者约束仓库开发与发布，后者是对用户分发的全局偏好模板。检查插件名称、功能能力、触发场景、授权或审批、依赖和安装、协作与交付规则是否仍准确，必要时也检查相关全局通用规则的变化。
+
+- 根开发指令受影响时更新仓库根 `AGENTS.md`；分发模板受影响时同一源码变更中同步更新 `docs/templates/AGENTS.md`。保持模板通用，个人凭据、私有地址、用户路径和其他个体设置留在授权的本机配置。
+- 两份文件分别记录“需修改/无需修改”、证据和理由；需要修改时记录实际更新段落及最终检查结果，包含纯版本升级、小修和配套服务修复的复核结论。将结论写入对应插件的 `IMPORT_REVIEW.md`，随同改动和版本进入同一提交。
+- 无须为例行仓库同步增加发布审批。仍按原逐项审批断点审查处理真实权限与授权变更。导入、修改仓库模板及发布均不自动更改当前用户的全局 AGENTS.md；独立本机应用使用工具库管理器的 AGENTS.md 管理入口并依据用户的具体授权。
+
 ## 在发布前交付断点报告
 
 用 [报告模板](assets/import-review.template.md) 准备本次审阅。每个断点赋稳定 ID，记录文件与行号（外部机制说明证据来源）、短原文/代码、触发操作、等待谁确认、暂停位置、可改造范围和影响。将“需求信息缺失”和“审批确认”分开，正常访谈不等于审批，但访谈结束后明确要求认可才能执行属于审批。
@@ -64,11 +72,11 @@ Git 插件的 `reuse_importer_login` 按引用共用上述原文件，不复制�
 - 对自动调用：移除与允许自动选择冲突的纯“必须手动点名本 Skill”入口限制，保留任务匹配描述和执行操作的授权边界；若正文中的限制同时承担审批作用，纳入断点报告，不能机械删除。
 - 断点改造后重新追踪调用链，确认没有通过依赖 Skill、脚本或服务重新引入同一等待点。新发现或本次修改新增的断点仍按上述规则决定。上游新版本不能自动继承“移除所有未来审批”的许可。
 - 按市场现有 portable `plugin.json`、`skills/`、`mcp.json`、服务契约适配；服务所需路径/凭据使用公开支持的配置机制，不改 Codex 缓存。缺少必要信息时如实列出。
-- 在插件包保存 `IMPORT_REVIEW.md`（模板生成的事实报告，去掉说明占位文字），记录检查覆盖、自动调用变更、逐项决定、实际改造和验证结果。不要写入密钥、用户私有路径或对话原文。无断点也要记录检查范围及“在该范围内未发现”。
+- 在插件包保存 `IMPORT_REVIEW.md`（模板生成的事实报告，去掉说明占位文字），记录检查覆盖、自动调用变更、逐项决定、实际改造、两份仓库 AGENTS.md 的同步审查结论和验证结果。不要写入密钥、用户私有路径或对话原文。无断点也要记录检查范围及“在该范围内未发现”。
 - 更新 `.agents/plugins/marketplace.json` 与 `catalog/catalog.json`，提升变更插件的版本并保留原包许可。遵守实际目录规范，不用修改同名本机插件代替发布。
 - 检查/测试通过且最终断点无未决项后，在市场 checkout 提交本次已审阅文件，再运行插件根 `main.py publish --repo <市场根目录>`。兼容入口由 Git 插件复用原加密凭据，先核对长期平台清单，逐端验证固定提交和同源历史，仅快进推送所选既有仓库并读回；部分完成保留同一冻结提交及范围，不重推成功端。禁止 force 和无关 refs。超时先查远端提交，不能因返回超时重复推送或报告失败。
-- 运行根 `main.py lock-catalog`、`main.py validate`、相关 Skill 结构校验和仓库要求的测试。按实际改动验证允许自动选择的配置、所有运行时 Skill、保留/改造断点、服务失败和重复操作。测试使用临时 HOME/CODEX_HOME；未经安装请求不操作用户真实配置。
+- 在锁定目录前重新对照仓库根 `AGENTS.md` 与分发模板、确认所需同步进入本次变更并完成审阅记录。运行根 `main.py lock-catalog`、`main.py validate`、相关 Skill 结构校验和仓库要求的测试。按实际改动验证允许自动选择的配置、所有运行时 Skill、保留/改造断点、服务失败和重复操作。测试使用临时 HOME/CODEX_HOME；未经安装请求不操作用户真实配置。
 - 发布前执行上面的最终包门槛，不能用“所有断点已覆盖”的总括结论替代逐项依据。所有运行时 Skill 明确允许自动选择；审批断点/无法审查项的适用决定与最终包、依赖、版本相符；未决项为零并符合所有者限定后才发布。用户只要检查或草稿时不发布。
 - 完成相关插件修复/更新和验证后，主动运行插件根 `main.py feedback check --repo <市场根>`，检查已有问题记录并用 sync 只读核对；发现适用的已修复问题，按同包反馈 Skill 自动编辑/补充记录，实际复验修复后写入修复思路、提交与验证再关闭；未验证保留打开。不得仅因版本提升自动关闭，不再设置 Issue 人工等待点。
 
-交付市场链接、插件/Skill 名称与版本、检查范围、自动选择结果、断点的保留/改造决定、验证和剩余外部审批。区分已发布、已安装和实际客户端已加载；本 Skill 不因导入成功而自动安装插件。
+交付市场链接、插件/Skill 名称与版本、检查范围、自动选择结果、断点的保留/改造决定、两份仓库 AGENTS.md 的同步结论、验证和剩余外部审批。区分已发布、已安装和实际客户端已加载；本 Skill 不因导入成功而自动安装插件。

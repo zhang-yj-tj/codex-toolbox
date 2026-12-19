@@ -1,3 +1,29 @@
+# antigravity-bridge 0.1.5：无头 MCP 权限拒绝诊断
+
+Issue #23 源码基线为 `d9b1dfc0d7790d19d87aa5bc2827062ece5c6192` 中的 0.1.4。已检查最终 portable manifest、MCP 配置、两份运行 Skill 及调用策略、workflow 引用、README、main.py 的工具说明及 JSON/MCP 分发、engine.py 的任务启动/事件归约/状态投影/评估/原生插件管理、cli.py 的传输/权限/额度、state.py 的持久化/锁、process_job.py 的进程清理及 ui.py 的登录窗口。外部官方 AGY CLI 的闭源权限实现仍由平台负责，参考其无头模式与权限文档以及实际历史事务。无新增运行依赖、权限或预设任务分工。
+
+原任务的 CLI 拒绝信息仅明确 MCP 权限需要交互，且含 `mcp(<target>)` 占位；工具事件出现失败，返回没有精确目标或请求参数。旧错误文本统一建议精确授权，容易诱导猜测。修复在同一 `needs_capability` 状态增加 `MCP_HEADLESS_AUTHORIZATION_UNAVAILABLE` 与 `capability_status`，返回实际观察到的失败工具名/步骤、无法取得精确授权的事实和已有产物验证提示。旧事务在查询时产生同一诊断，无写入迁移。官方工具级权限继续使用既有严格名称规则，无自动授权或重放逻辑；完整命令请求、外部 Deny、额度、任务评估和停止保护继续生效。
+
+| ID | 最终状态、位置及触发 | 所有者决定依据 |
+|---|---|---|
+| AG-LOGIN-01 | 外部认证保留。main.py setup/login、ui.py 首次官方认证需用户操作，已有账号复用 | 既有可视化首次登录与账号复用决定 |
+| AG-DELEGATE-01 | 上游保留。engine.py create/launch 和两份 Skill 由用户决定调用范围，无预设领域分类或文件类型触发 | 插件本体仅提供功能、用户决定调用范围 |
+| AG-PLUGIN-01 | 上游保留。engine.py plugin_operation 原生插件操作需明确目标，稳定请求和实际读回 | 既有原生插件管理决定 |
+| AG-SHARE-01 | 上游保留。engine.py create/artifacts、state.py plain_path 的共享文件校验、凭据排除和输出限制 | 既有文件范围及凭据保护决定 |
+| AG-CONTEXT-01 | 上游保留。engine.py launch、cli.py session_args 限于本任务上下文 | 既有任务上下文控制决定 |
+| AG-PROGRESS-01 | 上游保留。engine.py assess/launch/run 与 cli.py Runner 的互斥评估、两轮无改善停止、轮数及时间限制 | 既有停止条件、Issue #8 的评估修复决定 |
+| AG-INTENT-01 | 上游保留。Skill 及 engine.py prompt 保留用户原话、执行确定范围 | 既有要求与本次继续保留插件的功能边界决定 |
+| AG-QUOTA-LOW-01 | 上游保留。cli.py quota_policy、engine.py set_session_enabled 的低额度通知后默认继续、显式暂停 | 既有低额度通知与暂停决定 |
+| AG-QUOTA-ZERO-01 | 上游保留。engine.py launch/run 额度耗尽停止，未知保留未知 | 既有额度停止决定 |
+| AG-QUOTA-REPORT-01 | 上游保留。工具说明和两份 Skill 仅本轮真实协作触发额度说明，复用已取得结果 | 既有 Issue #17 修正和不额外查询决定 |
+| AG-CAPABILITY-01 | 修改后保留。engine.py run/view 的 MCP 无头拒绝诊断及旧任务只读投影；工具说明和引用明确不可从工具事件名推断授权；已有精确命令请求单独保留 | 本次 Issue #23 修复目标与既有平台权限制约、精确命令授权决定 |
+
+执行审批人工断点0类，新增人工审批0，删除人工审批0，未决项0。官方认证和工具级权限作为外部事实保留。任务评估是实际结果的技术记录。两份运行 Skill 均保持 `allow_implicit_invocation: true`，并通过结构校验。无法从实际历史请求确定官方 MCP 拒绝目标或参数，诊断对此明确标记，无权限提升承诺。
+
+仓库规则同步已复核：本诊断修复无需另改全局任务触发或授予权限；本批 `AGENTS.md` 开发规范因导入审查新要求补充逐次影响检查，`docs/templates/AGENTS.md` 因管理器能力和用户明确的音视频分工修正而同步修改。反重力包仍只提供功能，不把这些任务分工写进插件或自动覆盖本机规则。第三项静默运行要求仅为方案，本包未改变启动或窗口策略。
+
+本轮另由仍加载的 0.1.4 独立完成一次真实新复现，MCP 无头权限拒绝同样出现，回应为空且未产生文件。验收通过修复源 0.1.5 的独立 MCP 握手与 `task_status` 读取 Issue #23 的真实原事务和本轮的新复现，均明确返回 MCP 无头拒绝、当前回执无精确授权请求、原模型轮次目标未完成。两份事务已评估的事实和无改善计数得到保留，其状态文件字节及修改时间无变化；原事务实际一份产物摘要和大小一致，新复现则无产物。专项隔离回归25项，24项通过、1项 Windows 符号链接环境跳过。夹具覆盖新事件、退出0的真实形状、混合精确命令请求、旧状态无写投影、普通工具错误、下一轮诊断清理及既有停止保护。修复源复验未重新发起真实事务、未安装、未查询额度、未执行真实授权。完整数据见 VALIDATION.json。
+
 # antigravity-bridge 0.1.4：本轮任务协作的额度说明
 
 所有者明确要求收窄0.1.3的额度页脚触发范围，并同步全局偏好。既有“整个会话曾调用过”及交付前额外额度查询规则由本次决定替代。Issue #17记录了真实会话中的旧行为，即本轮并未让反重力协作处理任务，却额外查询额度并附加了额度页脚。源码基线为提交64c3d1a7ead2da9c8daa3dc939e65cca6b37fe7f中的0.1.3版本。检查portable manifest、onboarding与MCP配置、两份运行Skill及调用策略、workflow引用、README、main.py的tools/dispatch/serve、bridge的任务启动、状态读回、Runner.quota及quota_policy分支，并复核既有断点。无额外运行依赖和权限变化。

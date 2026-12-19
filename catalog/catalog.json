@@ -30,11 +30,11 @@
     },
     {
       "id": "antigravity-bridge",
-      "version": "0.1.4",
+      "version": "0.1.5",
       "title": "反重力协作中枢",
-      "description": "官方反重力CLI登录、消息与共享文件、插件管理、额度查询和防卡死；使用时机与范围由用户决定。",
+      "description": "官方反重力CLI登录、消息与共享文件、插件管理、额度和防卡死；明确无头MCP授权限制及可验证产物状态，使用范围由用户决定。",
       "path": "plugins/antigravity-bridge",
-      "sha256": "707000701b69329c75bd15d85ba641bfe2a71310fb0f178b8fcccbe16cb49dc1",
+      "sha256": "c390c004442002e7909a1ca34834cb2fab2ed92026dd1c497f28eca2564c1679",
       "platforms": [
         "windows"
       ],
@@ -42,11 +42,11 @@
     },
     {
       "id": "toolbox-manager",
-      "version": "0.3.2",
+      "version": "0.3.3",
       "title": "工具库管理器",
-      "description": "查询、安装、更新和验证个人插件；明确区分原生登记与抓包依赖就绪，提供已核对入口的后续准备操作。",
+      "description": "查询、安装及更新Codex插件、可选反重力插件，管理AGENTS.md比较合并、显式应用及原文备份，区分原生登记和依赖就绪。",
       "path": "plugins/toolbox-manager",
-      "sha256": "51cf45ebd9186253ca71cda7c223f8ae1b241d47502e2dc557ae4ef8fca939ab",
+      "sha256": "6216477f4bbca3ceb93b0613218943e26e3d698be7fbea7e3aa3eb4c157b22b9",
       "platforms": [
         "windows",
         "linux",
@@ -56,11 +56,11 @@
     },
     {
       "id": "plugin-importer",
-      "version": "0.3.5",
+      "version": "0.3.6",
       "title": "插件导入与改造",
-      "description": "首次引导安装Git发布器；审查导入插件，自动维护详细可复现Issue，实际复验后补充修复思路并关闭。",
+      "description": "审查导入及修复插件，每次检查并同步仓库AGENTS.md；复用Git发布器维护详细Issue，原场景验证后关闭。",
       "path": "plugins/plugin-importer",
-      "sha256": "81134093bf87371730f8e68a070cb4861609c531a5cb3275b77dafa74f45fe78",
+      "sha256": "27e616a66a15cf3315612f2f2eddd63d98e4b8b1eb8ca371d2b275c4f7af8fde",
       "platforms": [
         "windows",
         "linux",
@@ -238,11 +238,11 @@
     },
     {
       "id": "windows-cowork",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "title": "Windows 共用控制器（实验版）",
       "description": "多聊天窗口租约、后台控件与合作式 Tk 宿主；诊断管理员窗口权限，支持单次标准 UAC 原生操作，保留未知回执与前台保护。",
       "path": "plugins/windows-cowork",
-      "sha256": "f978a51927c64c57f0cbb937e2746f82d90aacf641721f38e39312425deb9273",
+      "sha256": "0b6b41eb260c9bf992df7fd2bb515ed5ab4fd4d2b6be06e8ad77f4d324395f37",
       "platforms": [
         "windows"
       ],

@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "toolbox-manager",
-  "version": "0.3.2",
-  "description": "Discover, install, configure, verify and update a personal Codex toolbox and its companion services.",
+  "version": "0.3.3",
+  "description": "Manage Codex plugins and services, optional Antigravity plugins, and the distributable and local global AGENTS.md.",
   "author": {
     "name": "zhang-yj-tj"
   },
@@ -14,7 +14,7 @@
       "requires_local_executor": true,
       "interface": {
         "displayName": "我的工具库管理器",
-        "shortDescription": "通过对话管理个人插件、MCP 和配套服务",
+        "shortDescription": "管理 Codex 插件、可选反重力插件与全局 AGENTS.md",
         "developerName": "zhang-yj-tj",
         "category": "Developer Tools",
         "capabilities": [
@@ -22,7 +22,8 @@
           "Write"
         ],
         "defaultPrompt": [
-          "查询我的工具库，根据需求安装插件和配套服务，并验证结果。"
+          "查询我的工具库，根据需求安装插件和配套服务，并验证结果。",
+          "比较仓库 AGENTS.md 模板与我的全局指令，并应用已审阅的修改。"
         ]
       }
     }

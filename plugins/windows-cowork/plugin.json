@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "windows-cowork",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Windows 桌面 GUI 默认控制入口；任务栏窗口、聊天隔离、后台控件和截图、同用户管理员窗口单次原生控件提升，支持自有 Tk 8.6 程序显式集成后台窗口，已授权任务及新窗口常规操作无重复审批，不抢前台或真实输入。",
   "author": {
     "name": "zhang-yj"

@@ -1,5 +1,5 @@
 interface:
   display_name: "工具库管理"
-  short_description: "Discover and manage personal Codex plugins and services"
+  short_description: "Manage Codex plugins, optional Antigravity plugins and global AGENTS.md"
 policy:
   allow_implicit_invocation: true

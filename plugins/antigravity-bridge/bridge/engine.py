@@ -17,6 +17,28 @@ from .process_job import process_alive
 
 TERMINAL = {'completed', 'failed', 'stopped_no_progress', 'stopped_quota', 'cancelled', 'timed_out', 'session_disabled', 'stopped_budget'}
 
+MCP_HEADLESS_ERROR = ('MCP_HEADLESS_AUTHORIZATION_UNAVAILABLE: AGY headless mode cannot prompt for MCP permission. '
+                      'No exact MCP authorization request is available in this receipt. Inspect existing artifacts; '
+                      'do not infer a grant from a tool event name or replay the denied call.')
+
+
+def mcp_headless_status(stderr, events):
+    if not re.search(r'''["']mcp["']\s+permission\s+that\s+headless mode cannot prompt for\b[^\r\n]{0,160}\b(?:auto|soft)[- ]denied\b''', stderr, re.I):
+        return None
+    observed_tools, failed_tools = {}, {}
+    for event in events:
+        index, tool = event.get('step_index'), event.get('tool')
+        if type(index) is not int:
+            continue
+        if isinstance(tool, str) and re.fullmatch(r'mcp_[A-Za-z0-9_.-]{1,240}', tool):
+            observed_tools[index] = tool
+        if event.get('state') == 'ERROR' and index in observed_tools:
+            failed_tools[index] = {'step_index': index, 'tool': observed_tools[index]}
+    return {'kind': 'mcp', 'headless_prompt_supported': False, 'target_details': 'unavailable_in_receipt',
+            'can_grant_exactly': False, 'model_turn_completed': False,
+            'observed_failed_tools': list(failed_tools.values())[-16:],
+            'next_action': 'inspect_existing_artifacts_no_replay'}
+
 
 class Engine:
     def __init__(self, home=None, runner=None):
@@ -72,6 +94,14 @@ class Engine:
         halted=value['state'].startswith('stopped_') or value['state'] in {'cancelled','timed_out','failed'}
         result['continuation']={'assessment_required':pending,'next_action':'task_status' if value['state'] in {'queued','running'} else 'none' if halted else 'assess_task OR start_task/continue_task with inline assessment' if pending else 'start_task/continue_task WITHOUT assessment or observation',
                                 'already_assessed':bool(value['rounds'] and not pending)}
+        if value['state'] == 'needs_capability':
+            # Older task receipts contain only the stderr notice and public tool events.
+            # Project the diagnosis without changing the receipt or losing its assessment.
+            capability = value.get('capability_status') or mcp_headless_status(value.get('stderr_notice', ''), value.get('events', []))
+            if capability:
+                result['capability_status'] = capability
+                result['error'] = MCP_HEADLESS_ERROR
+                result['continuation']['next_action'] = capability['next_action']
         result['artifacts_available']=bool(value.get('artifacts'))
         result['verification_incomplete']=bool(value.get('artifacts') and value['state']!='completed')
         return result
@@ -217,7 +247,7 @@ class Engine:
             value.update(turn=value['turn'] + 1, state='queued', feedback=feedback, model=model, context=context,
                          commands=commands or [], mcp_tools=mcp_tools or [], last_launch_request=request_id,
                          last_launch_digest=intent, cancel_requested=False, queued_at=time.time())
-            for field in ['error', 'response', 'artifacts', 'events', 'stderr_notice', 'failed_command_requests','capability_requests','capability_requests_path']:
+            for field in ['error', 'response', 'artifacts', 'events', 'stderr_notice', 'failed_command_requests','capability_requests','capability_requests_path', 'capability_status']:
                 value.pop(field, None)
             if context == 'new':
                 value.pop('conversation_id', None)
@@ -371,7 +401,11 @@ class Engine:
                 if status != 'SUCCESS' and re.search(r'quota|resource.?exhaust|额度|rate.?limit', status + ' ' + error + ' ' + wire['stderr'], re.I):
                     value.update(state='stopped_quota', error=error)
                 elif re.search(r'auto[- ]denied|soft[- ]denied|permission denied|requires approval|headless mode cannot prompt|not allowed', wire['stderr'], re.I):
-                    value.update(state='needs_capability', error='TASK_CAPABILITY_DENIED: Codex may grant the exact authorized task action; no user approval prompt and no blind repeat')
+                    capability = mcp_headless_status(wire['stderr'], public_events)
+                    if capability:
+                        value.update(state='needs_capability', error=MCP_HEADLESS_ERROR, capability_status=capability)
+                    else:
+                        value.update(state='needs_capability', error='TASK_CAPABILITY_DENIED: inspect recorded requests; grant only an exact authorized action if available; no blind repeat')
                 elif not result or wire['exit_code'] or status != 'SUCCESS':
                     value.update(state='failed', error=error or 'CLI_TRANSPORT_OR_TASK_FAILED: no valid successful result')
                 else:
