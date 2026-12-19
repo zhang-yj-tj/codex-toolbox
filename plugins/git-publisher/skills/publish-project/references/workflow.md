@@ -61,4 +61,8 @@ personal查重使用/user/repos完整分页（包括私库），核对/user的pu
 
 导入器兼容入口通过publisher_bridge把命令经stdin送给同一个校验包，不落临时明文请求文件。reuse_importer_login按引用共用原密码文件；publish_marketplace 用长期平台清单、捕获的同历史 main SHA 和持久回执发布至已绑定市场仓库；bind_marketplace_repository 支持经真实目标预览确定的其它已有仓库。marketplace_feedback 仍固定Gogs Issue。旧native HTTP/CSRF路径已实际只读核对；不使用浏览器。
 
+共享 Gogs 登录的 repository_read 中，metadata/tree/contents/readme 先读取匿名仓库 API 并核验 full_name 和 private=false。目录和内容使用同来源 HTTPS Git 临时裸仓浅层获取，仅访问公开对象，无账号密码、凭据助手、用户 netrc、全局 Git 配置、重定向、hook、checkout 或子模块递归；默认 ref 按真实 default_branch，支持分支、标签与完整提交 SHA，分支或标签在查询与获取之间变化时拒绝结果。tree 返回完整树与 commit_sha；contents 保留文件对象或目录列表形式，附 commit_sha；README 返回 text 与 commit_sha。未核实公开的仓库需要适当的 Token。HTTP 403、未找到/不可见仓库、缺失 ref/path 和 Git 读取失败分别报告。其他 Token-only API 仍按平台权限处理。
+
+Gogs 报告的仓库大小以字节为单位，限制为 128 MiB，并在 fetch 后检查临时对象大小。fetch 超时为 60 秒，树解析输入限制为 2 MiB，文件内容限制为 1 MiB，README 限制为 128 KiB。仓库大小为前检与事后检查，传输过程由超时限制。Gogs 不支持部分对象传输时每次读取仍需获取浅层包，临时目录随后删除。
+
 支持的协作写操作字段由prepare_forge_action固定白名单限制，不是任意API代理。Issue/评论/PR/Release使用marker或状态读回、稳定request_id；相同逻辑id内容不同会拒绝，应编辑原Issue。发出后unknown不补POST。快进pull不stash/reset、不改脏工作区或运行未知checkout filter。Gogs/Gitea未知PR/Actions明确报不支持；不冒用Github端点。

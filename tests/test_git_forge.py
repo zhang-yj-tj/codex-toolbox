@@ -1,5 +1,6 @@
 """Standalone GitHub operations, duplicate repository checks and importer routing."""
 from pathlib import Path
+import base64
 from unittest.mock import patch
 import copy,importlib.util,io,json,os,subprocess,sys,tempfile,unittest
 from urllib.parse import urlsplit,parse_qs
@@ -205,6 +206,100 @@ class ForgeTests(unittest.TestCase):
    self.assertEqual(remote.reopens,attempts);self.assertEqual(remote.posts,2)
    remote.value['state']='open'
    self.assertEqual(marketplace.feedback('append',r,self.home)['state'],'open');self.assertEqual(remote.posts,2)
+
+class PublicGogsReadTests(unittest.TestCase):
+ def setUp(self):
+  from publisher.legacy import ORIGIN,USERNAME
+  self.temp=tempfile.TemporaryDirectory();self.root=Path(self.temp.name)
+  self.account={'id':'shared','provider':'gogs','origin':ORIGIN,'login':USERNAME,'token':'fixture-only','credential_source':'plugin-importer-gogs'}
+  self.client=Client(self.account);self.forge=Forge(self.root/'private')
+  self.metadata={'full_name':USERNAME+'/codex-toolbox','private':False,'default_branch':'main','size':4096,'empty':False}
+  self.source=self.root/'repository';self.source.mkdir()
+  git(self.source,'init','-b','main')
+  write(self.source/'README.md','old readme\n');write(self.source/'docs'/'file name.txt','old content\n')
+  git(self.source,'add','.')
+  git(self.source,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','First')
+  self.old=git(self.source,'rev-parse','HEAD').decode().strip()
+  git(self.source,'tag','v1')
+  git(self.source,'switch','-c','feature/next')
+  write(self.source/'README.md','branch readme\n');write(self.source/'docs'/'file name.txt','branch content\n')
+  git(self.source,'add','.')
+  target=git(self.source,'hash-object','-w','--stdin',input_data=b'../../outside.txt').decode().strip()
+  git(self.source,'update-index','--add','--cacheinfo','120000,'+target+',link.txt')
+  git(self.source,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','Branch')
+  self.new=git(self.source,'rev-parse','HEAD').decode().strip()
+  self.tree=git(self.source,'rev-parse','HEAD^{tree}').decode().strip()
+ def tearDown(self):self.temp.cleanup()
+ def fixture_git(self,repo,*args,**kwargs):
+  self.assertNotIn('account',kwargs)
+  if args[0] in ('fetch','ls-remote'):self.assertIs(kwargs.get('anonymous'),True)
+  url=self.client.git_url(self.account['login'],'codex-toolbox')
+  return git(repo,*(self.source.as_uri() if arg==url else arg for arg in args),**kwargs)
+ def read(self,view,**kwargs):
+  return self.forge.dispatch('repository_read',{'account_id':'shared','owner':self.account['login'],'repository':'codex-toolbox','view':view,**kwargs})
+ def test_public_tree_files_directories_and_readme_resolve_exact_refs(self):
+  with patch.object(self.forge,'client',return_value=self.client),patch.object(self.client,'repository',return_value=self.metadata),patch('publisher.public_gogs.git',side_effect=self.fixture_git):
+   self.assertEqual(self.read('metadata'),self.metadata)
+   tree=self.read('tree',ref='feature/next')
+   self.assertEqual((tree['commit_sha'],tree['sha'],tree['truncated']),(self.new,self.tree,False))
+   self.assertEqual({e['path'] for e in tree['tree']},{'README.md','docs','docs/file name.txt','link.txt'})
+   self.assertEqual({e['path'] for e in self.read('contents',ref='feature/next')},{'README.md','docs','link.txt'})
+   self.assertEqual([e['path'] for e in self.read('contents',path='docs/',ref='feature/next')],['docs/file name.txt'])
+   data=self.read('contents',path='docs/file name.txt',ref=self.new)
+   self.assertEqual(base64.b64decode(data['content']),b'branch content\n');self.assertEqual(data['commit_sha'],self.new)
+   self.assertEqual(self.read('readme',ref='v1')['text'],'old readme\n')
+   self.assertEqual(self.read('readme')['commit_sha'],self.old)
+   link=self.read('contents',path='link.txt',ref='feature/next')
+   self.assertEqual(link['type'],'symlink');self.assertNotIn('content',link)
+ def test_unverified_public_visibility_and_http_permission_fail_before_git(self):
+  with patch.object(self.forge,'client',return_value=self.client),patch('publisher.public_gogs.git') as run:
+   for metadata,expected in [(None,'NOT_FOUND_OR_PRIVATE'),({**self.metadata,'private':True},'API_TOKEN_REQUIRED'),({**self.metadata,'private':None},'API_TOKEN_REQUIRED'),({**self.metadata,'full_name':'other/repo'},'IDENTITY_UNVERIFIED'),({**self.metadata,'size':2**31},'SIZE_UNSUPPORTED')]:
+    with self.subTest(expected=expected),patch.object(self.client,'repository',return_value=metadata):
+     with self.assertRaisesRegex(ValueError,expected):self.read('tree',ref='main')
+   for status,expected in [(401,'API_TOKEN_REQUIRED'),(403,'PERMISSION_DENIED'),(404,'NOT_FOUND_OR_PRIVATE')]:
+    with patch('publisher.remote.urllib.request.build_opener') as opener:
+     opener.return_value.open.side_effect=HTTPError(self.account['origin'],status,'fixture',{},None)
+     with self.assertRaisesRegex(ValueError,expected):self.read('contents',path='README.md')
+     self.assertFalse(opener.return_value.open.call_args.args[0].has_header('Authorization'))
+   run.assert_not_called()
+ def test_public_missing_refs_paths_and_bounded_reads_fail_explicitly(self):
+  with patch.object(self.forge,'client',return_value=self.client),patch.object(self.client,'repository',return_value=self.metadata),patch('publisher.public_gogs.git',side_effect=self.fixture_git):
+   with self.assertRaisesRegex(ValueError,'REF_NOT_FOUND'):self.read('tree',ref='missing')
+   with self.assertRaisesRegex(ValueError,'PATH_NOT_FOUND'):self.read('contents',path='missing',ref='main')
+   with self.assertRaisesRegex(ValueError,'Invalid repository path'):self.read('contents',path='../outside')
+   with self.assertRaisesRegex(ValueError,'Invalid bounded Git ref'):self.read('tree',ref='main:refs/heads/elsewhere')
+   with patch('publisher.public_gogs.MAX_FILE_BYTES',1):
+    with self.assertRaisesRegex(ValueError,'FILE_TOO_LARGE'):self.read('contents',path='README.md',ref='main')
+ def test_token_client_uses_existing_repository_api_without_public_fetch(self):
+  client=Client({**self.account,'credential_source':'native-token'})
+  with patch.object(self.forge,'client',return_value=client),patch.object(client,'request',return_value={'tree':[]}) as api,patch('publisher.public_gogs.git') as run:
+   self.assertEqual(self.read('tree',ref='main'),{'tree':[]})
+   api.assert_called_once_with('/repos/'+self.account['login']+'/codex-toolbox/git/trees/main',query={'recursive':1})
+   run.assert_not_called()
+ def test_anonymous_git_process_has_an_empty_auth_home_and_no_saved_credentials(self):
+  original_env=dict(os.environ);actual_run=subprocess.run
+  with patch('publisher.remote.subprocess.run',wraps=actual_run) as run:
+   git(self.source,'--version',anonymous=True)
+   env=run.call_args.kwargs['env']
+   self.assertEqual(env['HOME'],env['USERPROFILE']);self.assertNotEqual(env['HOME'],original_env.get('HOME'))
+   self.assertEqual(Path(env['NETRC']).parent,Path(env['HOME']))
+   self.assertFalse(any(value.startswith('http.') and value.endswith('.extraheader') for key,value in env.items() if key.startswith('GIT_CONFIG_KEY_')))
+   url=self.client.git_url(self.account['login'],'codex-toolbox')
+   git(self.source,'--version',account=self.account,remote=url)
+   env=run.call_args.kwargs['env']
+   for key in ('HOME','USERPROFILE','NETRC'):self.assertEqual(env.get(key),original_env.get(key))
+   configs={env[f'GIT_CONFIG_KEY_{i}']:env[f'GIT_CONFIG_VALUE_{i}'] for i in range(int(env['GIT_CONFIG_COUNT']))}
+   target='http.'+self.account['origin']+'/.extraheader'
+   self.assertEqual([key for key in configs if key.startswith('http.') and key.endswith('.extraheader')],[target])
+   header_name,header_value=configs[target].split(':',1)
+   scheme,encoded_credentials=header_value.strip().split(' ',1)
+   self.assertEqual(header_name,'Authorization')
+   self.assertEqual(scheme,'Basic')
+   # The account is a synthetic fixture constructed in setUp; no saved login is loaded.
+   self.assertEqual(base64.b64decode(encoded_credentials,validate=True),(self.account['login']+':'+self.account['token']).encode())
+   with self.assertRaisesRegex(ValueError,'Anonymous Git cannot carry saved credentials'):
+    git(self.source,'--version',account=self.account,remote=url,anonymous=True)
+  self.assertEqual(dict(os.environ),original_env)
 
 class PaginationTests(unittest.TestCase):
  def client(self):return Client({'provider':'github','origin':'https://github.com','login':'demo-owner','token':'synthetic-token'})

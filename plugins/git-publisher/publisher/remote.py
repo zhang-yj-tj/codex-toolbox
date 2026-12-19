@@ -109,9 +109,10 @@ class Client:
         return 'description-and-readme'
     def git_url(self,owner,name):return self.origin+'/'+quote(slug(owner))+'/'+quote(slug(name))+'.git'
 
-def git(repo,*args,account=None,remote=None,timeout=60,input_data=None,index=None):
+def git(repo,*args,account=None,remote=None,timeout=60,input_data=None,index=None,anonymous=False):
     executable=shutil.which('git')
     if not executable:raise ValueError('GIT_REQUIRED: install Git for Windows; no browser fallback')
+    if anonymous and account:raise ValueError('Anonymous Git cannot carry saved credentials')
     env={k:v for k,v in os.environ.items() if not k.upper().startswith(('GIT_','GCM_','GH_','GITHUB_'))}
     env.update(GIT_CONFIG_NOSYSTEM='1',GIT_CONFIG_GLOBAL=os.devnull,GIT_TERMINAL_PROMPT='0',GCM_INTERACTIVE='Never',GIT_ASKPASS=os.devnull)
     configs=[('credential.helper',''),('http.followRedirects','false'),('core.fsmonitor','false'),('core.autocrlf','false'),('commit.gpgsign','false'),('core.logAllRefUpdates','false'),('gc.auto','0')]
@@ -124,6 +125,10 @@ def git(repo,*args,account=None,remote=None,timeout=60,input_data=None,index=Non
     env['GIT_CONFIG_COUNT']=str(len(configs))
     for index,(key,value) in enumerate(configs):env['GIT_CONFIG_KEY_'+str(index)]=key;env['GIT_CONFIG_VALUE_'+str(index)]=value
     with tempfile.TemporaryDirectory(prefix='publisher-no-hooks-') as hooks:
+        if anonymous:
+            # libcurl can otherwise discover a per-user .netrc even with the
+            # Git credential helper disabled. Isolate only this child process.
+            env.update(HOME=hooks,USERPROFILE=hooks,NETRC=str(Path(hooks)/'empty-netrc'))
         argv=[executable,'-c','safe.directory='+Path(repo).resolve().as_posix(),'-c','core.hooksPath='+hooks,*args]
         try:result=subprocess.run(argv,cwd=repo,env=env,capture_output=True,input=input_data,timeout=timeout)
         except subprocess.TimeoutExpired:raise ValueError('GIT_TIMEOUT: read the target ref before retrying; the push may have succeeded') from None

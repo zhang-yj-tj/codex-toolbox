@@ -1,3 +1,24 @@
+# git-publisher 0.2.6：公开 Gogs 仓库读取
+
+Issue #18：共享 Gogs 登录可通过账号 probe 核验身份，公开市场 repository_read(tree, ref=main) 却返回 API_TOKEN_REQUIRED。线上只读请求实测，公开仓库元数据 API 返回 200、private=false，tree 与 contents API 返回 401，README API 返回 404，公开 Git 上传包广告返回 200。Gogs 0.14.4 的路由注册源码确认元数据 GET 单独公开、contents/tree 属于 reqToken 路由组；仓库大小经 git-module 转换为字节。
+
+最终入口为 manifest/MCP/自动 Skill/工作流 → main.py 的 stdio 和 stdin dispatch → Forge.repository_read → public_gogs.read_public → Client.repository / remote.git。仅共享 Gogs 登录的四项只读 view 使用新路径，核对固定来源、账号和仓库的身份及公开属性。Git 获取使用临时裸仓、实际分支/标签/完整提交 SHA 与受检对象，不使用共享密码、用户 netrc、重定向或工作树；临时对象和读取大小受检查，文件符号链接和子模块仅返回元数据。私有/不可见仓库、权限错误、ref/path 不存在按实际结果报告。其余认证路径沿用原规则。
+
+| ID | 最终处理与依据 |
+|---|---|
+| GIT-AUTH-01 | 既有共享凭据复用与 Token-only API 分类保留；本次按公开读取问题增设无需凭据传输的只读路径，无新认证、Token 创建或人工确认。 |
+| GIT-PLATFORMS-01 / GIT-CREATE-01 / GIT-UPDATE-01 | 既有长期清单与首次新建仓库确认、后续持续同步边界保留。 |
+| GIT-HISTORY-01 / GIT-DATA-01 / GIT-MIRROR-01 | 原脱敏及发布约定保留。 |
+| FEEDBACK-OPEN-01 / FEEDBACK-CLOSE-01 / GIT-PR-01 | 原自动反馈、实测关闭和明确协作写操作边界保留。 |
+
+新增人工断点 0，删除 0，待决 0。运行 Skill 明确允许自动调用。无新增第三方依赖、远程写入、本机安装或账号配置变更。
+
+线上 stdio tools/call 复验针对现有公开市场的 main：元数据正常，目录树 684 条含目录，提交及树对象与实际发布的本地 HEAD 一致；catalog/catalog.json 和 README.md 返回的内容与对应发布提交逐字节一致。仓库大小 70,141,952 字节，完整读取耗时约 20–23 秒。增加匿名 Git 子进程认证目录隔离后，原 tree 操作再次实测通过（22.781 秒）。无新 Token 或共享密码传输。隔离真实 Git 夹具 5 项通过，验证分支/标签/SHA、目录、文件、链接、路径和 ref 缺失、权限与公开可见性、大小限制、匿名子进程环境及原 Token 路径。128 MiB 为仓库报告大小前检及获取后的对象大小检查，fetch 超时 60 秒，限制适用范围见工作流。
+
+上游依据：[Gogs 0.14.4 API 路由](https://github.com/gogs/gogs/blob/v0.14.4/internal/route/api/v1/api.go)、[Gogs 仓库元数据](https://github.com/gogs/gogs/blob/v0.14.4/internal/database/repo.go)、[git-module 对象大小](https://github.com/gogs/git-module/blob/v1.8.9/repo.go)。
+
+最终完整回归 354 项中 352 通过、2 环境跳过，0 失败/错误，431.321 秒，退出码 0；Git 发布器 Skill 结构与自动选择校验通过，实际 stdio initialize 为 0.2.6。发布扫描随后识别到测试中的 Authorization 前缀字面量；将断言增强为解析请求头、认证方案和合成凭据，不放宽扫描器。增强后完整 Git 协作模块 32/32（19.127 秒）及改动单项 1/1（1.232 秒）均通过；完整回归不冒称覆盖后续增强断言，运行代码未再改动。随后补验证记录、重锁并执行提交归档校验。本机缓存与加载状态不作为已升级报告。
+
 # git-publisher 0.2.5：长期发布平台与市场同步
 
 当前版本覆盖下方历史 Gogs-only 规则。所有者最新明确要求首次询问实际发布平台数及身份并保存，以后默认向所有确认平台发布；明确选择单次范围或长期只有一端时支持单平台，也支持多个实际实例。

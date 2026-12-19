@@ -1,4 +1,6 @@
-# git-publisher 0.2.5
+# git-publisher 0.2.6
+
+Issue #18：共享 Gogs 账号的 repository_read 支持已核实公开的仓库元数据、目录树、文件及 README。先匿名读回仓库身份和公开状态，仅在明确公开时通过只读 Git 获取固定 ref 的临时对象；不发送共享密码、不创建 Token。私有或不可确认的仓库仍需要对应 API 权限。
 
 Issue #2/#10：固定市场 list_issues/read_issue 直接复用原生 Gogs HTTP/CSRF 适配；API 认证方式与凭据失效分别处理。 真实与隔离验收范围见仓库 docs/open-issues-20261217.md；市场发布不等于本机已安装或当前会话加载。
 
