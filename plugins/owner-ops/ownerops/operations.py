@@ -164,9 +164,15 @@ class Ops:
     self.journal.finish(operation_id,'unknown',{**self.store.error_payload(error),'retry_mutation':False});raise
    return self.journal.get(operation_id)
  def operation_status(self,operation_id):
-  with lock(self.home):
+  with lock(self.home,allow_busy=True) as acquired:
    result=self.journal.get(operation_id);plan=result['plan']
-   if result['state'] in ('unknown','running') and plan['kind']=='gateway':
+   needs_reconciliation=result['state'] in ('unknown','running') and plan['kind']=='gateway'
+   if not acquired:
+    # The journal provides a committed receipt even while an independent
+    # apply holds the lock. Remote readback and local SSO/receipt writes must
+    # wait until this operation can acquire the same lock itself.
+    return {**result,'lock_busy':True,'snapshot_only':True,'reconciliation_deferred':needs_reconciliation}
+   if needs_reconciliation:
     current=transport.gateway(self.profile(),self.store)
     if digest(current)==plan['desired_hash']:
      self.remember_sso(plan)

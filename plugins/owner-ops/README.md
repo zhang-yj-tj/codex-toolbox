@@ -1,3 +1,7 @@
+# owner-ops 0.1.4
+
+Issue #19：另一进程持有 operation.lock 时，`operation_status` 仍可读取所指定 operation_id 的本地已提交回执。返回 `lock_busy=true`、`snapshot_only=true`，需要网关读回则同时返回 `reconciliation_deferred=true`。锁空闲后正常对账；有副作用操作继续使用互斥锁，未知或已运行的操作不能重放。忙状态仅证明查询时锁被占用，无法据此确定持有者或持续时间。详见 [运维 Skill](skills/manage-operations/SKILL.md)。
+
 # owner-ops 0.1.3
 
 Issue #15：当前用户 DPAPI 调用失败以 `DPAPI_UNAVAILABLE` 报告，CLI 和 MCP 提供 Windows 数字错误、操作类型和恢复指引。受限身份中的已授权读取使用同一验证过的插件入口，在宿主支持的原 Windows 用户上下文中恢复；不会自动重认证、安装、修改 OS 保护或凭据。缓存盘点与实时 SSH 分开核验。有副作用操作仍须先检查现有回执，详见 [运维 Skill](skills/manage-operations/SKILL.md)。

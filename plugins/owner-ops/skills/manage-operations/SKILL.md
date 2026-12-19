@@ -17,6 +17,10 @@ description: Inspect the owner private infrastructure inventory and route operat
 
 `apply_plan` 等有副作用调用出现该错误或不确定回执时，先在原用户上下文读取对应 `operation_status` 并独立检查实际效果。原有 `operation_id` 的 running/unknown/completed 状态不能重放；不得把只读恢复步骤套用为自动重试写操作。
 
+## 并发操作状态
+
+`apply_plan` 报告另一操作运行中时，使用原 operation_id 调用 `operation_status`。锁被占用时，`lock_busy=true` 和 `snapshot_only=true` 表示查询返回该操作的本地已提交回执，可据此查看 prepared/running/unknown/completed；这不证明远端效果或持锁者的身份。`reconciliation_deferred=true` 表示网关对账需要等操作锁空闲。锁空闲后可再次调用同一 status 执行正常读回，不能强制解除其他操作的锁、终止其进程或重放 running/unknown/completed 操作。prepared 回执仍须根据当前任务授权、计划哈希及实际基线执行既有校验。
+
 市场包只含代码，设备清单、凭据、操作日志与备份都在本机私有目录。main.py prepare 只在明确安装/更新请求后准备离线 SSH 环境；普通 MCP 启动不安装。默认双击 main.py 打开状态/设备/遮罩设置窗口。实际原生注册与当前会话工具加载分别验证，不能由 prepared 推断。
 
 路由/端口转发使用 configure-network；成对代理及内嵌使用 configure-gateway；项目、进程、服务和部署使用 maintain-servers。参见插件根 IMPORT_REVIEW.md 的最终授权规则和验收边界。

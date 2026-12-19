@@ -1,7 +1,7 @@
 """Shared private inventory, encrypted credentials and durable operation receipts."""
 from pathlib import Path
 from contextlib import contextmanager
-import ctypes,hashlib,json,os,re,sqlite3,tempfile,time,uuid
+import ctypes,errno,hashlib,json,os,re,sqlite3,tempfile,time,uuid
 
 class DPAPIUnavailable(ValueError):
  code='DPAPI_UNAVAILABLE'
@@ -26,19 +26,32 @@ def atomic(path,data,binary=False):
   os.replace(name,path)
  finally:
   if Path(name).exists():Path(name).unlink()
+class OperationBusy(ValueError):
+ def __init__(self):super().__init__('Another operation is running; inspect status before retrying')
+
 @contextmanager
-def lock(home):
+def lock(home,*,allow_busy=False):
  home=Path(home);home.mkdir(parents=True,exist_ok=True)
  with (home/'operation.lock').open('a+b',buffering=0) as f:
   f.seek(0)
-  if os.name=='nt':
-   import msvcrt
-   try:msvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1)
-   except OSError:raise ValueError('Another operation is running; inspect status before retrying') from None
-  else:
-   import fcntl
-   fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
-  try:yield
+  try:
+   if os.name=='nt':
+    import msvcrt
+    msvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1)
+   else:
+    import fcntl
+    fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+  except OSError as error:
+   if error.errno not in (errno.EACCES,errno.EAGAIN):raise
+   if not allow_busy:raise OperationBusy() from None
+   acquired=False
+  else:acquired=True
+  if not acquired:
+   # Only status queries opt in to a local snapshot on contention. The
+   # unsuccessful acquisition must never unlock a different process's lock.
+   yield False
+   return
+  try:yield True
   finally:
    f.seek(0)
    if os.name=='nt':msvcrt.locking(f.fileno(),msvcrt.LK_UNLCK,1)

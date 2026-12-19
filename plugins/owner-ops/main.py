@@ -20,7 +20,7 @@ def tools():
   tool('prepare_gateway','Plan paired internal/public routes. Internal has no SSO. Public SSO needs the owner explicit choice unless already recorded. internal_only disables the corresponding public exposure.',{'service':s,'target':s,'public_sso':{'type':'boolean'},'internal_only':{'type':'boolean'},'lan_route_id':s,'public_route_id':s},['service','target']),
   tool('prepare_forward','Plan native port forwarding from current firmware data; no write occurs during preview.',{'action':{'type':'string','enum':['add','edit','delete']},'fields':obj,'rule_id':{'type':'integer'}},['action']),
   tool('apply_plan','Apply only an explicitly authorized, matching preview once. Never replays unknown/running effects; reads back the result.',{'operation_id':s,'plan_hash':s},['operation_id','plan_hash']),
-  tool('operation_status','Read/reconcile existing effects without submitting them again.',{'operation_id':s},['operation_id'],True),
+  tool('operation_status','Read the committed receipt even during another apply. Reconcile gateway effects only with the operation lock; a busy snapshot defers reconciliation and never resubmits.',{'operation_id':s},['operation_id'],True),
   tool('iframe_audit','Check configured owner web origins for ancestry/header/redirect issues; preserve www outer protection and require browser acceptance for real authenticated framing.',{'url':s,'parent':s},['url'],True)]
 def dispatch(home,name,args):
  from ownerops.operations import Ops
@@ -41,7 +41,7 @@ def mcp(home):
    if ident is None:continue
    if method=='initialize':
     requested=request.get('params',{}).get('protocolVersion');supported={'2024-11-05','2025-03-26','2025-06-18','2025-11-25'}
-    value={'protocolVersion':requested if requested in supported else '2025-03-26','capabilities':{'tools':{}},'serverInfo':{'name':'owner-ops','version':'0.1.3'}}
+    value={'protocolVersion':requested if requested in supported else '2025-03-26','capabilities':{'tools':{}},'serverInfo':{'name':'owner-ops','version':'0.1.4'}}
    elif method=='ping':value={}
    elif method=='tools/list':value={'tools':tools()}
    elif method=='tools/call':

@@ -1,4 +1,4 @@
-import base64,copy,io,json,os,subprocess,sys,tempfile,unittest
+import base64,copy,io,json,os,subprocess,sys,tempfile,time,unittest
 from pathlib import Path
 from contextlib import contextmanager
 from unittest.mock import patch,Mock
@@ -63,6 +63,81 @@ class OperationsTests(unittest.TestCase):
   self.assertEqual(self.ops.operation_status(p['operation_id'])['state'],'completed')
   self.assertEqual(self.ops.profile()['policy']['public_sso_decisions'],{'demo':False})
   self.ops.apply(p['operation_id'],p['plan_hash']);self.assertEqual(self.sent,1)
+ def test_busy_apply_preserves_mutual_exclusion_and_status_receipts(self):
+  gateway_plan=self.ops.prepare_gateway('demo','http://192.0.2.11:8000',False)
+  self.lose_response=True
+  with self.assertRaises(TimeoutError):self.ops.apply(gateway_plan['operation_id'],gateway_plan['plan_hash'])
+  @contextmanager
+  def ssh(*args):yield object()
+  with patch('ownerops.operations.transport.ssh',ssh),patch('ownerops.operations.transport.fingerprint',return_value='fixture-pin'):
+   active=self.ops.prepare_command('server','Write-Output effect','first fixture task','Write-Output result')
+   waiting=self.ops.prepare_command('server','Write-Output effect','second fixture task','Write-Output result')
+  ready=self.home/'holder-ready';release=self.home/'holder-release'
+  # Independent process exercises the actual apply and OS file lock. Only
+  # the remote SSH transport is substituted with a synchronized fixture.
+  holder="""
+import json,sys,time
+from contextlib import contextmanager
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0,sys.argv[1])
+from ownerops.operations import Ops
+home=Path(sys.argv[2]);ready=home/'holder-ready';release=home/'holder-release'
+@contextmanager
+def ssh(*args):yield object()
+def run(*args,**kwargs):
+ if not ready.exists():
+  ready.touch();deadline=time.monotonic()+40
+  while not release.exists():
+   if time.monotonic()>deadline:raise TimeoutError('fixture holder release timed out')
+   time.sleep(.02)
+ return {'exit_code':0,'stdout':'fixture result','stderr':''}
+with patch('ownerops.operations.transport.ssh',ssh),patch('ownerops.operations.transport.fingerprint',return_value='fixture-pin'),patch('ownerops.operations.transport.run',side_effect=run):
+ result=Ops(home).apply(sys.argv[3],sys.argv[4]);print(json.dumps({'state':result['state']}))
+"""
+  process=subprocess.Popen([sys.executable,'-B','-c',holder,str(PLUGIN),str(self.home),active['operation_id'],active['plan_hash']],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,encoding='utf-8')
+  try:
+   deadline=time.monotonic()+10
+   while not ready.exists() and process.poll() is None and time.monotonic()<deadline:time.sleep(.02)
+   self.assertTrue(ready.exists(),'Independent apply never entered its effect')
+   # The competing apply cannot claim or execute its prepared receipt.
+   with patch('ownerops.operations.transport.run') as run:
+    with self.assertRaisesRegex(ValueError,'Another operation is running'):
+     self.ops.apply(waiting['operation_id'],waiting['plan_hash'])
+    run.assert_not_called()
+   self.assertEqual(self.ops.journal.get(waiting['operation_id'])['state'],'prepared')
+   # A separate stdio MCP process must return each committed receipt while
+   # the writer still holds the OS lock, including a deferred gateway readback.
+   requested=[waiting,active,gateway_plan]
+   requests='\n'.join(json.dumps({'jsonrpc':'2.0','id':i,'method':'tools/call','params':{'name':'operation_status','arguments':{'operation_id':plan['operation_id']}}}) for i,plan in enumerate(requested))+'\n'
+   stdio="import sys;sys.path.insert(0,sys.argv[1]);import main;main.mcp(sys.argv[2])"
+   reply=subprocess.run([sys.executable,'-B','-c',stdio,str(PLUGIN),str(self.home)],input=requests,capture_output=True,text=True,encoding='utf-8',timeout=8,check=True)
+   self.assertIsNone(process.poll(),'Holder exited before status probes completed')
+   results=[json.loads(line)['result'] for line in reply.stdout.splitlines()]
+   self.assertEqual(len(results),3)
+   self.assertFalse(any(row.get('isError') for row in results),[row.get('content',[{}])[0].get('text') for row in results if row.get('isError')])
+   receipts=[json.loads(row['content'][0]['text']) for row in results]
+   self.assertEqual([row['state'] for row in receipts],['prepared','running','unknown'])
+   for receipt,plan,deferred in zip(receipts,requested,[False,False,True]):
+    self.assertEqual(receipt['operation_id'],plan['operation_id'])
+    self.assertIs(receipt['lock_busy'],True)
+    self.assertIs(receipt['snapshot_only'],True)
+    self.assertIs(receipt['reconciliation_deferred'],deferred)
+   self.assertEqual(self.ops.profile()['policy']['public_sso_decisions'],{})
+   self.assertEqual(self.ops.journal.get(gateway_plan['operation_id'])['state'],'unknown')
+  finally:
+   release.touch();output,error=process.communicate(timeout=45)
+  self.assertEqual(process.returncode,0,error)
+  self.assertEqual(json.loads(output)['state'],'completed')
+  self.assertEqual(self.ops.operation_status(active['operation_id'])['state'],'completed')
+  self.assertEqual(self.ops.operation_status(waiting['operation_id'])['state'],'prepared')
+  # Once the lock is available, normal readback is safe, and a lost PUT
+  # response is reconciled exactly once without another remote submission.
+  status=self.ops.operation_status(gateway_plan['operation_id'])
+  self.assertEqual(status['state'],'completed');self.assertTrue(status['result']['reconciled_by_readback'])
+  self.assertEqual(self.ops.profile()['policy']['public_sso_decisions'],{'demo':False})
+  self.assertEqual(self.ops.apply(gateway_plan['operation_id'],gateway_plan['plan_hash']),status)
+  self.assertEqual(self.sent,1)
  def test_ambiguous_route_selection_is_reported_without_edit(self):
   self.cfg['listeners'][0]['routes']=[{'id':'one','patterns':['demo.*']},{'id':'two','patterns':['*.lan.example.test']}]
   with self.assertRaisesRegex(ValueError,'SELECTION_REQUIRED'):self.ops.prepare_gateway('demo','http://192.0.2.11',False)

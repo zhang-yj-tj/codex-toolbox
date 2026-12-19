@@ -1,3 +1,25 @@
+# owner-ops 0.1.4：并发状态查询复核
+
+Issue #19：独立进程的 apply_plan 占用全局操作锁时，原 `operation_status` 同样因锁竞争失败。现有操作锁仍为独占、非阻塞，所有 apply 及网关对账仍须持锁；状态调用仅在实际锁竞争时使用 SQLite 已提交的指定操作回执。返回 `lock_busy`、`snapshot_only` 及 `reconciliation_deferred`；对账延后期间不读取远端网关、不修改 SSO 决定或回执。锁空闲后恢复原有读回规则。锁本身未记录持有者及开始时间，因此忙状态不推测其他操作的身份、计划内容或时长。其他文件权限和 I/O 错误仍按实际错误报告。
+
+最终复核 plugin.json、mcp.json、main.py 中的 CLI/stdio 工具入口及工具描述 → state.py 中的 Windows/POSIX 文件锁、SQLite journal → operations.py 中 apply、operation_status、remember_sso 和网关读回 → runtime.py 中共用操作锁的离线环境准备及四个 Skill／agents/openai.yaml。既有凭据、主机校验、计划哈希绑定、未知状态保护、读回和包依赖均未改变。
+
+| ID | 最终处理 | 所有者决定与适用范围 |
+|---|---|---|
+| OPS-PUBLIC-SSO-01 | 保留公网逐服务 SSO 决定与内网无 SSO | 沿用已明确的代理规则 |
+| OPS-DATA-01 | 保留已授权对象直接执行、超范围操作明确选择的条件 | 沿用已明确的数据保护与任务范围 |
+| OPS-AUTH-INPUT-01 / OPS-DPAPI-01 | 保留凭据共享、必要认证输入及原用户恢复指引 | 沿用已授权的凭据复用与真实宿主权限范围 |
+| OPS-MISSING-INPUT-01 | 保留必要设备和对象信息输入 | 沿用明确的运维目标和信息要求 |
+| OPS-IFRAME-01 / OPS-SETUP-01 | 保留已确认内嵌修复规则和明确安装请求条件 | 本次无需真实系统写入或安装 |
+| OPS-STDIN-01 | 保留长脚本传输、脚本限制和原回执不重放 | 沿用 Issue #9 已明确的范围 |
+| OPS-STATUS-01 | 新增技术性锁竞争路径，只读指定操作回执，网关对账仍需原操作锁 | Issue #19 要求忙时状态可读、写操作继续互斥，不强制解除他人操作锁或终止进程 |
+
+最终保留两类条件式人工授权边界（公网 SSO 决定、未授权数据/范围变更），新增人工审批 0，删除人工审批 0，未决项 0；认证输入与外部宿主授权单列。全部四份运行 Skill 继续允许隐式选择。没有新增依赖、注册、安装、数据库迁移、跨任务共享计划内容或锁持有者识别机制。
+
+Windows 原用户上下文隔离复验：独立 Python 进程从真实 apply 调用进入命令执行阶段，实际持有 OS 文件锁，远端传输替换为同步合成夹具。竞争 apply 被拒绝，waiting 回执仍为 prepared；独立 stdio MCP 进程同时查询 prepared、running、unknown（已丢失响应的网关 PUT）三种回执。0.1.2 原安装包在三次状态请求均真实返回 `Another operation is running; inspect status before retrying`；0.1.4 三次均成功返回对应状态、忙状态及快照标记，unknown 网关回执延后对账。持锁 apply 在释放夹具后正常完成；正常 status 读取及网关对账恢复，SSO 决定仅在匹配实际网关后记录，原稳定 operation_id 再 apply 不产生第二次 PUT。27 项专项测试全部通过，包含真实 Windows DPAPI 合成凭据、失联及不重放回归。生产 SSH/网关写入、其他会话长操作及本机安装或注册未执行；本次验证覆盖真实锁竞争、journal 和 stdio 入口，以及受控合成传输。
+
+最终完整回归 355 项：353 通过、2 环境跳过，0 失败/错误，380.620 秒，退出码 0。共用管理 Skill 结构及隐式调用校验通过，MCP initialize 为 0.1.4。最终仅补验证记录和目录锁，提交归档另行独立校验；未修改运行代码或本机安装。
+
 # owner-ops 0.1.3：DPAPI 执行身份恢复复核
 
 Issue #15 涉及已保存凭据在受限 Windows 执行身份中的读取失败。按照所有者已明确的共享凭据使用授权、最小范围宿主执行及外部 OS 权限边界，提供结构化错误和原用户入口恢复说明。现有 DPAPI 加密格式、用户绑定、凭据路径、SSH 主机验证及远端权限保持，错误码仅表明 DPAPI 调用未成功，未据此判断账号失效或推断 Windows 令牌/SID 的具体差异。
