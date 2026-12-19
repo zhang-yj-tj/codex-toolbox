@@ -1,3 +1,15 @@
+# toolbox-manager 0.3.2：安装许可与必要权限授权说明
+
+重新核对运行 Skill 与 operations 引用、`main.py` → `toolbox/cli.py`、`manager.py` 的安装、登记、固定依赖状态探测和准备窗口参数；本次只改文档和版本标识，无新安装器逻辑。
+
+| ID | 最终处理及明确依据 |
+|---|---|
+| MANAGE-INSTALL-01 | 所有者当前用户 AGENTS.md 的安装许可与必要权限条款明确授权指定安装、更新、修复中的标准软件许可/EULA 代接受、必要依赖和驱动安装、权限申请无需重复业务确认。Skill 已说明如何依据此类实际用户授权继续；查询、计划或 prepare-only 仍不扩大为安装。 |
+| MANAGE-CAPTURE-01 | 通过已验证的 network-capture 准备入口继续处理官方许可和依赖，管理器本身仍只读探测；采集用户本人启停、WinPcap 保护、重启处理沿用现有决定。Windows UAC、安全桌面、宿主强制审核仍根据现实回执处理。 |
+| MANAGE-MIGRATION-01 / MANAGE-AGY-WRITE-01 | 原明确迁移目标、明确管理操作的决定保留。标准软件许可授权限于已指定安装目标及必要的软件依赖。 |
+
+新增或删除管理器人工审批断点 0，待决 0。自动选择策略保留，既有登记、安装及恢复路径不变。未因澄清授权执行新的真实安装或将模拟测试当作生产组件验收。
+
 # toolbox-manager 0.3.1：抓包准备状态适配（Issue #21）
 
 所有者要求修复抓包插件依赖纳入安装流程的问题，原生登记验证与依赖就绪独立报告。重新检查 `plugin.json` → `skills/manage-toolbox/SKILL.md` 及 operations 说明 → `main.py` → `toolbox/cli.py`、`gui.py`、`manager.py`、`storage.py`。只针对 network-capture 增加固定的 `--dependency-status` 只读适配，必须在真实原生清单正向确认启用/版本/来源/身份、实际缓存路径和完整摘要后执行；原生安装回执路径也须对应实际缓存。拒绝重定向的缓存目录，不执行市场源码、备份路径或任意 manifest 命令。探测在全局变更锁释放后完成，输出独立组件状态和准备窗口参数；管理器不自动启动 UI、安装依赖、启动捕获或修改驱动。原生登记成功且组件准备待处理/未知时返回部分完成。`verify`只读重新核对，prepare-only、plan、doctor、list均不运行组件。通过已验证的 native 插件准备流程处理官方安装许可、UAC、既有 WinPcap 和重启选择。

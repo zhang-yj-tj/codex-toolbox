@@ -9,6 +9,39 @@ import ctypes, hashlib, json, os, sys, types,threading
 from ctypes import wintypes as w
 
 
+
+def native_toggle_observation(node,get_pattern):
+    """Read a native button's TogglePattern without making it an actionable UIA node."""
+    cls=node.ClassName
+    if not (cls.lower()=='button' or cls.lower().startswith('windowsforms10.button')):
+        return None
+    observation={'name':None,'class':cls,'automation_id':None,'enabled':None,
+                 'checked_state':None,'checked':None,'source':'UIA TogglePattern.CurrentToggleState'}
+    try:
+        pattern=get_pattern(node,'toggle')
+        if pattern is None and node.ControlTypeName!='CheckBoxControl':
+            return None
+        observation.update(name='[PROTECTED]' if node.IsPassword else node.Name[:1200],
+                           automation_id=node.AutomationId,enabled=node.IsEnabled)
+        if pattern is None:
+            # The pinned GetPattern API can return None for both unsupported and inaccessible patterns.
+            observation['checked_state_error']='UIA_TOGGLE_PATTERN_UNAVAILABLE'
+            return observation
+        state=pattern.ToggleState
+    except Exception as error:
+        observation['checked_state_error']='UIA_TOGGLE_STATE_UNAVAILABLE'
+        hresult=getattr(error,'hresult',None)
+        if isinstance(hresult,int):
+            observation['checked_state_hresult']='0x%08X'%(hresult&0xffffffff)
+        return observation
+    if isinstance(state,int) and not isinstance(state,bool) and state in (0,1,2):
+        observation['checked_state']=('unchecked','checked','indeterminate')[state]
+        observation['checked']=None if state==2 else state==1
+    else:
+        observation['checked_state_error']='CHECK_STATE_UNRECOGNIZED'
+    return observation
+
+
 def observation():
     result=[]
     def run():
@@ -100,10 +133,14 @@ def main(args):
             cls=node.ClassName.lower()
             return node.NativeWindowHandle and (cls in ('edit','button') or cls.startswith(('richedit','windowsforms10.edit','windowsforms10.button')))
         if args['op']=='snapshot':
-            result=[];maximum=args.get('max_nodes',150);visited=0
+            result=[];native_toggle_states=[];maximum=args.get('max_nodes',150);visited=0
             for node in elements(maximum):
                 visited+=1
-                if native(node):continue  # broker merges its safe Win32 nodes
+                if native(node):
+                    # Preserve Win32's existing writable nodes and locators. Keep UIA readback separate.
+                    observed=native_toggle_observation(node,get)
+                    if observed is not None:native_toggle_states.append(observed)
+                    continue
                 password=node.IsPassword;value=None;actions=[]
                 for action in patterns:
                     pattern=get(node,action)
@@ -116,7 +153,7 @@ def main(args):
                     'is_password':password,'value':'[PROTECTED]' if password else value,'patterns':actions,'backend':'windows-mcp-uia',
                     'locator':{'kind':'windows-mcp-uia','runtime':runtime(node),'automation_id':node.AutomationId,
                                'type':node.ControlType,'name':'' if password else node.Name}})
-            return {'nodes':result,'upstream':'Windows-MCP@b4733e65','truncated':visited>=maximum}
+            return {'nodes':result,'native_toggle_states':native_toggle_states,'upstream':'Windows-MCP@b4733e65','truncated':visited>=maximum}
         expected=args['node'];loc=expected['locator'];found=None
         for node in elements(1000):
             if runtime(node)==loc['runtime']:found=node;break

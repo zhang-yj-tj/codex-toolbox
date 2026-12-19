@@ -87,13 +87,16 @@ class PublisherTests(unittest.TestCase):
   self.assertTrue(all(repo['private'] is True for repo in self.host.repos.values()))
  def test_double_click_main_opens_settings_without_login_or_network(self):
   import tkinter as tk
+  sys.path.insert(0,str(ROOT/'plugins/windows-cowork'))
+  from cowork.tk_host import BackgroundTk
   from publisher.ui import gui
-  original=tk.Tk;observed=[]
-  def factory():
-   root=original();root.withdraw();return root
+  observed=[]
   def finish(root):
-   root.update_idletasks();observed.append(root.title());root.destroy()
-  with patch.object(original,'mainloop',finish),patch.object(tk,'Tk',factory):gui(self.home)
+   try:root.update_idletasks();observed.append(root.title())
+   finally:root.destroy()
+  # Construct the real widgets without raw Tk's first-wrapper activation or
+  # showing a test settings window on the user's input desktop.
+  with patch.object(BackgroundTk,'mainloop',finish),patch.object(tk,'Tk',BackgroundTk):gui(self.home)
   self.assertTrue(observed);self.assertIn('多平台登录',observed[0])
  def test_live_schema_defaults_do_not_become_public_credentials(self):
   database=self.project/'app.db'

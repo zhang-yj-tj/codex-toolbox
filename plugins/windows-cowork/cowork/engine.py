@@ -1,6 +1,6 @@
 """Conversation-owned windows; no foreground fallback and no hardware input API."""
 from pathlib import Path
-import hashlib,json,os,secrets,struct,subprocess,uuid
+import hashlib,json,os,secrets,struct,subprocess,time,uuid
 from .state import State,home,digest
 from . import VERSION
 from .backend import Backend,BackendError,plain
@@ -25,10 +25,12 @@ class Engine:
   session=self.session(session_id,session_key);result=self.backend.call(session,'list')
   return {'windows':self.state.discover(session_id,session_key,result['windows']),'interaction':result.get('interaction',{}),'mode':session['mode']}
  def claim_window(self,session_id,session_key,window_ref):return self.state.claim(session_id,session_key,window_ref)
- def inspect_window(self,session_id,session_key,window_lease,backend='auto',max_nodes=150):
-  if backend not in ('auto','uia','native') or type(max_nodes)is not int or not 1<=max_nodes<=300:raise ValueError('INVALID_INSPECTION_OPTIONS')
+ def inspect_window(self,session_id,session_key,window_lease,backend='auto',max_nodes=150,request_elevation=False):
+  if backend not in ('auto','uia','native') or type(max_nodes)is not int or not 1<=max_nodes<=300 or type(request_elevation)is not bool:raise ValueError('INVALID_INSPECTION_OPTIONS')
   session=self.session(session_id,session_key);target=self.state.window(session_id,session_key,window_lease)
-  result=self.backend.call(session,'snapshot',target=target,backend=backend,max_nodes=max_nodes)
+  if request_elevation and (backend!='native' or session['mode']!='shared'):raise ValueError('ELEVATION_NATIVE_SHARED_ONLY')
+  elevation={'request_elevation':True,'dispatch_deadline':int((time.time()+35)*1000)} if request_elevation else {}
+  result=self.backend.call(session,'snapshot',target=target,backend=backend,max_nodes=max_nodes,**elevation)
   if session['mode']=='shared':
    for node in result['nodes']:
     if node['locator']['kind']=='windows-mcp-uia':
@@ -43,32 +45,37 @@ class Engine:
    try:preflight()
    except (OSError,ValueError) as error:return self.state.finish(sid,key,record['operation_id'],'rejected',{'error':str(error),'retry_mutation':False})
   try:
+   if payload.get('request_elevation'):
+    snapshot_deadline=payload.pop('snapshot_deadline',float('inf'))
+    payload['dispatch_deadline']=int(min(time.time()+35,snapshot_deadline)*1000)
    result=self.backend.call(session,op,**payload)
    state='unknown' if result.get('interaction',{}).get('possible_interference') or result.get('interaction',{}).get('desktop_changed') else 'completed'
    if state=='unknown':result['notice']='Possible application interference observed; stop using this window and inspect. No attempt was made to steal focus back.'
    return self.state.finish(sid,key,record['operation_id'],state,result)
   except BackendError as error:
-   return self.state.finish(sid,key,record['operation_id'],'unknown' if error.may_have_run else 'rejected',{'error':str(error),'retry_mutation':False,'interaction':error.details})
+   return self.state.finish(sid,key,record['operation_id'],'unknown' if error.may_have_run else 'rejected',{'error':str(error),'retry_mutation':False,'interaction':error.details,**({'details':error.details['details']} if 'details' in error.details else {})})
   except (OSError,ValueError) as error:
    return self.state.finish(sid,key,record['operation_id'],'unknown',{'error':str(error),'retry_mutation':False})
- def control(self,session_id,session_key,window_lease,snapshot_id,element_id,request_id,action,text=None,number=None,horizontal=2,vertical=2):
+ def control(self,session_id,session_key,window_lease,snapshot_id,element_id,request_id,action,text=None,number=None,horizontal=2,vertical=2,request_elevation=False):
   allowed=('set_value','invoke','toggle','select','expand','collapse','set_range','scroll')
   if action not in allowed:raise ValueError('BACKGROUND_ACTION_UNSUPPORTED: no key/mouse/coordinate fallback')
-  session=self.session(session_id,session_key);target=self.state.window(session_id,session_key,window_lease);node=self.state.element(session_id,session_key,window_lease,snapshot_id,element_id)
+  session=self.session(session_id,session_key);target=self.state.window(session_id,session_key,window_lease);node,snapshot_deadline=self.state.element(session_id,session_key,window_lease,snapshot_id,element_id,include_expiry=True)
+  if type(request_elevation)is not bool:raise ValueError('BOOLEAN_REQUIRED')
   if action not in node.get('patterns',[]):raise ValueError('BACKGROUND_PATTERN_UNSUPPORTED: use an app-specific plugin or private instance')
   if action=='set_value' and (not isinstance(text,str) or len(text)>65536):raise ValueError('BOUNDED_TEXT_REQUIRED')
   if action=='set_range' and (type(number)not in (int,float) or not __import__('math').isfinite(number)):raise ValueError('FINITE_RANGE_VALUE_REQUIRED')
   if type(horizontal)is not int or horizontal not in range(5) or type(vertical)is not int or vertical not in range(5):raise ValueError('SCROLL_AMOUNT_INVALID')
   intent={'operation':'control','target':target['identity'],'node':node['locator'],'action':action,'text_digest':digest(text),'number':number,'horizontal':horizontal,'vertical':vertical}
-  return self.perform(session_id,session_key,request_id,session,'action',intent,window_lease,target=target,node=node,action=action,text=text,number=number,horizontal=horizontal,vertical=vertical)
+  return self.perform(session_id,session_key,request_id,session,'action',intent,window_lease,target=target,node=node,action=action,text=text,number=number,horizontal=horizontal,vertical=vertical,**({'request_elevation':True,'snapshot_deadline':snapshot_deadline} if request_elevation else {}))
  def screenshot(self,session_id,session_key,window_lease,request_id):
   session=self.session(session_id,session_key);target=self.state.window(session_id,session_key,window_lease)
   directory=plain(self.home/'sessions'/session_id/'output');directory.mkdir(parents=True,exist_ok=True);path=directory/(secrets.token_hex(16)+'.png')
   intent={'operation':'capture','target':target['identity']}
   return self.perform(session_id,session_key,request_id,session,'capture',intent,window_lease,target=target,output=str(path))
- def close_window(self,session_id,session_key,window_lease,request_id):
+ def close_window(self,session_id,session_key,window_lease,request_id,request_elevation=False):
+  if type(request_elevation)is not bool:raise ValueError('BOOLEAN_REQUIRED')
   session=self.session(session_id,session_key);target=self.state.window(session_id,session_key,window_lease)
-  return self.perform(session_id,session_key,request_id,session,'close',{'operation':'close','target':target['identity']},window_lease,target=target)
+  return self.perform(session_id,session_key,request_id,session,'close',{'operation':'close','target':target['identity']},window_lease,target=target,**({'request_elevation':True} if request_elevation else {}))
  def release_window(self,session_id,session_key,window_lease):return self.state.release(session_id,session_key,window_lease)
  def launch_app(self,session_id,session_key,request_id,executable,arguments=None,working_directory=None,independent_instance=False):
   session=self.session(session_id,session_key)

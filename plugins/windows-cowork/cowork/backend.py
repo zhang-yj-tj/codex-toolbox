@@ -1,10 +1,10 @@
 """Built-in .NET helper; no input injection, desktop switching or package downloads."""
 from pathlib import Path
-from contextlib import contextmanager
+from contextlib import contextmanager,nullcontext
 import base64,ctypes,hashlib,json,os,shutil,subprocess,tempfile,threading,time,sys
 from .state import protect
 ROOT=Path(__file__).resolve().parent
-BUILD=r'''$ErrorActionPreference='Stop';[Console]::InputEncoding=[Text.UTF8Encoding]::new($false);[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);$p=[Console]::In.ReadToEnd()|ConvertFrom-Json;Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase,System.Drawing,System.Web.Extensions;$r=@([System.Windows.Automation.AutomationElement].Assembly.Location,[System.Windows.Automation.TreeScope].Assembly.Location,[Windows.Rect].Assembly.Location,[Drawing.Bitmap].Assembly.Location,[Web.Script.Serialization.JavaScriptSerializer].Assembly.Location);Add-Type -TypeDefinition ([IO.File]::ReadAllText($p.source)) -ReferencedAssemblies $r -OutputAssembly $p.output -OutputType ConsoleApplication;[Console]::WriteLine('compiled')'''
+BUILD=r'''$ErrorActionPreference='Stop';[Console]::InputEncoding=[Text.UTF8Encoding]::new($false);[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);$p=[Console]::In.ReadToEnd()|ConvertFrom-Json;Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase,System.Drawing,System.Web.Extensions;$r=@([System.Windows.Automation.AutomationElement].Assembly.Location,[System.Windows.Automation.TreeScope].Assembly.Location,[Windows.Rect].Assembly.Location,[Drawing.Bitmap].Assembly.Location,[Web.Script.Serialization.JavaScriptSerializer].Assembly.Location,[IO.Pipes.NamedPipeClientStream].Assembly.Location);Add-Type -Path $p.sources -ReferencedAssemblies $r -OutputAssembly $p.output -OutputType ConsoleApplication;[Console]::WriteLine('compiled')'''
 
 class BackendError(ValueError):
  def __init__(self,code,may_have_run=False,details=None):super().__init__(code);self.may_have_run=may_have_run;self.details=details or {}
@@ -33,6 +33,35 @@ def build_lock(folder):
     time.sleep(.05)
   try:yield
   finally:stream.seek(0);msvcrt.locking(stream.fileno(),msvcrt.LK_UNLCK,1)
+
+@contextmanager
+def pinned_elevation_helper(exe,expected):
+ """Prevent replacement or writes between the reviewed receipt, process start and runas."""
+ import msvcrt
+ from ctypes import wintypes as w
+ k=ctypes.WinDLL('kernel32',use_last_error=True)
+ k.CreateFileW.argtypes=[w.LPCWSTR,w.DWORD,w.DWORD,ctypes.c_void_p,w.DWORD,w.DWORD,w.HANDLE]
+ k.CreateFileW.restype=w.HANDLE
+ k.CloseHandle.argtypes=[w.HANDLE]
+ handle=k.CreateFileW(str(plain(exe)),0x80000000,1,None,3,0x00200000,None)
+ if handle in (None,ctypes.c_void_p(-1).value):raise BackendError('ELEVATION_HELPER_LOCK_FAILED',details={'win32_error':ctypes.get_last_error()})
+ try:
+  fd=msvcrt.open_osfhandle(handle,os.O_RDONLY|os.O_BINARY)
+ except OSError:
+  k.CloseHandle(handle);raise
+ with os.fdopen(fd,'rb') as stream:
+  if hashlib.sha256(stream.read()).hexdigest()!=expected:raise BackendError('ELEVATION_HELPER_HASH_MISMATCH')
+  yield
+
+def current_process_start():
+ from ctypes import wintypes as w
+ k=ctypes.WinDLL('kernel32',use_last_error=True)
+ k.GetCurrentProcess.restype=w.HANDLE
+ k.GetProcessTimes.argtypes=[w.HANDLE,*[ctypes.POINTER(w.FILETIME)]*4]
+ k.GetProcessTimes.restype=w.BOOL
+ created,exited,kernel,user=w.FILETIME(),w.FILETIME(),w.FILETIME(),w.FILETIME()
+ if not k.GetProcessTimes(k.GetCurrentProcess(),*[ctypes.byref(v) for v in (created,exited,kernel,user)]):raise BackendError('BROKER_IDENTITY_UNAVAILABLE')
+ return (created.dwHighDateTime<<32)|created.dwLowDateTime
 
 class Desktops:
  def __init__(self):self.handles={};self.lock=threading.RLock()
@@ -77,24 +106,28 @@ class Desktops:
 
 class Backend:
  def __init__(self,folder):self.home=plain(folder);self.desktops=Desktops();self.workers=threading.BoundedSemaphore(4)
- def health(self):return {'windows':os.name=='nt','powershell_available':bool(powershell()),'framework':'Windows .NET Framework/UI Automation','downloads_required':False,'physical_input_supported':False,'desktop_switch_supported':False}
- def helper(self):
+ def health(self):return {'windows':os.name=='nt','powershell_available':bool(powershell()),'framework':'Windows .NET Framework/UI Automation','downloads_required':False,'physical_input_supported':False,'desktop_switch_supported':False,'single_native_elevation_supported':os.name=='nt'}
+ def helper(self,with_digest=False):
   shell=powershell()
   if not shell:raise ValueError('WINDOWS_POWERSHELL_REQUIRED: no dependency was installed')
-  source=ROOT/'NativeWorker.cs';source_hash=hashlib.sha256(source.read_bytes()+BUILD.encode()).hexdigest();folder=plain(self.home/'runtime'/source_hash);exe=folder/'CoworkWorker.exe';receipt=folder/'ready.json'
+  sources=[ROOT/'NativeWorker.cs',ROOT/'Elevation.cs'];source_hash=hashlib.sha256(b''.join(source.read_bytes() for source in sources)+BUILD.encode()).hexdigest();folder=plain(self.home/'runtime'/source_hash);exe=folder/'CoworkWorker.exe';receipt=folder/'ready.json'
   with build_lock(folder):
    if exe.exists():
     if not receipt.is_file():raise ValueError('HELPER_PARTIAL_BUILD: preserve the runtime for inspection')
     saved=json.loads(receipt.read_text(encoding='utf-8'))
     if saved['source']!=source_hash or saved['sha256']!=hashlib.sha256(exe.read_bytes()).hexdigest():raise ValueError('HELPER_CHANGED: no unverified code was executed')
-    return exe
+    return (exe,saved['sha256']) if with_digest else exe
    if receipt.exists():raise ValueError('HELPER_MISSING: preserve the runtime for inspection')
-   request=json.dumps({'source':str(source),'output':str(exe)}).encode()
+   request=json.dumps({'sources':[str(source) for source in sources],'output':str(exe)}).encode()
    p=subprocess.run([shell,'-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',base64.b64encode(BUILD.encode('utf-16-le')).decode()],input=request,capture_output=True,timeout=45,creationflags=subprocess.CREATE_NO_WINDOW)
    if p.returncode or not exe.is_file():raise BackendError('HELPER_COMPILE_FAILED',details={'diagnostic':p.stderr.decode('utf-8','replace')[-1800:]})
-   receipt.write_bytes((json.dumps({'source':source_hash,'sha256':hashlib.sha256(exe.read_bytes()).hexdigest()})+'\n').encode())
-  return exe
+   expected=hashlib.sha256(exe.read_bytes()).hexdigest()
+   receipt.write_bytes((json.dumps({'source':source_hash,'sha256':expected})+'\n').encode())
+  return (exe,expected) if with_digest else exe
  def call(self,session,op,timeout=20,**args):
+  if args.get('request_elevation'):
+   allowed=op=='close' or (op=='action' and args['node']['locator']['kind']=='native') or (op=='snapshot' and args.get('backend')=='native')
+   if session['mode']!='shared' or not allowed:raise BackendError('ELEVATION_NATIVE_SHARED_ONLY')
   if op=='action' and args['node']['locator']['kind']=='windows-mcp-uia':
    if session['mode']=='shared':raise BackendError('SHARED_UIA_WRITE_UNSAFE: use a background-capable application adapter; private desktop only when explicitly chosen')
    self.native_call(session,'validate',target=args['target'],write='yes')
@@ -122,19 +155,38 @@ class Backend:
   if not value.get('ok'):raise BackendError(value.get('error','WINDOWS_MCP_UIA_PROVIDER_ERROR'),value.get('mutation_may_have_run',False))
   result=value['data'];result['interaction']={k:value[k] for k in ('desktop_changed','foreground_changed','cursor_changed','input_activity_observed','possible_interference')};return result
  def native_call(self,session,op,timeout=20,**args):
-  desktop=self.desktops.ensure(session);exe=self.helper();payload={'op':op,'desktop':desktop,'mode':session['mode'],**args};raw=json.dumps(payload,ensure_ascii=False).encode()
+  desktop=self.desktops.ensure(session);payload={'op':op,'desktop':desktop,'mode':session['mode'],**args}
+  elevation=bool(payload.get('request_elevation'))
+  if elevation:
+   exe,expected=self.helper(with_digest=True)
+   payload.update(broker_pid=os.getpid(),broker_start=current_process_start(),helper_sha256=expected)
+   # The broker starts an absolute deadline when it authorizes the operation or explicit read.
+   remaining=payload['dispatch_deadline']/1000-time.time()
+   if remaining<=0:raise BackendError('ELEVATION_REQUEST_EXPIRED')
+   timeout=remaining+13
+  else:exe=self.helper()
+  raw=json.dumps(payload,ensure_ascii=False).encode()
   if len(raw)>1000000:raise ValueError('BACKEND_REQUEST_TOO_LARGE')
   timed_out=False
-  with self.workers:
+  with self.workers,(pinned_elevation_helper(exe,expected) if elevation else nullcontext()):
+   if elevation:
+    remaining=payload['dispatch_deadline']/1000-time.time()
+    if remaining<=0:raise BackendError('ELEVATION_REQUEST_EXPIRED')
+    timeout=remaining+13
    process=subprocess.Popen([str(exe)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,creationflags=subprocess.CREATE_NO_WINDOW)
    try:out,err=process.communicate(raw,timeout=timeout)
    except subprocess.TimeoutExpired:
-    process.kill();process.communicate(timeout=3)
+    if elevation:
+     # A late UAC response must not lead to a later dispatch. The worker's absolute deadline
+     # and live-peer handshake enforce that independently. Do not kill or replay a possible mutation.
+     threading.Thread(target=process.communicate,daemon=True).start()
+    else:
+     process.kill();process.communicate(timeout=3)
     timed_out=True
   if timed_out:
-   if op=='snapshot' and args.get('backend','auto')=='auto':
+   if not elevation and op=='snapshot' and args.get('backend','auto')=='auto':
     fallback=self.native_call(session,op,timeout=8,**{**args,'backend':'native'});fallback['uia_timeout_fallback']=True;return fallback
-   raise BackendError('BACKGROUND_PROVIDER_TIMEOUT',op in ('action','close','launch'))
+   raise BackendError('ELEVATION_RESPONSE_UNKNOWN' if elevation else 'BACKGROUND_PROVIDER_TIMEOUT',op in ('action','close','launch'))
   try:value=json.loads(out)
   except (ValueError,UnicodeDecodeError):raise BackendError('HELPER_INVALID_RESPONSE',op in ('action','close','launch')) from None
   if not value.get('ok'):raise BackendError(value.get('error','BACKGROUND_PROVIDER_ERROR'),value.get('mutation_may_have_run',False),value)

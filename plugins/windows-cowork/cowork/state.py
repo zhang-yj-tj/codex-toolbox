@@ -104,18 +104,18 @@ CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY,session TEXT,request T
   with self.db() as db:
    self.target(db,sid,key,lease)
    for node in nodes:
-    ident=secrets.token_hex(16);private[ident]=node;public.append({**{k:v for k,v in node.items() if k not in ('locator','hwnd')},'element_id':ident})
+    ident=secrets.token_hex(16);private[ident]=node;public.append({**{k:v for k,v in node.items() if k not in ('locator','hwnd','native_parent','native_parent_class')},'element_id':ident})
    db.execute('INSERT INTO snapshots VALUES(?,?,?,?,?)',(snap,lease,sid,self.seal(private),self.clock()))
    old=db.execute('SELECT id FROM snapshots WHERE lease=? ORDER BY created DESC LIMIT -1 OFFSET 16',(lease,)).fetchall()
    for row in old:db.execute('DELETE FROM snapshots WHERE id=?',(row['id'],))
   return {'snapshot_id':snap,'elements':public,'expires_in':120}
- def element(self,sid,key,lease,snapshot,element):
+ def element(self,sid,key,lease,snapshot,element,include_expiry=False):
   with self.db() as db:
    self.target(db,sid,key,lease);row=db.execute('SELECT * FROM snapshots WHERE id=? AND session=? AND lease=?',(snapshot,sid,lease)).fetchone()
    if not row or self.clock()-row['created']>120:raise ValueError('STALE_SNAPSHOT: inspect window again')
    node=self.unseal(row['payload']).get(element)
    if not node:raise ValueError('ELEMENT_NOT_OWNED')
-   return node
+   return (node,row['created']+120) if include_expiry else node
  def begin(self,sid,key,request,intent,lease=''):
   if not isinstance(request,str) or not request or len(request)>160:raise ValueError('STABLE_REQUEST_ID_REQUIRED')
   signature=digest(intent)

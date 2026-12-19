@@ -1,3 +1,21 @@
+# windows-cowork 0.2.1：管理员窗口的单次后台读写
+
+窗口列表和原生控件检查的 `access` 返回当前辅助程序和目标进程的完整性级别（RID）、提升状态、UIAccess、是否同用户及同会话，以及访问状态。普通辅助程序无法向更高完整性目标发送写入消息时，预检返回 `ELEVATION_REQUIRED`、`rejected` 和 `mutation_may_have_run=false`。无法核实身份、系统/受保护进程和不同用户/会话的目标会被拒绝。这个预检只根据 Windows 令牌状态判断能力，不能解释过去缺少 Win32 错误码的 unknown。
+
+对于已经授权的本聊天 shared 窗口，标准 Edit、Button 的原生 `set_value`、`invoke`、`toggle` 或 `close_window` 可显式设置 `request_elevation=true`。普通窗口继续使用普通辅助程序。需要获得高完整性时，控制器验证同一用户、交互会话和窗口/进程身份，再通过正常 Windows UAC 临时启动固定哈希的同一程序。仅在目标是高完整性等级的管理员窗口、原生标准控件和原有窗口租约范围内发出一次请求；UAC 与安全桌面由 Windows 处理。取消 UAC 时未派发则返回 `ELEVATION_CANCELLED / rejected`。明确 `ELEVATION_REQUIRED / rejected` 后，可为实际提升操作使用一个新的稳定 request_id；旧 unknown 和相同逻辑意图仍被原回执保护，禁止更换 ID 重发。
+
+提升通道采用仅本机、单实例、随机名称的命名管道，使用当前用户、SYSTEM、Administrators 的显式 ACL，限制令牌模拟级别，并核实双方进程句柄、PID、创建时间、用户和会话。控制器持有已验证辅助程序的只读拒写锁。请求文本仅在管道内传输，命令行只有随机 ID、带私有随机量的摘要、发起辅助程序的身份与时限。写入请求受原快照时限和操作回执保护约束；只读请求受租约复核、35 秒截止和存活校验约束。提升后的辅助程序重新验证目标、控件及对应操作的桌面/前台条件。回执与本次请求绑定。窗口关闭仍只发 WM_CLOSE，提升程序没有任意命令、启动其他程序、文件写入、截图或 UIA 接口，并在这一请求结束后退出。
+
+明确的安装、更新或修复任务中，若实际用户指令或适用的 AGENTS.md 已授予代接受标准软件许可/EULA 的权限，模型可在任务范围内处理许可页、必要依赖或驱动安装和权限申请，无需再次业务确认。普通安装器窗口仍受窗口租约和后台控件限制；高完整性原生目标可使用上述单次 `request_elevation=true`。Windows UAC、安全桌面及宿主强制审核按真实要求处理，授权本身不能替代实际系统批准。
+
+Win32 消息返回失败时读取实际 last-error。错误 5 为明确的访问拒绝；错误 1460 为超时；其他错误及返回 0 但无错误码视为无法确认的消息失败。toggle 已成功改变复选状态后若后续派发失败，操作仍为 unknown。可能已派发的超时和回执丢失均为 unknown，不终止后重试。管理员控件依然可能使用自绘元素、自己抢前台或受应用特定消息规则限制。普通截图和 shared 纯 UIA 写入的限制保持原有约定；UAC、登录安全桌面不可操作。
+
+读取管理员安装器的复选状态时，可显式调用 `inspect_window(backend="native", request_elevation=true)`。单次正常 UAC 读取仅返回同一目标进程的原生按钮与复选框，结果带 `inspection_scope=same_process_native_buttons_only`；不读取提权 Edit，不输出文件。禁用复选框仍可有选中状态，读取失败、缺失或不确定均不当作未选。普通 native 读取还报告准确的消息错误；普通 UIA 可在独立的 `native_toggle_states` 中提供只读补充，不成为可写节点。
+
+已用独立原生 Win32 管理员夹具实际验证：普通 RID 8192 辅助程序面对同用户/会话的 RID 12288 窗口，预检拒绝且计数保持 0。单次提升后按钮操作完成，计数变为 1；相同请求与 operation_status 读回一致，计数仍为 1。业务操作前后桌面、前台和光标读数无变化，观察到输入活动。另在真实 Npcap 1.90 安装器中，普通读取的 Win32 错误 5 被如实保留；单次提权只读明确核实 WinPcap 兼容选项未选，独立的 Install 步骤已实际执行。安装器换页的某些同步调用仍可能超时，保留其原始 unknown，通过稳定的新页面及实际组件状态核实后，仅继续不同且已授权的后续步骤，不重发原动作。提升后的 set_value、toggle、close、真实 UAC 取消和超时恢复的普遍兼容性仍未全面验收。
+
+相关 Windows 文档：[SendMessageTimeout](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-sendmessagetimeoutw)、[ShellExecuteEx](https://learn.microsoft.com/windows/win32/api/shellapi/nf-shellapi-shellexecuteexw)、[CreateNamedPipe](https://learn.microsoft.com/windows/win32/api/namedpipeapi/nf-namedpipeapi-createnamedpipew)、[命名管道权限](https://learn.microsoft.com/windows/win32/ipc/named-pipe-security-and-access-rights)。定向验证和实际高权限应用覆盖范围见 [验证](VALIDATION.json)。
+
 # windows-cowork 0.2.0
 
 shared 模式支持自有 Python/Tk 8.6 单根程序显式使用 `BackgroundTk`，可按原有 `launch_app` 协议启动。适配器在应用主线程创建隐藏的原生普通外框，将 Tk 根窗嵌入真正的 `WS_CHILD` 子容器。完成初始布局和父子关系校验后，以不激活、置于底层的方式显示外框，清除启动期的 NOACTIVATE 样式。用户可正常点击窗口；不会修改应用任务栏分组身份。已知 raw Tk 入口仍在进程创建前拒绝。

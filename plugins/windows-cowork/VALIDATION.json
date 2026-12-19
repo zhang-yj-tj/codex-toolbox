@@ -134,7 +134,10 @@
     "interface": "Explicit BackgroundTk and toolbox.gui.launch(root_factory=...) in a new self-owned single-root application",
     "production_host_sha256": "d0550879af458fe948e2d81d0615801a063861d496575ff220a5e660fdbc7bc5",
     "hidden_structure": {
-      "size": [620, 320],
+      "size": [
+        620,
+        320
+      ],
       "embedded_child": true,
       "hidden_frame": true,
       "no_activation_messages": true,
@@ -150,7 +153,10 @@
       "cases": [
         {
           "bridge_visible": false,
-          "root_size": [980, 680],
+          "root_size": [
+            980,
+            680
+          ],
           "visible_widget_texts": 22,
           "foreground_samples": 1253,
           "foreground_deviations": 0,
@@ -159,7 +165,11 @@
           "input_tick_changes": 0,
           "cursor_deviations": 0,
           "desktop_changes": 0,
-          "taskbar_matches_before_during_after": [0, 1, 0],
+          "taskbar_matches_before_during_after": [
+            0,
+            1,
+            0
+          ],
           "launch_screenshot_close_completed": true,
           "sampled_colors": 91,
           "screenshot_visually_reviewed": true,
@@ -167,7 +177,10 @@
         },
         {
           "bridge_visible": true,
-          "root_size": [980, 680],
+          "root_size": [
+            980,
+            680
+          ],
           "visible_widget_texts": 32,
           "foreground_samples": 1273,
           "foreground_deviations": 0,
@@ -176,7 +189,11 @@
           "input_tick_changes": 0,
           "cursor_deviations": 0,
           "desktop_changes": 0,
-          "taskbar_matches_before_during_after": [0, 1, 0],
+          "taskbar_matches_before_during_after": [
+            0,
+            1,
+            0
+          ],
           "launch_screenshot_close_completed": true,
           "sampled_colors": 94,
           "screenshot_visually_reviewed": true,
@@ -224,5 +241,117 @@
     "post_full_changes": "Validation documentation and catalog content locks only.",
     "shared_tk_issue_13": "open; mitigation only",
     "local_plugin_install_or_config_changed": false
+  },
+  "single_operation_elevation_update": {
+    "version": "0.2.1",
+    "issue": 22,
+    "native_supported_operations": [
+      "set_value",
+      "invoke",
+      "toggle",
+      "close_window"
+    ],
+    "explicit_request_elevation": true,
+    "request_elevation_changes_logical_intent": false,
+    "automatic_replay_unknown": false,
+    "manual_confirmation_gates_added": 0,
+    "os_uac_retained": true,
+    "test_count": 9,
+    "passed": 9,
+    "real_native_helper_compile": true,
+    "real_local_named_pipe_smoke": true,
+    "real_pipe_payload_bytes": 70000,
+    "real_peer_pid_readback": true,
+    "real_verified_helper_file_lock": true,
+    "synthetic_win32_error_and_partial_classification": true,
+    "real_high_integrity_window_acceptance": {
+      "passed": true,
+      "same_user": true,
+      "same_interactive_session": true,
+      "worker_integrity_rid_before": 8192,
+      "target_integrity_rid": 12288,
+      "ordinary_preflight_rejected_no_mutation": true,
+      "count_before": 0,
+      "elevated_worker_integrity_rid": 12288,
+      "real_shell_execute_runas_path": true,
+      "action": "invoke",
+      "count_after": 1,
+      "same_request_and_operation_status_receipt_match": true,
+      "count_after_receipt_readback": 1,
+      "desktop_changed": false,
+      "foreground_changed": false,
+      "cursor_changed": false,
+      "input_activity_observed": true,
+      "fixture_taskbar_eligible": true,
+      "fixture_topmost": false,
+      "source_sha256": "d98a6b8de53baa017e6eacc2a132f16738ad3faba5de882e5be58507a19dad9a",
+      "installed_application_acceptance": false,
+      "elevated_set_value_toggle_close_actual_acceptance": false,
+      "real_uac_cancel_or_timeout_tested": false
+    },
+    "original_installer_unknown_replayed": false,
+    "local_plugin_install_or_config_changes": false
+  },
+  "readonly_inspection_021": {
+    "native_source_sha256": "d2da990d8b01640b7402661fdcbf6be6f7539d81c7f263aa7c2e8b543377e6a4",
+    "windows_focused_tests": 42,
+    "passed": 42,
+    "native_checkbox_success_zero_distinct_from_failure": true,
+    "native_error5_preserved": true,
+    "ordinary_uia_states_separate_from_write_nodes": true,
+    "elevated_native_read_scope": "same_process_native_buttons_only",
+    "same_pid_parent_child_root_owner_checks": true,
+    "same_user_session_and_lease_required": true,
+    "one_shot_normal_uac": true,
+    "no_elevated_edit_or_file_write": true,
+    "read_transport_failure_has_no_valid_snapshot": true,
+    "real_signed_application": "Npcap 1.90",
+    "real_elevated_read_worker_rid": 12288,
+    "real_compatibility_checkbox_unique": true,
+    "real_compatibility_checkbox_checked": false,
+    "real_compatibility_checkbox_state": "unchecked",
+    "real_install_and_finish_invokes_completed": true,
+    "installer_exit_code": 0,
+    "prior_i_agree_and_next_raw_receipts": "unknown, retained without replay",
+    "business_followup": "independently observed stable new state before distinct authorized step",
+    "ordinary_shared_two_window_edit_invoke_capture_close_passed": true,
+    "screenshots_reviewed_by_main_agent": true,
+    "first_overlapping_gui_sample_unknown_retained": true,
+    "real_snapshot_cancel_or_transport_timeout_not_exhaustively_tested": true
+  },
+  "cross_version_unknown_compatibility": {
+    "legacy_version": "0.1.2",
+    "candidate_version": "0.2.1",
+    "real_sqlite_and_windows_dpapi": true,
+    "old_unknown_records_retained": 2,
+    "same_id_receipt_reads_matched": 4,
+    "changed_id_or_session_attempts_blocked": 8,
+    "candidate_mutation_dispatch_count": 0
+  },
+  "source_format_021": {
+    "canonical": "UTF-8 LF without BOM",
+    "earlier_full_suite_tests": 421,
+    "earlier_full_suite_errors": 1,
+    "earlier_error": "Git snapshot package digest differed after CRLF normalization",
+    "logical_source_changes_in_correction": false,
+    "original_snapshot_retest_passed": true,
+    "full_after_lf_before_final_readonly_extensions": {
+      "tests": 421,
+      "passed": 416,
+      "skipped": 5,
+      "failures": 0,
+      "errors": 0
+    },
+    "subsequent_changes": "Added explicit bounded elevated native button-state reads and read-only checkbox observations; final repository results recorded in docs/issues-20261219.md"
+  },
+  "final_repository_021": {
+    "total": 431,
+    "passed": 426,
+    "skipped": 5,
+    "failures": 0,
+    "errors": 0,
+    "exit_code": 0,
+    "unittest_duration_seconds": 480.457,
+    "subsequent_changes": "Validation evidence and root documentation only; catalog relocked and committed archive separately verified"
   }
 }

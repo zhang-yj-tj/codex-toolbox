@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "toolbox-manager",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Discover, install, configure, verify and update a personal Codex toolbox and its companion services.",
   "author": {
     "name": "zhang-yj-tj"

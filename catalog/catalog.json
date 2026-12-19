@@ -6,11 +6,11 @@
   "plugins": [
     {
       "id": "network-capture",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "title": "本机网络抓包台（实验版）",
       "description": "官方抓包依赖检测和串行准备，保留WinPcap；独立采集、实时解析，用户界面手动启停，Codex读取结果。",
       "path": "plugins/network-capture",
-      "sha256": "5932b80aa70803c450f0365853bcced925164f86bcf1fd428bdd21671562b285",
+      "sha256": "57c7e63e5005c72e864241b8183d955df9a364a689c4aede98952b95294cb202",
       "platforms": [
         "windows"
       ],
@@ -42,11 +42,11 @@
     },
     {
       "id": "toolbox-manager",
-      "version": "0.3.1",
+      "version": "0.3.2",
       "title": "工具库管理器",
       "description": "查询、安装、更新和验证个人插件；明确区分原生登记与抓包依赖就绪，提供已核对入口的后续准备操作。",
       "path": "plugins/toolbox-manager",
-      "sha256": "540839703c993541c3670359b9beda6a897caabc9d93676f8153d085385d8378",
+      "sha256": "51cf45ebd9186253ca71cda7c223f8ae1b241d47502e2dc557ae4ef8fca939ab",
       "platforms": [
         "windows",
         "linux",
@@ -56,11 +56,11 @@
     },
     {
       "id": "plugin-importer",
-      "version": "0.3.4",
+      "version": "0.3.5",
       "title": "插件导入与改造",
       "description": "首次引导安装Git发布器；审查导入插件，自动维护详细可复现Issue，实际复验后补充修复思路并关闭。",
       "path": "plugins/plugin-importer",
-      "sha256": "66a1abcbcfa2955c11f3c50c400de3efb68581146019721888b5acd48e215ba7",
+      "sha256": "81134093bf87371730f8e68a070cb4861609c531a5cb3275b77dafa74f45fe78",
       "platforms": [
         "windows",
         "linux",
@@ -238,11 +238,11 @@
     },
     {
       "id": "windows-cowork",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "title": "Windows 共用控制器（实验版）",
-      "description": "任务栏窗口、聊天隔离与后台控件；自有Tk8.6单根窗可显式集成合作式后台宿主，保留原始Tk保护和干扰监护。",
+      "description": "多聊天窗口租约、后台控件与合作式 Tk 宿主；诊断管理员窗口权限，支持单次标准 UAC 原生操作，保留未知回执与前台保护。",
       "path": "plugins/windows-cowork",
-      "sha256": "0e211fd2e1ae9e6b598c199073fe8a75aafd04b3c48033b4354f47bb20a95a19",
+      "sha256": "f978a51927c64c57f0cbb937e2746f82d90aacf641721f38e39312425deb9273",
       "platforms": [
         "windows"
       ],

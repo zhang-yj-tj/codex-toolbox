@@ -1,3 +1,24 @@
+# windows-cowork 0.2.1：管理员目标单次运行提升复审（#22）
+
+本次任务为修复高完整性窗口的后台控制失败。继续沿用所有者的任务内控件授权、不抢前台、不进行真实输入、不绕过 Windows/宿主权限的决定。原问题中普通 worker 和目标的完整性确实分别为 medium/high；消息无 last-error 的历史 unknown 不足以判定真实派发状态，保留原保护。
+
+重新检查 plugin.json、mcp.json、main.py 15 个工具的参数、control-windows Skill 和 installed-entry、Engine/State → Backend → NativeWorker.cs / Elevation.cs、固定 helper 的编译和内容摘要以及新测试。原有 control/close_window 与 inspect_window 增加可选 request_elevation 字段。提权读取只允许已有 shared 租约和 native 后端、同一目标进程的标准按钮/复选框；逐项核 root-owner、父/子 PID、目标存活及剩余时限，不读高权限 Edit，不接受输出路径、UIA 或其他新操作。逻辑 intent 的内容及旧控件 locator 保持一致。没有新增任意执行、真实输入、提升文件写入、启动应用、持久管理员服务或额外依赖。
+
+| ID | 状态及适用依据 |
+|---|---|
+| WC-CONSENT-01 / WC-SCOPE-01 | 原有决定保留。任务内的受权 shared 原生动作或关闭可显式使用单次提升参数，不增加例行插件批准。目标、会话、租约、控件和请求身份均重新核实。|
+| WC-OS-01 | 修改后保留外部强制机制。原生高完整性目标需使用 Windows 正常 ShellExecuteEx runas，UAC、OS 权限及宿主审批仍有效。UAC 取消明确记录，未获得操作结果时仍保留 unknown。没有凭据处理、策略修改、安全桌面自动输入或常驻管理员组件。此决定沿用所有者既有 OS/UAC 边界。|
+| WC-INPUT-01 / WC-DESKTOP-01 | 保留不抢前台、真实输入和 shared 默认的规则。提升后的原生请求也要核验 Default/交互桌面、已拥有窗口和前台，私有桌面不会被自动采用。|
+| WC-DATA-01 / WC-ENTRY-01 | 保留既有任务外数据边界、会话入口和租约机制。提升通道仅传一次允许的原生动作或关闭；无任意文件输出路径。原 unknown intent 和回执仍阻止重复写入。|
+
+WC-CONSENT-01 / WC-OS-01 补充决定：所有者已在持续任务授权（用户 AGENTS.md 的安装许可与必要权限条款）中明确允许模型在指定安装、更新或修复范围代接受标准软件许可/EULA，继续必要依赖、驱动安装及权限申请。运行 Skill 和 README 已据此说明可在合适的原生安装器窗口使用本次受限提升入口。既有租约、窗口与控件校验及 UAC/安全桌面/宿主强制审核仍有效；实际没有完成的系统批准按真实回执报告。此项仅澄清任务授权，未改动提升实现；适用依据来自市场所有者的明确决定，其他用户按其实际授权。
+
+插件自身人工审批新增 0、删除 0、未决 0。保留 Windows 的正常 UAC 外部机制。隐式调用策略继续为 true。
+
+补充复核：原生复选状态区分消息成功且返回 0、选中、三态、访问拒绝和超时；UIA TogglePattern.CurrentToggleState 只作为独立只读补充，不改变原生写节点。低权限真实安装器返回错误 5 和空 UIA 状态时没有推断为未选，也没有发送 Install。随后通过受限单次正常 UAC 只读确认该选项 unchecked/false，再执行独立 Install，原先 I Agree 的 unknown 回执未改写或重发。读取传输失败不标记业务变更、不返回可用快照，不自动再次提权或换后端。回执未知后仅允许独立核实稳定的新业务状态并继续已授权的不同步骤；标题变化、换 ID 或参数均不是放行依据。Windows 定向 42 项通过；实际安装器最终完成及采集结果见本轮问题验收记录。
+
+静态与定向实际验证包含编译两份固定 C# 源、文件锁拒写及摘要匹配、真实本机 70 KiB 双向异步管道交换/PID 读取、Token protection 状态、四类消息错误及部分执行处理、幂等及旧 unknown、超时未 kill/重试、入口参数范围。独立原生管理员夹具真实测试完成。普通 RID8192 worker 预检返回 rejected/ELEVATION_REQUIRED、mutation_may_have_run=false，真实计数为 0。显式单次正常 runas 后 RID12288 worker 对同用户、同会话的原生窗口执行 invoke，业务计数从 0 变为 1，相同请求和 operation_status 回执一致，读取后仍为 1。业务操作前后测得桌面、前台、光标无变化，输入活动存在。该测试未操作真实安装器；提升后的 set_value、toggle、close 未做真实高窗验收，UAC 取消和超时仅覆盖代码分类与模拟超时逻辑。
+
 # windows-cowork 0.2.0 · Issue #13 合作式 Tk 窗口
 
 本轮检查范围为最终 plugin.json / mcp.json → main.py → Engine.launch_app → perform → tk_preflight.check_shared_tk，以及新的应用显式入口 cowork/tk_host.py（BackgroundTk → 本应用主线程的自建 Win32 frame / WS_CHILD container → Tk 8.6 的 `-use` 嵌入协议 → 首次布局、显示、应用 WM_DELETE_WINDOW 与资源清理）。运行 Skill、README 和 VALIDATION.json 同步更新。原有 Windows-MCP、comtypes 依赖及许可未改变。未引入新工具、后台服务、全局钩子、控制外部 HWND 或配置修改。原包未覆盖项及上游检查边界沿用 0.1.1，Skill 保持 allow_implicit_invocation=true。
