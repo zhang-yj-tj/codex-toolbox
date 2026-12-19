@@ -78,7 +78,10 @@ class ForgeTests(unittest.TestCase):
   account={'id':'shared','provider':'gogs','origin':ORIGIN,'login':USERNAME,'token':'synthetic-only','credential_source':'plugin-importer-gogs'}
   store=Store(self.home);store.save_accounts({'accounts':{'shared':account},'active':{ORIGIN:'shared'},'epoch':'fixture'})
   forge=Forge(self.home)
-  with patch('publisher.native_gogs.Gogs') as native:
+  # Store.account resolves the legacy shared-login reference on every call.
+  # Patch the credential boundary as well as the transport, so this fixture
+  # never opens the developer's DPAPI receipt or depends on an existing login.
+  with patch('publisher.legacy.password',return_value='synthetic-only') as password,patch('publisher.native_gogs.Gogs') as native:
    native.return_value.list_issues.return_value=[{'number':2,'state':'open'}]
    native.return_value.read_issue.return_value={'number':2,'state':'open','body':'fixture','comments':['later observation']}
    self.assertEqual(forge.dispatch('list_issues',{'account_id':'shared','owner':USERNAME,'repository':'codex-toolbox','state':'all'}),[{'number':2,'state':'open'}])
@@ -86,6 +89,8 @@ class ForgeTests(unittest.TestCase):
    self.assertEqual(value['comments'],[{'body':'later observation'}]);self.assertEqual(value['transport'],'gogs-native')
    with self.assertRaisesRegex(ValueError,'API_TOKEN_REQUIRED'):forge.dispatch('list_issues',{'account_id':'shared','owner':'other','repository':'unrelated'})
    native.return_value.list_issues.assert_called_once_with('all')
+   self.assertEqual(password.call_count,3)
+   native.assert_called_with('synthetic-only')
  def test_legacy_token_only_api_rejection_never_claims_saved_password_expired(self):
   from publisher.legacy import ORIGIN,USERNAME
   account={'provider':'gogs','origin':ORIGIN,'login':USERNAME,'token':'synthetic-only','credential_source':'plugin-importer-gogs'}
@@ -382,10 +387,21 @@ class BridgeTests(unittest.TestCase):
   with tempfile.TemporaryDirectory() as temporary,patch.dict(os.environ,{'GIT_PUBLISHER_HOME':temporary}):
    result=publisher_bridge.invoke('health',{},publisher_root=PLUGIN)
   self.assertFalse(result['openai_github_required']);self.assertEqual(result['version'],json.loads((PLUGIN/'plugin.json').read_text(encoding='utf-8'))['version'])
+ @unittest.skipUnless(os.name=='nt','git-publisher installation is Windows-only')
  def test_dependency_bootstrap_prepares_only_inside_explicit_isolated_home(self):
   with tempfile.TemporaryDirectory() as temporary:
    value=publisher_bridge.bootstrap(ROOT,temporary,register=False)
-   self.assertTrue(value['prepared']);self.assertFalse(value['native_registered']);self.assertTrue(Path(value['root']).is_relative_to(Path(temporary)))
+   installed=Path(value['root']).resolve(strict=True);home=Path(temporary).resolve(strict=True)
+   self.assertTrue(value['prepared']);self.assertFalse(value['native_registered']);self.assertNotEqual(installed,home);self.assertTrue(installed.is_relative_to(home))
+
+ @unittest.skipIf(os.name=='nt','unsupported-platform installation guard')
+ def test_dependency_bootstrap_rejects_unsupported_platform_without_installing(self):
+  from toolbox.storage import ToolboxError
+  with tempfile.TemporaryDirectory() as temporary:
+   home=Path(temporary)/'manager'
+   with self.assertRaisesRegex(ToolboxError,'Unsupported platform for git-publisher'):
+    publisher_bridge.bootstrap(ROOT,home,register=False)
+   self.assertFalse((home/'state.json').exists())
 
 @unittest.skipUnless(os.name=='nt','Windows credentials')
 class PullTests(unittest.TestCase):

@@ -4,6 +4,7 @@ from pathlib import Path
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -178,10 +179,13 @@ class Manager:
                         failures.append(service_id)
                 raise ToolboxError(f"Version switch failed; previous pointers restored. Restart failures: {failures}") from exc
             registration = self._register(plugin_id) if register else {"status": "not_requested"}
-            return {"plugin": plugin_id, "version": candidate["version"], "changed": not unchanged,
+            result = {"plugin": plugin_id, "version": candidate["version"], "changed": not unchanged,
                     "prepared": True, "registration": registration,
                     "services": [s["id"] for s in dependencies],
                     "next": "Check registration, start required services, verify, and open a new Codex session"}
+        if plugin_id == "network-capture" and register:
+            self._add_capture_registration_readiness(registration)
+        return result
 
     def _codex(self, arguments):
         executable = shutil.which("codex")
@@ -284,7 +288,7 @@ class Manager:
                 or dependencies != prepared.get("requires", {})):
             raise ToolboxError("Git release differs from the prepared version. Refresh, review and update this plugin before retrying; historical native rollback is not supported.")
 
-    def _verified_native_install(self, plugin_id, prepared, source):
+    def _verified_native_install(self, plugin_id, prepared, source, installed=None):
         """Read the enabled native identity AND its actual cache, never source.path.
 
         Codex list reports the active installed version but source.path is the
@@ -292,24 +296,95 @@ class Manager:
         CODEX_HOME/plugins/cache/MARKET/NAME/VERSION (default ~/.codex).
         Missing/unknown metadata or unreadable content cannot authorize reuse.
         """
-        installed = self._codex(["plugin", "list", "--marketplace", MARKET, "--json"])
+        if installed is None:
+            installed = self._codex(["plugin", "list", "--marketplace", MARKET, "--json"])
+        if not isinstance(installed, dict) or not isinstance(installed.get("installed"), list):
+            return None
         matches = [x for x in installed.get("installed", [])
-                   if x.get("name") == plugin_id and x.get("marketplaceName") == MARKET
+                   if isinstance(x, dict) and x.get("name") == plugin_id and x.get("marketplaceName") == MARKET
                    and x.get("pluginId") == f"{plugin_id}@{MARKET}"
                    and x.get("installed") is True and x.get("enabled") is True
                    and x.get("version") == prepared["version"]
+                   and isinstance(x.get("marketplaceSource"), dict)
                    and x.get("marketplaceSource", {}).get("sourceType") == "git"
                    and x.get("marketplaceSource", {}).get("source") == source]
         if len(matches) != 1:
             return None
         try:
             codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser().resolve()
-            cache = inside(codex_home, f"plugins/cache/{MARKET}/{plugin_id}/{prepared['version']}")
+            relative = f"plugins/cache/{MARKET}/{plugin_id}/{prepared['version']}"
+            cache = inside(codex_home, relative)
+            if plugin_id == "network-capture":
+                # This cache will be used to execute a component-specific
+                # command. Refuse redirected cache directories even when
+                # their destination remains inside CODEX_HOME.
+                component = codex_home
+                for part in relative.split("/"):
+                    component = component / part
+                    metadata = component.lstat()
+                    if stat.S_ISLNK(metadata.st_mode) or getattr(metadata, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                        return None
             if cache.is_dir() and tree_digest(cache) == prepared["source_sha256"]:
                 return str(cache)
         except (ToolboxError, OSError):
             pass
         return None
+
+    def _capture_readiness(self, prepared):
+        """Only the verified native network-capture has this fixed read-only adapter."""
+        source = prepared.get("marketplace_source", MARKET_SOURCE)
+        unverified = {"ready": None, "status": "native_unverified", "native_install_verified": False,
+                      "next_action": "Register or repair the enabled native network-capture installation, then verify again."}
+        try:
+            cache = self._verified_native_install("network-capture", prepared, validate_market_source(source))
+        except (ToolboxError, OSError, ValueError, subprocess.TimeoutExpired):
+            return {**unverified, "status": "native_check_failed",
+                    "next_action": "Check the native Codex installation and retry verify; capture readiness is unknown."}
+        if not cache:
+            return unverified
+        failure = {"ready": None, "status": "probe_failed", "native_install_verified": True,
+                   "next_action": "Check the verified native network-capture version and retry dependency verification."}
+        if tuple(map(int, prepared["version"].split("."))) < (0, 2, 0):
+            return {**failure, "status": "probe_unsupported",
+                    "next_action": "Update network-capture to a release with dependency status support, then verify again."}
+        try:
+            entry = inside(cache, "main.py")
+            process = subprocess.run([sys.executable, "-B", str(entry), "--dependency-status"], cwd=cache,
+                                     capture_output=True, text=True, encoding="utf-8", timeout=60,
+                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            if process.returncode:
+                return failure
+            details = json.loads(process.stdout)
+            if (not isinstance(details, dict) or type(details.get("ready")) is not bool
+                    or type(details.get("dependencies_ready")) is not bool
+                    or not isinstance(details.get("next_action"), str)
+                    or (details["ready"] and not details["dependencies_ready"])):
+                return failure
+        except (ToolboxError, subprocess.TimeoutExpired, OSError, ValueError):
+            return failure
+        status = "ready" if details["ready"] else ("detection_pending" if details["dependencies_ready"] else "dependencies_pending")
+        result = {"ready": details["ready"], "dependencies_ready": details["dependencies_ready"],
+                  "status": status, "native_install_verified": True, "details": details,
+                  "component_next_action": details["next_action"]}
+        if result["ready"]:
+            result["next_action"] = "Capture dependencies are ready; start capture only in the plugin's own window."
+        else:
+            result["next_action"] = "Open the verified plugin preparation window and resolve the reported dependencies; then verify again."
+            result["preparation_ui_argv"] = [sys.executable, "-B", str(entry), "--gui"]
+        return result
+
+    def _add_capture_registration_readiness(self, registration):
+        if registration.get("status") != "registered":
+            registration["capture_readiness"] = {"ready": None, "status": "native_unverified", "native_install_verified": False,
+                                                 "next_action": "Complete native registration and retry verification."}
+            return
+        prepared = self.state()["plugins"].get("network-capture")
+        if (not prepared or prepared.get("version") != registration.get("version") or not prepared.get("native_registered")
+                or prepared.get("marketplace_source", MARKET_SOURCE) != registration.get("source")):
+            registration["capture_readiness"] = {"ready": None, "status": "registration_changed", "native_install_verified": False,
+                                                 "next_action": "The registration changed; run verify on the current installed version."}
+            return
+        registration["capture_readiness"] = self._capture_readiness(prepared)
 
     def _register(self, plugin_id):
         state = self.state()
@@ -364,19 +439,25 @@ class Manager:
                 receipt = {"name": plugin_id, "marketplaceName": MARKET,
                            "pluginId": f"{plugin_id}@{MARKET}", "version": prepared["version"],
                            "installedPath": path}
-            if (receipt.get("name") != plugin_id or receipt.get("marketplaceName") != MARKET
+            if (not isinstance(receipt, dict) or receipt.get("name") != plugin_id or receipt.get("marketplaceName") != MARKET
                     or receipt.get("pluginId") != f"{plugin_id}@{MARKET}"
                     or receipt.get("version") != state["plugins"][plugin_id]["version"]
                     or not receipt.get("installedPath")):
                 raise ToolboxError("Codex returned an unexpected plugin install receipt")
-            if tree_digest(Path(receipt["installedPath"])) != state["plugins"][plugin_id]["source_sha256"]:
+            if plugin_id != "network-capture" and tree_digest(Path(receipt["installedPath"])) != state["plugins"][plugin_id]["source_sha256"]:
                 raise ToolboxError("Codex's installed plugin differs from the verified Git package")
             installed = self._codex(["plugin", "list", "--marketplace", MARKET, "--json"])
-            matches = [x for x in installed.get("installed", []) if x.get("name") == plugin_id
-                       and x.get("marketplaceName") == MARKET and x.get("enabled") is True
-                       and x.get("version") == state["plugins"][plugin_id]["version"]]
-            if not matches:
-                raise ToolboxError("Codex did not confirm the plugin is installed and enabled")
+            if plugin_id == "network-capture":
+                verified_cache = self._verified_native_install(plugin_id, prepared, source, installed)
+                if not verified_cache or not Path(receipt["installedPath"]).samefile(verified_cache):
+                    raise ToolboxError("Network-capture native cache identity, source, enabled state or digest could not be verified")
+                receipt["installedPath"] = verified_cache
+            else:
+                matches = [x for x in installed.get("installed", []) if x.get("name") == plugin_id
+                           and x.get("marketplaceName") == MARKET and x.get("enabled") is True
+                           and x.get("version") == state["plugins"][plugin_id]["version"]]
+                if not matches:
+                    raise ToolboxError("Codex did not confirm the plugin is installed and enabled")
             state["plugins"][plugin_id]["native_registered"] = True
             state["plugins"][plugin_id]["native_marketplace"] = MARKET
             state["plugins"][plugin_id]["native_installed_path"] = receipt["installedPath"]
@@ -390,9 +471,13 @@ class Manager:
             return {"status": "pending", "reason": str(exc), "new_session_required": True}
 
     def register(self, plugin_id):
+        plugin_id = identifier(plugin_id)
         with mutation_lock(self.home):
             self._recover()
-            return self._register(identifier(plugin_id))
+            result = self._register(plugin_id)
+        if plugin_id == "network-capture":
+            self._add_capture_registration_readiness(result)
+        return result
 
     def service(self, action, service_id):
         service_id = identifier(service_id)
@@ -428,11 +513,14 @@ class Manager:
             status = services.probe(self.home, key)
             checks[key] = {**status, "healthy": status["running"] and status.get("version") == service["version"]
                            and service["source_sha256"] == digest}
-        return {"plugin": plugin_id, "files_valid": True, "services": checks,
+        result = {"plugin": plugin_id, "files_valid": True, "services": checks,
                 "services_healthy": all(x["healthy"] for x in checks.values()),
                 "native_registered": item["native_registered"],
                 "native_marketplace": item.get("native_marketplace", "unknown (older receipt)"),
                 "codex_session_loaded": "unknown; verify the actual tool in a new Codex session"}
+        if plugin_id == "network-capture":
+            result["capture_readiness"] = self._capture_readiness(item)
+        return result
 
     def rollback(self, plugin_id, register=False):
         plugin_id = identifier(plugin_id)

@@ -6,9 +6,10 @@ import warnings
 from .backend import plain
 
 _LIMIT = 512 * 1024
-_UNSAFE = ("SHARED_TK_STARTUP_UNSAFE: a Tk root can activate before its "
-           "first display. Use a non-GUI or application-specific interface; "
-           "do not retry the same launch.")
+_UNSAFE = ("SHARED_TK_STARTUP_UNSAFE: a raw Tk root can activate before its "
+           "first display. For a supported self-owned Tk 8.6 application, "
+           "explicitly integrate cowork.tk_host.BackgroundTk; otherwise use "
+           "a non-GUI or application-specific interface. Do not retry the same launch.")
 
 
 def _entry(arguments, directory):

@@ -1,13 +1,14 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "network-capture",
-  "version": "0.1.0",
-  "description": "Windows 本机网络抓包（实验版）：通过官方 Npcap、Dumpcap、TShark 被动采集和实时元数据解析，用户在原生界面控制启停，Codex 可实时读取本地结果。",
+  "version": "0.2.0",
+  "description": "Windows 本机网络抓包（实验版）：检查和准备官方抓包依赖，通过 Npcap、Dumpcap、TShark 被动采集和实时元数据解析，用户在原生界面控制启停。",
   "author": {"name": "zhang-yj"},
   "repository": "https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox",
   "license": "MIT",
   "extensions": {
     "com.openai": {
+      "onboardingSkill": "./skills/inspect-network-capture/SKILL.md",
       "requires_local_executor": true,
       "interface": {
         "displayName": "本机网络抓包（实验版）",

@@ -74,7 +74,7 @@ class ResourceTests(unittest.TestCase):
         before=(self.home/'state.json').read_bytes();result=self.manager.set_repository(self.repo)
         self.assertEqual(result['source'],PUBLIC_SOURCE);self.assertFalse(result['native_marketplace_registered'])
         self.assertEqual((self.home/'state.json').read_bytes(),before)
-        self.assertEqual(AntigravityManager(ROOT,self.home,bridge=self.bridge).repo,self.repo)
+        self.assertTrue(AntigravityManager(ROOT,self.home,bridge=self.bridge).repo.samefile(self.repo))
 
     def test_prepare_only_never_installs_native_package(self):
         result=self.manager.change('install','alpha','prepare',prepare_only=True)
@@ -140,7 +140,7 @@ class ResourceTests(unittest.TestCase):
 
 
 class OptionalTests(unittest.TestCase):
-    def render_widgets_without_opening_windows(self,available,platform='codex'):
+    def render_widgets_without_opening_windows(self,available,platform='codex',use_factory=False):
         from toolbox import gui
         nodes=[]
         class Variable:
@@ -159,12 +159,19 @@ class OptionalTests(unittest.TestCase):
             def protocol(self,*args):pass
             def after(self,*args):pass
             def mainloop(self):pass
+        def default_root():
+            if use_factory:raise AssertionError('Default Tk constructor must not run with an explicit root factory')
+            return Widget()
         with tempfile.TemporaryDirectory() as temp:
             with patch('toolbox.antigravity.installed_bridge',return_value={} if available else None), \
-                 patch.object(gui.tk,'Tk',Widget),patch.object(gui.tk,'StringVar',Variable),patch.object(gui.tk,'BooleanVar',Variable),patch.object(gui.tk,'Text',Widget):
+                 patch.object(gui.tk,'Tk',default_root),patch.object(gui.tk,'StringVar',Variable),patch.object(gui.tk,'BooleanVar',Variable),patch.object(gui.tk,'Text',Widget):
                 with patch.multiple(gui.ttk,**{name:Widget for name in ('Frame','Label','Combobox','Entry','Button','Checkbutton')}):
-                    gui.launch(ROOT,Path(temp)/'manager',platform)
+                    gui.launch(ROOT,Path(temp)/'manager',platform,root_factory=Widget if use_factory else None)
         return nodes
+
+    def test_gui_uses_explicit_root_factory_without_calling_default(self):
+        nodes=self.render_widgets_without_opening_windows(False,use_factory=True)
+        self.assertIn('安装 / 更新',[node.options.get('text') for node in nodes])
 
     def test_gui_hides_optional_controls_without_hiding_codex_install(self):
         nodes=self.render_widgets_without_opening_windows(False)
@@ -184,7 +191,12 @@ class OptionalTests(unittest.TestCase):
             help_text=parser(False).format_help();self.assertNotIn('--platform',help_text);self.assertNotIn('antigravity',help_text.lower());self.assertNotIn('uninstall',help_text)
             args=parser(False).parse_args(['--repo',str(ROOT),'--home',str(Path(temp)/'manager'),'list','--query','antigravity-bridge'])
             result=dispatch(args);self.assertEqual(result['plugins'][0]['id'],'antigravity-bridge')
-            plan=Manager(ROOT,Path(temp)/'manager').plan('antigravity-bridge');self.assertEqual(plan['plugin'],'antigravity-bridge')
+            manager=Manager(ROOT,Path(temp)/'manager')
+            if os.name=='nt':
+                self.assertEqual(manager.plan('antigravity-bridge')['plugin'],'antigravity-bridge')
+            else:
+                with self.assertRaisesRegex(ToolboxError,'Unsupported platform for antigravity-bridge'):
+                    manager.plan('antigravity-bridge')
             self.assertFalse((Path(temp)/'manager').exists())
 
     def test_prepared_but_not_native_installed_does_not_enable_extension(self):
@@ -197,7 +209,7 @@ class OptionalTests(unittest.TestCase):
             root=Path(temp);source=ROOT/'plugins/antigravity-bridge';manifest=json.loads((source/'plugin.json').read_text(encoding='utf8'))
             cache=root/'plugins/cache/codex-toolbox/antigravity-bridge'/manifest['version'];shutil.copytree(source,cache,ignore=shutil.ignore_patterns('__pycache__'))
             config=root/'config.toml';config.write_text('[plugins."antigravity-bridge@codex-toolbox"]\nenabled = true\n',encoding='utf8')
-            self.assertEqual(installed_bridge(ROOT,root/'manager')['root'],cache)
+            self.assertTrue(installed_bridge(ROOT,root/'manager')['root'].samefile(cache))
             self.assertIn('--platform',parser(True).format_help())
             config.write_text('[plugins."antigravity-bridge@codex-toolbox"]\nenabled = false\n',encoding='utf8')
             self.assertIsNone(installed_bridge(ROOT,root/'manager'))

@@ -1,4 +1,4 @@
-# 我的消息机器人 0.1.2
+# 我的消息机器人 0.1.3
 
 Windows 本地 MCP 与自动调用 Skill，接入所有者现有邮件中心和 OpenWrt 短信服务；市场更新仅发布自建 Gogs。本包不包含 SMTP/路由器密码或个人消息，不新建通知服务器。
 
@@ -11,6 +11,8 @@ Windows 本地 MCP 与自动调用 Skill，接入所有者现有邮件中心和 
 运行需要 Python3.11+；公网登录窗口另需 Node20+ 和系统Chrome/Edge。固定Playwright Core随包离线提取，不运行npm安装器、不下载浏览器，不依赖超星服务。双击本目录 main.py 打开登录/状态窗口；Codex使用 mcp.json 的stdio入口。环境不足会明确报错，不自动改全局配置或安装运行时。正常安装通过市场管理器；本次发布不代表当前客户端已经安装或加载。
 
 消息内容和附件快照加密后写入本机SQLite；稳定request_id、唯一约束及发送前原子claim避免跨MCP进程重复提交。已发送复用回执，POST响应不确定记unknown并停止重放；原接口没有经检查的只读发送状态API，message_status只报告本地记录，不假称已确认送达。发送操作不跟随HTTP重定向，不因登录过期将POST重放到SSO。
+
+进程锁被其他操作占用时，返回 `BUSY`，先使用现有 `operation_id` 查询 `message_status`。竞争请求不会进入发送临界区，也不会解锁另一个进程正在使用的锁。
 
 默认数据位于当前用户 LOCALAPPDATA/CodexToolbox/robot-messages，升级保留会话与回执；ROBOT_MESSAGES_HOME可指定隔离目录。无参数为GUI，`main.py --home DIR status`只读本地认证状态，`main.py --home DIR call --input REQUEST.json`调用与MCP相同的命名工具，`main.py mcp`启动协议。附带SSO工作进程最多运行约10分钟，非开机或常驻服务。
 

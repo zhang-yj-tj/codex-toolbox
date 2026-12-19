@@ -1,16 +1,19 @@
 """Read-only discovery and explicitly requested local component checks."""
 
 import json
+import hashlib
 import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 from .windows import PLUGIN_ROOT, console_python
+from . import dependencies
 
 HELPER = PLUGIN_ROOT / "capture" / "backend.py"
 MAX_INTERFACES = 16
-WIRESHARK_URL = "https://www.wireshark.org/download.html"
-NPCAP_URL = "https://npcap.com/#download"
+WIRESHARK_URL = dependencies.WIRESHARK_URL
+NPCAP_URL = dependencies.NPCAP_URL
 _INTERFACE = re.compile(
     r"\\Device\\NPF_(?:\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}|Loopback)\Z",
     re.IGNORECASE,
@@ -30,9 +33,14 @@ def _read(path):
 
 
 def _write(path, value):
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
-    os.replace(temporary, path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as output:
+        temporary = Path(output.name)
+        output.write(json.dumps(value, ensure_ascii=False).encode("utf-8"))
+    try:
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def valid_directory(directory):
@@ -42,19 +50,37 @@ def valid_directory(directory):
     )
 
 
-def wireshark_dir(home):
+def find_wireshark(home):
+    candidates = []
     value = _read(home / "gui-settings.json").get("wireshark_dir")
     if isinstance(value, str):
         selected = Path(value)
-        if selected.is_absolute():
-            return selected
+        if selected.is_absolute() and selected.is_dir():
+            candidates.append((selected, "user_selected"))
+    registered = dependencies.registry_values(dependencies.UNINSTALL + r"\Wireshark", ("InstallLocation",))
+    if registered and isinstance(registered.get("InstallLocation"), str):
+        directory = Path(registered["InstallLocation"])
+        if directory.is_absolute():
+            candidates.append((directory, "windows_registry"))
+    app = dependencies.registry_values(r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\Wireshark.exe", ("",))
+    if app and isinstance(app.get(""), str):
+        executable = Path(app[""].strip('"'))
+        if executable.is_absolute():
+            candidates.append((executable.parent, "windows_registry"))
     for name in ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"):
         root = os.environ.get(name)
         if root:
             candidate = Path(root) / "Wireshark"
-            if valid_directory(candidate):
-                return candidate
-    return None
+            if candidate.is_dir():
+                candidates.append((candidate, "program_files"))
+    for directory, origin in candidates:
+        if valid_directory(directory):
+            return directory, origin
+    return candidates[0] if candidates else (None, "not_found")
+
+
+def wireshark_dir(home):
+    return find_wireshark(home)[0]
 
 
 def save_directory(home, directory):
@@ -81,21 +107,45 @@ def last_interfaces(home):
     return {
         "ok": snapshot.get("ok") is True, "code": result if isinstance(result, str) else "DETECTION_REQUIRED",
         "interfaces": interfaces, "snapshot_ns": snapshot_ns if type(snapshot_ns) is int and snapshot_ns > 0 else None,
+        "fingerprint": snapshot.get("fingerprint") if isinstance(snapshot.get("fingerprint"), str) else None,
+        "boot": snapshot.get("boot") if isinstance(snapshot.get("boot"), str) else None,
     }
 
 
 def component_status(home):
-    directory = wireshark_dir(home)
-    files_present = valid_directory(directory)
+    directory, origin = find_wireshark(home)
+    report = dependencies.inspect(home, directory, origin)
+    wireshark = report["dependencies"]["wireshark"]
+    npc = report["dependencies"]["npcap"]
+    snapshot = last_interfaces(home)
+    fingerprint = _fingerprint(directory, report)
+    ready = bool(HELPER.is_file() and report["dependencies_ready"] and snapshot["ok"] and snapshot["interfaces"]
+                 and fingerprint and snapshot["fingerprint"] == fingerprint and dependencies.same_boot(snapshot["boot"], report.get("boot")))
+    if ready:
+        report["next_action"] = "READY"
+    if not HELPER.is_file():
+        report["next_action"] = "BACKEND_MISSING"
+        report["dependencies_ready"] = False
     return {
         "backend_present": HELPER.is_file(),
         "wireshark_dir": str(directory) if directory else None,
-        "dumpcap_present": directory is not None and (directory / "dumpcap.exe").is_file(),
-        "tshark_present": directory is not None and (directory / "tshark.exe").is_file(),
-        "driver_running": None,
-        "ready": bool(files_present and HELPER.is_file()),
-        "last_detection": last_interfaces(home),
+        "dumpcap_present": wireshark["dumpcap_present"], "tshark_present": wireshark["tshark_present"],
+        "driver_running": npc["driver_running"], "ready": ready,
+        "last_detection": snapshot, "fingerprint": fingerprint, **report,
     }
+
+
+def _fingerprint(directory, report):
+    if not report["dependencies_ready"] or not directory:
+        return None
+    try:
+        files = [(name, (directory / name).stat().st_size, (directory / name).stat().st_mtime_ns)
+                 for name in ("dumpcap.exe", "tshark.exe")]
+    except OSError:
+        return None
+    fields = [str(directory), files, report["dependencies"]["npcap"]["version"],
+              report["dependencies"]["npcap"]["admin_only"], report["dependencies"]["vc_runtime"]["version"]]
+    return hashlib.sha256(json.dumps(fields, ensure_ascii=True).encode()).hexdigest()
 
 
 def _query(directory, command):
@@ -118,19 +168,23 @@ def _query(directory, command):
 
 def detect(home):
     import time
-    directory = wireshark_dir(home)
-    if not valid_directory(directory):
-        snapshot = {"ok": False, "code": "WIRESHARK_TOOLS_MISSING", "interfaces": []}
+    status = component_status(home)
+    directory = Path(status["wireshark_dir"]) if status["wireshark_dir"] else None
+    if not status["dependencies_ready"]:
+        snapshot = {"ok": False, "code": status["next_action"], "interfaces": []}
     else:
         probe = _query(directory, "--probe")
         snapshot = _query(directory, "--interfaces") if probe.get("ok") else probe
+        # Component changes during detection invalidate the result.
+        if component_status(home)["fingerprint"] != status["fingerprint"]:
+            snapshot = {"ok": False, "code": "DETECTION_REQUIRED", "interfaces": []}
     snapshot["snapshot_ns"] = time.time_ns()
     # Persist only the known response keys, excluding installer output/stderr.
     safe = {
         "ok": snapshot.get("ok") is True,
         "code": str(snapshot.get("code", "COMPONENT_QUERY_FAILED"))[:64],
         "interfaces": snapshot.get("interfaces", []) if isinstance(snapshot.get("interfaces"), list) else [],
-        "snapshot_ns": snapshot["snapshot_ns"],
+        "snapshot_ns": snapshot["snapshot_ns"], "fingerprint": status["fingerprint"], "boot": status.get("boot"),
     }
     _write(home / "interfaces.json", safe)
     return last_interfaces(home)

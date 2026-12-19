@@ -6,11 +6,11 @@
   "plugins": [
     {
       "id": "network-capture",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "title": "本机网络抓包台（实验版）",
-      "description": "Npcap与dumpcap独立采集、TShark实时解析；用户界面手动启停，Codex打开界面并按游标读取实时结果，不改Clash路由。",
+      "description": "官方抓包依赖检测和串行准备，保留WinPcap；独立采集、实时解析，用户界面手动启停，Codex读取结果。",
       "path": "plugins/network-capture",
-      "sha256": "3dff56eaa75e1bc037ac4760e974e0ca8e5f45ea60ae79953f7afd5f1b3212c4",
+      "sha256": "5932b80aa70803c450f0365853bcced925164f86bcf1fd428bdd21671562b285",
       "platforms": [
         "windows"
       ],
@@ -42,11 +42,11 @@
     },
     {
       "id": "toolbox-manager",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "title": "工具库管理器",
-      "description": "通过自然语言查询、安装、更新和验证个人工具库。",
+      "description": "查询、安装、更新和验证个人插件；明确区分原生登记与抓包依赖就绪，提供已核对入口的后续准备操作。",
       "path": "plugins/toolbox-manager",
-      "sha256": "90e0468991f68c3a714e5c3dfbdbc497183e2252260c17e032ca13e917847649",
+      "sha256": "540839703c993541c3670359b9beda6a897caabc9d93676f8153d085385d8378",
       "platforms": [
         "windows",
         "linux",
@@ -214,11 +214,11 @@
     },
     {
       "id": "robot-messages",
-      "version": "0.1.2",
+      "version": "0.1.3",
       "title": "我的消息机器人",
       "description": "自建邮件附件与短信发送、消息查询、共享加密SSO登录及发送去重；公网按需认证。",
       "path": "plugins/robot-messages",
-      "sha256": "8493ad944c508d1f02e1e6fdd0696c3848a99c6688fc71b5fc5299d03c34ea21",
+      "sha256": "1a6d85fd163b09e2051a3e9cc2a4cd489943c8a2244da6db79c858f297246b6b",
       "platforms": [
         "windows"
       ],
@@ -238,11 +238,11 @@
     },
     {
       "id": "windows-cowork",
-      "version": "0.1.2",
+      "version": "0.2.0",
       "title": "Windows 共用控制器（实验版）",
-      "description": "Windows 桌面 GUI 默认控制入口；任务栏窗口、聊天隔离、后台控件和截图，已授权任务及新窗口常规操作无重复审批，不抢前台或真实输入。",
+      "description": "任务栏窗口、聊天隔离与后台控件；自有Tk8.6单根窗可显式集成合作式后台宿主，保留原始Tk保护和干扰监护。",
       "path": "plugins/windows-cowork",
-      "sha256": "18e793cacc6eaccf05d4757a2d111911602783b68c2be9b7c593ec9f34d99ae1",
+      "sha256": "0e211fd2e1ae9e6b598c199073fe8a75aafd04b3c48033b4354f47bb20a95a19",
       "platforms": [
         "windows"
       ],

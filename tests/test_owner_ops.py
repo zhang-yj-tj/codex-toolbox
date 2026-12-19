@@ -6,7 +6,7 @@ from unittest.mock import patch,Mock
 ROOT=Path(__file__).resolve().parents[1]
 PLUGIN=ROOT if (ROOT/'ownerops').is_dir() else ROOT/'plugins/owner-ops'
 sys.path.insert(0,str(PLUGIN))
-from ownerops.state import DPAPIUnavailable,Store,Journal,atomic,digest,profile
+from ownerops.state import DPAPIUnavailable,Store,Journal,atomic,digest,profile,protect
 from ownerops.operations import Ops
 from ownerops import transport,frames
 import importlib.util
@@ -26,6 +26,11 @@ class OperationsTests(unittest.TestCase):
     return {'success':True}
    return copy.deepcopy(self.cfg)
   self.patch=patch('ownerops.operations.transport.gateway',side_effect=gateway);self.patch.start();self.addCleanup(self.patch.stop)
+  if os.name!='nt':
+   # Gateway mutation logic and its real OS lock are independently testable.
+   # Substitute only the Windows encryption primitive on unsupported hosts;
+   # the Windows run retains the real encrypted backup and DPAPI assertions.
+   backup_cipher=patch('ownerops.operations.protect',side_effect=lambda data,target:data[::-1]);backup_cipher.start();self.addCleanup(backup_cipher.stop)
  def test_public_sso_missing_stops_before_any_write(self):
   with self.assertRaisesRegex(ValueError,'PUBLIC_SSO_CHOICE_REQUIRED'):self.ops.prepare_gateway('demo','http://192.0.2.11:8000')
   self.assertEqual(self.sent,0)
@@ -36,9 +41,22 @@ class OperationsTests(unittest.TestCase):
   result=self.ops.apply(preview['operation_id'],preview['plan_hash'])
   self.assertEqual(result['state'],'completed');self.assertEqual(self.sent,1)
   self.assertEqual(self.cfg['auth'],before['auth']);self.assertEqual(self.cfg['certificate'],before['certificate'])
-  self.assertTrue(list((self.home/'backups').glob('*.dpapi')))
-  self.assertFalse(any(b'fixture-backup-secret' in f.read_bytes() for f in (self.home/'backups').glob('*')))
+  backup=(self.home/'backups'/(preview['operation_id']+'.dpapi')).read_bytes()
+  if os.name=='nt':
+   self.assertNotIn(b'fixture-backup-secret',backup)
+   decoded=protect(backup,'backup-'+preview['operation_id'],True)
+  else:decoded=backup[::-1]
+  self.assertEqual(json.loads(decoded),before)
   self.ops.apply(preview['operation_id'],preview['plan_hash']);self.assertEqual(self.sent,1)
+ @unittest.skipIf(os.name=='nt','unsupported-platform encryption guard')
+ def test_gateway_refuses_mutation_without_dpapi(self):
+  preview=self.ops.prepare_gateway('demo','http://192.0.2.11:8000',False)
+  with patch('ownerops.operations.protect',side_effect=protect):
+   with self.assertRaisesRegex(ValueError,'current-user Windows DPAPI'):
+    self.ops.apply(preview['operation_id'],preview['plan_hash'])
+  self.assertEqual(self.sent,0)
+  self.assertFalse(list((self.home/'backups').glob('*')))
+  self.assertFalse(self.ops.journal.get(preview['operation_id'])['result']['retry_mutation'])
  def test_sso_only_public_and_internal_only_disables_existing_public(self):
   first=self.ops.prepare_gateway('demo','http://192.0.2.11:8000',True);self.ops.apply(first['operation_id'],first['plan_hash'])
   self.assertEqual(self.cfg['listeners'][0]['routes'][0]['auth_provider'],'none')

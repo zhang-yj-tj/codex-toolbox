@@ -1,7 +1,7 @@
 """Current-user encrypted payloads and cross-process durable send receipts."""
 from contextlib import contextmanager
 from pathlib import Path
-import ctypes,hashlib,json,os,sqlite3,tempfile,time
+import ctypes,errno,hashlib,json,os,sqlite3,tempfile,time
 
 def default_home():
     return Path(os.environ.get('ROBOT_MESSAGES_HOME') or Path(os.environ.get('LOCALAPPDATA',Path.home()/'AppData/Local'))/'CodexToolbox/robot-messages').resolve()
@@ -24,13 +24,16 @@ def lock(home,name='session'):
     Path(home).mkdir(parents=True,exist_ok=True)
     with (Path(home)/(name+'.lock')).open('a+b',buffering=0) as stream:
         stream.seek(0)
-        if os.name=='nt':
-            import msvcrt
-            try:msvcrt.locking(stream.fileno(),msvcrt.LK_NBLCK,1)
-            except OSError:raise ValueError('BUSY: another operation is running; inspect status before retrying') from None
-        else:
-            import fcntl
-            fcntl.flock(stream,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        try:
+            if os.name=='nt':
+                import msvcrt
+                msvcrt.locking(stream.fileno(),msvcrt.LK_NBLCK,1)
+            else:
+                import fcntl
+                fcntl.flock(stream,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except OSError as error:
+            if error.errno not in (errno.EACCES,errno.EAGAIN,errno.EWOULDBLOCK):raise
+            raise ValueError('BUSY: another operation is running; inspect status before retrying') from None
         try:yield
         finally:
             stream.seek(0)

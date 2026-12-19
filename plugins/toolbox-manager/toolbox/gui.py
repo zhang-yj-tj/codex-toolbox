@@ -11,11 +11,11 @@ from .manager import Manager
 from .storage import default_home
 
 
-def launch(repo=None, home=None, platform="codex", resource_repo=None, bridge_home=None):
+def launch(repo=None, home=None, platform="codex", resource_repo=None, bridge_home=None, root_factory=None):
     from .antigravity import AntigravityManager,installed_bridge
     optional=installed_bridge(repo,home) is not None
     if not optional:platform="codex"
-    root = tk.Tk()
+    root = tk.Tk() if root_factory is None else root_factory()
     root.title("Codex Toolbox · 个人工具库")
     root.geometry("980x680")
     root.minsize(760, 520)
@@ -138,7 +138,11 @@ def launch(repo=None, home=None, platform="codex", resource_repo=None, bridge_ho
             output.delete("1.0", "end")
             output.insert("end", json.dumps(result, ensure_ascii=False, indent=2))
             output.configure(state="disabled")
-            status.set("执行结束，请查看结果中的注册状态和服务状态。" if ok else "执行失败，详情见上方。")
+            readiness = result.get("capture_readiness") or result.get("registration", {}).get("capture_readiness")
+            if ok and readiness and readiness["ready"] is not True:
+                status.set("抓包尚未就绪，请按结果中的依赖准备或验证步骤处理。")
+            else:
+                status.set("执行结束，请查看结果中的注册状态和服务状态。" if ok else "执行失败，详情见上方。")
             busy = False
             update_controls()
             if optional:platform_box.configure(state="readonly")

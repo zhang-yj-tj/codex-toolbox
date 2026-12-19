@@ -23,9 +23,11 @@ description: Use for Windows desktop-app GUI tasks, including opening apps, insp
 8. 只截取拥有窗口的 `screenshot`，用本地看图能力实际查看；空白、不支持、最小化截图如实说明，不恢复/激活窗口来截图。截图、输入输出和记录位于本聊天目录。
 9. 结束时保留用户文件；只有任务明确允许关闭时 `close_window`，随后核对窗口/保存对话框，不能强杀或丢弃未保存内容。`release_window` 不关软件，`close_session` 不终止进程或删除产物。释放 private 会话前必须处理其剩余窗口，必要时沿用本聊天凭据恢复会话。
 
-## Python/Tk 启动限制
+## 自有 Python/Tk 程序的 shared 接入
 
-即使先 withdraw，Tk 首次创建顶层窗口时也可能影响前台。shared 对已识别的直接 Tk 根窗入口返回 `rejected / SHARED_TK_STARTUP_UNSAFE`，进程没有启动。用专用接口或无界面检查，不改参数绕过拒绝、不静默切换 private。已知使用 Tk 的入口不能因为预检未命中就试启动。详见 [检查范围](../../README.md)。
+适用于已获授权修改的自有应用、新进程、Windows 主线程、Tk 8.6 单根窗。在核对实际安装版本和包根目录后，让应用显式 `from cowork.tk_host import BackgroundTk` 并将唯一的 Tk 根窗构造为 `root = BackgroundTk()`，正常构建初始控件并调用 `root.mainloop()`。有 `root_factory` 参数的 Codex Toolbox 管理器可显式 `launch(..., root_factory=BackgroundTk)`。按普通 `launch_app` 启动已接入的应用、读回实际窗口及任务栏观察；[可运行脚本和参数见接入说明](../../README.md)。不猜插件缓存路径，不全局替换第三方应用 Tk 构造器。额外 Toplevel、弹出对话框、多根窗、动态几何和主动激活等尚未兼容验收，shared 纯 UIA 写入的保护仍适用。
+
+已知 raw Tk 即使先 withdraw，首次创建顶层窗口时也可能影响前台。shared 对已识别的直接 raw Tk 根窗入口仍返回 `rejected / SHARED_TK_STARTUP_UNSAFE`，进程没有启动。无法合作接入时用专用接口或无界面检查，不改参数绕过拒绝、不静默切换 private。已知不安全的入口不能因为预检未命中就试启动。
 
 ## 能力边界
 

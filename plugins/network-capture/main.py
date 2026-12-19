@@ -35,7 +35,7 @@ def tools():
 
     session = {"session_id": text}
     return [
-        tool("health", "Inspect Windows, local helper and component file availability without starting a capture, loading a driver or installing software."),
+        tool("health", "Inspect Windows, dependency versions, installer status, driver service state and interface readiness without starting a capture, loading a driver or installing software."),
         tool("open_ui", "Open the local operator's network capture window without activating it. The user operates all capture controls. Opening the window does not start capture.", read=False),
         tool("status", "Read current/latest shared capture and independent parser state. Does not start or stop anything."),
         tool("interfaces", "Read the latest interface detection snapshot saved by the UI. It is not a live driver query."),
@@ -80,7 +80,7 @@ class Api:
             "ui_process_present": ui_process_present(self.store.home),
             "window_present": ui_visible(self.store.home),
             "capture_control": "local_user_gui",
-            "driver_live_check_performed": False,
+            "driver_live_check_performed": os.name == "nt",
         }
 
     def open_ui(self):
@@ -161,12 +161,24 @@ def main():
     mode.add_argument("--stdio", action="store_true")
     mode.add_argument("--gui", action="store_true")
     mode.add_argument("--request-stdin", action="store_true")
+    mode.add_argument("--dependency-status", action="store_true", help="Read local dependency and interface readiness")
+    mode.add_argument("--prepare-dependencies", action="store_true", help="Explicitly prepare missing official dependencies")
     parser.add_argument("--wait-for-ui-lock", action="store_true")
     parser.add_argument("--home", type=Path, default=default_home())
+    parser.add_argument("--installer-cache", type=Path, help="Optional directory of pinned official installers, used only by --prepare-dependencies")
     args = parser.parse_args()
     home = args.home.resolve()
     if args.stdio:
         serve(Api(home))
+    elif args.dependency_status:
+        print(json.dumps(component_status(home), ensure_ascii=True))
+    elif args.prepare_dependencies:
+        from capture.dependencies import prepare
+        if ui_process_present(home):
+            result = {"code": "USE_LOCAL_PREPARATION_BUTTON", **component_status(home)}
+        else:
+            result = prepare(home, lambda message: print(message, file=sys.stderr, flush=True), args.installer_cache)
+        print(json.dumps(result, ensure_ascii=True))
     elif args.request_stdin:
         raw = sys.stdin.buffer.read(1000001)
         if len(raw) > 1000000:

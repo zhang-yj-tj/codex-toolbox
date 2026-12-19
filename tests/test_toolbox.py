@@ -210,7 +210,7 @@ class ToolboxTests(unittest.TestCase):
         self.assertNotIn(["plugin", "list", "--json"], commands)
         receipt = self.manager.state()["plugins"]["grill-me"]
         self.assertTrue(receipt["native_registered"])
-        self.assertEqual(receipt["native_installed_path"], str(cache))
+        self.assertTrue(Path(receipt["native_installed_path"]).samefile(cache))
 
     def test_native_reuse_requires_full_cache_and_identity(self):
         self.manager.install("grill-me", register=False)

@@ -1,10 +1,12 @@
-# network-capture 0.1.0 导入审查
+# network-capture 0.2.0 导入审查
 
 ## 来源与范围
 
 本包是工具库原创的 Windows 本地插件，使用 MIT 许可证，见 `LICENSE`。分发内容是 Python 标准库实现、MCP、原生 Win32 界面和一份运行 Skill，不含第三方驱动、安装器、可执行程序、原始抓包、数据库或个人配置。
 
-外部运行组件使用用户已有的官方 [Npcap](https://npcap.com/) 和 [Wireshark](https://www.wireshark.org/download.html)。Npcap 按其独立许可安装，dumpcap/TShark 按 Wireshark 的许可使用；本包不重新分发它们。已取得的官方 TShark 5.0.1 便携发行仅用于工作区内的合成数据测试，未安装驱动。该发行的 SHA-256 与[官方校验清单](https://www.wireshark.org/download/SIGNATURES-5.0.1.txt)一致：`d27292221b0135bd4749e7b3ccb0d3527927d14d096154fdf5135f71825e1790`。
+外部运行组件使用官方 [Npcap](https://npcap.com/) 和 [Wireshark](https://www.wireshark.org/download.html)。Npcap 按其独立许可安装，dumpcap/TShark 按 Wireshark 的许可使用；本包不重新分发它们。首版取得的官方 TShark 5.0.1 便携发行仅用于工作区内的合成数据测试，未安装驱动。该发行的 SHA-256 与[官方校验清单](https://www.wireshark.org/download/SIGNATURES-5.0.1.txt)一致：`d27292221b0135bd4749e7b3ccb0d3527927d14d096154fdf5135f71825e1790`。
+
+0.2.0 对应工具库 Issue #21，增加显式依赖准备流程、版本/来源读取、固定安装包校验、失败/重启回执和依赖就绪状态。`capture/dependencies.py` 固定官方 Wireshark 5.0.1、Npcap 1.90 和 Microsoft Visual C++ 14.52.37025 安装包版本、SHA-256、发布者和下载来源。官方 Wireshark v5.0.1 NSIS 源码确认 `/S` 跳过 Npcap 和 USBPcap，Npcap 官方安装文档明确 `/winpcap_mode=disabled` 在图形安装器中锁定关闭兼容模式。实际下载核对了微软 x64/ARM64 安装包、Wireshark x64 安装包及 Npcap 安装包的文件版本、哈希和 Authenticode 签名；未执行上述安装器作为静态包校验的一部分。
 
 ## 实际检查覆盖
 
@@ -16,28 +18,29 @@
 | 采集与实时解析 | `capture/backend.py:261`、`:554` | 独立写盘夹具持续增加 PCAPNG，真实 TShark 在输入未结束前输出；解析故障时写盘继续；重试和空闲停止通过 | dumpcap 实际网卡采集、驱动权限及高吞吐未验收 |
 | 数据与并发 | `capture/store.py:144`、`:299`、`:333`、`:444` | 只读连接、WAL、独立游标、重复帧去重、状态终态和写入故障测试 | 原始文件仍可能包含敏感网络数据 |
 | 本地组件发现 | `capture/components.py`、`capture/backend.py:138` | 只读检查文件和 SCM 状态；仅允许本地 Npcap GUID/Loopback；排除远程/extcap 参数 | 未审阅所有第三方依赖、官方二进制和内核驱动执行路径 |
-| Skill | `skills/inspect-network-capture/SKILL.md` 及 `agents/openai.yaml` | 自动选择、引用和结构检查；明确人工启停及元数据读取边界 | 外部软件缺失时正常说明，不自动补装 |
+| 依赖准备 | `main.py --dependency-status`、`--prepare-dependencies`、`capture/dependencies.py`、`capture/gui.py` 准备按钮 | 版本资源及注册表只读检查、服务状态检查、安装进程识别、固定来源/哈希/签名校验，隔离测试待安装、复用、失败、UAC、重启与重复请求 | 外部许可证/驱动安装器及内核行为属于官方发行包，由实际系统验收核实 |
+| Skill | `skills/inspect-network-capture/SKILL.md` 及 `agents/openai.yaml` | 自动选择、安装引导、引用和结构检查；明确人工启停及元数据读取边界 | 客户端可能不触发 manifest onboarding，管理器提供实际只读依赖状态，已授权安装任务应继续准备 |
 
 ## 最终人工断点与决定
 
 | ID | 来源及最终位置 | 触发条件与行为 | 决定依据及最终状态 |
 |---|---|---|---|
-| NET-START-01 | 本次新增并保留；`capture/gui.py` 的开始按钮及 `_start()`，`capture/engine_session.py:36` | 用户亲自点击开始后才建立本次采集；打开窗口、查询状态不会开抓 | 所有者明确要求保留界面手动开始。保留；MCP 无开始工具，Skill 禁止通用桌面或内部脚本代点 |
-| NET-STOP-01 | 本次新增并保留；`capture/gui.py` 的停止按钮与 `_on_close()`，`capture/engine_session.py:86` | 用户亲自点击停止或关闭活动采集窗口后结束；模型不得用关闭窗口间接停止 | 所有者明确要求保留界面手动停止。保留；无停止 MCP；磁盘限额、父进程结束和错误清理是技术自动结束，不是额外人工审批 |
+| NET-START-01 | 原有保留；`capture/gui.py` 的开始按钮及 `_start()`，`capture/engine_session.py:36` | 用户亲自点击开始后才建立本次采集；打开窗口、查询状态、准备依赖不会开抓 | 所有者明确要求保留界面手动开始。保留；MCP 无开始工具，Skill 禁止通用桌面或内部脚本代点 |
+| NET-STOP-01 | 原有保留；`capture/gui.py` 的停止按钮与 `_on_close()`，`capture/engine_session.py:86` | 用户亲自点击停止或关闭活动采集窗口后结束；模型不得用关闭窗口间接停止 | 所有者明确要求保留界面手动停止。保留；无停止 MCP；磁盘限额、父进程结束和错误清理是技术自动结束，不是额外人工审批 |
 
-包内需要人工决定的采集断点共两项，均直接落实本次要求。没有上游审批被删除，也没有额外的发布确认、登录确认或通用“是否继续”分支。待决断点：无。
+包内需要人工决定的采集断点仍为两项。新增断点无，删除断点无。Issue #21 明确授权将依赖检查及准备纳入插件安装；准备由明确的安装任务或本地准备操作触发，无需另行增加包内确认。官方安装器自带的许可和 Windows UAC/重启属于外部事实。待决断点：无。
 
 重试解析、目录选择、网卡选择和管理员重开是界面提供的本地操作，不是读取结果的前置审批。缺少依赖、所选接口不存在、超过 16 个接口或权限不足时报告具体技术状态，不冒称已通过。用户要求的“模型打开界面、实时读取”不因这些控件增加人工批准步骤。
 
 ## 外部事实与必要输入
 
-- 所有者已明确选定 Npcap、dumpcap 独立采集与 TShark 实时解析的接入方案。官方软件的安装许可、Windows UAC、驱动状态与设备权限仍由平台执行，不在本包中移除或伪造。插件不自动安装软件、启动驱动或提权。
+- 所有者已明确选定 Npcap、dumpcap 独立采集与 TShark 实时解析的接入方案。官方软件的安装许可、Windows UAC、驱动状态与设备权限仍由平台执行，不在本包中移除或伪造。明确安装任务或准备按钮可启动官方安装器，普通健康检查、打开窗口和网卡检测不自动安装软件或启动驱动。Npcap 兼容模式关闭，保护已有 WinPcap，遇到遗留状态变化时停止准备并记录。没有自动重启 Windows 的分支。
 - 使用用户选择的官方组件目录和本地网卡。默认多选全部检测到的支持接口，最多 16 个；接口快照和实际选中范围可见，开始前重新核对。
 - 首版单次原始文件目标上限 512 MiB，提前约 1 MiB 结束采集并保留文件；限额不包含历史会话和 SQLite。界面显示最近 500 包，MCP 可分页读取全部已入库元数据。
 - 观察范围由实际接口决定。回环、VPN/Clash、IPv4/IPv6 和高吞吐需要本机验收；多个接口可有重复包。没有“覆盖所有流量”或“零漏包”保证。
 - 包内不修改路由或代理，不进行数据包注入、TLS 解密、证书安装或密钥导入。原始 PCAPNG 保留本机；模型接口只返回固定元数据字段，不返回 HTTP 路径、查询、Cookie、Authorization 或载荷。
 
-## 验证与发布核对
+## 首版验证与发布核对
 
 - 18 项专项测试通过，包括真实 TShark 5.0.1 的增长文件实时解析及合成 Windows 子进程清理。
 - 独立 stdio 测试通过，9 个工具均可发现；只读健康与状态调用没有创建数据目录。

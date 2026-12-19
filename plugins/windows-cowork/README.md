@@ -1,8 +1,38 @@
-# windows-cowork 0.1.2
+# windows-cowork 0.2.0
+
+shared 模式支持自有 Python/Tk 8.6 单根程序显式使用 `BackgroundTk`，可按原有 `launch_app` 协议启动。适配器在应用主线程创建隐藏的原生普通外框，将 Tk 根窗嵌入真正的 `WS_CHILD` 子容器。完成初始布局和父子关系校验后，以不激活、置于底层的方式显示外框，清除启动期的 NOACTIVATE 样式。用户可正常点击窗口；不会修改应用任务栏分组身份。已知 raw Tk 入口仍在进程创建前拒绝。
+
+## 自有应用接入
+
+检查实际安装、启用状态和包根路径，参考 [已安装入口](skills/control-windows/references/installed-entry.md)。对于允许修改的自有脚本，把原本唯一的 `tkinter.Tk()` 根窗显式改成 `BackgroundTk()`，其余初始控件和事件循环保留。下面脚本的第一个参数是已核验包含此适配器的 `windows-cowork` 包根目录。
+
+```python
+from pathlib import Path
+import sys
+from tkinter import ttk
+
+sys.path.insert(0, str(Path(sys.argv[1]).resolve(strict=True)))
+from cowork.tk_host import BackgroundTk
+
+root = BackgroundTk()
+root.title("我的应用")
+root.geometry("620x320")
+root.minsize(300, 160)
+ttk.Label(root, text="准备就绪").pack()
+root.mainloop()
+```
+
+用已核对的本地 `python.exe` 调用 `launch_app`，`arguments` 为 `["-B", "-E", 脚本绝对路径, 已核验的插件包根目录]`，确保脚本确实支持独立实例再设置 `independent_instance=true`。沿用本聊天的 shared 会话凭据及稳定 request_id，正常核对启动、认领窗口、截图和关闭回执。不要将适配器用于第三方原始 Tk 脚本的动态构造器替换。Codex Toolbox 管理器提供显式 `toolbox.gui.launch(..., root_factory=BackgroundTk)` 参数，管理器默认独立启动保持原有行为。
+
+接入范围为 Windows、Tk 8.6（实测 8.6.15）、新进程、主线程、单根窗，支持构造后的初始标题、`WIDTHxHEIGHT`、初始 minsize、普通子控件和应用自己的 `WM_DELETE_WINDOW` 关闭处理。适配器跳过 Tk 用户启动 profile，以免隐式执行额外 GUI 脚本。额外 `Toplevel`、多根窗、菜单、动态窗口几何与状态、主动聚焦、弹出对话框、完整快捷键和应用主动激活行为尚未兼容验收；调用方需遵循此接入范围。shared 纯 UIA 写入仍受原有技术限制。观察到实际干扰或 unknown 时停止写入并读回，既不重发也不换真实输入或私有桌面。
+
+真实 shared 输入桌面上，使用显式根窗工厂分别验证了 Codex Toolbox 两种管理器界面。两次窗口实际截图完整、实际任务栏唯一身份出现与移除、关闭读回、前台/光标/输入/桌面观察均通过。测试中的独立任务栏身份仅用于测量。已安装缓存和 Codex 原生会话加载没有在本次修复中改变。详见 [验证](VALIDATION.json) 与 [审查](IMPORT_REVIEW.md)。
+
+# windows-cowork 0.1.2（历史）
 
 默认 shared 模式会在启动前检查常见 Python/Tk 入口。首次创建 Tk 顶层窗口时，先 withdraw 再设置 NOACTIVATE 仍可能影响前台。识别到直接构造 Tk 根窗、实例化根窗子类、用该子类替换 tkinter.Tk 或 `-m tkinter` 时，`launch_app` 返回 `rejected / SHARED_TK_STARTUP_UNSAFE`，不会创建进程。请用应用专用接口或无界面检查。不要换参数绕过拒绝、抢回焦点或自行改为 private。
 
-检查限于常见解释器名称、直接本地 .py/.pyw 入口（最多 512 KiB）、常见 -c 调用和 -m tkinter。静态检查可能误判未执行的分支，无法识别所有间接导入、打包程序、动态参数或不可检查的文件。未命中时保留原有观察与 unknown 保护，不代表应用安全。当前未提供支持 shared 无干扰显示的 Tk 适配器。
+检查限于常见解释器名称、直接本地 .py/.pyw 入口（最多 512 KiB）、常见 -c 调用和 -m tkinter。静态检查可能误判未执行的分支，无法识别所有间接导入、打包程序、动态参数或不可检查的文件。未命中时保留原有观察与 unknown 保护。0.1.2 当时尚未提供合作式适配器。
 
 # windows-cowork 0.1.1
 

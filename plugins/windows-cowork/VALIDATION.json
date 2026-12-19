@@ -125,6 +125,83 @@
     "manual_approvals_added": 0,
     "unresolved_checkpoint_ids": []
   },
+  "shared_tk_cooperative_host": {
+    "version": "0.2.0",
+    "issue": 13,
+    "status": "cooperative-application-acceptance-passed",
+    "python": "3.12.10",
+    "tk": "8.6.15",
+    "interface": "Explicit BackgroundTk and toolbox.gui.launch(root_factory=...) in a new self-owned single-root application",
+    "production_host_sha256": "d0550879af458fe948e2d81d0615801a063861d496575ff220a5e660fdbc7bc5",
+    "hidden_structure": {
+      "size": [620, 320],
+      "embedded_child": true,
+      "hidden_frame": true,
+      "no_activation_messages": true,
+      "native_class_unregistered": true
+    },
+    "actual_shared_input_desktop": {
+      "manager_factory_explicit": true,
+      "stable_baseline_seconds": 3,
+      "observer_target_interval_ms": 2,
+      "raw_entry_rejected_before_backend": true,
+      "raw_guard_replay_stable": true,
+      "taskbar_test_identity_only": true,
+      "cases": [
+        {
+          "bridge_visible": false,
+          "root_size": [980, 680],
+          "visible_widget_texts": 22,
+          "foreground_samples": 1253,
+          "foreground_deviations": 0,
+          "null_samples": 0,
+          "fixture_foreground_samples": 0,
+          "input_tick_changes": 0,
+          "cursor_deviations": 0,
+          "desktop_changes": 0,
+          "taskbar_matches_before_during_after": [0, 1, 0],
+          "launch_screenshot_close_completed": true,
+          "sampled_colors": 91,
+          "screenshot_visually_reviewed": true,
+          "fixture_closed_and_exited": true
+        },
+        {
+          "bridge_visible": true,
+          "root_size": [980, 680],
+          "visible_widget_texts": 32,
+          "foreground_samples": 1273,
+          "foreground_deviations": 0,
+          "null_samples": 0,
+          "fixture_foreground_samples": 0,
+          "input_tick_changes": 0,
+          "cursor_deviations": 0,
+          "desktop_changes": 0,
+          "taskbar_matches_before_during_after": [0, 1, 0],
+          "launch_screenshot_close_completed": true,
+          "sampled_colors": 94,
+          "screenshot_visually_reviewed": true,
+          "fixture_closed_and_exited": true
+        }
+      ],
+      "surviving_fixture_processes_after_readback": 0,
+      "test_uses_isolated_temporary_manager_and_controller_data": true
+    },
+    "focused_tests": {
+      "tests": 23,
+      "passed": 23,
+      "real_windows_dpapi": true,
+      "new_no_gui_regressions": 6
+    },
+    "known_limits": [
+      "Cooperative self-owned Tk 8.6 application, single root on the main thread of a new process",
+      "Only initial geometry, title, initial minimum size, ordinary widgets, launch and close tested",
+      "Additional toplevels, menus, focus requests, popup dialogs, runtime window-manager transitions and complete shortcut behavior not validated",
+      "Raw Tk guard, shared pure UIA write guard and unknown-action protections retained"
+    ],
+    "manual_approvals_added": 0,
+    "unresolved_checkpoint_ids": [],
+    "local_plugin_install_or_config_changed": false
+  },
   "release_20261219": {
     "full_repository": {
       "tests": 349,

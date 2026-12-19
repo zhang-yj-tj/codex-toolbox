@@ -6,6 +6,7 @@ from datetime import datetime
 import os
 from pathlib import Path
 import threading
+import time
 
 from .engine_session import CaptureController
 from .store import Store
@@ -157,13 +158,36 @@ ID_RETRY = 107
 ID_CHOOSE_DIR = 108
 ID_WIRESHARK = 109
 ID_NPCAP = 110
+ID_PREPARE = 111
 ROW_LIMIT = 500
 STATE_LABELS = {
     "starting": "启动中", "capturing": "抓取中", "stopping": "停止中",
     "stopped": "已停止", "failed": "失败",
 }
 NOTICES = {
-    "ENGINE_MISSING": "请先安装 Wireshark 和 Npcap，然后选择 Wireshark 目录并检测网卡。",
+    "ENGINE_MISSING": "请先准备所需组件，再检测网卡。",
+    "INSTALL_VC_RUNTIME": "需要安装或更新 Microsoft Visual C++ 运行库。点击“准备依赖”。",
+    "INSTALL_WIRESHARK": "缺少 Wireshark（dumpcap、TShark）。点击“准备依赖”。",
+    "INSTALL_NPCAP": "缺少 Npcap。点击“准备依赖”；安装器将保留现有 WinPcap 并显示官方许可。",
+    "WIRESHARK_INCOMPLETE": "已发现 Wireshark 目录，但工具缺失或版本/架构不一致。请修复安装或重新选择目录。",
+    "VC_RUNTIME_STATUS_UNKNOWN": "无法核实 Visual C++ 运行库。请检查 Windows 已安装应用及对应架构的版本。",
+    "INSTALLER_ARCH_UNSUPPORTED": "此 Windows 架构没有适用的内置安装配方，请使用官方兼容版本。",
+    "INSTALLATION_BUSY": "另一窗口正在准备依赖，请等待安装结束后重新检测。",
+    "INSTALLER_ALREADY_RUNNING": "发现其他安装程序正在运行，请等待其结束后再次准备依赖。",
+    "INSTALLER_PROCESS_UNKNOWN": "无法核实当前安装进程，请关闭其他安装程序并重试。",
+    "INSTALLER_CANCELLED": "安装已取消，可以重新准备缺失的组件。",
+    "UAC_CANCELLED": "Windows 管理员授权未完成，需要安装时可再次点击“准备依赖”。",
+    "INSTALLER_DOWNLOAD_FAILED": "官方安装包下载失败，请检查网络后重试或从官网取得组件。",
+    "INSTALLER_HASH_MISMATCH": "安装包 SHA-256 校验失败，未执行该文件。",
+    "INSTALLER_SIGNATURE_INVALID": "安装包官方数字签名校验失败，未执行该文件。",
+    "INSTALLER_VERSION_MISMATCH": "安装包版本校验失败，未执行该文件。",
+    "REBOOT_REQUIRED": "安装程序要求重启 Windows。请保存工作、重启，然后重新检测网卡。",
+    "INSTALL_RESULT_UNKNOWN": "安装结果待确认。请查看实际组件及安装程序状态，再重新准备缺失组件。",
+    "INSTALL_READBACK_FAILED": "安装结束但未检测到可用组件，请检查安装器选项及回执后重试。",
+    "INSTALLER_FAILED": "官方安装程序报告失败，请查看安装回执与退出码，修正原因后重试。",
+    "WINPCAP_STATE_CHANGED": "检测到既有 WinPcap 状态发生变化，已停止依赖准备。请检查旧组件后再处理。",
+    "DETECT_INTERFACES": "依赖可用，请检测网卡后开始抓包。",
+    "READY": "抓包依赖和网卡检测已通过。",
     "WIRESHARK_TOOLS_MISSING": "未找到 dumpcap.exe 和 tshark.exe，请选择官方 Wireshark 安装目录。",
     "NPCAP_NOT_INSTALLED": "Npcap 未安装，请从官方网站下载安装。",
     "NPCAP_NOT_RUNNING": "Npcap 驱动未运行。请在 Windows 服务或官方 Wireshark 中启动驱动，然后重新检测。",
@@ -200,6 +224,8 @@ class CaptureWindow:
         self.preparation_lock = threading.Lock()
         self.status_notice = ""
         self.admin = is_admin()
+        self.component_report = None
+        self.component_checked_at = 0.0
 
     def _control(self, name, kind, label, style, control_id=0, ex_style=0):
         handle = _create_window(ex_style, kind, label, WS_CHILD | WS_VISIBLE | style, 0, 0, 10, 10,
@@ -231,6 +257,8 @@ class CaptureWindow:
         self._control("wireshark", "BUTTON", "Wireshark 官网", WS_TABSTOP, ID_WIRESHARK)
         self._control("npcap", "BUTTON", "Npcap 官网", WS_TABSTOP, ID_NPCAP)
         self._control("admin", "BUTTON", "管理员打开", WS_TABSTOP, ID_ADMIN)
+        self._control("prepare", "BUTTON", "准备依赖", WS_TABSTOP, ID_PREPARE)
+        self._control("dependency", "STATIC", "正在读取本地组件…", 0)
         self._control("scope", "STATIC", "选择抓包网卡（可多选）", 0)
         self._control("options", "LISTBOX", "", WS_TABSTOP | 0x0001 | 0x0008 | 0x0100 | 0x00200000,
                       ID_INTERFACE, 0x00000200)
@@ -248,7 +276,11 @@ class CaptureWindow:
         ]):
             column = LVCOLUMN(mask=0x0007, cx=width, pszText=label, iSubItem=index)
             _send(table, LVM_INSERTCOLUMNW, index, ctypes.addressof(column))
-        self._refresh_options(components.last_interfaces(self.store.home))
+        self.component_report = components.component_status(self.store.home)
+        if self.component_report["ready"]:
+            self._refresh_options(self.component_report["last_detection"])
+        else:
+            self._refresh_options({"ok": False, "code": self.component_report["next_action"], "interfaces": []})
         self._layout()
         self._tick()
         _timer(self.hwnd, 1, 400, None)
@@ -270,15 +302,17 @@ class CaptureWindow:
             "wireshark": (250, 40, 120, 28),
             "npcap": (378, 40, 110, 28),
             "admin": (496, 40, 110, 28),
-            "scope": (margin, 80, width - 28, 22),
-            "options": (margin, 104, width - 164, 100),
-            "start": (width - 132, 104, 118, 28),
-            "stop": (width - 132, 138, 118, 28),
-            "retry": (width - 132, 172, 118, 28),
-            "status": (margin, 214, width - 28, 23),
-            "stats": (margin, 238, width - 28, 40),
-            "notice": (margin, 282, width - 28, 40),
-            "table": (margin, 324, width - 28, max(70, height - 375)),
+            "prepare": (614, 40, 110, 28),
+            "dependency": (margin, 76, width - 28, 68),
+            "scope": (margin, 148, width - 28, 22),
+            "options": (margin, 172, width - 164, 100),
+            "start": (width - 132, 172, 118, 28),
+            "stop": (width - 132, 206, 118, 28),
+            "retry": (width - 132, 240, 118, 28),
+            "status": (margin, 282, width - 28, 23),
+            "stats": (margin, 306, width - 28, 40),
+            "notice": (margin, 350, width - 28, 40),
+            "table": (margin, 392, width - 28, max(70, height - 443)),
             "path": (margin, max(220, height - 44), width - 28, 38),
         }
         for key, coordinates in bounds.items():
@@ -353,15 +387,23 @@ class CaptureWindow:
         with self.preparation_lock:
             self.preparation_progress = str(message)[:512]
 
-    def _prepare(self):
+    def _prepare(self, install=False):
         if self._is_preparing() or self.controller.active or self.closing:
             return
         self.status_notice = ""
-        self._set_progress("正在检查组件和可用网卡…")
+        self._set_progress("正在检查并准备缺失的官方组件…" if install else "正在检查组件和可用网卡…")
 
         def work():
             try:
-                result = components.detect(self.store.home)
+                if install:
+                    from .dependencies import prepare
+                    prepared = prepare(self.store.home, self._set_progress)
+                    if prepared["ready"]:
+                        result = prepared["last_detection"]
+                    else:
+                        result = {"ok": False, "code": prepared["code"], "interfaces": []}
+                else:
+                    result = components.detect(self.store.home)
                 with self.preparation_lock:
                     self.detection_result = result
                 self._set_progress("")
@@ -431,7 +473,6 @@ class CaptureWindow:
             self._append_row(row, index)
 
     def _tick(self):
-        component = components.component_status(self.store.home)
         session = self.store.latest()
         active = self.controller.active
         preparing = self._is_preparing()
@@ -441,13 +482,34 @@ class CaptureWindow:
             prepare_message = self.preparation_progress
         if detection is not None and not active:
             self._refresh_options(detection)
+        if self.component_report is None or detection is not None or time.monotonic() - self.component_checked_at > 2:
+            self.component_report = components.component_status(self.store.home)
+            self.component_checked_at = time.monotonic()
+        component = self.component_report
         state = session["state"] if session else ""
         status = STATE_LABELS.get(state, "未运行")
         cleanup = ""
         if session and state in ("stopped", "failed"):
             cleanup = {True: "已确认清理", False: "清理失败", None: "清理未确认"}[session["cleanup_ok"]]
-        components_text = "组件已检测" if component["ready"] and component["last_detection"]["ok"] else "组件待检测"
+        components_text = "抓包就绪" if component["ready"] else "依赖可用，待检测网卡" if component["dependencies_ready"] else "依赖未就绪"
         _set_text(self.controls["directory"], f"Wireshark 目录：{component['wireshark_dir'] or '未找到'}")
+        deps = component["dependencies"]
+        states = {"available": "可用", "missing": "未安装", "outdated": "版本旧", "incomplete": "不完整",
+                  "unknown": "未知", "admin_required": "需要管理员", "driver_stopped": "驱动未运行",
+                  "present": "已有", "absent": "未发现"}
+
+        def description(item):
+            return f"{item.get('version') or '版本未知'}（{states.get(item['state'], item['state'])}）"
+
+        last = component.get("last_install")
+        last_text = f"上次准备：{last['component']} {last['state']} {last.get('code', '')}（退出码 {last.get('exit_code')}）" if last else "尚无本插件安装回执"
+        legacy_text = "，将保留旧驱动，Npcap 不启用 WinPcap 兼容模式" if deps["winpcap"]["state"] == "present" else ""
+        ws = deps["wireshark"]
+        runtime = deps["vc_runtime"]
+        _set_text(self.controls["dependency"],
+                  f"VC {runtime['architecture']} {description(runtime)}；dumpcap {ws['dumpcap_version'] or '缺失'} / TShark {ws['tshark_version'] or '缺失'}（{states.get(ws['state'], ws['state'])}）\n"
+                  f"Npcap {description(deps['npcap'])}；WinPcap {description(deps['winpcap'])}{legacy_text}\n"
+                  f"来源：Windows 注册表、驱动服务、实际工具文件；{last_text}")
         selected_count = sum(1 for index in range(len(self.options))
                              if _send(self.controls["options"], LB_GETSEL, index, 0) > 0)
         snapshot_ns = component["last_detection"]["snapshot_ns"]
@@ -470,8 +532,9 @@ class CaptureWindow:
             _set_text(self.controls["path"], f"本地数据：{self.store.home}")
         timer_notice = self.controller.timed_notice()
         error = session["error_code"] if session else None
-        notice = (NOTICES.get(timer_notice, timer_notice) or self.status_notice
+        notice = (NOTICES.get(timer_notice, timer_notice) or (prepare_message if preparing else "") or self.status_notice
                   or (NOTICES.get(error, f"引擎状态：{error}") if error else "") or prepare_message
+                  or NOTICES.get(component["next_action"], "")
                   or "只覆盖所选网卡可见的流量；多个网卡可能记录重复包，加密内容不解密。")
         if selected_count > components.MAX_INTERFACES:
             notice = f"选中网卡超过 {components.MAX_INTERFACES} 个，请取消部分选择后开始。"
@@ -485,6 +548,9 @@ class CaptureWindow:
         _enable(self.controls["options"], idle)
         _enable(self.controls["refresh"], idle)
         _enable(self.controls["choose"], idle)
+        _enable(self.controls["prepare"], idle and not component["ready"]
+                and not component["reboot_required"] and component["next_action"] not in (
+                    "INSTALLER_ALREADY_RUNNING", "INSTALLER_PROCESS_UNKNOWN"))
         _enable(self.controls["admin"], idle and not self.admin)
         self._refresh_rows(session)
         if self.closing and not active and not preparing:
@@ -510,7 +576,7 @@ class CaptureWindow:
             if message == WM_GETMINMAXINFO:
                 info = ctypes.cast(lparam, ctypes.POINTER(MINMAXINFO)).contents
                 info.ptMinTrackSize.x = 920
-                info.ptMinTrackSize.y = 560
+                info.ptMinTrackSize.y = 640
                 return 0
             if message == WM_SIZE:
                 self._layout()
@@ -525,6 +591,8 @@ class CaptureWindow:
                         self.controller.stop()
                     elif control_id == ID_REFRESH:
                         self._prepare()
+                    elif control_id == ID_PREPARE:
+                        self._prepare(install=True)
                     elif control_id == ID_CHOOSE_DIR:
                         self._choose_directory()
                     elif control_id == ID_WIRESHARK:

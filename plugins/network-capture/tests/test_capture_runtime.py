@@ -1,17 +1,21 @@
 """Synthetic metadata/lifecycle tests. No driver, capture, UI or installer launched."""
 
 import io
+from contextlib import ExitStack
+import hashlib
 import json
+import os
 from pathlib import Path
 import queue
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch, PropertyMock
+from unittest.mock import patch, PropertyMock, Mock
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from capture.engine_session import CaptureController, _EOF
+from capture import components, dependencies, windows
 from capture.store import Store
 from main import Api, tools
 
@@ -84,7 +88,8 @@ class CaptureRuntimeTests(unittest.TestCase):
         api = Api(self.home)
         self.assertFalse(self.home.exists())
         health = api.dispatch("health", {})
-        self.assertFalse(health["driver_live_check_performed"])
+        self.assertEqual(health["driver_live_check_performed"], os.name == "nt")
+        self.assertIn("vc_runtime", health["components"]["dependencies"])
         self.assertFalse(self.home.exists())
         self.assertEqual(api.dispatch("status", {})["state"], "idle")
         self.assertEqual(api.dispatch("list_sessions", {})["sessions"], [])
@@ -199,6 +204,204 @@ class CaptureRuntimeTests(unittest.TestCase):
         manifest = self.store.export_manifest(session_id)
         self.assertFalse(manifest["pcap_complete"])
         self.assertTrue(manifest["pcap_path"].endswith("capture.pcapng"))
+
+
+class DependencyTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name) / "runtime"
+
+    def test_official_installers_pin_versions_and_preserve_winpcap(self):
+        for arch in ("x64", "arm64"):
+            for name in ("vc_runtime", "wireshark", "npcap"):
+                item = dependencies.installer_for(name, arch)
+                self.assertTrue(dependencies._official_url(item.url))
+                self.assertEqual(len(item.sha256), 64)
+                self.assertTrue(dependencies.version_tuple(item.version))
+        npcap = dependencies.installer_for("npcap", "x64")
+        self.assertEqual(npcap.arguments, ("/winpcap_mode=disabled", "/no_kill=yes"))
+        self.assertNotIn("/S", npcap.arguments)
+        self.assertEqual(dependencies.installer_for("wireshark", "x64").arguments, ("/S",))
+        self.assertIsNone(dependencies.installer_for("wireshark", "x86"))
+        self.assertFalse(dependencies._official_url("https://npcap.com.evil.invalid/npcap-1.90.exe"))
+        self.assertFalse(dependencies._official_url("http://npcap.com/dist/npcap-1.90.exe"))
+
+    def test_older_vc_runtime_detected_without_installing(self):
+        for installed, version, state in ((0, "v14.52.37025.00", "missing"),
+                                         (1, "v14.51.36247.00", "outdated"),
+                                         (1, "v14.52.37025.00", "available"),
+                                         (1, "v14.52.37029.00", "available")):
+            with patch.object(dependencies, "registry_values", return_value={"Installed": installed, "Version": version}):
+                report = dependencies.installed_runtime("x64", True)
+                self.assertEqual(report["state"], state)
+        with patch.object(dependencies, "registry_values", return_value=None):
+            self.assertEqual(dependencies.installed_runtime("x64", True)["state"], "unknown")
+        self.assertFalse(self.home.exists())
+
+    def test_missing_npcap_with_existing_legacy_pcap(self):
+        def registration(key, names):
+            if key.endswith("WinPcapInst"):
+                return {"DisplayName": "WinPcap 4.1.3", "DisplayVersion": "4.1.0.2980"}
+            if key.endswith(r"\npf"):
+                return {"ImagePath": "fixture"}
+            return {}
+        with patch.object(dependencies, "registry_values", side_effect=registration), patch.object(
+                dependencies, "npcap_status", return_value="NPCAP_NOT_INSTALLED"):
+            npc, legacy = dependencies.installed_pcap()
+        self.assertEqual(npc["state"], "missing")
+        self.assertEqual(legacy["state"], "present")
+        self.assertTrue(legacy["npf_service_present"])
+
+    def test_admin_only_or_stopped_driver_is_not_missing(self):
+        for code, state in (("NPCAP_ADMIN_REQUIRED", "admin_required"), ("NPCAP_NOT_RUNNING", "driver_stopped"),
+                            ("NPCAP_STATUS_UNKNOWN", "unknown")):
+            with patch.object(dependencies, "registry_values", return_value={"DisplayVersion": "1.90"}), patch.object(
+                    dependencies, "npcap_status", return_value=code):
+                self.assertEqual(dependencies.installed_pcap()[0]["state"], state)
+
+    @unittest.skipUnless(os.name == "nt", "Windows dependency planning")
+    def test_inventory_plans_missing_partial_and_existing_installations(self):
+        ws = {"state": "missing", "version": None, "architecture": None, "source": "not_found",
+              "dumpcap_version": None, "tshark_version": None}
+        npc = {"state": "missing", "version": None, "driver_code": "NPCAP_NOT_INSTALLED"}
+        legacy = {"state": "present"}
+        runtime = {"state": "outdated"}
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(dependencies, "native_architecture", return_value="x64"))
+            stack.enter_context(patch.object(dependencies, "installed_wireshark", return_value=ws))
+            stack.enter_context(patch.object(dependencies, "installed_pcap", return_value=(npc, legacy)))
+            stack.enter_context(patch.object(dependencies, "installed_runtime", return_value=runtime))
+            processes = stack.enter_context(patch.object(dependencies, "installer_processes", return_value=[]))
+            def action():
+                return dependencies.inspect(self.home, None, "not_found")["next_action"]
+            self.assertEqual(action(), "INSTALL_VC_RUNTIME")
+            runtime["state"] = "available"
+            self.assertEqual(action(), "INSTALL_WIRESHARK")
+            ws.update(state="incomplete", source="program_files", dumpcap_version="5.0.1")
+            self.assertEqual(action(), "INSTALL_WIRESHARK")
+            ws["dumpcap_version"] = "5.0.2"
+            self.assertEqual(action(), "WIRESHARK_INCOMPLETE")
+            ws.update(state="available", version="5.0.2", architecture="x64", tshark_version="5.0.2")
+            self.assertEqual(action(), "INSTALL_NPCAP")
+            processes.return_value = ["npcap-1.90.exe"]
+            self.assertEqual(action(), "INSTALLER_ALREADY_RUNNING")
+            processes.return_value = []
+            npc.update(state="admin_required", version="1.90", driver_code="NPCAP_ADMIN_REQUIRED")
+            self.assertEqual(action(), "NPCAP_ADMIN_REQUIRED")
+            npc.update(state="available", driver_code=None)
+            report = dependencies.inspect(self.home, None, "not_found")
+            self.assertTrue(report["dependencies_ready"])
+            self.assertEqual(report["next_action"], "DETECT_INTERFACES")
+            self.assertFalse(self.home.exists())
+
+    def test_hash_and_publisher_fail_closed(self):
+        sample = self.home.parent / "installer.exe"
+        sample.write_bytes(b"synthetic")
+        pinned = dependencies.Installer("installer.exe", "1.0", "https://npcap.com/installer.exe", "0" * 64, "Vendor", ())
+        with patch.object(dependencies, "_powershell") as checker:
+            with self.assertRaisesRegex(dependencies.PreparationError, "INSTALLER_HASH_MISMATCH"):
+                dependencies.verify_installer(sample, pinned)
+            checker.assert_not_called()
+        pinned = dependencies.Installer(pinned.filename, pinned.version, pinned.url,
+                                          hashlib.sha256(sample.read_bytes()).hexdigest(), pinned.publisher, ())
+        for signature in ({"status": "Valid", "subject": "CN=Other Vendor"},
+                          {"status": "NotTrusted", "subject": "CN=Vendor"}):
+            with patch.object(dependencies, "_powershell", return_value=Mock(returncode=0, stdout=json.dumps(signature).encode())):
+                with self.assertRaisesRegex(dependencies.PreparationError, "INSTALLER_SIGNATURE_INVALID"):
+                    dependencies.verify_installer(sample, pinned)
+
+    def test_detection_snapshot_requires_same_local_dependencies(self):
+        self.home.mkdir()
+        directory = self.home / "tools"
+        directory.mkdir()
+        for name in ("dumpcap.exe", "tshark.exe"):
+            (directory / name).write_bytes(b"fixture")
+        report = {"dependencies_ready": True, "next_action": "DETECT_INTERFACES", "boot": "boot-id:1", "dependencies": {
+            "vc_runtime": {"version": "fixture"}, "npcap": {"version": "1.90", "admin_only": False, "driver_running": True},
+            "wireshark": {"dumpcap_present": True, "tshark_present": True}}}
+        interface = {"id": r"\Device\NPF_Loopback", "name": "Fixture"}
+        with patch.object(components, "find_wireshark", return_value=(directory, "user_selected")), patch.object(
+                dependencies, "inspect", side_effect=lambda *_: {**report}), patch.object(
+                components, "_query", return_value={"ok": True, "code": "READY", "interfaces": [interface]}):
+            self.assertFalse(components.component_status(self.home)["ready"])
+            components.detect(self.home)
+            self.assertTrue(components.component_status(self.home)["ready"])
+            report["boot"] = "boot-id:2"
+            self.assertFalse(components.component_status(self.home)["ready"])
+            report["boot"] = "boot-id:1"
+            (directory / "dumpcap.exe").write_bytes(b"replacement")
+            self.assertFalse(components.component_status(self.home)["ready"])
+
+    @unittest.skipUnless(os.name == "nt", "Windows installation orchestration")
+    def test_explicit_preparation_serializes_and_reuses_existing_dependencies(self):
+        states = {"vc_runtime": "outdated", "wireshark": "missing", "npcap": "missing"}
+        calls = []
+        detected = False
+        legacy = {"state": "present", "version": "4.1.3"}
+
+        def status(_home):
+            for name, action in (("vc_runtime", "INSTALL_VC_RUNTIME"), ("wireshark", "INSTALL_WIRESHARK"), ("npcap", "INSTALL_NPCAP")):
+                if states[name] != "available":
+                    break
+            else:
+                action = "READY" if detected else "DETECT_INTERFACES"
+            ready = detected
+            return {"ready": ready, "dependencies_ready": action in ("DETECT_INTERFACES", "READY"), "next_action": action,
+                    "architecture": "x64", "dependencies": {**{name: {"state": value} for name, value in states.items()},
+                                                                 "winpcap": legacy}, "last_install": dependencies._read_receipt(self.home)}
+
+        def launch(_path, installer):
+            component = {"VC_redist.x64.exe": "vc_runtime", "Wireshark-5.0.1-x64.exe": "wireshark", "npcap-1.90.exe": "npcap"}[installer.filename]
+            calls.append(component)
+            states[component] = "available"
+            return 0
+
+        def detect(_home):
+            nonlocal detected
+            detected = True
+            return {"code": "READY"}
+
+        with ExitStack() as stack:
+            for obj, name, value in ((components, "component_status", status), (components, "detect", detect),
+                                     (dependencies, "_installation_lock", lambda: 1), (windows.kernel32, "CloseHandle", lambda _: True),
+                                     (dependencies, "installer_processes", lambda: []), (dependencies, "launch_installer", launch),
+                                     (dependencies, "download_installer", lambda installer, directory: directory / installer.filename)):
+                stack.enter_context(patch.object(obj, name, side_effect=value))
+            self.assertTrue(dependencies.prepare(self.home)["ready"])
+            self.assertEqual(calls, ["vc_runtime", "wireshark", "npcap"])
+            self.assertTrue(dependencies.prepare(self.home)["ready"])
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(dependencies._read_receipt(self.home)["state"], "verified")
+
+    @unittest.skipUnless(os.name == "nt", "Windows installation orchestration")
+    def test_install_failure_uac_busy_and_reboot_preserve_readback(self):
+        ready = False
+        legacy = {"state": "present"}
+
+        def status(_home):
+            receipt = dependencies._read_receipt(self.home)
+            reboot = dependencies._reboot_pending(receipt)
+            return {"ready": ready, "dependencies_ready": ready,
+                    "next_action": "REBOOT_REQUIRED" if reboot else "READY" if ready else "INSTALL_NPCAP",
+                    "architecture": "x64", "dependencies": {"npcap": {"state": "available" if ready else "missing"},
+                                                                 "winpcap": legacy}, "last_install": receipt}
+
+        with ExitStack() as stack:
+            for obj, name, value in ((components, "component_status", status), (dependencies, "_installation_lock", lambda: 1),
+                                     (windows.kernel32, "CloseHandle", lambda _: True),
+                                     (dependencies, "download_installer", lambda installer, directory: directory / installer.filename)):
+                stack.enter_context(patch.object(obj, name, side_effect=value))
+            busy = stack.enter_context(patch.object(dependencies, "installer_processes", return_value=["vc_redist.x64.exe"]))
+            launch = stack.enter_context(patch.object(dependencies, "launch_installer", side_effect=[1223, 1603, 3010]))
+            self.assertEqual(dependencies.prepare(self.home)["code"], "INSTALLER_ALREADY_RUNNING")
+            launch.assert_not_called()
+            busy.return_value = []
+            for code in ("UAC_CANCELLED", "INSTALLER_FAILED", "REBOOT_REQUIRED"):
+                self.assertEqual(dependencies.prepare(self.home)["code"], code)
+                self.assertEqual(dependencies._read_receipt(self.home)["code"], code)
+            self.assertEqual(dependencies.prepare(self.home)["code"], "REBOOT_REQUIRED")
+            self.assertEqual(launch.call_count, 3)
 
 
 if __name__ == "__main__":

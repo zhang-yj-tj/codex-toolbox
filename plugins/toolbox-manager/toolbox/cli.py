@@ -141,9 +141,13 @@ def main(argv=None):
                    or (args.command == "register" and result.get("status") == "pending"))
         failed_check = args.command == "verify" and (not result.get("services_healthy", False)
                                                       or not result.get("native_registered", False))
+        capture_readiness = result.get("capture_readiness") or result.get("registration", {}).get("capture_readiness")
+        if args.command == "verify" and capture_readiness:
+            failed_check = not result.get("services_healthy", False) or not capture_readiness["native_install_verified"]
+        capture_incomplete = capture_readiness is not None and capture_readiness["ready"] is not True
         failed_restart = bool(result.get("restart_failures"))
         unavailable=args.platform=="antigravity" and (result.get('available') is False or result.get('state') in {'unknown','executing','failed','command_succeeded_readback_required'})
-        code = 3 if pending or failed_check or failed_restart or unavailable else 0
+        code = 3 if pending or failed_check or failed_restart or unavailable or capture_incomplete else 0
         print(json.dumps({"ok": code == 0, "result": result}, ensure_ascii=False, indent=2))
         return code
     except (ToolboxError, OSError, ValueError, KeyError, TypeError) as exc:

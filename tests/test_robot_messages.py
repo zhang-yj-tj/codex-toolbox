@@ -2,7 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
-import importlib.util,io,json,os,subprocess,sys,tempfile,threading,time,unittest,urllib.parse
+import importlib.util,io,json,os,shutil,subprocess,sys,tempfile,threading,time,unittest,urllib.parse
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 
 ROOT=Path(__file__).resolve().parents[1];PLUGIN=ROOT/'plugins/robot-messages'
@@ -56,11 +56,25 @@ class RobotTests(unittest.TestCase):
     def test_hash_mismatch_and_concurrent_calls_send_at_most_once(self):
         wire=FakeHTTP();engine=self.engine(wire);plan=self.plan(engine)
         with self.assertRaisesRegex(ValueError,'preview changed'):engine.send(plan['operation_id'],'wrong')
+        started=threading.Event();release=threading.Event();request=wire.request
+        def delayed_request(*args,**kwargs):
+            started.set()
+            if not release.wait(10):raise AssertionError('Fixture did not release the first send')
+            return request(*args,**kwargs)
+        wire.request=delayed_request
         def send():
             try:return self.engine(wire).send(plan['operation_id'],plan['plan_hash'])['state']
             except ValueError as error:return str(error)
-        with ThreadPoolExecutor(2) as pool:results=list(pool.map(lambda _:send(),range(2)))
-        self.assertIn('sent',results);self.assertEqual(sum(c[0]=='POST' for c in wire.calls),1)
+        with ThreadPoolExecutor(2) as pool:
+            first=pool.submit(send)
+            try:
+                self.assertTrue(started.wait(10),'First send did not enter the transport')
+                second=pool.submit(send)
+                self.assertEqual(second.result(timeout=10),'BUSY: another operation is running; inspect status before retrying')
+                self.assertEqual(engine.operation_status(plan['operation_id'])['state'],'sending')
+            finally:release.set()
+            self.assertEqual(first.result(timeout=10),'sent')
+        self.assertEqual(send(),'sent');self.assertEqual(sum(c[0]=='POST' for c in wire.calls),1)
     def test_expired_sso_before_post_preserves_plan_and_requires_same_id(self):
         wire=FakeHTTP();wire.need_login=True;engine=self.engine(wire);plan=self.plan(engine,mode='public')
         result=engine.send(plan['operation_id'],plan['plan_hash'])
@@ -192,6 +206,18 @@ print(json.dumps({'state':result['state']}))
         self.assertIn('sent',values);self.assertEqual(sum(x[0]=='POST' for x in self.received),1)
 
 class ProtocolTests(unittest.TestCase):
+    def test_stdio_busy_send_reports_status_guidance_from_other_process(self):
+        with tempfile.TemporaryDirectory() as directory:
+            request={'jsonrpc':'2.0','id':1,'method':'tools/call','params':{'name':'send_message','arguments':{'operation_id':'synthetic','plan_hash':'synthetic'}}}
+            def call():
+                process=subprocess.run([sys.executable,'-X','utf8','-B',str(PLUGIN/'main.py'),'--home',directory,'mcp'],input=json.dumps(request)+'\n',capture_output=True,text=True,timeout=15)
+                self.assertEqual(process.returncode,0,process.stderr)
+                return json.loads(process.stdout)['result']
+            with state.lock(directory,'send'):
+                result=call()
+                self.assertTrue(result['isError'])
+                self.assertEqual(result['content'][0]['text'],'BUSY: another operation is running; inspect status before retrying')
+            self.assertEqual(call()['content'][0]['text'],'Unknown operation_id')
     @unittest.skipUnless(os.name=='nt','current-user DPAPI requires Windows')
     def test_current_user_dpapi_is_encrypted_and_shared(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -204,7 +230,22 @@ class ProtocolTests(unittest.TestCase):
         spec=importlib.util.spec_from_file_location('robot_fixture_browser',ROOT/'services/chaoxing-browser/browser.py');bridge=importlib.util.module_from_spec(spec);spec.loader.exec_module(bridge)
         with tempfile.TemporaryDirectory() as directory:
             browser=bridge.Browser(Path(directory))
-            process=subprocess.run([browser.node(),str(ROOT/'tests/fixtures/robot-sso.cjs'),str(browser.package()),auth.executable()],capture_output=True,text=True,timeout=45)
+            # Windows exercises the standard application discovery. POSIX
+            # runs the same real headless login fixture with a system browser
+            # exposed through the application's existing explicit override.
+            executable=os.environ.get('ROBOT_MESSAGES_BROWSER')
+            if not executable and os.name!='nt':
+                executable=next((path for name in ('google-chrome','google-chrome-stable','chromium','chromium-browser','microsoft-edge') if (path:=shutil.which(name))),None)
+            if executable:
+                with patch.dict(os.environ,{'ROBOT_MESSAGES_BROWSER':executable}):selected=auth.executable()
+            else:
+                try:selected=auth.executable()
+                except ValueError as error:self.skipTest(f'Real Chromium SSO fixture unavailable: {error}')
+            try:node=auth.node()
+            except ValueError as error:
+                if os.environ.get('ROBOT_MESSAGES_NODE'):raise
+                self.skipTest(f'Real Chromium SSO fixture unavailable: {error}')
+            process=subprocess.run([node,str(ROOT/'tests/fixtures/robot-sso.cjs'),str(browser.package()),selected],capture_output=True,text=True,timeout=45)
             self.assertEqual(process.returncode,0,process.stderr)
             result=json.loads(process.stdout);self.assertTrue(result['reused_without_login']);self.assertEqual(result['posts'],0)
     def test_stdio_handshake_discovery_and_harmless_session_status(self):

@@ -1,3 +1,19 @@
+# robot-messages 0.1.3：进程锁竞争异常修复（Issue #20）
+
+GitHub Actions Ubuntu runner 的非阻塞 `flock` 竞争返回 `EAGAIN`，旧版本没有将它转换成 `BUSY` 业务错误。`messages/state.py` 现在统一处理实际锁竞争的 `EACCES/EAGAIN/EWOULDBLOCK`，由 `main.py` 的 MCP `ValueError` 分支返回状态查询提示，其他 I/O 错误仍正常上报。锁未取得时不会进入临界区或执行解锁，不改变 SQLite claim、request_id 或发送/会话授权规则。
+
+重新核对实际 `plugin.json` → `mcp.json` → `main.py` → `messages/engine.py`、`messages/auth.py` → `messages/state.py`；运行 Skill 及接口契约、`login.cjs`、固定 Playwright 元数据和自动调用策略继续适用。生产加密仍需当前 Windows 用户 DPAPI。测试覆盖同步控制下的真实竞争、独立进程 MCP 的 BUSY 回执与释放后的状态、Windows 实际 DPAPI 和合成 Chromium SSO。Ubuntu 的完整运行结果由本次 Issue 的云端矩阵验收记录确认。
+
+| ID | 最终决定与依据 |
+|---|---|
+| MSG-SEND-01 | 保留明确请求直接发送；本次锁竞争修复不新增发送确认，原回执/预览/幂等仍保留。 |
+| MSG-AUTH-01 | 保留必要外部 SSO 及身份输入，未改动认证流程。 |
+| MSG-LOGOUT-01 | 保留仅在用户明确要求时清除共享本地会话。 |
+| MSG-SMS-QUERY-01 | 保留 0.1.1 已验证的后台消息只读查询。 |
+| MSG-PUBLIC-SSO-01 | 保留既有公网管理员 SSO、内网直连的所有者决定，未修改部署。 |
+
+本次仅修复 Issue 所记录的竞争错误，未新增、删除或改变人工审批，待决 ID 为空；既有决定见下文。本次测试仅向本地合成端点发送，不调用真实消息服务。
+
 # robot-messages 0.1.2：仓库所有者地址修正
 
 所有者已将项目转入个人账号zhang-yj，本版本将本包仓库/市场/Issue的可执行地址改为该账号名下；不创建仓库、不改认证权限或既定人工断点、不安装本机。固定第三方来源与原始证据保留，历史加密标识仅用于读取原凭据，不能成为网络目标。所有运行Skill的主动选择策略与既定确认条件保持。

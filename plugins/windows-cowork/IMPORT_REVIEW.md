@@ -1,4 +1,26 @@
-# windows-cowork 0.1.2 · Issue #13 预防性拒绝
+# windows-cowork 0.2.0 · Issue #13 合作式 Tk 窗口
+
+本轮检查范围为最终 plugin.json / mcp.json → main.py → Engine.launch_app → perform → tk_preflight.check_shared_tk，以及新的应用显式入口 cowork/tk_host.py（BackgroundTk → 本应用主线程的自建 Win32 frame / WS_CHILD container → Tk 8.6 的 `-use` 嵌入协议 → 首次布局、显示、应用 WM_DELETE_WINDOW 与资源清理）。运行 Skill、README 和 VALIDATION.json 同步更新。原有 Windows-MCP、comtypes 依赖及许可未改变。未引入新工具、后台服务、全局钩子、控制外部 HWND 或配置修改。原包未覆盖项及上游检查边界沿用 0.1.1，Skill 保持 allow_implicit_invocation=true。
+
+| ID | 最终处理和所有者决定依据 |
+|---|---|
+| WC-INPUT-01 | 修改后保留。所有者要求实际修复 shared Tk 干扰问题并授权测试。针对已授权修改的自有 Tk 8.6 应用提供显式合作式根窗入口，保留 raw Tk 拒绝、shared UIA 写入限制、活动窗口保护与 unknown 不重放逻辑；不使用抢前台或真实输入。|
+| WC-DESKTOP-01 | 保留。所有者已明确 shared 默认及实际任务栏入口，private 仅明确选择；嵌入根窗在当前输入桌面中创建自有普通窗口，不迁移既有窗口。|
+| WC-CONSENT-01 / WC-SCOPE-01 | 保留。任务内操作已有授权，自有合作式应用按原 launch_app 使用，不增加例行人工确认；目标、启动参数、独立实例与聊天租约仍按既有规则核对。|
+| WC-DATA-01 | 保留。所有者确认的业务、既有资料及关闭权限范围继续适用。原生 WM_CLOSE 只触发应用现有 WM_DELETE_WINDOW，应用可拒绝关闭或自行提示。|
+| WC-OS-01 / WC-ENTRY-01 | 保留。OS/宿主限制、已核验安装入口及同一 broker 的会话/租约继续生效。没有新的凭据、账号、不受控脚本注入或服务端审批。|
+
+新增、删除及未决人工审批均为 0。应用显式接入是技术兼容条件，原始 Tk 仍技术拒绝，无审批绕过。未改真实安装、市场缓存或配置。
+
+## 实际复验与限制
+
+- [Tk 8.6.15 UpdateWrapper](https://github.com/tcltk/tk/blob/core-8-6-15/win/tkWinWm.c#L2199-L2213) 首次包装期间明确调用 SetActiveWindow。采用 [同线程嵌入协议](https://github.com/tcltk/tk/blob/core-8-6-15/win/tkWinEmbed.c#L264-L321) 让 Tk wrapper 属于自建 WS_CHILD 容器，避开原始顶层激活路径；真实外框只在完成初始布局与资源核对后用非激活方式显示。无外部 HWND 输入参数，附加子窗口需同线程且父关系匹配。
+- Python 3.12.10 / Tk 8.6.15 的非输入桌面结构测试通过，初始 620×320、正确嵌入、隐藏普通外框、无激活消息、无活动窗口、正常注销类。
+- 实际当前输入桌面，生产 0.2.0 控制器按正常 launch_app 协议启动两份自有管理器夹具，显式使用管理器的 root_factory 扩展，分别模拟反重力插件未安装与已安装。未改管理器默认 GUI 启动行为。每份实测均为 980×680 真实界面（22、32 个非空控件文本），原生任务栏 UIA 唯一身份出现后移除（0→1→0），PrintWindow 返回且截图人工核对内容完整。稳定基线后约 2ms 前台观察分别采样 1253、1273 次，两份前台偏离、NULL 前台、夹具前台、光标、输入时钟、桌面偏离均为 0。launch、screenshot、close 均 completed，无干扰观察；关闭与读回完成。独立 CIM 只读检查两夹具的存活进程数为 0。测试的唯一任务栏身份仅用于观测，不在生产适配器设置。两次旧 raw Tk 拒绝的后端调用均为 0，回执稳定。
+- 专项 23 项（含原有 raw guard，用真实 Windows 账户完成 DPAPI 往返）通过；其中新增小型无 GUI 回归覆盖显式根窗、容器身份/线程、构造与显示失败清理、应用自有关闭处理、raw 拦截依然有效。
+- 接入只覆盖 Windows / Tk 8.6 新进程主线程的自有单根应用，初始 geometry、title、minsize 与普通控件已验证。Tk 用户 profile 在此入口跳过。额外 Toplevel、多根窗、主动聚焦、菜单、弹窗、完整快捷键、交互后动态窗口几何与任意 Tk 程序未验收。shared 下不能借此开放纯 UIA 写入。未观察到干扰的结论仅适用于两份真实验收样本。
+
+# windows-cowork 0.1.2 · Issue #13 预防性拒绝（历史）
 
 变更范围为 plugin.json / mcp.json → main.py → Engine.launch_app → perform → tk_preflight.check_shared_tk，以及运行 Skill、README、验证记录。版本由 manifest 和 cowork.VERSION 统一。检查只分析有界的直接入口，不执行或导入目标脚本，不输出其源码。未命中时沿用原 backend、NativeWorker、交互观察及 unknown 回执，不改变 private 启动路径。未增加第三方依赖、后台服务、系统钩子或配置变更。原有 vendor 许可、未覆盖项及应用兼容性边界沿用 0.1.1。Skill 保留 allow_implicit_invocation=true。
 

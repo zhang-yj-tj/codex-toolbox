@@ -5,6 +5,7 @@ from unittest.mock import patch
 import importlib.util
 import json
 import os
+import platform
 import sys
 import tempfile
 import threading
@@ -16,6 +17,7 @@ sys.path.insert(0, str(ROOT / 'plugins/toolbox-manager'))
 sys.path.insert(0, str(ROOT / 'plugins/plugin-importer'))
 from publisher import legacy, native_gogs
 from toolbox.catalog import Catalog, DEFAULT_MARKET_SOURCE
+from toolbox.storage import ToolboxError
 import publisher_bridge
 
 spec = importlib.util.spec_from_file_location('owner_migration_importer', ROOT / 'plugins/plugin-importer/main.py')
@@ -35,7 +37,14 @@ class OwnerMigrationTests(unittest.TestCase):
         for item in catalog.plugins.values():
             manifest = json.loads((ROOT / item['path'] / 'plugin.json').read_text(encoding='utf-8'))
             self.assertEqual(manifest['repository'], expected, item['id'])
-            self.assertEqual(catalog.plan(item['id'], {})['marketplace_source'], expected + '.git')
+            host = platform.system().lower()
+            unsupported = [entry['id'] for entry in (item, *catalog.dependencies(item['id']))
+                           if host not in entry.get('platforms', ['windows', 'linux', 'darwin'])]
+            if unsupported:
+                with self.assertRaisesRegex(ToolboxError, f'Unsupported platform for {unsupported[0]}: {host}'):
+                    catalog.plan(item['id'], {})
+            else:
+                self.assertEqual(catalog.plan(item['id'], {})['marketplace_source'], expected + '.git')
 
     def test_old_git_dependency_refused_before_execution(self):
         with tempfile.TemporaryDirectory() as temp:
