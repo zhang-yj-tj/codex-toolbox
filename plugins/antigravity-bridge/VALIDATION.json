@@ -1,38 +1,55 @@
 {
-  "version": "0.1.3",
-  "change_type": "Skill instructions, quota tool description and release metadata",
+  "version": "0.1.4",
+  "change_type": "Current-turn collaboration footer rules in Skills, quota tool description and release metadata",
   "quota_engine_and_authentication_changed": false,
   "footer_enforcement": "Skill-guided; not automatic host injection",
   "runtime_skills": {
     "delegate-to-antigravity": "structure validation passed",
     "manage-antigravity": "structure validation passed"
   },
-  "repository_suite_initial": {
-    "tests": 333,
-    "passed": 330,
-    "skipped": 2,
-    "errors": 0,
-    "failures": 1,
-    "duration_seconds": 332.675,
-    "failure": "Old test pinned the previous release number 0.1.2; no runtime failure"
-  },
-  "affected_module_after_test_metadata_fix": {
+  "related_bridge_tests": {
     "tests": 22,
     "passed": 21,
     "skipped": 1,
     "errors": 0,
     "failures": 0,
-    "duration_seconds": 6.198
+    "duration_seconds": 34.064,
+    "skip_reason": "Windows cannot create an unprivileged symlink fixture",
+    "isolated_state": true
   },
-  "coverage_after_rerun": {
-    "unique_tests": 333,
-    "passed": 331,
+  "mcp_stdio": {
+    "initialize_version_matches_manifest": true,
+    "tools_list_count": 13,
+    "quota_description_checked": true,
+    "health_version_matches_manifest": true,
+    "health_creates_state": false
+  },
+  "global_preferences_applied": true,
+  "global_preferences_template_matches_updated_global": true,
+  "full_repository_suite": {
+    "tests": 342,
+    "passed": 340,
     "skipped": 2,
-    "remaining_failures": 0,
-    "note": "Only the stale test assertion changed after full run; initialization and health now compare with manifest version. No runtime changes after full run."
+    "errors": 0,
+    "failures": 0,
+    "duration_seconds": 560.032,
+    "exit_code": 0,
+    "skip_reasons": [
+      "Windows cannot create an unprivileged symlink fixture",
+      "Set TOOLBOX_CODEX_EXE for isolated native Codex integration"
+    ],
+    "scope": "Frozen runtime and tests. Only review/validation records and the catalog digest were updated after the run."
+  },
+  "issue_17": {
+    "status_at_verification": "open",
+    "original_observation": "The 0.1.3 conversation-scoped instruction prompted a quota check and footer in a turn without AGY task collaboration.",
+    "verification_scope": "Updated instruction review, actual MCP initialize/tools/list/health and isolated regression suite",
+    "new_loaded_session_behavior_verified": false
   },
   "new_manual_approval_checkpoints": 0,
   "unresolved_checkpoints": [],
-  "local_installation_or_configuration_modified": false,
-  "real_model_calls_for_this_update": false
+  "local_plugin_installation_or_configuration_modified": false,
+  "installed_plugin_cache_updated": false,
+  "real_model_calls_for_this_update": false,
+  "real_quota_queries_for_this_update": false
 }
