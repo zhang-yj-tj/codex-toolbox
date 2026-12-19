@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "git-publisher",
-  "version": "0.2.6",
-  "description": "Independent GitHub/Gogs/Gitea publishing with encrypted multi-account login, sanitized source-only history, runnable synthetic database examples, approved first publication and persistent automatic updates.",
+  "version": "0.3.0",
+  "description": "Independent GitHub/Gogs/Gitea publishing with encrypted multi-account login, sanitized source-only history, runnable synthetic database examples, approved first publication, persistent automatic updates and manual-only standalone CI by default.",
   "author": {
     "name": "zhang-yj"
   },

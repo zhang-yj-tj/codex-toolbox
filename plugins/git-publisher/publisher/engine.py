@@ -6,6 +6,7 @@ from .state import Store,atomic,digest,lock
 from .remote import Client,Transport,git,slug
 from .sanitize import build,verify_export,findings
 from .policy import scope,unbound_origins,select_targets
+from .ci_policy import MANUAL_ONLY,policy as ci_policy,audit_commit
 
 BEGIN='<!-- git-publisher:begin -->';END='<!-- git-publisher:end -->'
 RULE='''<!-- git-publisher:begin -->
@@ -14,6 +15,8 @@ RULE='''<!-- git-publisher:begin -->
 This project is enrolled in the owner's git-publisher plugin. After completing a requested bug fix or code change and passing the relevant checks, invoke git-publisher `sync_project` for this project without waiting for another reminder. Synchronize all configured and applicable project platforms by default; a user may explicitly select a subset. If only one platform is configured, publish to it. Do not silently skip an unavailable or unbound configured platform. Use the saved per-platform accounts; do not ask for login again unless authentication has actually expired.
 
 Use the independent git-publisher MCP or its packaged main.py JSON CLI. If the MCP is not loaded, inspect plugin health and use its CLI; do not silently switch to the OpenAI GitHub connector or upload source through a browser. Browsers may be used for the user's own login only.
+
+Keep standalone CI workflows manual-only on maintenance publications by default. Preserve release, deployment and security workflows, manual inputs and reusable workflow calls. Git Publisher applies this policy to the sanitized export without modifying the source checkout. Continue running relevant local checks before publishing. Only the owner's explicit project exception may set allow_automatic via set_project_ci_policy. Resolve ambiguous workflows by inspecting their purpose and event declarations; keep the existing branch protections.
 
 New repositories default to public on every platform; use private repositories only when the user explicitly requests them. Preserve the visibility of already enrolled projects and existing repositories. The first publication/repository creation requires the user's approval of the exact sanitized preview, account, repository, platforms, and visibility. Later updates of already approved targets need no repeated approval. Never bypass scan failures, publish original Git history, delete the working database, force-push, overwrite someone else's commits, or claim a partial multi-platform update succeeded everywhere. Every omitted live database needs a runnable synthetic example. Unknown outcomes require readback, not a new publication operation.
 <!-- git-publisher:end -->
@@ -52,19 +55,26 @@ class Engine:
             if BEGIN not in text:
                 atomic(instructions,(text.rstrip()+'\n\n'+RULE).lstrip().encode())
             elif END not in text:raise ValueError('Incomplete git-publisher instruction block; preserve and repair it first')
-            registry['projects'][ident]={'root':str(root),'name':name,'private':private,'github_source':source,'targets':targets,'published':False,'last_commit':None}
+            registry['projects'][ident]={'root':str(root),'name':name,'private':private,'github_source':source,'targets':targets,'published':False,'last_commit':None,'ci_policy':MANUAL_ONLY}
             self.store.save('projects',registry)
             return self.project_status(project)
     def project_status(self,project):
         value=self.registry()['projects'].get(self.ident(project))
         if not value:raise ValueError('PROJECT_NOT_ENROLLED: enroll the requested project before publication')
         missing=unbound_origins(self.store,value['targets'])
-        result={'project':value['root'],'name':value['name'],'private':value['private'],'github_source':value['github_source'],'automatic_sync':True,'targets':value['targets'],'published':False,'unbound_configured_origins':missing}
+        result={'project':value['root'],'name':value['name'],'private':value['private'],'github_source':value['github_source'],'automatic_sync':True,'ci_policy':ci_policy(value),'targets':value['targets'],'published':False,'unbound_configured_origins':missing}
         try:
             chosen=select_targets(self.store,value['targets'],None)
             result['published']=bool(value['last_commit']) and all(t['published'] and t['expected']==value['last_commit'] for t in chosen)
         except ValueError as error:result['configuration_status']=str(error).split(':',1)[0]
         return result
+    def set_ci_policy(self,project,mode):
+        mode=ci_policy({'ci_policy':mode})
+        with lock(self.home):
+            registry=self.registry();entry=registry['projects'].get(self.ident(project))
+            if not entry:raise ValueError('PROJECT_NOT_ENROLLED')
+            entry['ci_policy']=mode;self.store.save('projects',registry)
+            return self.project_status(project)
     def switch(self,account_id,project=None):
         with lock(self.home):
             accounts=self.store.accounts();account=accounts['accounts'].get(account_id)
@@ -176,10 +186,19 @@ class Engine:
                         entry=self.registry()['projects'][ident]
                         selected=select_targets(self.store,entry['targets'],platforms)
                         continue
+                    try:audit_commit(self.shadow(ident),previous['commit'],ci_policy(entry))
+                    except ValueError as error:
+                        if not str(error).startswith('CI_POLICY_BLOCKED:'):raise
+                        reconciled=self.reconcile_locked(previous)
+                        if reconciled['state']=='published':
+                            entry=self.registry()['projects'][ident]
+                            selected=select_targets(self.store,entry['targets'],platforms)
+                            continue
+                        return {**reconciled,'state':'ci_policy_blocked','pending_state':reconciled['state'],'error':str(error),'pending_commit':previous['commit']}
                     return self.public_plan(previous)
             shadow=self.shadow(ident)
             with tempfile.TemporaryDirectory(prefix='publisher-scan-') as temporary:
-                stage=Path(temporary)/'export';scan=build(root,stage,self.known_secrets(),entry['github_source'])
+                stage=Path(temporary)/'export';scan=build(root,stage,self.known_secrets(),entry['github_source'],ci_policy(entry))
                 if not scan['safe']:return {'safe':False,'state':'blocked','scan':scan}
                 targets=[]
                 for registry_index,target in enumerate(entry['targets']):
@@ -197,13 +216,15 @@ class Engine:
                     if not metadata and account.get('credential_source')=='plugin-importer-gogs':raise ValueError('API_TOKEN_REQUIRED: legacy Gogs login is reused for the existing market; add a Gogs API token before creating a new project repository')
                     targets.append({**target,'registry_index':registry_index,'url':url,'create':metadata is None})
                 if entry.get('last_operation') and {t['origin'] for t in self.plan(entry['last_operation'])['targets']}=={t['origin'] for t in targets} and all(t['published'] and t.get('last_tree')==scan['tree_digest'] and t['expected']==entry['last_commit'] for t in targets):
-                    old=self.public_plan(self.plan(entry['last_operation']));return {**old,'unchanged':True,'selected_platforms':[t['origin'] for t in targets]}
+                    old=self.public_plan(self.plan(entry['last_operation']));return {**old,'current_ci_policy':scan['ci_policy'],'unchanged':True,'selected_platforms':[t['origin'] for t in targets]}
                 requires=any(t['create'] or not t['published'] for t in targets)
                 duplicate_audit=self.duplicate_check(project,platforms) if requires else None
                 preview={'name':entry['name'],'private':entry['private'],'github_source':entry['github_source'],'mirror_notice':'non-GitHub targets: 此为镜像站 + GitHub original URL' if entry['github_source'] else 'No GitHub original configured','branch':'main','targets':[{k:v for k,v in t.items() if k!='expected'} for t in targets],'tree_digest':scan['tree_digest'],'file_count':scan['files'],'excluded':scan['excluded'],'database_examples':scan['databases'],'history':'sanitized-only','automatic_updates':True,'scope':'explicit' if platforms is not None else 'all-configured'}
+                preview['ci_policy']=scan['ci_policy']
                 if duplicate_audit:preview['duplicate_check']=duplicate_audit
                 preview['branch']=targets[0]['branch'] if len({t['branch'] for t in targets})==1 else 'per-target'
                 body={'project_id':ident,'tree':scan['tree_digest'],'targets':targets,'selected_platforms':platforms,'epoch':accounts['epoch'],'private':entry['private'],'parent':entry['last_commit']}
+                body['ci_policy']=scan['ci_policy']
                 if duplicate_audit:
                     from .repositories import fingerprint
                     body['duplicate_check']=fingerprint(duplicate_audit)
@@ -220,10 +241,10 @@ class Engine:
                 plan={'operation_id':operation,'plan_hash':digest(preview),'project':str(root),'project_id':ident,'state':'prepared','requires_confirmation':requires,'preview':preview,'manifest':scan['manifest'],'selected_platforms':platforms,'epoch':accounts['epoch'],'targets':targets,'parent':entry['last_commit'],'commit':None,'results':{}}
                 self.save_plan(plan);return self.public_plan(plan)
     def commit(self,plan):
-        current=self.registry()['projects'][plan['project_id']]['last_commit']
+        entry=self.registry()['projects'][plan['project_id']];current=entry['last_commit'];mode=ci_policy(entry)
         if current not in (plan['parent'],plan['commit']):raise ValueError('PUBLISH_HISTORY_CHANGED: prepare a new preview against the current sanitized history')
         if plan['commit']:
-            shadow=self.shadow(plan['project_id']);git(shadow,'cat-file','-e',plan['commit']+'^{commit}');git(shadow,'update-ref','refs/heads/sanitized',plan['commit'])
+            shadow=self.shadow(plan['project_id']);git(shadow,'cat-file','-e',plan['commit']+'^{commit}');audit_commit(shadow,plan['commit'],mode);git(shadow,'update-ref','refs/heads/sanitized',plan['commit'])
             registry=self.registry();registry['projects'][plan['project_id']]['last_commit']=plan['commit'];self.store.save('projects',registry)
             return plan['commit']
         shadow=self.shadow(plan['project_id']);directory=self.home/'exports'/plan['operation_id'];index=self.home/'indexes'/plan['operation_id']
@@ -238,6 +259,7 @@ class Engine:
         args=['-c','user.name=Git Publisher','-c','user.email=publisher@example.invalid','commit-tree',tree]
         if plan['parent']:args+=['-p',plan['parent']]
         commit=git(shadow,*args,'-m','Publish sanitized source '+plan['preview']['tree_digest'][:12]).decode().strip()
+        audit_commit(shadow,commit,mode)
         plan['commit']=commit;self.save_plan(plan)
         git(shadow,'update-ref','refs/heads/sanitized',commit)
         registry=self.registry();registry['projects'][plan['project_id']]['last_commit']=commit;self.store.save('projects',registry)
@@ -249,6 +271,10 @@ class Engine:
             if plan['requires_confirmation'] and confirmation_digest!=plan['plan_hash']:raise ValueError('FIRST_PUBLICATION_APPROVAL_REQUIRED: show the full preview and obtain explicit approval before creating repositories/publishing')
             if self.store.accounts()['epoch']!=plan['epoch']:raise ValueError('ACCOUNT_CHANGED: prepare a new preview with the selected identity')
             self.check_plan_targets(plan)
+            entry=self.registry()['projects'][plan['project_id']]
+            mode=ci_policy(entry)
+            if plan['preview'].get('ci_policy',{}).get('mode')!=mode:
+                raise ValueError('CI_POLICY_CHANGED: prepare a fresh publication under the current project policy')
             if plan['requires_confirmation']:
                 from .repositories import fingerprint
                 report=plan['preview'].get('duplicate_check')
@@ -256,8 +282,8 @@ class Engine:
                 if fingerprint(self.duplicate_check(plan['project'],plan.get('selected_platforms')))!=fingerprint(report):raise ValueError('REPOSITORY_INVENTORY_CHANGED: recheck similar repositories and show a fresh first-publication preview')
             directory=self.home/'exports'/operation_id;verify_export(directory,plan['manifest'],self.known_secrets())
             with tempfile.TemporaryDirectory(prefix='publisher-recheck-') as temporary:
-                fresh=build(plan['project'],Path(temporary)/'export',self.known_secrets(),plan['preview']['github_source'])
-                if not fresh['safe'] or fresh['manifest']!=plan['manifest']:raise ValueError('SOURCE_CHANGED: prepare a new sanitized publication')
+                fresh=build(plan['project'],Path(temporary)/'export',self.known_secrets(),plan['preview']['github_source'],mode)
+                if not fresh['safe'] or fresh['manifest']!=plan['manifest'] or fresh['ci_policy']!=plan['preview']['ci_policy']:raise ValueError('SOURCE_CHANGED: prepare a new sanitized publication')
             self.preflight(plan)
             plan['authorized']=True;self.save_plan(plan)
             commit=self.commit(plan);plan['state']='running';self.save_plan(plan)
@@ -319,6 +345,14 @@ class Engine:
             entry=self.registry()['projects'][plan['project_id']]
             if any(entry['targets'][t['registry_index']]['account_id']!=t['account_id'] for t in plan['targets']):raise ValueError('ACCOUNT_CHANGED: inspect the old operation before using a different identity')
             for number in range(len(plan['targets'])):self.read_target(plan,number)
+            if all(plan['results'][str(number)]['state']=='published' for number in range(len(plan['targets']))):
+                return self.finish(plan)
+            try:audit_commit(self.shadow(plan['project_id']),plan['commit'],ci_policy(entry))
+            except ValueError as error:
+                if str(error).startswith('CI_POLICY_BLOCKED:'):
+                    pending=self.finish(plan)
+                    return {**pending,'state':'ci_policy_blocked','pending_state':pending['state'],'error':str(error),'pending_commit':plan['commit']}
+                raise
             self.preflight(plan,allow_created=True)
             for number,target in enumerate(plan['targets']):
                 if plan['results'][str(number)]['state']=='published':continue

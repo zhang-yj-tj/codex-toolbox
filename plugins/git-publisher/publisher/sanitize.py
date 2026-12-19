@@ -3,6 +3,7 @@ from pathlib import Path
 import hashlib,json,os,re,sqlite3
 from .remote import git
 from .state import atomic,digest
+from .ci_policy import MANUAL_ONLY,inspect_workflows,workflow_path,private_named_workflow,Unsupported
 
 SKIP_DIRS={'.git','.hg','.svn','.venv','venv','node_modules','__pycache__','.pytest_cache','.mypy_cache','.next','dist','build','.ssh','.aws','.azure','.codex','.idea','logs','backups','credentials','sessions','uploads','staging'}
 DB_SUFFIXES={'.db','.sqlite','.sqlite3','.mdb','.accdb','.rdb','.dump','.bak'}
@@ -90,7 +91,7 @@ def example_checks(root,databases,files):
         check_sqlite(values[0],values[1]);covered.append(source)
     return covered
 
-def build(root,destination,known_secrets=(),github_source=None):
+def build(root,destination,known_secrets=(),github_source=None,ci_policy=MANUAL_ONLY):
     root=Path(root).resolve();destination=Path(destination).resolve()
     if not root.is_dir() or destination.is_relative_to(root):raise ValueError('Export must use a separate private staging directory')
     available=None
@@ -123,7 +124,7 @@ def build(root,destination,known_secrets=(),github_source=None):
                     match=re.match(r'\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=',line)
                     if match:environment[match[1]]=''
                 excluded.append({'path':relative,'reason':'private-environment'});continue
-            if PRIVATE_NAMES.search(name) and path.suffix.lower() not in ('.py','.js','.ts','.go','.md') or name.endswith(('.pem','.key','.p12','.pfx','.dpapi','.log')):
+            if PRIVATE_NAMES.search(name) and path.suffix.lower() not in ('.py','.js','.ts','.go','.md') and not workflow_path(relative) or name.endswith(('.pem','.key','.p12','.pfx','.dpapi','.log')):
                 excluded.append({'path':relative,'reason':'credential-or-runtime-file'});continue
             if any(part in ('data','storage','runtime','cache') for part in path.relative_to(root).parts[:-1]) and path.suffix.lower() in ('.json','.jsonl','.csv','.tsv','.txt'):
                 excluded.append({'path':relative,'reason':'private-runtime-data'});continue
@@ -137,7 +138,15 @@ def build(root,destination,known_secrets=(),github_source=None):
             if total>48*1024*1024:raise ValueError('EXPORT_TOO_LARGE: maximum 48 MiB of inspectable source')
     if environment and '.env.example' not in files:files['.env.example']='# Set local values; never commit your real .env\n'+''.join(key+'=\n' for key in sorted(environment))
     if problems:return {'safe':False,'findings':problems[:150],'excluded':excluded,'files':len(files),'databases':databases}
+    for relative,source in files.items():
+        if workflow_path(relative) and PRIVATE_NAMES.search(Path(relative).name):
+            try:private_named_workflow(source)
+            except Unsupported as error:
+                return {'safe':False,'findings':[],'excluded':excluded,'files':len(files),'databases':databases,'error_code':'CI_POLICY_BLOCKED','ci_policy':{'mode':ci_policy,'workflows':[],'blocked':[{'path':relative,'reason':str(error)}]}}
     covered=example_checks(root,databases,files)
+    ci_report=inspect_workflows(files,ci_policy,rewrite=True)
+    if ci_report['blocked']:
+        return {'safe':False,'findings':[],'excluded':excluded,'files':len(files),'databases':covered,'ci_policy':ci_report,'error_code':'CI_POLICY_BLOCKED'}
     if not files:raise ValueError('EMPTY_EXPORT: no inspectable source files')
     if github_source:
         key=next((name for name in files if '/' not in name and name.lower()=='readme.md'),'README.md')
@@ -149,7 +158,7 @@ def build(root,destination,known_secrets=(),github_source=None):
     for relative,text in files.items():
         path=destination/relative;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(text.encode('utf-8'))
     manifest={relative:hashlib.sha256(text.encode()).hexdigest() for relative,text in files.items()}
-    return {'safe':True,'tree_digest':digest(manifest),'manifest':manifest,'excluded':excluded,'files':len(files),'databases':covered,'findings':[]}
+    return {'safe':True,'tree_digest':digest(manifest),'manifest':manifest,'excluded':excluded,'files':len(files),'databases':covered,'findings':[],'ci_policy':ci_report}
 
 def verify_export(directory,manifest,known_secrets=()):
     directory=Path(directory);actual={}

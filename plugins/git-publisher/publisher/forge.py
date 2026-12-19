@@ -4,6 +4,7 @@ from urllib.parse import quote
 from .state import Store,digest,lock
 from .remote import Client,slug
 from .sanitize import findings
+from .ci_policy import MANUAL_ONLY,managed_policy,pr_snapshot,github_workflows,inspect_workflows,require_compliant
 
 FIELDS={
  'issue_create':({'title','body','labels','assignees'}, {'title','body'}),
@@ -52,6 +53,21 @@ def tools():
 class Forge:
     def __init__(self,home,client_factory=Client):self.store=Store(home);self.home=self.store.home;self.client_factory=client_factory
     def client(self,account_id):return self.client_factory(self.store.account(account_id))
+    def merge_policy(self,client,owner,repository,payload,pr):
+        mode=managed_policy(self.store,client.origin,owner,repository)
+        if mode and (pr.get('state')!='open' or pr.get('mergeable') is not True or pr.get('head',{}).get('sha')!=payload['sha'] or pr.get('draft') is True or pr.get('mergeable_state')!='clean'):
+            raise ValueError('CI_POLICY_PR_UNVERIFIED: PR protection or merge readiness is unresolved')
+        if mode!=MANUAL_ONLY:return {'mode':mode} if mode else None
+        path=repo_path(owner,repository)
+        snapshot=pr_snapshot(pr,payload['sha'])
+        report=require_compliant(inspect_workflows(github_workflows(client,path,snapshot)))
+        # The test merge tree is immutable, but the base and head refs are not.
+        # Re-read the actual PR and base branch just before sending the merge.
+        current=client.request(path+'/pulls/'+str(payload['number']))
+        branch=client.request(path+'/git/ref/heads/'+ref(snapshot['branch']))
+        if pr_snapshot(current,payload['sha'])!=snapshot or not isinstance(branch,dict) or branch.get('object',{}).get('sha')!=snapshot['base']:
+            raise ValueError('CI_POLICY_PR_UNVERIFIED: PR or base changed during workflow inspection')
+        return {**report,'merge_snapshot':snapshot}
     def dispatch(self,name,args):
         args=dict(args)
         if name=='prepare_forge_action':return self.prepare(**args)
@@ -130,12 +146,14 @@ class Forge:
         client=self.client(account_id);base=repo_path(owner,repository)
         if not kind.startswith('issue_') and client.provider!='github':raise ValueError('UNSUPPORTED_PROVIDER: PR/branch/release/CI mutations require GitHub')
         snapshot=None
+        ci_report=None
         if kind=='issue_close':
             path=base+'/issues/'+str(payload['number']);snapshot=client.request(path)
             snapshot['_comments_digest']=digest(client.pages(path+'/comments'))
         if kind=='pr_merge':
             snapshot=client.request(base+'/pulls/'+str(payload['number']))
             if snapshot['head']['sha']!=payload['sha'] or snapshot.get('state')!='open' or snapshot.get('mergeable') is not True:raise ValueError('PR_HEAD_OR_MERGEABILITY_CHANGED: inspect again; do not force merge')
+            ci_report=self.merge_policy(client,owner,repository,payload,snapshot)
         if kind.startswith('run_'):snapshot=client.request(base+'/actions/runs/'+str(payload['number']))
         intent={'account_id':account_id,'owner':slug(owner),'repository':slug(repository),'kind':kind,'payload':payload,'request_id':request_id}
         ident=digest(intent)
@@ -149,6 +167,7 @@ class Forge:
                 return self.preview(existing)
             self.store.save('action_requests/'+request_key,{'operation_id':ident})
             record={**intent,'operation_id':ident,'state':'prepared','snapshot':snapshot,'requested_scope':requested_scope,'account_epoch':self.store.accounts()['epoch'],'created_at':time.time(),'result':None}
+            if ci_report is not None:record['ci_policy']=ci_report
             self.store.secure_save(ident,record);return self.preview(record)
     def preview(self,record):return {k:v for k,v in record.items() if k!='snapshot'}
     def marker(self,record):return '<!-- git-publisher-op:'+record['operation_id']+' -->'
@@ -238,6 +257,13 @@ class Forge:
             if existing:
                 if problem:return self.finish_problem_write(record,client)
                 record.update(state='completed',result=existing);self.store.secure_save(operation_id,record);return self.preview(record)
+            if record['kind']=='pr_merge':
+                owner=record['owner'];repository=record['repository'];p=record['payload'];path=repo_path(owner,repository)
+                if managed_policy(self.store,client.origin,owner,repository):
+                    current=client.request(path+'/pulls/'+str(p['number']))
+                    report=self.merge_policy(client,owner,repository,p,current)
+                    if report['mode']==MANUAL_ONLY and record.get('ci_policy')!=report:
+                        raise ValueError('CI_POLICY_PR_CHANGED: prepare a fresh PR merge action against the inspected test merge tree')
             record['state']='executing';self.store.secure_save(operation_id,record)
             try:self.send(record,client)
             except (ValueError,OSError):pass

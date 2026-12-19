@@ -16,7 +16,9 @@ python main.py bundle --output dist
 
 生成的 `dist/codex-toolbox-0.2.0.zip` 是完整源码便携包，仍需要 Python，包含桌面与 CLI。不是独立 `.exe`。打包器从管理插件 manifest 读取版本命名；提升版本时同步 `toolbox.__version__` 和 catalog。
 
-发布流程：创建与产品版本一致的 tag（首版 `v0.1.0`），推送后 Release workflow 校验、测试、打包并上传 ZIP 和 SHA256SUMS。workflow 只在版本 tag 执行时具有 contents:write；CI 为只读。
+独立 CI 校验仅保留手动运行，不在 push、PR 或定时事件中自动触发。本机提交前的校验和测试仍按上述命令执行。Git 发布器的新旧登记项目沿用这个默认策略，明确指定的项目例外另行保存；混合用途工作流需确认用途并保留部署、发布及安全语义。
+
+发布流程：创建与产品版本一致的 tag（首版 `v0.1.0`），推送后 Release workflow 校验、测试、打包并上传 ZIP 和 SHA256SUMS。这个版本包发布流程保留；workflow 只在版本 tag 执行时具有 contents:write；独立 CI 为只读。
 
 本工具库通过 Git 发布器同步所有者已确认的长期平台清单，默认包含 Gogs 主源与 GitHub 既有仓库。仅在用户明确指定时临时选择平台子集；首次设置仅保存选定平台和账号。发布前运行本地校验、测试与打包，并分别核对本次所选远端的精确提交。Gogs 仍是唯一安装主源。公开 Git 仓库不自动等于 OpenAI 公共插件目录上架；公共目录需另外申请并遵守相关审核要求。
 

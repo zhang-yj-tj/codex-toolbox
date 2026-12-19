@@ -6,6 +6,7 @@ from .remote import git,slug,Client,Transport
 from .policy import scope
 from .sanitize import findings
 from .state import Store,digest,lock,default_home
+from .ci_policy import audit_commit
 
 def market_account():
     account={'provider':'gogs','origin':ORIGIN,'login':USERNAME,'credential_source':'plugin-importer-gogs','token':password()}
@@ -99,8 +100,9 @@ def publish(repository_root,home=None,platforms=None,client_factory=Client,trans
             selected.append((account,verified))
         from .market_review import audit
         audit(repo,commit,[target['remote_head'] for account,target in selected],store.secrets())
+        ci_report=audit_commit(repo,commit)
         changed=False
-        receipt={'published':False,'state':'running','commit':commit,'repository_root':str(repo),'source':SOURCE,'scope':'explicit' if platforms is not None else 'all-configured','selected_platforms':[choice['origin'] for choice in choices],'targets':frozen or [target for account,target in selected],'results':results,'transport':'git-publisher'}
+        receipt={'published':False,'state':'running','commit':commit,'repository_root':str(repo),'source':SOURCE,'scope':'explicit' if platforms is not None else 'all-configured','selected_platforms':[choice['origin'] for choice in choices],'targets':frozen or [target for account,target in selected],'results':results,'transport':'git-publisher','ci_policy':ci_report}
         store.save('marketplace-publication',receipt)
         for account,target in selected:
             origin=target['origin'];before=target['remote_head'];url=target['url'];branch=target['branch']

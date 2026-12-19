@@ -21,6 +21,7 @@ def tools():
       tool('reuse_github_cli_login','Reuse the official local GitHub CLI credential, validate the actual identity and save encrypted. Does not change an existing default identity or publication scope.',{'expected_login':s}),
       tool('enroll_project','On first explicit publication request, register this project and every confirmed publication platform. New repositories default to public; private=true is allowed only on the user\'s explicit private-repository request. Persist an AGENTS.md rule for automatic updates after future verified fixes. Derive GitHub original URL from its target when configured; otherwise use an actual original if known. No remote write.',{'project':s,'name':s,'private':{'type':'boolean','default':False,'description':'Public by default. Set true only when the user explicitly requests a private repository.'},'github_source':s},['project','name']),
       tool('project_status','Read project targets and continuous-publication enrollment.',{'project':s},['project'],True),
+      tool('set_project_ci_policy','Persist an explicitly requested project CI policy in the private publisher registry. Default manual_only disables automatic standalone CI in publications. allow_automatic is only for the owner’s explicit project exception. No remote write.',{'project':s,'mode':{'type':'string','enum':['manual_only','allow_automatic']}},['project','mode']),
       tool('scan_project','Build and scan a temporary source-only export; no upload, original database deletion, Git history copy or browser.',{'project':s},['project'],True),
       tool('create_database_example','Read only SQLite table metadata, generate new synthetic rows and a double-click main.py example, validate it in memory, and register its paths. Never reads/copies live application rows or overwrites an existing example.',{'project':s,'database':s,'output':s},['project','database']),
       tool('prepare_publish','Scan/freeze source and verify every confirmed applicable target by default. Use platforms (provider names or exact origins) only for an explicit subset. No remote mutation.',{'project':s,'platforms':platforms},['project']),
@@ -90,12 +91,14 @@ def dispatch(home,name,args):
         return market_dispatch(home,name,args)
     if name=='scan_project':
         from publisher.sanitize import build
+        from publisher.ci_policy import policy as ci_policy
         with tempfile.TemporaryDirectory(prefix='publisher-inspect-') as temporary:
-            result=build(engine.root(args['project']),Path(temporary)/'export',engine.known_secrets());result.pop('manifest',None);return result
+            project=args['project'];registered=engine.registry()['projects'].get(engine.ident(project),{})
+            result=build(engine.root(project),Path(temporary)/'export',engine.known_secrets(),ci_policy=ci_policy(registered));result.pop('manifest',None);return result
     if name=='create_database_example':
         from publisher.examples import create
         with lock(home):return create(engine.root(args['project']),args['database'],args.get('output'),engine.known_secrets())
-    methods={'switch_account':engine.switch,'enroll_project':engine.enroll,'project_status':engine.project_status,'prepare_publish':engine.prepare,'publish_project':engine.execute,'sync_project':engine.sync,'publication_status':engine.status,'resume_publication':engine.resume,'check_similar_repositories':engine.duplicate_check,'bind_existing_repository':engine.bind_repository}
+    methods={'switch_account':engine.switch,'enroll_project':engine.enroll,'project_status':engine.project_status,'set_project_ci_policy':engine.set_ci_policy,'prepare_publish':engine.prepare,'publish_project':engine.execute,'sync_project':engine.sync,'publication_status':engine.status,'resume_publication':engine.resume,'check_similar_repositories':engine.duplicate_check,'bind_existing_repository':engine.bind_repository}
     if name in methods:return methods[name](**args)
     from publisher.forge import Forge
     return Forge(home).dispatch(name,args)

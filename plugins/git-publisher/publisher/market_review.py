@@ -3,6 +3,7 @@ from pathlib import Path
 import hashlib,json,re
 from .remote import git
 from .sanitize import PATTERNS,DB_SUFFIXES,TEXT_SUFFIXES,SKIP_DIRS,PRIVATE_NAMES,findings
+from .ci_policy import workflow_path,private_named_workflow,Unsupported
 
 BASE='66c9470a501fcf7db5ad8e56c63fa3650929b6a8'
 ARCHIVES=json.loads(Path(__file__).with_name('market-archives.json').read_text(encoding='utf-8'))['archives']
@@ -24,7 +25,7 @@ def objects(repo,lines):
 
 def scan_path(path):
     relative=Path(path);name=relative.name;parts=relative.parts;ext=relative.suffix.lower()
-    if any(part in SKIP_DIRS for part in parts[:-1]) or (PRIVATE_NAMES.search(name) and ext not in ('.py','.pyi','.js','.mjs','.cjs','.ts','.tsx','.jsx','.go','.md')) or (any(part in ('data','storage','runtime','cache') for part in parts[:-1]) and ext in ('.json','.jsonl','.csv','.tsv','.txt')) or ext in DB_SUFFIXES or ext in ('.dpapi','.pem','.key','.p12','.pfx','.log') or name.startswith('.env') and not name.endswith(('.example','.sample','.template')):
+    if any(part in SKIP_DIRS for part in parts[:-1]) or (PRIVATE_NAMES.search(name) and ext not in ('.py','.pyi','.js','.mjs','.cjs','.ts','.tsx','.jsx','.go','.md') and not workflow_path(path)) or (any(part in ('data','storage','runtime','cache') for part in parts[:-1]) and ext in ('.json','.jsonl','.csv','.tsv','.txt')) or ext in DB_SUFFIXES or ext in ('.dpapi','.pem','.key','.p12','.pfx','.log') or name.startswith('.env') and not name.endswith(('.example','.sample','.template')):
         raise ValueError('MARKETPLACE_SENSITIVE_PATH: '+path)
     if ext not in TEXT_SUFFIXES and ext not in ('.diff','.zip','.tgz','.whl','') and name not in ('.gitignore','.gitattributes'):
         raise ValueError('MARKETPLACE_FILE_UNINSPECTABLE: '+path)
@@ -91,6 +92,9 @@ def audit(repo,head,remote_heads,secrets):
             if not kinds:continue
             if line in previous or hashlib.sha256(line.strip().encode()).hexdigest() in FIXTURES.get(path,[]):continue
             raise ValueError('MARKETPLACE_SCAN_REVIEW_REQUIRED: '+path+':'+str(item['line'])+' '+','.join(sorted(kinds)))
+        if workflow_path(path) and PRIVATE_NAMES.search(Path(path).name):
+            try:private_named_workflow(text)
+            except Unsupported as error:raise ValueError('MARKETPLACE_SENSITIVE_PATH: '+path+': '+str(error)) from None
     # Review new commit messages as well as file contents, including empty
     # commits. The old public history remains subject to strong indicators
     # and matching saved credentials.

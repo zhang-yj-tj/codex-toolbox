@@ -16,6 +16,22 @@ MCP 尚未加载时，复用实际安装目录 ENTRY 的同一 CLI；保存不�
 
 调用 `python -B ENTRY --request REQUEST.json`。登录令牌不进入该文件。自定义 `--home` 必须在源码目录之外；验收使用临时 home，不能使用真实 Codex 安装来替代隔离测试。普通用户直接双击主入口即可，不要求先打开终端登录。
 
+## 0.3.0 独立 CI 策略
+
+`project_status` 返回 `ci_policy`，老登记未存字段时取 `manual_only`。已登记项目例外只依照所有者明确要求持久保存：
+
+```json
+{"name":"set_project_ci_policy","arguments":{"project":"D:/example/project","mode":"allow_automatic"}}
+```
+
+将 mode 改为 `manual_only` 即恢复默认规则。设置操作只写私有项目登记，改变后先重新准备未执行计划。`scan_project` 和 `prepare_publish` 的 `ci_policy` 报告列出工作流路径、调整前后事件和仍存在的自动事件。无变动同步复用已发布回执，另附 `current_ci_policy`，避免篡改原计划摘要。若 `CI_POLICY_BLOCKED` 或 `ci_policy_blocked`，读取报告路径与原因，处理真实 YAML 或用途，再准备；对已冻结的旧部分发布，保留原操作及提交，核对实际远端，当前版本不自动取消或重写旧回执，未获所有者明确例外时不重推不合规的旧提交。
+
+检查范围为 `.github/workflows/` 直属 `.yml`、`.yaml` 文件，支持简单 `on` 标量、单行列表、缩进列表或 block mapping；保留 `workflow_dispatch` 原输入和 `workflow_call` 的原声明。识别结合工作流与 job 名称、常见 CI 命令以及发布、部署、安全 action、命令、权限等特征。复杂 flow map、多文档、重复键、事件或 job 锚点/别名、无法确认用途的自动工作流、混合职责或不可检查内容作为技术阻塞返回。分类是有界静态检查，任意脚本或第三方 action 的内部行为无法仅靠 YAML 可靠证明。明确独立 CI 的自动事件才会调整；明确保护用途的工作流保持原样并列出实际事件。源文件先过原有敏感信息扫描，导出使用独立副本，运行相关本地测试的规则照常执行。
+
+市场使用实际同源冻结 commit 的 Git 树进行策略审核；PR 使用 GitHub `merge_commit_sha` 代表的试合并提交，核对父提交与 base/head SHA，逐层读取树并验证 workflow blob SHA，准备后发送前再次核对 PR 和 base 分支。只有 GitHub 报告 clean、mergeable=true 的受管理 PR 可继续；未管理仓库仍走原明确写操作路径。GitHub 合并 API 原子绑定 head SHA，最后一次读回与合并之间仍存在 base SHA 远端并发变化窗口。平台权限和分支保护照常执行。仓库级 Actions、required checks、邮件设置、历史远端分支及运行中的 Actions 均由平台原配置管理。
+
+创建或重开 PR 前按 Skill 核对受管理仓库当前真实 base/head 的 workflow 配置。试合并门禁只能约束本插件发送的合并请求；旧默认分支配置以及此前 PR 创建、同步或重开所产生的运行可能已经触发，平台既有规则与外部操作继续独立生效。
+
 私有状态默认在当前用户 LOCALAPPDATA/CodexToolbox/git-publisher：accounts.dpapi 共用多账号，publication-platforms.json 保存已确认平台实例/身份引用，projects.json 保存项目登记，plans 保存回执，exports 保存不可变脱敏副本，history 保存独立 Git 历史。更新不清理任何旧回执或凭据。DPAPI 不可用保留旧文件，不能改成明文或反复覆盖密码。认证过期不会自动注销。
 
 第一次发布只从扫描通过的当前源码建立提交；后续提交以独立历史为父级。原 .git 不导入，不能把旧密码、作者邮箱和数据库随历史推上去。远端有外部提交即拒绝覆盖；Git 的非强制 ref 更新和 owner/name 唯一键用于重复/响应丢失处理。多个平台无法跨服务原子提交，必须逐一报告。

@@ -1,3 +1,30 @@
+# git-publisher 0.3.0：独立 CI 默认手动触发
+
+所有者本次要求所有插件维护的项目均默认不触发自动校验。Git 发布器在新旧项目登记、普通发布及同步、市场发布和受管理 GitHub PR 合并入口中落实独立 CI 的 `manual_only` 策略。依据已授权的当前任务维护范围，保留本机发布前检查和已识别的发布、部署、安全工作流，允许原手动参数及 `workflow_call` 显式复用接口。普通项目例外仅按所有者明确要求保存至私有登记；市场同历史目标始终应用默认设置。
+
+## 最终调用链及范围
+
+manifest、MCP、Skill 与引用 → main.py 的 MCP/JSON CLI → engine/sanitize/ci_policy（新旧登记缺省、原文敏感检查、有限 YAML 识别、导出副本、计划及摘要复查、已冻结 Git 提交检查）；marketplace/market_review/ci_policy（冻结同源 commit、原有对象敏感检查和 CI 声明审核）；forge/ci_policy（受管理目标匹配、GitHub 实际试合并提交的 base/head 父提交、Git 树、blob 身份及发送前复核）。普通项目 AGENTS 追加策略，旧登记无需批量迁移。工作流文件名含 secret 等字样时仍检查实际原文，保留已识别的安全工作流。旧未完成的发布若当前策略不允许冻结提交，则只读调和已发布目标，保留原回执和历史，未获明确例外不推送该提交。已准备但未执行的旧预览需重新生成。
+
+YAML 只支持有界的简单 `on` 声明及可检查 job 定义，以工作流/job 标识、命令及权限等静态特征判断；用途不明、混合职责、复杂声明或不可核实内容直接返回路径和技术原因。不会通过 skip-ci、删除工作流、修改分支保护、关闭 Actions、自动取消运行或更改账号通知设置来满足策略。GitHub PR 要求受管理目标的实际合并状态 clean 和 mergeable=true；合并 API 只原子比较 head SHA，base 在最后读回后仍可能并发变更。范围为登记目标与固定/已绑定市场仓库的 GitHub Actions `workflow` 声明，其他远端分支、外部 CI、平台内建检查、任意脚本内部行为及平台之外的操作不在自动覆盖范围。
+
+| ID | 最终位置与处理 | 所有者决定 |
+|---|---|---|
+| GIT-CI-01 | 新增自动技术规则；ci_policy、engine、sanitize、marketplace、forge。默认关闭独立 CI 自动事件，明确项目例外可保存；未知用途报告技术阻塞，没有人工作为绕过条件 | 本次明确要求插件维护项目默认停用自动校验 |
+| GIT-PLATFORMS-01 / GIT-CREATE-01 | 保留既有长期平台清单确认、首次建仓/新增目标的原预览批准；首次预览新增实际 CI 报告 | 既有长期平台和首次发布决定适用 |
+| GIT-ACCOUNT-01 / GIT-AUTH-01 / GIT-UPDATE-01 | 保留既有明确切号/退出范围、实际身份认证、已授权修复通过本机检查后的默认全目标持续同步 | 既有账号复用、持续同步及明确单次范围决定适用 |
+| GIT-HISTORY-01 / GIT-DATA-01 / GIT-MIRROR-01 | 保留独立脱敏历史、合成示例、市场同源快进和真实原站/镜像标识；追加原文检查后导出适配及冻结提交核验 | 本次策略要求和既有隐私、原站及快进发布决定 |
+| FEEDBACK-OPEN-01 / FEEDBACK-CLOSE-01 | 保留问题自动反馈、补充后读回 open 及实测关闭 | 既有已取消人工断点的 Issue 决定 |
+| GIT-PR-01 | 明确要求协作写操作的原边界保留；受管理仓库增加实际合并树核验和保护状态检查，既有未知回执只读调和 | 既有 PR 写操作范围与本次 CI 规则 |
+
+保留既有两类包内人工审批（长期平台确认、首次发布或新增目标确认），新增 0、删除 0、待决 0。运行 Skill 的 `allow_implicit_invocation=true`；无新增第三方依赖、后台监视、安装、账号配置或权限改动。未使用真实远端测试建仓、PR 合并或触发 Actions。
+
+## 验证
+
+Windows 隔离 DPAPI 与本地真实 Git 裸仓定向回归 14 项通过，覆盖工作流标量/列表/块映射与手动输入，明示的 release/security、未知和混合职责，原文敏感检查、新旧登记、明确例外、导出和原文件保留、重复同步、预览策略漂移、旧部分发布冻结、市场实际 commit gate，以及 GitHub 协议形状的真实对象身份检查 fixture（试合并父提交、树、blob、base 变化、受管与未受管目标、旧回执与分支保护状态）。在沙箱中首次运行 DPAPI 受限，获准使用宿主 DPAPI 的隔离运行通过。真实账户平台和 PR 写入未做测试；本机安装及宿主加载状态需另行核对。
+
+最终完整回归 369 项中 367 通过、2 环境跳过，0 失败/错误，405.819 秒，退出码 0。Skill 结构和隐式调用检查通过；冻结源码的实际 stdio initialize/health 均为 0.3.0，tools/list 包含 set_project_ci_policy。后续只补验证记录及目录锁；提交归档与逐平台发布读回另行核对，不进行云端 CI 或本机缓存更新。
+
 # git-publisher 0.2.6：公开 Gogs 仓库读取
 
 Issue #18：共享 Gogs 登录可通过账号 probe 核验身份，公开市场 repository_read(tree, ref=main) 却返回 API_TOKEN_REQUIRED。线上只读请求实测，公开仓库元数据 API 返回 200、private=false，tree 与 contents API 返回 401，README API 返回 404，公开 Git 上传包广告返回 200。Gogs 0.14.4 的路由注册源码确认元数据 GET 单独公开、contents/tree 属于 reqToken 路由组；仓库大小经 git-module 转换为字节。
