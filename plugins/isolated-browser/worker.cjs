@@ -48,15 +48,64 @@ function record(s, category, value) {
 function summary(s) {return {session_id:s.id,pages:[...s.pages].filter(([,p])=>!p.isClosed()).map(([page_id,p])=>({page_id,url:redact(p.url())})),output_dir:s.dir,closed:!!s.closed};}
 function har(s){return {log:{version:'1.2',creator:{name:'isolated-browser',version:'0.1.2'},entries:[...s.requests.values()].map(({row:r})=>({startedDateTime:new Date(r.started).toISOString(),time:-1,request:{method:r.method,url:r.url,httpVersion:'',headers:Object.entries(r.headers||{}).map(([name,value])=>({name,value})),queryString:[],cookies:[],headersSize:-1,bodySize:r.post_data?.length||0,postData:r.post_data?{mimeType:'',text:r.post_data}:undefined},response:{status:r.status||0,statusText:'',httpVersion:'',headers:Object.entries(r.response_headers||{}).map(([name,value])=>({name,value})),cookies:[],content:{size:r.body_bytes||0,mimeType:r.response_headers?.['content-type']||'',comment:r.body_skipped||'Body obtainable through the network tool'},redirectURL:'',headersSize:-1,bodySize:r.body_bytes||-1},cache:{},timings:{send:-1,wait:-1,receive:-1}}))}};}
 function writeHar(s){const file=path.join(s.dir,'network.har');fs.writeFileSync(file,JSON.stringify(redact(har(s))));return file;}
-function cookies(rows) {
-  return rows.filter(r=>!r.expirationDate || r.expirationDate>Date.now()/1000).map(r=>{
-    const c={name:r.name,value:r.value,httpOnly:!!r.httpOnly,secure:!!r.secure,sameSite:{no_restriction:'None',lax:'Lax',strict:'Strict'}[r.sameSite] || 'Lax'};
-    if(r.hostOnly) c.url=(r.secure?'https://':'http://')+r.domain.replace(/^\./,'')+r.path;
-    else {c.domain=r.domain;c.path=r.path;}
-    if(r.expirationDate)c.expires=r.expirationDate;
-    if(r.partitionKey?.topLevelSite)c.partitionKey=r.partitionKey.topLevelSite;
-    return c;
-  });
+function cookieIdentity(c) {
+  return JSON.stringify([c.name,c.domain,c.path,c.partitionKey||null,c.partitionKey?c._crHasCrossSiteAncestor??true:null]);
+}
+async function importCookies(context, rows, snapshot) {
+  const diagnostics={
+    snapshot_revision:snapshot.revision,
+    received_count:snapshot.received_cookie_count,
+    snapshot_valid_count:rows.length,
+    snapshot_skipped_counts:snapshot.skipped_cookie_counts,
+    imported_count:0,expired_count:0,duplicate_count:0,browser_rejected_count:0,browser_adjusted_count:0
+  };
+  const candidates=new Map(),now=Date.now()/1000;
+  for(const r of rows){
+    const session=r.session??r.expirationDate===undefined;
+    if(!session&&r.expirationDate<=now){diagnostics.expired_count++;continue;}
+    const hostOnly=r.hostOnly??!r.domain.startsWith('.');
+    const domain=(hostOnly?'':'.')+r.domain.replace(/^\./,'');
+    const c={name:r.name,value:r.value,domain,path:r.path,httpOnly:!!r.httpOnly,secure:!!r.secure};
+    const sameSite={no_restriction:'None',lax:'Lax',strict:'Strict'}[r.sameSite];
+    if(sameSite)c.sameSite=sameSite;
+    if(!session)c.expires=r.expirationDate;
+    if(r.partitionKey?.topLevelSite){
+      c.partitionKey=r.partitionKey.topLevelSite;
+      c._crHasCrossSiteAncestor=r.partitionKey.hasCrossSiteAncestor??true;
+    }
+    const key=cookieIdentity(c);
+    if(candidates.has(key))diagnostics.duplicate_count++;
+    candidates.set(key,c);
+  }
+  // Chromium may reject a batch because of one malformed cookie. Split only
+  // failed batches, then read back records and report counts without credentials.
+  async function addBatch(batch){
+    try{await context.addCookies(batch);}
+    catch{
+      if(batch.length===1)return;
+      const midpoint=Math.floor(batch.length/2);
+      await addBatch(batch.slice(0,midpoint));
+      await addBatch(batch.slice(midpoint));
+    }
+  }
+  const values=[...candidates.values()];
+  for(let i=0;i<values.length;i+=128)await addBatch(values.slice(i,i+128));
+  const accepted=new Map((await context.cookies()).map(c=>[cookieIdentity(c),c]));
+  let missing=0;
+  for(const [key,c] of candidates){
+    const got=accepted.get(key);
+    if(!got||got.value!==c.value){missing++;continue;}
+    if(got.httpOnly!==c.httpOnly||got.secure!==c.secure||
+       (c.sameSite&&got.sameSite!==c.sameSite)||
+       Math.abs(got.expires-(c.expires??-1))>1){
+      diagnostics.browser_adjusted_count++;
+    }else diagnostics.imported_count++;
+  }
+  diagnostics.browser_rejected_count=missing;
+  diagnostics.state=diagnostics.received_count===0?'empty_snapshot':
+    diagnostics.imported_count===diagnostics.received_count?'complete':
+    diagnostics.imported_count?'partial':'no_cookies_imported';
+  return diagnostics;
 }
 function attachPage(s, page) {
   if(s.attachments.has(page))return s.attachments.get(page);
@@ -82,11 +131,18 @@ function attachPage(s, page) {
   cdp.on('Network.responseReceivedExtraInfo',e=>record(s,'network-extra',{page_id:pid,...e}));
   })();s.attachments.set(page,pending);return pending;
 }
-async function create(p) {
+function creationRequest(p){
   if(!tickets.has(p.session_ticket) || (!creations.has(p.session_ticket) && Date.now()-tickets.get(p.session_ticket)>600000))throw Error('PREPARE_SESSION_REQUIRED: use this conversation own server-generated ticket');
   if(!p.request_id)throw Error('Stable request_id required');
-  const signature=hash({...p,cookies:undefined,cookie_revision:undefined});
-  if(creations.has(p.session_ticket)){const previous=creations.get(p.session_ticket);if(previous.signature!==signature)throw Error('REQUEST_CONFLICT');return previous.promise;}
+  const {cookies,cookie_revision,cookie_snapshot,...callerParams}=p;
+  const signature=hash(Object.fromEntries(Object.entries(callerParams).sort(([a],[b])=>a.localeCompare(b))));
+  const previous=creations.get(p.session_ticket);
+  if(previous&&previous.signature!==signature)throw Error('REQUEST_CONFLICT');
+  return {signature,previous};
+}
+async function create(p) {
+  const {signature,previous}=creationRequest(p);
+  if(previous)return previous.promise;
   if([...sessions.values()].filter(s=>!s.closed).length+pendingCreates>=16)throw Error('SESSION_LIMIT: close an owned session before allocating more');
   pendingCreates++;
   let ownedServer,timedOut=false,timer;
@@ -108,7 +164,8 @@ async function create(p) {
     sessions.set(sid,s);
     s.extensionCapable=!!p.enable_extensions;
     try {
-      if(p.cookies?.length)await context.addCookies(cookies(p.cookies));
+      if(p.cookie_snapshot)s.cookieImport=await importCookies(context,p.cookies||[],p.cookie_snapshot);
+      s.cookieSnapshotTime=p.cookie_revision||null;
       context.on('request', req=>{
         const rid=id();s.requestIds.set(req,rid);
         if(s.requests.size>=10000){s.droppedRequests++;return;}
@@ -130,7 +187,7 @@ async function create(p) {
       context.on('page',page=>attachPage(s,page).catch(()=>record(s,'errors',{error:'page instrumentation unavailable'})));
       for(const existing of context.pages())await attachPage(s,existing);
       const page=context.pages()[0]||await context.newPage();await attachPage(s,page);
-      return {...summary(s),session_key:key,extension_capable:!!p.enable_extensions,source_id:p.source_id||null,cookie_snapshot_time:p.cookie_revision||null,notice:'Independent Chromium process and context. Website account/server-side changes can still affect sessions sharing that account.'};
+      return {...summary(s),session_key:key,extension_capable:!!p.enable_extensions,source_id:p.source_id||null,cookie_snapshot_time:s.cookieSnapshotTime,cookie_import:s.cookieImport||null,notice:'Independent Chromium process and context. Website account/server-side changes can still affect sessions sharing that account.'};
     } catch(e){sessions.delete(sid);await server.kill();throw e;}
   })();
   building.catch(()=>{ownedServer?.kill().catch(()=>{});});
@@ -199,6 +256,7 @@ async function act(s,p) {
 }
 async function call(name,p){
   if(name==='prepare_session'){for(const [key,created]of tickets)if(!creations.has(key)&&Date.now()-created>600000)tickets.delete(key);if(tickets.size>1000)throw Error('TICKET_LIMIT');const ticket=crypto.randomBytes(32).toString('hex');tickets.set(ticket,Date.now());return {session_ticket:ticket,expires_in_seconds:600,notice:'Keep this ticket within this conversation. Identical human-chosen request IDs in different conversations never share a browser.'};}
+  if(name==='resume_creation'){const {previous}=creationRequest(p);return previous?{found:true,session:await previous.promise}:{found:false};}
   if(name==='new_session')return create(p);
   const s=checked(null,p);
   if(name==='close_session'){
@@ -210,7 +268,7 @@ async function call(name,p){
   if(s.closed && name!=='session_status' && name!=='downloads')throw Error('SESSION_CLOSED');
   if(name==='media_streams')return media.inspect(s,PYTHON,p);
   if(name==='list_addons')return addons.list(s);
-  if(name==='session_status')return {...summary(s),downloads:[...s.downloads.values()].map(({abort,...v})=>redact(v)),capture:{requests:s.requests.size,dropped:s.droppedRequests,body_bytes:s.bodyBytes,body_limit_bytes:s.bodyLimit},pending_dialogs:[...s.dialogs].map(([page_id,d])=>({page_id,type:d.type(),message:redact(d.message())}))};
+  if(name==='session_status')return {...summary(s),cookie_snapshot_time:s.cookieSnapshotTime,cookie_import:s.cookieImport||null,downloads:[...s.downloads.values()].map(({abort,...v})=>redact(v)),capture:{requests:s.requests.size,dropped:s.droppedRequests,body_bytes:s.bodyBytes,body_limit_bytes:s.bodyLimit},pending_dialogs:[...s.dialogs].map(([page_id,d])=>({page_id,type:d.type(),message:redact(d.message())}))};
   if(name==='network'){
       if(p.network_id){const e=s.requests.get(p.network_id);if(!e)throw Error('REQUEST_NOT_OWNED');const value={...e.row,body_base64:e.body?.toString('base64')};return p.raw?{private_capture:value}:redact({...e.row,body_preview:e.body?.subarray(0,12000).toString('utf8')});}
     const start=p.offset||0;return {requests:[...s.requests.values()].slice(start,start+100).map(e=>redact(e.row)),total:s.requests.size,offset:start,dropped:s.droppedRequests,log:path.join(s.dir,'network.jsonl')};

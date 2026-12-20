@@ -43,19 +43,20 @@ class IsolatedProtocolTests(unittest.TestCase):
 const fs=require('fs'),vm=require('vm'),nodeCrypto=require('crypto');let listener,filter,posted,readCount=0;
 const pairing={endpoint:'http://127.0.0.1:12345',source_id:'a'.repeat(32),secret:'fixture-pair-secret-'.repeat(3),store_id:'chosen-store'};
 const event=()=>({addListener:f=>{}});
-const api={storage:{local:{get:async()=>({pairing}),set:async()=>{}}},cookies:{getAll:async f=>{filter=f;readCount++;return [{name:'s',value:'fixture-cookie',domain:'localhost',path:'/'}]},onChanged:event()},alarms:{onAlarm:event(),create:()=>{}},action:{onClicked:event()},runtime:{id:'a'.repeat(32),getURL:()=> 'chrome-extension://'+'a'.repeat(32)+'/',onStartup:event(),onInstalled:event(),onMessage:{addListener:f=>listener=f},openOptionsPage:()=>{}}};
+const api={storage:{local:{get:async()=>({pairing}),set:async()=>{}}},cookies:{getAll:async f=>{filter=f;readCount++;return [{name:'s',value:'fixture-cookie',domain:'localhost',path:'/',storeId:'chosen-store'}]},getAllCookieStores:async()=>[{id:'chosen-store'}],onChanged:event()},alarms:{onAlarm:event(),get:async()=>null,create:()=>{}},action:{onClicked:event()},runtime:{id:'a'.repeat(32),getURL:()=> 'chrome-extension://'+'a'.repeat(32)+'/',onStartup:event(),onInstalled:event(),onMessage:{addListener:f=>listener=f},openOptionsPage:()=>{}}};
 const scope={browser:api,URL,setTimeout,clearTimeout,AbortSignal,crypto:nodeCrypto.webcrypto,TextEncoder,btoa,fetch:async(url,options)=>{posted={url,options};
 if(options.body.includes('fixture-cookie')||JSON.stringify(options.headers).includes(pairing.secret))throw Error('plaintext pairing/auth material in transport');
 const e=JSON.parse(options.body),d=nodeCrypto.createDecipheriv('aes-256-gcm',nodeCrypto.createHash('sha256').update(pairing.secret).digest(),Buffer.from(e.iv,'base64'));d.setAAD(Buffer.from(pairing.source_id+'|'+options.headers['X-Extension-Origin']));d.setAuthTag(Buffer.from(e.tag,'base64'));const payload=JSON.parse(Buffer.concat([d.update(Buffer.from(e.ciphertext,'base64')),d.final()]));
 const proof=nodeCrypto.createHmac('sha256',pairing.secret).update(payload.request_nonce+'|'+payload.issued_at).digest('hex');
-return {ok:true,json:async()=>({cookie_count:1,proof})}}};
+if(payload.store_id!=='chosen-store')throw Error('store missing from snapshot');
+return {ok:true,json:async()=>({cookie_count:1,received_cookie_count:1,revision:1,proof})}}};
 vm.runInNewContext(fs.readFileSync(process.argv[1],'utf8'),scope);
 (async()=>{const result=await new Promise(resolve=>listener({type:'sync'},{id:api.runtime.id},resolve));
-if(!result.synced||filter.storeId!=='chosen-store'||!posted.url.startsWith('http://127.0.0.1:12345/source/'))throw Error('extension scope failed');
+if(!result.synced||filter.storeId!=='chosen-store'||JSON.stringify(filter.partitionKey)!=='{}'||!posted.url.startsWith('http://127.0.0.1:12345/source/'))throw Error('extension scope failed');
 pairing.endpoint='https://untrusted.invalid';await new Promise(resolve=>listener({type:'sync'},{id:api.runtime.id},resolve));
 if(readCount!==1)throw Error('cookies were read for a non-loopback pairing');console.log('ok');})();
 '''
-        result = subprocess.run(['node', '-e', script, str(PLUGIN / 'extension/background.js')], capture_output=True, text=True, timeout=10)
+        result = subprocess.run(['node', '-e', script, str(PLUGIN / 'extension/background.js')], capture_output=True, text=True, timeout=10, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('ok', result.stdout)
 
@@ -252,7 +253,22 @@ class IsolatedBrowserTests(unittest.TestCase):
             time.sleep(.1)
         cls.runtime = json.loads((cls.home / 'auth-runtime.json').read_text())
         cls.origin = 'chrome-extension://' + 'a' * 32
-        cls.sync({'cookies': [{'name': 'session', 'value': 'synthetic-login-secret', 'domain': '127.0.0.1', 'path': '/', 'hostOnly': True, 'secure': False, 'httpOnly': True, 'sameSite': 'lax'}]})
+        cls.fixture_snapshot={'cookies': [{'name': 'session', 'value': 'synthetic-login-secret', 'domain': '127.0.0.1', 'path': '/', 'hostOnly': True, 'secure': False, 'httpOnly': True, 'sameSite': 'lax'}]}
+        cls.sync(cls.fixture_snapshot)
+        # Explicit synthetic source emitter for the existing browser integration
+        # tests. Production extensions use cookie events and the periodic alarm.
+        cls.fixture_stop=threading.Event()
+        cls.fixture_errors=[]
+        def emit():
+            while not cls.fixture_stop.wait(.05):
+                try:
+                    if Sources(cls.home).load(cls.source['id'])['pending']:
+                        cls.sync(cls.fixture_snapshot)
+                except Exception as error:
+                    cls.fixture_errors.append(type(error).__name__)
+                    return
+        cls.fixture_thread=threading.Thread(target=emit,daemon=True)
+        cls.fixture_thread.start()
         cls.driver = Driver(cls.home)
 
     @classmethod
@@ -275,10 +291,14 @@ class IsolatedBrowserTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
+        cls.fixture_stop.set()
+        cls.fixture_thread.join(12)
         cls.driver.close()
         cls.auth_process.terminate();cls.auth_process.wait(timeout=10)
         cls.http.shutdown();cls.http.server_close();cls.other.shutdown();cls.other.server_close()
         cls.temp.cleanup()
+        if cls.fixture_errors:
+            raise AssertionError('Synthetic cookie source emitter failed: '+str(cls.fixture_errors))
 
     def session(self, source=False, request_id=None, enable_extensions=False):
         kwargs = {'request_id': request_id or 'new-' + uuid.uuid4().hex, 'headless': True}

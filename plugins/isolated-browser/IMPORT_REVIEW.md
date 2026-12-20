@@ -1,3 +1,28 @@
+# isolated-browser 0.1.5：Cookie 登录导入修复复核
+
+本次所有者明确要求修复 Chrome/Edge 的 Cookie 导入并验证、发布、安装。包内修复涵盖原始配对扩展到本机接收端、DPAPI快照及独立浏览器导入，不修改其他未决上传问题。版本 0.1.5，Chrome/Edge 和实验 Firefox 来源扩展版本 0.1.1；固定 Playwright-core 1.66.0 及原有许可证、依赖、加密实现不变。
+
+复查最终 plugin.json、mcp.json、main.py 的 stdio / setup / sync_source / new_session 分支、background_ui.py 与 browserkit/ui.py、auth.py 的 Origin/Host、配对认证、快照版本、容器和 DPAPI 落盘路径、runtime.py 新会话与已创建请求回读、worker.cjs Cookie 属性映射及读回计数、Chrome/Edge 和 Firefox 的 manifest/options/background.js、两份运行 Skill 及 agents/openai.yaml。所有运行 Skill 继续允许隐式选择。浏览器及 Playwright 完整源码、Firefox签名/真实浏览器验收、个人目标网站并未由包级测试逐项覆盖。
+
+| ID | 最终处理及触发条件 | 明确决定依据与范围 |
+|---|---|---|
+| IB-SOURCE-01 | 保留首次选择及配对为必要配置输入。新增有截止的认证刷新读回；同一票据已创建的会话返回原结果。配对未完成、停用、离线或刷新超时报明实际状态，不自动使用旧快照。 | 所有者原有明确选择来源并取消逐次授权的决定，以及本次修复真实导入错误的要求 |
+| IB-ACCOUNT-01 | 保留独立来源、浏览器官方Cookie API、所选容器范围、当前Windows用户DPAPI，拒绝同一来源换容器及混合容器，保持原加密/Origin/Host校验；无人工门。 | 既有账号权限、独立配对、凭据使用及本次实际导入范围 |
+| IB-EXT-01 | 现有浏览器安装/重新加载扩展权限及网站认证作为外部事实保留；扩展版本升级复用原配对。已有旧协议接收服务明确要求重启已核实服务并保留固定端口。 | 既有强制安装手势、站点认证和本次授权安装/修复；重启为技术前提，无新增用户批准 |
+| IB-CONTEXT-01 / IB-BOUNDS-01 | 保留独立会话、随机能力、稳定请求、容量与操作截止；Cookie刷新最多40秒，首次配对的调用短时等待，已创建请求直接读回。 | 本次修复及既有多会话隔离、超时重试及不用旧状态冒充成功的决定 |
+| IB-WRITE-01 | 保留任务范围内的常规操作无重复批准，任务外提交、发送、付款等边界不变。 | 既有授权约定，本次没有相应运行变更 |
+| IB-DOWNLOAD-01 / IB-MEDIA-01 / IB-TRACE-01 | 保留已授权资源、原有脱敏/加密、容量及DRM边界；Cookie导入返回分类计数。 | 既有明确决定，本次未修改下载/媒体运行分支 |
+| IB-ADDON-01 / IB-DEV-01 / IB-SCRIPT-01 | 保留指定扩展/脚本、独立配置、兼容性及必要输入。 | 既有明确决定，本次未修改相应加载流程 |
+| IB-SCOPE-01 / IB-ENTRY-01 | 保留固定依赖核验、当前账户和自动启动的非激活入口；Chrome/Edge真实临时扩展与合成Cookie测试，无新增外部依赖。 | 既有明确范围、自动调用和静默工具启动决定 |
+
+新增人工审批门0，删除0，最终包内人工审批门0，未决ID为空。原平台强制安装权限、网站认证、Windows DPAPI及宿主审批仍适用。来源配置、协议兼容性及技术条件没有新增人工授权环节。
+
+仓库根 AGENTS.md：无需修改。现有开发规则已经覆盖静默启动、真实同一用户授权、当前任务的临时测试目录、包审查和发布。docs/templates/AGENTS.md：需修改，已由本次维护加入浏览器有截止的刷新语义、离线/未接入状态及首次待配对的必要设置输入，与新版运行入口一致；模板修改不自动应用到用户本地全局文件。
+
+主要实现依据：[Chrome Cookie API](https://developer.chrome.com/docs/extensions/reference/api/cookies) 的分区、同一store及默认execution context和host权限范围；[Firefox Cookie API](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/cookies/getAll) 的实验来源分区和firstPartyDomain边界；[Playwright BrowserContext](https://playwright.dev/docs/api/class-browsercontext) 的domain/path作用域和捆绑1.66.0实现中 _crHasCrossSiteAncestor 原生映射。原 auth-crypto.cjs 未修改。混合有效/不兼容Cookie的原始计数和拒绝诊断均不返回Cookie值；全部Cookie无效时保留上一快照。原有来源文件、端口、配对和账户选择均可保留。
+
+验证包含独立临时目录、虚构Cookie、当前用户DPAPI、旧服务协议识别、旧快照拒绝/保留、来源停用、IPv6、分区属性、重复创建回读与Chrome/Edge真实临时来源扩展路径，详细证据见 VALIDATION.json 当前版本条目。首次实际个人浏览器配置和真实站点认证需按选定来源现场验证；市场发布、个人配置安装与现有客户端加载分别报告。
+
 # isolated-browser 0.1.3：普通网页入口与无需重复授权说明复核
 
 本次所有者要求优先自有插件，已授权应用控制与新任务窗口常规使用不重复审批。修改 plugin.json、browse-isolated 的 SKILL/agents/openai.yaml、health 工具描述、版本常量、README 和目录锁；将普通导航、阅读、表单、点击和截图纳入明确触发条件。可靠业务专用接口优先，用户指定已有标签页时尊重目标；具体不支持/无法恢复的失败才回退。未改 Browser Driver、来源配对、扩展或媒体运行逻辑，未增加依赖。

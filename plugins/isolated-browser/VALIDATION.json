@@ -136,5 +136,92 @@
       "final_status": "All original failing checks pass in the affected-module rerun; remaining full-run checks passed or were explicitly skipped. This is composite validation, not a new clean full-suite invocation.",
       "note": "Only the affected test module changed after the full run; plugin runtime unchanged. Subsequent package edits complete validation records and content locks. No real user plugin installation."
     }
+  },
+  "cookie_import_update": {
+    "version": "0.1.5",
+    "source_extension_version": "0.1.1",
+    "auth_snapshot_protocol": 2,
+    "protocol_regression_tests": {
+      "tests": 9,
+      "passed": 9
+    },
+    "freshness_cookie_regression_tests": {
+      "tests": 5,
+      "passed": 5,
+      "scope": "Synthetic source records, temporary Windows DPAPI state and old-service protocol fixture."
+    },
+    "real_browser_source_extension_initial_run": {
+      "Chrome 158": "MV3 extension, synthetic cookies, pairing, DPAPI, automatic cookie-change refresh and isolated Chromium cookie readback passed.",
+      "Edge 159": "MV3 extension, synthetic cookies, pairing, DPAPI, automatic cookie-change refresh and isolated Chromium cookie readback passed."
+    },
+    "scope": "Real browsers with disposable source and destination profiles; synthetic cookies only, no real account or personal browser configuration used by package tests.",
+    "limitations": [
+      "Firefox remains experimental and unverified in a real Firefox profile.",
+      "Website authentication may require non-cookie state or server-side device checks.",
+      "Native host installation, real personal browser pairing and loaded-client verification are separate from package tests."
+    ],
+    "final_repository_run": {
+      "total": 503,
+      "passed": 497,
+      "skipped": 6,
+      "failures": 0,
+      "errors": 0,
+      "duration_seconds": 412.562
+    },
+    "real_browser_source_extension_final_run": {
+      "Chrome": {
+        "version": "158.0.8127.108",
+        "real_mv3_loaded": true,
+        "snapshot_checks": {
+          "host_path": true,
+          "domain": true,
+          "session": true,
+          "expiry": true,
+          "partition": true,
+          "partition_same_site": true,
+          "dpapi_no_plaintext": true
+        },
+        "import_checks": {
+          "host_path": true,
+          "host_domain": true,
+          "domain": true,
+          "session": true,
+          "expiry": true,
+          "partition": true,
+          "partition_same_site": true,
+          "new_login": true
+        },
+        "automatic_refresh": true,
+        "fresh_session_isolated": true,
+        "different_source_isolated": true
+      },
+      "Edge": {
+        "version": "159.0.4402.72",
+        "real_mv3_loaded": true,
+        "snapshot_checks": {
+          "host_path": true,
+          "domain": true,
+          "session": true,
+          "expiry": true,
+          "partition": true,
+          "partition_same_site": true,
+          "dpapi_no_plaintext": true
+        },
+        "import_checks": {
+          "host_path": true,
+          "host_domain": true,
+          "domain": true,
+          "session": true,
+          "expiry": true,
+          "partition": true,
+          "partition_same_site": true,
+          "new_login": true
+        },
+        "automatic_refresh": true,
+        "fresh_session_isolated": true,
+        "different_source_isolated": true
+      }
+    },
+    "frozen_runtime_unchanged_during_acceptance": true
   }
 }

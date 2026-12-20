@@ -13,7 +13,7 @@ sys.dont_write_bytecode = True
 from browserkit import VERSION
 from browserkit.state import home_default, plain, redact
 from browserkit.runtime import Driver, browser_path
-from browserkit.auth import Sources, ensure, serve
+from browserkit.auth import Sources, serve
 from browserkit.addons import Artifacts, search
 
 
@@ -29,10 +29,10 @@ def tools():
     return [
         tool('health', 'Preferred owner browser for ordinary website UI: open/read/navigate/forms/click/screenshot, plus debugging and downloads. Prefer reliable service adapters; honor explicit existing-tab requests. Read availability without creating state, reading cookies or starting a browser.', read=True),
         tool('setup', 'Open local setup for the user to select and pair their browser profile. The official browser extension permission/install gesture is retained; later sync does not ask repeatedly.'),
-        tool('auth_sources', 'List paired source labels, sync times and cookie counts; never return cookie values or pairing credentials.', read=True),
-        tool('sync_source', 'Ask an already user-paired profile to refresh its encrypted snapshot. Runs without another approval. Offline sources retain their last known snapshot.', {'source_id': text}, ['source_id']),
+        tool('auth_sources', 'List selected source labels, pairing/refresh state, last sync time and cookie counts; never return cookie values or pairing credentials.', read=True),
+        tool('sync_source', 'Wait up to 40 seconds for a new authenticated snapshot from the selected profile. Offline/incomplete sources report an error and retain their previous snapshot. No repeated approval.', {'source_id': text}, ['source_id']),
         tool('prepare_session', 'Allocate an unguessable creation ticket for THIS conversation; no browser or login is opened. Use the returned ticket in new_session. Never reuse another conversation ticket.', read=False),
-        tool('new_session', 'Create an independent Chromium PROCESS and context for this conversation. Supply a stable request_id and optionally a paired source_id; no source means a clean session. No other conversation tabs/storage are reused. Enabling a session never chooses tasks.',
+        tool('new_session', 'Create an independent Chromium PROCESS and context for this conversation. Supply a stable request_id and optionally a paired source_id, which requires a fresh authenticated snapshot; offline or incomplete sources report an error. No source means a clean session. Returns aggregate cookie import counts; no other conversations share tabs/storage.',
              {'session_ticket': text, 'request_id': text, 'source_id': text, 'headless': boolean, 'enable_extensions': boolean, 'body_limit_mb': {'type': 'integer', 'minimum': 1, 'maximum': 16}}, ['session_ticket', 'request_id']),
         tool('session_status', 'Read ONLY the session matching its unguessable session_id/session_key. Shows pages, captures, downloads and pending dialogs.', session, list(session), True),
         tool('action', 'Navigate, click, fill, press, select, hover, upload or manage this session pages/dialogs. Use one stable request_id per logical action. After a timeout inspect the same request/session; never blindly repeat a submit or send.',
@@ -107,7 +107,6 @@ def dispatch(home, driver, name, args):
         if meta['kind']!=('extension' if name=='load_extension' else 'userscript'):raise ValueError('ADDON_KIND_MISMATCH')
         args={**args,'addon':{'path':str(folder/'payload'),'meta':meta}}
     if name == 'sync_source':
-        ensure(home)
         return Sources(home).request_sync(args['source_id'])
     if name == 'new_session':
         return driver.new(**args)

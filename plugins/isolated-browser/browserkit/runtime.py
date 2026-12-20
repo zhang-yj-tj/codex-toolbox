@@ -14,7 +14,7 @@ import time
 import uuid
 
 from .state import atomic, fingerprint, lease, plain, redact, seal
-from .auth import Sources, ensure
+from .auth import Sources
 from .owned import ProcessJob
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -168,13 +168,23 @@ class Driver:
     def new(self, **params):
         source_id = params.get('source_id')
         if source_id:
-            source = Sources(self.home).snapshot(source_id)
-            ensure(self.home)
-            Sources(self.home).request_sync(source_id)
+            deadline = time.monotonic() + 58
+            original = self.call('resume_creation', params)
+            if original.get('found'):
+                return original['session']
+            sources = Sources(self.home)
+            source = sources.refresh(source_id, pairing_timeout=5)
             params['cookies'] = source['cookies']
             params['cookie_revision'] = source['synced_at']
+            params['cookie_snapshot'] = {
+                'revision': source['revision'], 'received_cookie_count': source['received_cookie_count'],
+                'skipped_cookie_counts': source['skipped_cookie_counts']}
             with self.lock:
                 self.known_secrets.update(c['value'] for c in source['cookies'] if len(c['value']) >= 6)
+            remaining = deadline - time.monotonic()
+            if remaining < 5:
+                raise ValueError('SESSION_CREATE_DEADLINE: refresh completed but insufficient time to start a session; retry the same ticket and request')
+            return self.call('new_session', params, timeout=remaining)
         return self.call('new_session', params)
 
     def close(self):

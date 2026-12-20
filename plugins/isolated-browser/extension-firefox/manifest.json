@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "我的隔离浏览器 · 登录来源",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "只把你安装此扩展的指定配置Cookie同步到本机已配对的隔离浏览器；不上传远端。",
   "permissions": [
     "cookies",

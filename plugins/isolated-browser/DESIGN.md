@@ -10,7 +10,9 @@ Python3.11+标准库主入口main.py提供双击Tk设置、stdio MCP、来源同
 
 prepare_session分配随机创建票据（10分钟内首次使用）；new_session凭票据和稳定request_id分配随机session_id/session_key。票据属于当前调用方，不可跨对话共享。会话内启动独立Chromium BrowserServer进程、context和页面；CDP只由该实例连接产生，调用方不能传外部WebSocket地址。即使宿主多个对话共用一个MCP进程，相同人类请求名称也不合并会话。16活动/正在创建会话上限，不自动关闭其他对话。
 
-用户选定的source_id → DPAPI快照在接收账号内存解密 → stdin传到自有worker → 新context导入Cookie → 页面/网络操作。原配置不被控制或写回。导入是快照；离线时间、分区Cookie、浏览器内存状态、localStorage/IndexedDB、设备/SSO/验证码与服务端会话策略都可能影响可用性。
+用户选定的source_id → 检查本机接收端 → 记录本次快照刷新时间与原版本 → 等待扩展下一份经认证的新采样 → DPAPI快照在接收账号内存解密 → stdin传到自有worker → 新context导入Cookie并读回实际记录 → 页面/网络操作。已配对源最多等40秒；首次未配对的新建会话短时等待后提示配置，刷新超时保留旧快照且不自动导入。重复的已创建会话请求在刷新前读取原创建结果。原配置不被控制或写回。浏览器内存状态、localStorage/IndexedDB、设备/SSO/验证码与服务端会话策略仍可能影响网站登录的可用性。
+
+接收端协议2沿用配对加密及签名回执，快照更新新增本地自增revision、采样时刻、原始Cookie数量、保留和跳过计数及容器标识；拒绝同一配对切换容器及范围不清的混合容器。逐行校验隔离错误，全部无效时保留旧快照。新版接收端检测已运行服务的协议版本；不兼容时明确要求重启正确服务，保留固定端口。来源端调用Cookie官方API的partitionKey:{}，保留来源属性及分区的hasCrossSiteAncestor。目标导入通过Playwright的domain/path组合保存精确作用域，未声明SameSite时保持原始声明状态，session无expiry；已过期Cookie均跳过。浏览器拒绝或调整逐批读回并返回无凭据的统计。参见[Chrome Cookie API](https://developer.chrome.com/docs/extensions/reference/api/cookies)、[Playwright BrowserContext](https://playwright.dev/docs/api/class-browsercontext)。
 
 凭据、来源和加密抓包在%LOCALAPPDATA%/CodexToolbox/isolated-browser；各MCP命名空间的会话产物在sessions/<namespace>/<session>。不做自动清理或Git发布。下载与DOM等产物仍可能含用户资料，默认私有处理。
 

@@ -39,7 +39,9 @@ export_capture输出脱敏JSON/HAR；需要准确敏感协议数据时raw=true�
 
 ## 登录与故障
 
-来源是已授权配置的Cookie快照，不包含密码库，也不保证所有网站可迁移；localStorage/IndexedDB、设备绑定、验证码、SSO等可能要求在新的可见独立会话重新登录。source同步通常在变化后或30秒周期运行；来源离线就如实给最后同步时间，不宣称是实时状态。导入后两会话本地状态不互相写回，但共用网站账号的服务端操作可能互相影响。
+来源是已授权配置的Cookie快照。带 source_id 的新会话在创建前启动/检查本机接收端，并等待所选扩展提交的新认证快照。扩展通常在Cookie变化后或30秒周期运行；已配对来源最多等待40秒，首次待配对时新建会话很快给出配置提示。未接入、停用或刷新超时会明确报错，保留已有快照。同一票据和request_id重试已创建的会话直接返回原结果。
+
+检查 new_session / session_status 的 cookie_snapshot_time 与 cookie_import。received_count、imported_count、snapshot_skipped_counts、expired_count、duplicate_count、browser_rejected_count 与 browser_adjusted_count 描述实际导入结果，partial 或 no_cookies_imported 需如实报告。Cookie为空仍可能是来源当前状态，网站也可能要求 localStorage/IndexedDB、设备绑定、验证码或SSO等额外认证。导入后两会话本地状态不互相写回，但共用网站账号的服务端操作可能互相影响。
 
 调用超时/未知时先用session_status、network和downloads检查实际结果；不得盲目重复提交/发送。后台操作有截止时间，迟迟未完成会标记uncertain；close_session优先关闭自己的浏览器，保留输出且不影响其他会话。停止会话不会退出用户原浏览器或删除旧文件。宿主退出时清理插件拥有的浏览器，不关闭外部窗口。
 

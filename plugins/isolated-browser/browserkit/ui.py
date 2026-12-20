@@ -4,6 +4,7 @@ import json
 import tkinter as tk
 from tkinter import ttk, messagebox
 import threading
+from datetime import datetime
 import uuid
 
 from .auth import Sources, ensure
@@ -21,7 +22,7 @@ def window(home, smoke=False, *, root_factory=None):
         frame = ttk.Frame(root, padding=18)
         frame.pack(fill='both', expand=True)
         ttk.Label(frame, text='每个对话独立浏览器 · 复用你选定的登录', font=('Microsoft YaHei UI', 17)).pack(anchor='w')
-        ttk.Label(frame, text='在你有权使用的浏览器配置中安装扩展，首次选定并连接；之后自动同步，插件不增加手动授权或逐次确认。\n不读取其他配置的Cookie数据库，不绕过Windows用户加密。网站可能仍要求重新认证。', wraplength=800).pack(anchor='w', pady=10)
+        ttk.Label(frame, text='首次请在目标浏览器配置安装或重新加载扩展，然后创建配对并保存同步。后续自动同步；新隔离会话等待真实的最新快照。\n浏览器关闭、扩展未接入或未通过认证时会提示原因，旧快照保留。网站可能仍要求重新认证。', wraplength=800).pack(anchor='w', pady=10)
         ttk.Label(frame, text='隔离浏览器：' + (browser_path() or '未发现Chrome/Edge，请安装后重开')).pack(anchor='w')
         ttk.Label(frame, text='Chrome/Edge：扩展管理 → 开发者模式 → 加载已解压扩展，选择：\n' + str(ROOT / 'extension') + '\nFirefox：使用extension-firefox目录（临时加载仅供测试；长期使用需浏览器签名发布）。', wraplength=800).pack(anchor='w', pady=8)
         row = ttk.Frame(frame)
@@ -41,10 +42,18 @@ def window(home, smoke=False, *, root_factory=None):
         pairing_requests = {}
         def refresh():
             nonlocal rows
+            selected = listing.curselection()
+            selected_id = rows[selected[0]]['id'] if selected and rows else None
             rows = Sources(home).list()
             listing.delete(0, 'end')
-            for v in rows:
-                listing.insert('end', f"{v['label']} · {'启用' if v['enabled'] else '停用'} · Cookie {v['cookie_count']} · {'已同步' if v['synced_at'] else '待配对'}")
+            states = {'disabled': '已停用', 'awaiting_pairing': '待首次配对',
+                      'awaiting_refresh': '等待新快照', 'snapshot_available': '已有快照'}
+            for index, v in enumerate(rows):
+                synced = datetime.fromtimestamp(v['synced_at']).strftime('%m-%d %H:%M:%S') if v['synced_at'] else '无'
+                skipped = sum(v['skipped_cookie_counts'].values())
+                listing.insert('end', f"{v['label']} · {states[v['state']]} · 接收 {v['received_cookie_count']} / 保存 {v['cookie_count']} / 跳过 {skipped} · 最后同步 {synced}")
+                if v['id'] == selected_id:
+                    listing.selection_set(index)
         def work(fn):
             nonlocal busy
             if busy:
@@ -65,8 +74,15 @@ def window(home, smoke=False, *, root_factory=None):
                 try:
                     value = fn()
                     root.after(0, lambda: done(value))
-                except Exception:
-                    root.after(0, lambda: done('操作未完成。请确认使用原Windows账号、Node.js及浏览器环境；不会清除旧凭据。', True))
+                except Exception as error:
+                    code = str(error).split(':', 1)[0]
+                    messages = {
+                        'AUTH_SERVICE_UPGRADE_REQUIRED': '已有旧版接收服务正在运行，请重启已确认的本地接收服务以使用新版插件。',
+                        'AUTH_SERVICE_START_FAILED': '本机接收服务启动失败，请检查固定配对端口、Node.js及Windows账号。',
+                        'AUTH_PORT_IN_USE': '固定配对端口被意外服务占用，请检查本地服务状态。',
+                        'DPAPI_UNAVAILABLE': '当前Windows账号无法打开配对资料，请检查原账号及权限。'}
+                    value = messages.get(code, '操作未完成。请确认使用原Windows账号、Node.js及浏览器环境；旧凭据保留。')
+                    root.after(0, lambda: done(value, True))
             threading.Thread(target=run, daemon=True).start()
         def create():
             selected = label.get()
@@ -84,7 +100,7 @@ def window(home, smoke=False, *, root_factory=None):
             def action():
                 runtime = ensure(home)
                 value = Sources(home).load(ident)
-                return '仅在所选配置的本地扩展设置中使用：\n\n' + json.dumps({'endpoint': 'http://127.0.0.1:' + str(runtime['port']), 'source_id': ident, 'secret': value['secret'], 'store_id': ''}, ensure_ascii=False, indent=2)
+                return '仅在所选配置的本地扩展设置中使用：\n\n' + json.dumps({'endpoint': 'http://127.0.0.1:' + str(runtime['port']), 'source_id': ident, 'secret': value['secret'], 'store_id': value.get('store_id', '')}, ensure_ascii=False, indent=2)
             work(action)
         def toggle():
             chosen = listing.curselection()
