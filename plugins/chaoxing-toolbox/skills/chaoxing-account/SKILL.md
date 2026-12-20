@@ -9,11 +9,12 @@ description: Manage the single shared Chaoxing/Xuexitong account used by teacher
 
 ## 状态与首次使用
 
-1. 使用当前可用的 chaoxing-teacher 或 chaoxing-student MCP 调用 health，再调用 account_status。服务需 0.4.3+、health.page_resources=true、source_images=true、native_teacher_review=true 与 quiet_browser=true，health.account_scope 必须为 shared、background_browser 与 automatic_background 均为 true；旧服务不支持时由管理器按已授权更新任务更新并重启。
+1. 使用当前可用的 chaoxing-teacher 或 chaoxing-student MCP 调用 health，再调用 account_status。服务需 0.4.4+、health.page_resources=true、source_images=true、native_teacher_review=true、quiet_browser=true 与 empty_page_recovery=true，health.account_scope 必须为 shared、background_browser 与 automatic_background 均为 true；旧服务不支持时由管理器按已授权更新任务更新并重启。
 2. 共享账号首次使用仍按所有者决定**不采用旧 teacher/student 登录资料**。普通任务遇到没有当前共享配置或平台返回 LOGIN_REQUIRED、interaction_required=true 时，告知用户需要认证及 login 入口；明确执行登录时才启动临时可见共享窗口。已有 can_resume_background=true 的当前账号，browser_running=false 时先继续只读任务，让服务后台恢复。不要复制旧角色 Cookie、合并旧账号或读取日常浏览器资料；导入市场或安装插件本身不触发账号登录。
 3. login 重复调用复用同一共享窗口，不要求两端各登录一次。验证码、扫码、二次认证在窗口由用户完成，密码和 Cookie 不进入聊天、命令行或公开仓库。平台登录失效时仍可能需要重新认证，不承诺永不失效。
 4. page_selection_required=true 表示当前共享账号存在但活动业务标签不明确。用 list_pages 列出受管页，再给业务读取传入 page_id；这不是要求人工登录，不调用 relogin，不为此切到前台。真实认证页/验证码仍保留原人工输入与自动后台规则。
 5. account_status 的 session_present 只表示检测到当前会话，不证明所有课程/教师权限；应以实际页面和平台授权为准。使用教师端需要该账号拥有相应教师权限，不能通过切换 MCP 获得权限。
+6. page_recovery_required=true 表示共享会话检测到 Cookie 但没有可绑定的超星页面。后台模式下使用 list_courses 或带受支持只读 URL 的 browse 恢复只读页，再 list_pages、inspect_page；PAGE_REQUIRED 表明当前没有可检查的对象。恢复无需退出或切号，平台明确要求认证时仍按 login 流程。无页状态下 account_status 暂不覆盖既有页面检查点。
 
 ## 无头后台与恢复
 

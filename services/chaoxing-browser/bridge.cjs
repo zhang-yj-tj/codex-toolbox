@@ -17,7 +17,7 @@ function loginPage(page) {
     return /^(?:passport2?|sso)\./.test(url.hostname) && /login|fanyalogin/i.test(url.pathname);
   } catch { return false; }
 }
-async function humanAuthentication(page) {
+async function humanAuthentication(page, conservative = true) {
   if (!page) return false;
   if (loginPage(page)) return true;
   try {
@@ -26,7 +26,12 @@ async function humanAuthentication(page) {
     return await page.evaluate(() => [...document.querySelectorAll(
       'input[type="password"],input[autocomplete="one-time-code"],input[name*="captcha" i],input[name*="verifycode" i],input[name*="verification" i]'
     )].some(el => !!el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden'));
-  } catch { return true; } // Navigating authentication UI is not proof login completed.
+  } catch {
+    // Account monitoring must not close an uncertain authentication window.
+    // A requested page read needs a readiness error, not a claim of expired login.
+    if (conservative) return true;
+    throw new BridgeError('PAGE_NOT_READY','The page changed while checking authentication');
+  }
 }
 async function selectPage(pages, context) {
   // CDP attachment does not preserve tab array order. Use the actual active tab;
@@ -60,14 +65,61 @@ function readURL(raw) {
   if (!allowed(raw)) return false;
   const u = new URL(raw);
   if (/delete|remove|submit|save|update|logout|markscore|returnwork|publish/i.test(u.pathname + u.search)) return false;
+  if (/^\/visit\/courses\/list\/?$/.test(u.pathname)) return true;
   if (/^\/mooc2-ans\/work\/library\/(?:view-work|review-work)\/?$/.test(u.pathname)) return true;
   return /^\/(?:base|course\/isNewCourse|visit\/stucoursemiddle|mycourse\/|mooc2-ans\/(?:visit\/|mycourse\/|coursedata\/)|mooc2\/work\/|work\/|workmark\/)/.test(u.pathname);
 }
 async function session(context) {
-  const cookies = (await context.cookies()).filter(c => /(^_?uid$|^UID$)/i.test(c.name));
+  const cookies = (await context.cookies()).filter(c => /^_?uid$/i.test(c.name) && /(^|\.)chaoxing\.com$/i.test(c.domain));
   // Public tool results contain only this fingerprint. Private recovery stays
   // inside the local service and is sealed before being persisted.
   return cookies.length ? hash(cookies.map(c => [c.domain, c.name, c.value]).sort()) : null;
+}
+async function accountDetails(context,pages) {
+  const selected = await selectPage(pages,context);
+  const current = selected.page;
+  const present = !!await session(context);
+  const humanInput = !present || (selected.ambiguous ? (await Promise.all(pages.map(page => humanAuthentication(page)))).some(Boolean) : await humanAuthentication(current));
+  return {account_scope:'shared',
+    active_tab_state:selected.ambiguous ? 'ambiguous' : current ? 'identified' : 'none',
+    page_selection_required:selected.ambiguous && present && !humanInput,
+    page_recovery_required:pages.length === 0 && present,
+    human_input_required:humanInput,
+    login_state:present && !humanInput ? 'session_present' : 'login_required'};
+}
+const navigationLabels = {courses:'课程',chapters:'章节',assignments:'作业',classes:'班级',submissions:'批阅'};
+function validateBrowse(role, args) {
+  if (Object.hasOwn(args,'view') && (typeof args.view !== 'string' || !Object.hasOwn(navigationLabels,args.view) || (role === 'student' && ['classes','submissions'].includes(args.view)))) {
+    throw new BridgeError('UNSUPPORTED_VIEW', 'Unsupported view for this role');
+  }
+  if (Object.hasOwn(args,'url') && (typeof args.url !== 'string' || !readURL(args.url))) throw new BridgeError('UNSUPPORTED_URL','Only recognized read-page HTTPS Chaoxing URLs are accepted');
+}
+async function navigationPage(context, pages, request) {
+  const args = request.args || {};
+  if (request.operation === 'browse') validateBrowse(request.role,args);
+  const selected = Object.hasOwn(args,'page_id') ? {page:await readers.selectById(pages,args.page_id),ambiguous:false} : await selectPage(pages,context);
+  if (selected.ambiguous) throw new BridgeError('PAGE_SELECTION_REQUIRED','List owned pages and pass its page_id; no operation was dispatched');
+  if (selected.page) return selected.page;
+  if (!await session(context)) throw new BridgeError('LOGIN_REQUIRED','No shared Chaoxing session was detected');
+  // Only an explicit read navigation has a destination on an empty browser.
+  // Do not guess a page for inspect, resources, existing plans or a manual UI.
+  if (request.browser_mode !== 'background' || request.operation !== 'browse' || !(args.url || args.view === 'courses')) {
+    throw new BridgeError('PAGE_REQUIRED','No owned Chaoxing page; use list_courses or browse with a recognized URL in the background browser first');
+  }
+  try { return await context.newPage(); }
+  catch { throw new BridgeError('PAGE_RECOVERY_FAILED','The shared background browser could not create a read page'); }
+}
+async function gotoReadPage(page, url) {
+  let response;
+  try { response = await page.goto(url, {waitUntil:'domcontentloaded'}); }
+  catch (error) {
+    if (loginPage(page)) throw new BridgeError('LOGIN_REQUIRED','Navigation requires authentication in the shared login window');
+    if (error?.name === 'TimeoutError' || transientFrame(error)) throw error;
+    throw new BridgeError('NAVIGATION_FAILED','The read-page navigation failed; login expiry is not assumed');
+  }
+  if (loginPage(page)) throw new BridgeError('LOGIN_REQUIRED','Navigation requires authentication in the shared login window');
+  if (!allowed(page.url())) throw new BridgeError('NAVIGATION_TARGET_UNSUPPORTED','Navigation left the supported Chaoxing HTTPS pages');
+  if (response && response.status() >= 400) throw new BridgeError('NAVIGATION_HTTP_ERROR','The provider rejected the requested read page');
 }
 async function inspectOnce(page, context, role) {
   if (loginPage(page)) throw new BridgeError('LOGIN_REQUIRED', 'The role browser is on a login page; complete login there');
@@ -242,24 +294,19 @@ async function waitReadView(page, view) {
   throw new BridgeError('NAVIGATION_NOT_READY', 'The requested course or assignment list did not become readable; login expiry is not assumed');
 }
 async function browse(page, role, args) {
-  const labels = {courses:'课程',chapters:'章节',assignments:'作业',classes:'班级',submissions:'批阅'};
-  if (args.view && (!labels[args.view] || (role === 'student' && ['classes','submissions'].includes(args.view)))) {
-    throw new BridgeError('UNSUPPORTED_VIEW', 'Unsupported view for this role');
-  }
+  validateBrowse(role,args);
   if (args.url) {
-    if (!readURL(args.url)) throw new Error('Only recognized read-page HTTPS Chaoxing URLs are accepted');
-    await page.goto(args.url, {waitUntil:'domcontentloaded'});
-    if (loginPage(page)) throw new BridgeError('LOGIN_REQUIRED', 'Navigation reached a login page; complete login in the role browser');
+    await gotoReadPage(page,args.url);
   }
   if (args.view === 'courses') {
     if (new URL(page.url()).hostname !== 'i.chaoxing.com') {
-      await page.goto('https://i.chaoxing.com/base?t=course&folder=0', {waitUntil:'domcontentloaded'});
+      await gotoReadPage(page,'https://i.chaoxing.com/base?t=course&folder=0');
     }
     if (loginPage(page)) throw new BridgeError('LOGIN_REQUIRED', 'Course navigation reached a login page; complete login in the role browser');
     if (await readViewReady(page,'courses')) return;
     let clicked = await clickNavigation(page,'课程');
     if (!clicked) {
-      await page.goto('https://i.chaoxing.com/base?t=course&folder=0', {waitUntil:'domcontentloaded'});
+      await gotoReadPage(page,'https://i.chaoxing.com/base?t=course&folder=0');
       // Some tenants ignore t=course until the native menu loads and is clicked.
       const deadline = Date.now()+5000;
       do {
@@ -273,7 +320,7 @@ async function browse(page, role, args) {
     if (!clicked) throw new BridgeError('NAVIGATION_NOT_FOUND', 'The native course menu was not found; inspect the role browser');
     await waitReadView(page,'courses');
   } else if (args.view) {
-    const label = labels[args.view];
+    const label = navigationLabels[args.view];
     if (args.view === 'assignments' && await readViewReady(page,'assignments')) return;
     let clicked = false;
     const deadline = Date.now()+7000;
@@ -446,8 +493,11 @@ async function execute(page, context, role, plan) {
 async function main() {
   const request = JSON.parse(fs.readFileSync(0,'utf8'));
   if (!['teacher','student'].includes(request.role) || !/^http:\/\/127\.0\.0\.1:\d+$/.test(request.endpoint)) throw new Error('Invalid bridge request');
-  const browser = await chromium.connectOverCDP(request.endpoint, {timeout:15000});
+  let browser;
+  try { browser = await chromium.connectOverCDP(request.endpoint, {timeout:15000}); }
+  catch { throw new BridgeError('BROWSER_CONNECTION_FAILED','The owned browser debugging connection could not be established'); }
   const context = browser.contexts()[0];
+  if (!context) throw new BridgeError('BROWSER_CONTEXT_UNAVAILABLE','The owned browser has no accessible shared context');
   const pages = context.pages().filter(p => allowed(p.url()));
   if (request.operation === 'capture_session') {
     const cookies = (await context.cookies()).filter(c => /(^|\.)chaoxing\.com$/.test(c.domain));
@@ -485,15 +535,7 @@ async function main() {
     process.exit(0);
   }
   if (request.operation === 'account_status') {
-    const selected = await selectPage(pages,context);
-    const current = selected.page;
-    const present = !!await session(context);
-    const humanInput = !present || (selected.ambiguous ? (await Promise.all(pages.map(humanAuthentication))).some(Boolean) : await humanAuthentication(current));
-    process.stdout.write(JSON.stringify({ok:true,result:{account_scope:'shared',
-      active_tab_state:selected.ambiguous ? 'ambiguous' : current ? 'identified' : 'none',
-      page_selection_required:selected.ambiguous && present && !humanInput,
-      human_input_required:humanInput,
-      login_state:present && !humanInput ? 'session_present' : 'login_required'}}));
+    process.stdout.write(JSON.stringify({ok:true,result:await accountDetails(context,pages)}));
     process.exit(0);
   }
   if (['close_shared_browser','suspend_shared_browser'].includes(request.operation)) {
@@ -510,17 +552,26 @@ async function main() {
     const selected=await selectPage(pages,context);
     process.stdout.write(JSON.stringify({ok:true,result:await readers.listPages(pages,selected.page)}));process.exit(0);
   }
-  const selected = request.args?.page_id ? {page:await readers.selectById(pages,request.args.page_id),ambiguous:false} : await selectPage(pages,context);
-  if (selected.ambiguous) throw new BridgeError('PAGE_SELECTION_REQUIRED', 'List owned pages and pass its page_id; no operation was dispatched');
-  const page = selected.page;
-  if (!page) throw new Error('No Chaoxing tab; log in in the isolated role browser');
-  if (request.operation !== 'screenshot' && await humanAuthentication(page)) {
+  const page = await navigationPage(context,pages,request);
+  const created = !pages.includes(page);
+  if (!created && request.operation !== 'screenshot' && await humanAuthentication(page,false)) {
     throw new BridgeError('LOGIN_REQUIRED', 'Complete authentication in the shared login window');
   }
   page.setDefaultTimeout(12000);
   let result;
   if (request.operation === 'inspect') result = await inspect(page,context,request.role);
-  else if (request.operation === 'browse') { await browse(page,request.role,request.args); result = await inspect(page,context,request.role); }
+  else if (request.operation === 'browse') {
+    try {
+      await browse(page,request.role,request.args);
+      if (await humanAuthentication(page,false)) throw new BridgeError('LOGIN_REQUIRED','Navigation requires authentication in the shared login window');
+      result = await inspect(page,context,request.role);
+    } catch (error) {
+      // Avoid piling up failed empty tabs on retries. Keep actual provider
+      // pages (including login) and every tab that predates this operation.
+      if (created && !allowed(page.url())) await page.close().catch(() => {});
+      throw error;
+    }
+  }
   else if (request.operation === 'execute') result = await execute(page,context,request.role,request.args);
   else if (request.operation === 'verify') result = await verify(page,context,request.role,request.args);
   else if (request.operation === 'screenshot') result = await readers.capture(page);
@@ -536,5 +587,5 @@ function failure(error) {
   if (transientFrame(error)) return {ok:false,code:'PAGE_NOT_READY',error:'A frame navigated while being read; no automatic write retry'};
   return {ok:false,code:'UNSUPPORTED_PAGE',error:'The browser operation failed on the current page; inspect the template and role browser'};
 }
-module.exports = {allowed,readURL,inspect,browse,setFields,verify,execute,failure,readViewReady,selectPage};
+module.exports = {allowed,readURL,inspect,browse,setFields,verify,execute,failure,readViewReady,selectPage,navigationPage,accountDetails};
 if (require.main === module) main().catch(error => { process.stdout.write(JSON.stringify(failure(error)));process.exit(1); });

@@ -345,7 +345,11 @@ class Browser:
             result.update(interaction_required=True,login_tool="login")
         else:
             result["interaction_required"] = False
-        if details.get("login_state") == "session_present" and not mode.get("pending"):
+        if details.get("page_recovery_required"):
+            # Do not replace the existing tab/storage checkpoint with an empty
+            # tab list before the next explicit read recovers a page.
+            result["session_checkpoint_saved"] = False
+        elif details.get("login_state") == "session_present" and not mode.get("pending"):
             try:
                 self._checkpoint(state["generation"],endpoint)
                 result["session_checkpoint_saved"] = True
@@ -388,7 +392,9 @@ class Browser:
     def call(self, role, operation, args):
         generation = self.accounts.ready()
         self.maintain_background()
-        request = {"role":role,"operation":operation,"args":args,"endpoint":self.endpoint(role)}
+        endpoint = self.endpoint(role)
+        mode = self._mode_state()["generations"].get(generation,{})
+        request = {"role":role,"operation":operation,"args":args,"endpoint":endpoint,"browser_mode":mode.get("mode")}
         result = self._bridge(request)
         if isinstance(result,dict):
             result["account_generation"] = generation
@@ -420,6 +426,10 @@ class Browser:
                 "PAGE_TIMEOUT":"Page/navigation timed out; login expiry is not assumed",
                 "PAGE_SELECTION_REQUIRED":"Multiple owned tabs are present; use list_pages then pass page_id",
                 "PAGE_NOT_FOUND":"Selected page is no longer present; list owned pages again",
+                "PAGE_REQUIRED":"No owned Chaoxing page; use list_courses or browse with a recognized URL in the background browser first",
+                "PAGE_RECOVERY_FAILED":"The shared background browser could not create a read page; check account_status and list_pages",
+                "BROWSER_CONNECTION_FAILED":"Could not connect to the owned browser; check account_status before retrying",
+                "BROWSER_CONTEXT_UNAVAILABLE":"The owned browser has no accessible shared context; check account_status",
                 "RENDER_TIMEOUT":"Selected page rendering timed out; fonts or renderer may be pending, login expiry is not assumed",
                 "IMAGE_NOT_LOADED":"Observed image has not loaded; no image content was invented",
                 "IMAGE_FORMAT_UNSUPPORTED":"Source bytes are not a supported image; no potentially occluded page crop was substituted",
@@ -432,7 +442,11 @@ class Browser:
                 "NAVIGATION_NOT_FOUND":"Native course navigation was not found; inspect the page or provide its read-page URL",
                 "NAVIGATION_AMBIGUOUS":"Multiple native navigation targets match; inspect the page instead of guessing",
                 "NAVIGATION_NOT_READY":"Requested list did not become readable; inspect the page, login expiry is not assumed",
+                "NAVIGATION_FAILED":"Read-page navigation failed; inspect actual browser state, login expiry is not assumed",
+                "NAVIGATION_HTTP_ERROR":"The provider rejected the requested read page; login expiry is not assumed",
+                "NAVIGATION_TARGET_UNSUPPORTED":"Navigation left the supported Chaoxing HTTPS pages",
                 "UNSUPPORTED_VIEW":"Unsupported view for this role",
+                "UNSUPPORTED_URL":"Only recognized read-page HTTPS Chaoxing URLs are accepted",
                 "UNSUPPORTED_PAGE":"Browser operation failed on the current page; inspect its template and role browser"
             }
             code = result.get("code") if result.get("code") in messages else "UNSUPPORTED_PAGE"

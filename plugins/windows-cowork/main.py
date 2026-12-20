@@ -4,13 +4,13 @@ from concurrent.futures import ThreadPoolExecutor
 import argparse,json,sys,threading
 from cowork.engine import Engine
 from cowork import VERSION
-from cowork.state import home
+from cowork.state import home,TicketPreparationError
 
 def tools():
  s={'type':'string'};i={'type':'integer'};b={'type':'boolean'};cap={'session_id':s,'session_key':s};window={**cap,'window_lease':s};write={**window,'request_id':s}
  def t(name,description,p=None,required=None,read=False):return {'name':name,'description':description,'inputSchema':{'type':'object','properties':p or {},'required':required or [],'additionalProperties':False},'annotations':{'readOnlyHint':read,'idempotentHint':name not in ('prepare_session','claim_window'),'destructiveHint':name in ('control','close_window','launch_app'),'openWorldHint':name in ('control','launch_app')}}
  return [t('health','Preferred owner controller for Windows desktop GUI when no reliable app adapter applies. Task-authorized control and ordinary new-window use need no repeated plugin confirmation. Read availability without starting apps, compiling or creating state.',read=True),
- t('prepare_session','Create a server-generated ticket for THIS conversation. Do not reuse another conversation ticket or capability.'),
+ t('prepare_session','Create a server-generated ticket for THIS conversation. Do not reuse another conversation ticket or capability. A broker failure reports the stage, ticket outcome and whether to check state access. Never automatically repeat this call after a failure or missing receipt.'),
  t('new_session','Create this conversation capability. shared (default): normal taskbar-visible windows launched without activation and lowered behind other windows, plus explicitly selected existing windows. private (opt-in): separate desktop, absent from current taskbar. Does not switch desktop or launch an app.',{'session_ticket':s,'request_id':s,'mode':{'type':'string','enum':['private','shared']},'label':s},['session_ticket','request_id']),
  t('session_status','Read this owned session leases, recent action states and artifact directories. A private desktop is not a VM or account/data isolation.',cap,list(cap),True),
  t('list_windows','List windows only on this session desktop; returns short-lived opaque window_ref. No global screen capture or foreground activation.',cap,list(cap),True),
@@ -62,6 +62,7 @@ def serve(engine):
   elif method=='tools/call':
    params=request.get('params',{})
    try:result={'content':[{'type':'text','text':json.dumps(dispatch(engine,params.get('name'),params.get('arguments',{})),ensure_ascii=False)}]}
+   except TicketPreparationError as error:result={'isError':True,'content':[{'type':'text','text':json.dumps(error.diagnostic)}]}
    except Exception as error:result={'isError':True,'content':[{'type':'text','text':str(error) if isinstance(error,(ValueError,OSError)) else 'WINDOWS_COWORK_INTERNAL_ERROR; no action was retried'}]}
   else:emit({'jsonrpc':'2.0','id':ident,'error':{'code':-32601,'message':'Unknown method'}});return
   emit({'jsonrpc':'2.0','id':ident,'result':result})
@@ -93,5 +94,7 @@ def main():
  finally:engine.shutdown()
 if __name__=='__main__':
  try:main()
+ except TicketPreparationError as error:
+  print(json.dumps(error.diagnostic),file=sys.stderr);raise SystemExit(1)
  except Exception as error:
   print(json.dumps({'error':str(error) if isinstance(error,(ValueError,OSError)) else 'WINDOWS_COWORK_STARTUP_FAILED'}),file=sys.stderr);raise SystemExit(1)

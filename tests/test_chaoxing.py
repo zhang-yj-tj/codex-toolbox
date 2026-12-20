@@ -1,6 +1,7 @@
 from pathlib import Path
 import copy
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -179,28 +180,68 @@ class ChaoxingCoreTests(unittest.TestCase):
             self.skipTest(str(exc))
         process = subprocess.run([node,str(ROOT / "tests/fixtures/chaoxing-navigation.cjs"),str(browser.package()),
                                   exe,str(Path(self.temp.name) / "navigation-profile")],
-                                 capture_output=True,encoding="utf-8",timeout=45)
+                                 capture_output=True,encoding="utf-8",timeout=60,
+                                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
         self.assertEqual(process.returncode,0,process.stderr)
         result = json.loads(process.stdout)
         self.assertTrue(result["course_menu_clicked"])
         self.assertTrue(result["assignment_div_navigation"])
         self.assertTrue(result["transient_frame_recovered"])
+        self.assertTrue(result["empty_page_recovered"])
         self.assertEqual(result["writes"],0)
 
     def test_bridge_failure_retains_safe_category_even_with_nonzero_exit(self):
         browser = browser_module.Browser(self.temp.name)
-        response = subprocess.CompletedProcess([],1,
-            json.dumps({"ok":False,"code":"NAVIGATION_NOT_FOUND","error":"cookie=private"}),"private stderr")
-        with patch.object(browser,"endpoint",return_value="http://127.0.0.1:1"), \
-                patch.object(browser,"node",return_value="node"),patch.object(browser,"package",return_value="unused"), \
-                patch.object(browser_module.subprocess,"run",return_value=response):
-            with self.assertRaisesRegex(ValueError,"NAVIGATION_NOT_FOUND") as error:
-                browser.call("student","browse",{"view":"assignments"})
-        self.assertNotIn("private",str(error.exception))
-        self.assertNotIn("expired",str(error.exception))
+        for code in ("NAVIGATION_NOT_FOUND","PAGE_REQUIRED","PAGE_RECOVERY_FAILED","BROWSER_CONNECTION_FAILED",
+                     "BROWSER_CONTEXT_UNAVAILABLE","UNSUPPORTED_URL","NAVIGATION_FAILED","NAVIGATION_HTTP_ERROR","NAVIGATION_TARGET_UNSUPPORTED"):
+            with self.subTest(code=code):
+                response = subprocess.CompletedProcess([],1,
+                    json.dumps({"ok":False,"code":code,"error":"cookie=private"}),"private stderr")
+                with patch.object(browser,"endpoint",return_value="http://127.0.0.1:1"), \
+                        patch.object(browser,"node",return_value="node"),patch.object(browser,"package",return_value="unused"), \
+                        patch.object(browser_module.subprocess,"run",return_value=response):
+                    with self.assertRaisesRegex(ValueError,code) as error:
+                        browser.call("student","browse",{"view":"assignments"})
+                self.assertNotIn("private",str(error.exception))
+                self.assertNotIn("expired",str(error.exception))
+
+    def test_empty_page_status_preserves_checkpoint_and_recovery_uses_background_mode(self):
+        browser = browser_module.Browser(self.temp.name)
+        generation = browser.account_generation()
+        browser._save_modes({"schema":1,"generations":{generation:{"mode":"background","ready":True}},"requests":{}})
+        details = {"active_tab_state":"none","login_state":"session_present","page_recovery_required":True}
+        with patch.object(browser,"_endpoint",return_value="http://127.0.0.1:1"), \
+                patch.object(browser,"_bridge",return_value=details),patch.object(browser,"_checkpoint") as checkpoint:
+            status = browser.account_status()
+            self.assertTrue(status["page_recovery_required"])
+            self.assertFalse(status["interaction_required"])
+            self.assertFalse(status["session_checkpoint_saved"])
+            checkpoint.assert_not_called()
+        with patch.object(browser,"_endpoint",return_value="http://127.0.0.1:1"), \
+                patch.object(browser,"_bridge",return_value={"page_id":"fixture-page"}) as bridge, \
+                patch.object(browser,"_checkpoint") as checkpoint:
+            recovered = browser.call("student","browse",{"view":"courses"})
+            self.assertEqual(bridge.call_args.args[0]["browser_mode"],"background")
+            checkpoint.assert_called_once_with(generation,"http://127.0.0.1:1","fixture-page")
+            self.assertTrue(recovered["session_checkpoint_saved"])
 
 
 class ChaoxingServiceTests(unittest.TestCase):
+    def test_updated_mcp_requires_service_with_empty_page_recovery(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            runtime = home / "run/chaoxing-browser/runtime.json"
+            runtime.parent.mkdir(parents=True)
+            runtime.write_text(json.dumps({"service":"chaoxing-browser","port":1234,"instance":"fixture","token":"synthetic"}))
+            health = {"service":"chaoxing-browser","instance":"fixture","account_scope":"shared",
+                      "background_browser":True,"automatic_background":True,"page_resources":True,"source_images":True,
+                      "native_teacher_review":True,"quiet_browser":True}
+            with patch.object(client.urllib.request,"build_opener") as build:
+                build.return_value.open.return_value = io.BytesIO(json.dumps(health).encode())
+                with self.assertRaisesRegex(ValueError,"shared background page recovery"):
+                    client.dispatch(home,"student","list_courses",{})
+                build.return_value.open.assert_called_once()
+
     def test_isolated_preparation_lifecycle_auth_and_mcp_discovery(self):
         with tempfile.TemporaryDirectory(prefix="cx-service-") as directory:
             home = Path(directory)

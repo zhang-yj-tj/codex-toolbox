@@ -4,6 +4,8 @@
 
 优先用当前环境的持久进程能力连接 `mcp.json` 中的 `python -B <包根>/main.py --stdio`。这是同一插件的工具实现，无需重新安装。使用 UTF-8、以 LF 分隔的 JSON-RPC 消息（initialize → tools/list → tools/call）；会话准备和创建必须发给同一存活进程，工具名、参数和错误以该实际安装版本为准。修复后的 stdio 入口独立于 Windows 默认管道码页。旧版遇到中文返回解码错误时，创建结果可能已经入库，须按现有回执核实规则处理。
 
+0.2.4 起，`prepare_session` 的 broker 错误以 `isError=true` 和 JSON 诊断返回。同进程 Python `dispatch` 会抛出 `entry.TicketPreparationError`，其 `diagnostic` 属性提供相同字段。根据阶段、错误码和 `check_state_access` 核查运行条件，并保留实际回执。结果 `unknown`、`created` 或回执缺失时停止重发；不得通过另设生产 HOME、自动提升或更换执行身份绕过问题。
+
 已有 Python 执行能力时，也可在一个本聊天脚本/进程中调用该包的相同分发入口：
 
 ```python

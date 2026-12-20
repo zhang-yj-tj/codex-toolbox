@@ -1,3 +1,24 @@
+# windows-cowork 0.2.4 会话票据错误诊断（#32）复核
+
+本轮冻结运行代码的完整回归 664 项：658 通过、6 环境条件跳过、0 失败、0 错误。仅在测试结束后补充本段与验证 JSON，再重锁目录并校验实际 Git 归档；未改运行代码和测试。原场景实测、安装状态与未验收范围仍以上述记录为准。
+
+
+所有者要求修复实际受限环境中 `prepare_session` 只有通用 INTERNAL_ERROR 的诊断问题。最终复查 `plugin.json`、`mcp.json` → `main.py --stdio`/`--request-stdin` → `dispatch` → `Engine.prepare_session` → `State.ticket`/`db` SQLite 初始化、事务和回执；并复查已安装同实现入口、control-windows Skill 及后台动作保护。改动沿用原数据库结构、超时、事务、票据生成和 owner 绑定，给票据准备阶段的 SQLite/文件系统例外提供白名单类别及数字码，标记实际阶段、票据是否提交、访问条件检查提示和禁止自动重试。错误文本不含路径、SQL 或票据。未增加工具、依赖、配置、更改状态库位置或权限。运行 Skill 保持 `allow_implicit_invocation=true`。
+
+| ID | 最终处理与明确决定依据 |
+|---|---|
+| WC-CONSENT-01 / WC-SCOPE-01 | 保留原有任务内授权、必要启动、对象及租约要求；依据所有者既有明确授权和本次诊断修复要求，无新增人工确认。 |
+| WC-INPUT-01 / WC-DESKTOP-01 | 保留不抢前台、真实输入禁令、shared 默认、private 仅明确选择、后台控件和应用兼容性保护。诊断路径在启动窗口前执行。 |
+| WC-DATA-01 / WC-ENTRY-01 | 修改后保留同一 broker、会话所有权与不重试 unknown 回执。根据所有者明确的未知结果不得重复提交约定，票据准备单次写入，提交或回滚结果不明时返回 unknown 并停重发。 |
+| WC-OS-01 | 保留 Windows ACL、UAC、宿主沙箱/审核及原有有限提升路径。访问条件提示不触发提权、改变 ACL 或更换账号。 |
+
+新增、删除及未决包内人工审批均为 0。最终包、Skill 自动调用策略与既有决定一致。本次源代码冻结验收未安装或修改本机插件。真实受限 Node 执行条件下，已安装 0.2.3 原入口用独立合成只读数据库复现 generic INTERNAL_ERROR，候选 0.2.4 同入口返回 `READ_ONLY / ticket_write / not_created` 且无票据。独立正常数据库单次返回票据，读回 1 张。实际 Windows SQLite 只读、初始化失败、锁占用及正常写入均经过独立测试；注入异常覆盖提交回执未知、回滚未知、关闭异常已提交。票据计数读回和 11 项新增专项通过见 `VALIDATION.json`。原历史生产数据库的具体错误未能追溯，本次诊断验收未改变其状态；受限环境内既有 DPAPI 测试也在旧版入口失败，完整仓库测试需有相应正常账户上下文。
+
+| AGENTS.md 同步审查 | 结论与依据 |
+|---|---|
+| 仓库根 `AGENTS.md` | 共用控制器无需专属修改。既有静默进程、UTF-8 stdio、脱敏、公有仓库与临时测试 home 开发要求覆盖本次修改，未改变安装或依赖。 |
+| `docs/templates/AGENTS.md` | 共用控制器无需专属修改。既有技术拒绝、未知回执不重发、保护权限边界、默认 shared 及跨聊天租约规则与本次诊断字段一致，调用条件和授权无变化。 |
+
 # windows-cowork 0.2.3 MCP stdio UTF-8（#30）复核
 
 所有者明确要求修复打开的问题并在原场景复验通过后关闭。复查 `plugin.json`、`mcp.json` → `main.py --stdio` → Engine/State 的会话创建及读回、control-windows Skill 与同实现安装入口、原有会话和窗口租约、后台控件、UAC 和 unknown 回执。原 stdio 入口按默认文本码页读写 JSON-RPC，在 Windows 非 UTF-8 环境会使中文输入或输出损坏。新入口使用二进制 stdin/stdout、显式 UTF-8 编解码及 LF 分帧，解析错误返回 JSON-RPC 错误并允许后续独立请求继续。未新增依赖、服务或控件能力。版本 0.2.3，运行 Skill 保持 `allow_implicit_invocation=true`。

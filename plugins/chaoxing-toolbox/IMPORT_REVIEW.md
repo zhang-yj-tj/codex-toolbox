@@ -1,3 +1,32 @@
+# chaoxing-toolbox 0.4.5 / chaoxing-browser 0.4.4：Issue #1 共享后台无页面恢复
+
+本轮冻结运行代码的完整回归 664 项：658 通过、6 环境条件跳过、0 失败、0 错误。仅在测试结束后补充本段与验证 JSON，再重锁目录并校验实际 Git 归档；未改运行代码和测试。原场景实测、安装状态与未验收范围仍以上述记录为准。
+
+
+重新追踪最终 `plugin.json` → 三份运行 Skill/agents 及 workflow → 双角色 `mcp.json` → 插件 `main.py`/health/dispatch → 服务 `main.py` 的业务锁及 `core.py` → `browser.py` 的 endpoint/call/account_status/_bridge → `bridge.cjs` 的 accountDetails/navigationPage/browse/readURL 和 `readers.cjs` 的页面编号。根因是已连接浏览器可能没有任何页面 target，旧 bridge 将无可选超星页的普通异常映射为 `UNSUPPORTED_PAGE`，导致明确的只读导航也无法创建页。现场状态的 session_present 只反映 Cookie 检测；新 account_status 返回 page_recovery_required，并避免以零页结果覆盖既有会话检查点。检测只认 Chaoxing 域的 UID Cookie。
+
+明确的 list_courses 或含受支持 HTTPS 只读 URL 的 browse 可以在当前 background 模式、没有受管页且检测到共享会话时新建页；多个页仍按既有选择规则，显式失效 page_id 直接拒绝，普通 inspect/资源/写回不猜新目标。不添加可见启动、窗口激活、账号轮换、会话导出或业务变更动作。精确接受通用 `/visit/courses/list` 路径并继续原 URL 域名、HTTPS 和危险路径/查询检查；平台拒绝该 URL 时报告 `NAVIGATION_HTTP_ERROR`，无页、创建失败、连接或上下文不可用、错误 URL 和目标跳转均有专门脱敏诊断。认证后仍以平台当前页面验证为准。新客户端强制 health.empty_page_recovery=true；插件 0.4.5 与服务 0.4.4 需配套更新并重启，不将驻留旧版当成本次修复版。
+
+## 最终断点与适用决定
+
+| ID | 最终状态、触发与依据 |
+|---|---|
+| CX-TEACHER-WRITE-01 | 保留：用户明确批改并提交后按预览执行；既有教师授权、目标绑定、幂等与读回决定适用。 |
+| CX-TEACHER-PASSING-01 | 保留：低于平台及格线且未获退回授权时预览并等待本次决定；原 0.4.2 明确逐项决定适用。 |
+| CX-TEACHER-MODAL-01 | 保留：未获零分授权时预览并等待本次决定；未批完先补齐，原 0.4.2 决定适用。 |
+| CX-STUDENT-SUBMIT-01 | 保留：学生最终提交预览后的本次明确确认；既有学生提交决定适用。 |
+| CX-NATIVE-DIALOG-01 | 保留：只处理已授权且匹配的原生确认；既有匹配规则及 0.4.2 两项决定适用。 |
+| CX-ACCOUNT-CHANGE-01 | 保留：仅明确退出/切号才轮换账号，无重复确认；既有共享账号及手动切换决定适用。 |
+| CX-AUTH-UI-01 | 保留外部认证输入：普通任务只返回认证需求，明确 login 才显示认证窗口；依据既有静默启动和必要认证决定。 |
+| CX-MANUAL-UI-01 | 保留：仅明确要求人工导航/调试才选 manual 可见模式；原静默启动、人工模式决定及系统激活限制适用。 |
+| CX-SIGNIN-OUT-01 | 保留：课程、作业和评分范围不变；签到刷课无运行入口。 |
+
+最终保留 3 类包内条件人工审批（学生最终提交、未获授权的低分退回、未获授权的零分提交），本次新增、改变或删除 0 项，待决 ID 为空。拒绝无目标页的写回、无权角色视图、危险 URL 和无法确认的页面状态属于自动技术检查。外部认证、DPAPI、宿主权限机制仍适用。三份实际运行 Skill 的 `allow_implicit_invocation: true` 复核通过；固定依赖无变化。仓库根 `AGENTS.md` 无需额外修改：本修复沿用已有静默进程启动、首显保护、发布和复验规则。分发 `docs/templates/AGENTS.md` 无需额外修改：该插件的共享账号、课程/作业能力、平时 HTTP 或无头、仅必要认证显示入口、学生提交及教师写回边界仍准确；变化仅为已有只读导航的后台页面恢复和诊断，已在本包三个 Skill 同步。
+
+原安装插件 0.4.4/服务 0.4.3 现场复现：后台运行、session_present、active_tab_state=none、list_pages 空，回环调试接口实际页面 target 为零，list_courses/inspect_page/显式 URL 均返回 UNSUPPORTED_PAGE。在现有共享后台 CDP 上执行市场源码候选 bridge，候选报告 page_recovery_required，零页 inspect 返回 PAGE_REQUIRED；list_courses 创建并绑定只读页，2 个 frame 返回 48 条去重原生课程链接，后续 list_pages 发现 16 个受管页、无选择歧义。最终候选在同一后台绑定 page_id 再次验证课程列表和 inspect 均返回 48 条去重课程链接，原生课程导航及作业视图成功完成；平台拒绝通用测试 URL 时返回 NAVIGATION_HTTP_ERROR，恢复真实课程列表仍成功。共享账号代次、原回环浏览器、后台模式保持，未安装/替换运行插件源码、未打开可见窗口、退出/切号、评分、提交或导出凭据。不将只读学生租户测试外推到真实写回或其他租户。
+
+真实隔离 Chromium 回归覆盖空的受管页集合、外部域 UID、不带目标的读取/写回、过期显式页 ID、歧义与首标签失效认证保守处理、后台创建、课程和作业菜单、已知只读 URL、被拒绝 URL、过期 Cookie 后实际登录跳转、原有无关标签保留，测试网络全用受控合成页面且写请求为零。两个 Python 新回归及脱敏错误分类通过，Node 语法检查与差异检查通过。完整目录/回归结果由市场发布流程统一核对。
+
 # chaoxing-toolbox 0.4.4 / chaoxing-browser 0.4.3：静默浏览器与认证入口
 
 最终重新追踪 `plugin.json` → 三份 Skill/agents 及工作流 → 双角色 `mcp.json` → 插件 `main.py` → 服务 `main.py` 的 health/call、`core.py` → `browser.py` 的 endpoint/login/maintain_background/_open/_bridge → `bridge.cjs` 的 restore_session、account_status。普通业务恢复只能启动无头浏览器，遇未完成的可见认证恢复时返回 `LOGIN_REQUIRED` 和 `interaction_required`，提供 login 入口；显式 login/relogin 或已授权的可见模式仍可使用，认证后空闲监测自动转后台。删除恢复标签页的 `bringToFront` 显式激活动作；Windows 的 Node 探测、桥接和浏览器进程使用 `CREATE_NO_WINDOW`，桥接保留 JSON 管道、退出码和超时。系统 Chrome/Edge 在明确可见启动时仍可能自行激活。服务新增 `health.quiet_browser=true`，客户端拒绝缺少该能力的旧服务，需同时更新并重启配套服务。固定依赖、已有共享账号、配置、检查点格式、请求 ID 及业务写回保持。

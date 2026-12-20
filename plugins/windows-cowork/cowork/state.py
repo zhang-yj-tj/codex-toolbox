@@ -1,7 +1,7 @@
 """Cross-process capabilities, exclusive window leases and encrypted receipts."""
 from contextlib import contextmanager
 from pathlib import Path
-import ctypes,hashlib,hmac,json,os,re,secrets,sqlite3,time
+import ctypes,errno,hashlib,hmac,json,os,re,secrets,sqlite3,time
 
 LEASE_SECONDS=900
 
@@ -25,15 +25,62 @@ def protect(data,decrypt=False):
  try:return ctypes.string_at(out.data,out.length)
  finally:kernel.LocalFree(out.data)
 
+class TicketPreparationError(ValueError):
+ """A broker failure safe to return even if the underlying exception contains private data."""
+ def __init__(self,stage,error,outcome):
+  category='INTERNAL_ERROR'
+  check_access=False
+  codes={}
+  if isinstance(error,sqlite3.Error):
+   sqlite_code=getattr(error,'sqlite_errorcode',None)
+   if isinstance(sqlite_code,int):codes['sqlite_code']=sqlite_code
+   primary=sqlite_code&255 if isinstance(sqlite_code,int) else None
+   category,check_access={
+    sqlite3.SQLITE_PERM:('ACCESS_DENIED',True),
+    sqlite3.SQLITE_AUTH:('ACCESS_DENIED',True),
+    sqlite3.SQLITE_READONLY:('READ_ONLY',True),
+    sqlite3.SQLITE_CANTOPEN:('OPEN_FAILED',True),
+    sqlite3.SQLITE_BUSY:('LOCKED',False),
+    sqlite3.SQLITE_LOCKED:('LOCKED',False),
+    sqlite3.SQLITE_IOERR:('IO_ERROR',True),
+    sqlite3.SQLITE_FULL:('STORAGE_FULL',False),
+    sqlite3.SQLITE_CORRUPT:('INVALID_DATABASE',False),
+    sqlite3.SQLITE_NOTADB:('INVALID_DATABASE',False),
+    sqlite3.SQLITE_SCHEMA:('SCHEMA_ERROR',False),
+    sqlite3.SQLITE_CONSTRAINT:('CONSTRAINT_FAILED',False),
+   }.get(primary,('DATABASE_ERROR',False))
+  elif isinstance(error,OSError):
+   os_errno=error.errno
+   winerror=getattr(error,'winerror',None)
+   if isinstance(os_errno,int):codes['os_errno']=os_errno
+   if isinstance(winerror,int):codes['winerror']=winerror
+   if winerror in (32,33) or os_errno in (errno.EBUSY,errno.EAGAIN):category='LOCKED'
+   elif isinstance(error,PermissionError) or winerror in (5,1314):category,check_access='ACCESS_DENIED',True
+   elif os_errno==errno.EROFS:category,check_access='READ_ONLY',True
+   elif os_errno==errno.ENOSPC:category='STORAGE_FULL'
+   elif isinstance(error,(FileNotFoundError,FileExistsError,NotADirectoryError,IsADirectoryError)):
+    category,check_access='PATH_UNAVAILABLE',True
+   else:category,check_access='IO_ERROR',True
+  code='WINDOWS_COWORK_BROKER_'+category
+  self.diagnostic={'error':code,'stage':stage,'ticket_outcome':outcome,
+                   'automatic_retry':False,'check_state_access':check_access,**codes}
+  super().__init__(code)
+
 class State:
  def __init__(self,folder=None,codec=protect,clock=time.time):self.home=Path(folder or home()).resolve();self.codec=codec;self.clock=clock
  def seal(self,value):return self.codec(json.dumps(value,ensure_ascii=False).encode())
  def unseal(self,value):return json.loads(self.codec(value,True))
  @contextmanager
- def db(self):
-  self.home.mkdir(parents=True,exist_ok=True)
-  db=sqlite3.connect(self.home/'broker.sqlite3',timeout=8,isolation_level=None);db.row_factory=sqlite3.Row
+ def db(self,*,preparing_ticket=False):
+  db=None
+  stage='state_directory'
+  failure=None
   try:
+   self.home.mkdir(parents=True,exist_ok=True)
+   stage='open'
+   db=sqlite3.connect(self.home/'broker.sqlite3',timeout=8,isolation_level=None)
+   db.row_factory=sqlite3.Row
+   stage='schema'
    db.executescript('''PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS tickets(id TEXT PRIMARY KEY,owner TEXT,created REAL,session TEXT);
 CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,key_hash TEXT,key_blob BLOB,ticket TEXT UNIQUE,request TEXT,mode TEXT,label TEXT,desktop TEXT,state TEXT,created REAL,touched REAL);
@@ -41,14 +88,42 @@ CREATE TABLE IF NOT EXISTS discoveries(id TEXT PRIMARY KEY,session TEXT,payload 
 CREATE TABLE IF NOT EXISTS leases(id TEXT PRIMARY KEY,session TEXT,identity TEXT UNIQUE,payload BLOB,expires REAL);
 CREATE TABLE IF NOT EXISTS snapshots(id TEXT PRIMARY KEY,lease TEXT,session TEXT,payload BLOB,created REAL);
 CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY,session TEXT,request TEXT,intent TEXT,state TEXT,lease TEXT,identity TEXT,payload BLOB,touched REAL,UNIQUE(session,request));''')
-   db.execute('BEGIN IMMEDIATE');yield db;db.commit()
-  except BaseException:
-   if db.in_transaction:db.rollback()
+   stage='lock'
+   db.execute('BEGIN IMMEDIATE')
+   stage='ticket_write'
+   yield db
+   stage='commit'
+   db.commit()
+  except BaseException as error:
+   failure=error
+   rolled_back=False
+   rollback_failed=False
+   if db is not None:
+    try:
+     if db.in_transaction:
+      db.rollback()
+      rolled_back=True
+    except Exception:
+     if not preparing_ticket:raise
+     rollback_failed=True
+   if preparing_ticket and isinstance(error,Exception):
+    # A commit can succeed before its acknowledgement fails. Only a successful
+    # rollback of the still-active transaction proves it did not commit.
+    ambiguous=(stage=='commit' and not rolled_back) or (stage=='ticket_write' and rollback_failed)
+    raise TicketPreparationError(stage,error,'unknown' if ambiguous else 'not_created') from None
    raise
-  finally:db.close()
+  finally:
+   if db is not None:
+    try:db.close()
+    except Exception as error:
+     if not preparing_ticket:raise
+     if failure is None:
+      # Commit already succeeded, even though the capability cannot be returned.
+      raise TicketPreparationError('close',error,'created') from None
  def ticket(self,owner):
-  token=secrets.token_hex(32)
-  with self.db() as db:db.execute('INSERT INTO tickets VALUES(?,?,?,NULL)',(token,owner,self.clock()))
+  try:token=secrets.token_hex(32)
+  except Exception as error:raise TicketPreparationError('ticket_generation',error,'not_created') from None
+  with self.db(preparing_ticket=True) as db:db.execute('INSERT INTO tickets VALUES(?,?,?,NULL)',(token,owner,self.clock()))
   return {'session_ticket':token,'expires_in':600}
  def create(self,ticket,request,owner,mode='shared',label=''):
   if mode not in ('private','shared') or not isinstance(request,str) or not request or len(request)>160:raise ValueError('INVALID_SESSION_REQUEST')

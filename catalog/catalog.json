@@ -126,11 +126,11 @@
     },
     {
       "id": "chaoxing-toolbox",
-      "version": "0.4.4",
+      "version": "0.4.5",
       "title": "超星融合工具箱（实验版）",
       "description": "教师/学生共享账号；仅必要认证前台，完成后服务自动无头；课程作业批阅、草稿和确认后提交，手动退出换号。",
       "path": "plugins/chaoxing-toolbox",
-      "sha256": "bf0b0b4ee6719bcf68110f9d67efbee7ab64b878a3107e93eb99865607005309",
+      "sha256": "e39f6088a8875e963440c4d91f3df224801fadfb13bc8398694f58f79f61b7cc",
       "platforms": [
         "windows",
         "linux",
@@ -250,11 +250,11 @@
     },
     {
       "id": "windows-cowork",
-      "version": "0.2.3",
+      "version": "0.2.4",
       "title": "Windows 共用控制器（实验版）",
       "description": "多聊天窗口租约、后台控件与合作式 Tk 宿主；诊断管理员窗口权限，支持单次标准 UAC 原生操作，保留未知回执与前台保护。",
       "path": "plugins/windows-cowork",
-      "sha256": "7e54d527aabd53b55328efc09185b45968cd390191931381e562cc708e317a58",
+      "sha256": "7cfb092ff6f3ed713c81a108599269f38b22e40ff64fce11a53f938212ffbf90",
       "platforms": [
         "windows"
       ],
@@ -282,7 +282,7 @@
     },
     {
       "id": "chaoxing-browser",
-      "version": "0.4.3",
+      "version": "0.4.4",
       "description": "超星共享账号桥接；默认无头，明确交互认证才提供可见入口，普通读取与恢复不弹窗；Python3.11、Node20、Chrome/Edge。",
       "runner": "python-http",
       "entrypoint": "main.py",
@@ -290,7 +290,7 @@
         "type": "bundled",
         "path": "services/chaoxing-browser"
       },
-      "sha256": "a7be3f781fb6c646dae3913c0ab42655e28e174c3ba0d64cdce2d1b925375dd5",
+      "sha256": "840d37d24e66d25318dd0344debd0c662d13307229107b86f1e534a22293c03f",
       "depends_on": [],
       "platforms": [
         "windows",

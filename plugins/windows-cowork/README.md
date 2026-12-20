@@ -1,3 +1,20 @@
+# windows-cowork 0.2.4 会话票据错误诊断（Issue #32）
+
+`health` 成功后，`prepare_session` 仍可能因为 broker 状态库只读、无法打开、锁占用或其他故障而失败。MCP 返回 `isError=true`，其文本内容是 JSON 诊断。CLI 返回相同诊断到 stderr。
+
+| 字段 | 含义 |
+|---|---|
+| `error` | 稳定错误码，例如 `WINDOWS_COWORK_BROKER_READ_ONLY`、`WINDOWS_COWORK_BROKER_ACCESS_DENIED`、`WINDOWS_COWORK_BROKER_OPEN_FAILED`、`WINDOWS_COWORK_BROKER_LOCKED`。 |
+| `stage` | 实际失败阶段 `ticket_generation`、`state_directory`、`open`、`schema`、`lock`、`ticket_write`、`commit` 或 `close`。 |
+| `ticket_outcome` | `not_created` 表示可确认无票据提交，`unknown` 表示结果不能确认，`created` 表示票据已提交但未能返回。 |
+| `automatic_retry` | 始终为 `false`。 |
+| `check_state_access` | 是否需要核查实际 broker 状态目录及数据库的访问条件。此提示不证明 Windows ACL 是根因。 |
+| `sqlite_code`、`os_errno`、`winerror` | 底层错误存在时提供对应数字码。诊断中不含原始异常文本、路径、SQL、票据或用户标识。 |
+
+票据只尝试写入一次。提交结果未确认、已创建却未返回，或传输层未收到回执时停止重发。`not_created` 可在真实故障得到修正后独立发起下一次请求；保持同一个已验证 broker，不临时改变生产 `--home`、状态目录权限、执行身份或审批机制以规避限制。
+
+在实际受限 Node 子进程中，已安装 0.2.3 的 stdio 入口用独立的合成只读数据库复现了通用错误。0.2.4 的同入口返回 `READ_ONLY / ticket_write / not_created`，票据计数保持 0；独立可写数据库的一次请求计数为 1。历史故障的具体 ACL 或 SQLite 原始错误尚无法追溯。实际用户数据库和本地安装未改动。测试没有创建桌面窗口。
+
 # windows-cowork 0.2.3：MCP stdio UTF-8 编码修复（Issue #30）
 
 Windows 默认管道码页可能是 GBK。旧版使用 Python 文本流直接读写 MCP，带中文标签的 `new_session` 可能读错输入、返回客户端无法解码的字节，甚至在处理请求前退出。会话已经创建时，返回解码失败也不能证明创建未执行。

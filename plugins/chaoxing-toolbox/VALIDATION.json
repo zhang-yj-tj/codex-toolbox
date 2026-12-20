@@ -1,0 +1,49 @@
+{
+  "version": "0.4.5",
+  "service_version": "0.4.4",
+  "issue": 1,
+  "full_repository_suite": {
+    "total": 664,
+    "passed": 658,
+    "skipped": 6,
+    "failures": 0,
+    "errors": 0,
+    "duration_seconds": 596.953,
+    "scope": "Frozen runtime and test code, original Windows user, synthetic data and owned headless browser fixtures; environment-dependent skips retained."
+  },
+  "actual_shared_browser_source_candidate_acceptance": {
+    "original_versions": {
+      "plugin": "0.4.4",
+      "service": "0.4.3"
+    },
+    "original_zero_page_symptom_reproduced": true,
+    "original_no_page_target_verified": true,
+    "initial_candidate_recovered_page": true,
+    "final_candidate_distinct_native_course_links": 48,
+    "explicit_returned_page_id_reused": true,
+    "native_course_and_assignment_navigation_completed": true,
+    "assignment_content_independently_verified": false,
+    "generic_course_url_provider_rejection_classified": "NAVIGATION_HTTP_ERROR",
+    "same_account_generation": true,
+    "same_browser_endpoint": true,
+    "background_preserved": true,
+    "grading_or_submission_performed": false,
+    "logout_or_account_switch_performed": false,
+    "installed_plugin_or_service_updated": false
+  },
+  "synthetic_regressions": {
+    "real_headless_Chromium_navigation_fixture": "passed",
+    "empty_page_status_preserves_checkpoint_and_recovery_uses_background_mode": "passed",
+    "updated_MCP_requires_service_with_empty_page_recovery": "passed",
+    "bridge_error_categories_and_redaction": "passed",
+    "node_syntax": "passed",
+    "git_diff_check": "passed"
+  },
+  "repository_agents_review": {
+    "AGENTS.md": "No change: existing source review, silent startup and release requirements apply.",
+    "docs/templates/AGENTS.md": "No change: same shared-account, headless read and explicit write policies; recovery details updated in the packaged Skills."
+  },
+  "new_or_changed_manual_approval_gates": 0,
+  "unresolved_decision_ids": [],
+  "limits": "Candidate bridge was tested on the original owned browser, not a native installation update. Course content and page binding verified. Assignment navigation completed, but actual assignment-list content not independently proved. No teacher/student write acceptance claimed."
+}

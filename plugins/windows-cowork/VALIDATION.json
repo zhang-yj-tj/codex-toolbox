@@ -1,5 +1,66 @@
 {
   "status": "validated-for-marketplace-with-documented-original-scenario-limits",
+  "release_0_2_4": {
+    "version": "0.2.4",
+    "issue": 32,
+    "restricted_node_stdio_acceptance": {
+      "same_actual_restricted_node_context": true,
+      "actual_mcp_entrypoints": true,
+      "synthetic_state_homes": true,
+      "baseline_installed_version": "0.2.3",
+      "baseline_read_only_generic_internal_error": true,
+      "candidate_read_only_diagnostic": {
+        "error": "WINDOWS_COWORK_BROKER_READ_ONLY",
+        "stage": "ticket_write",
+        "ticket_outcome": "not_created",
+        "automatic_retry": false,
+        "check_state_access": true
+      },
+      "candidate_writable_ticket_returned": true,
+      "all_health_calls_succeeded": true,
+      "all_mcp_stderr_bytes": 0,
+      "prepare_calls_per_fixture": 1,
+      "ticket_counts_before": [
+        0,
+        0,
+        0
+      ],
+      "ticket_counts_after_baseline_read_only_candidate_read_only_candidate_writable": [
+        0,
+        0,
+        1
+      ],
+      "original_historical_production_error_verified": false,
+      "note": "Synthetic Windows read-only attribute reproduces the old diagnostic symptom under the real restricted Node execution boundary. The historical production failure's specific low-level reason remains unknown. Synthetic fixtures removed after count readback."
+    },
+    "new_focused_tests": {
+      "tests": 11,
+      "passed": 11,
+      "actual_sqlite_open_schema_lock_insert_and_success": true,
+      "actual_read_only_database": true,
+      "actual_stdio_and_cli_diagnostics": true,
+      "injected_directory_permission_error_redacted": true,
+      "injected_commit_failure_before_ack_with_successful_rollback_not_created": true,
+      "injected_commit_failure_after_actual_commit_unknown_and_one_write": true,
+      "injected_write_and_rollback_failure_unknown_and_one_write": true,
+      "injected_close_failure_after_commit_created_and_one_write": true
+    },
+    "restricted_context_existing_session_test_limitation": "DPAPI unavailable in both installed 0.2.3 and the candidate; existing real DPAPI and three new_session encoding subtests require a compatible Windows account context. No plaintext fallback or permission change.",
+    "manual_approval_gates_added": 0,
+    "unresolved_checkpoint_ids": [],
+    "gui_windows_launched": false,
+    "local_plugin_install_or_config_changed": false,
+    "production_state_or_permissions_changed": false,
+    "full_repository_suite": {
+      "total": 664,
+      "passed": 658,
+      "skipped": 6,
+      "failures": 0,
+      "errors": 0,
+      "duration_seconds": 596.953,
+      "scope": "Frozen runtime and test code, original Windows user, synthetic data and owned headless browser fixtures; environment-dependent skips retained."
+    }
+  },
   "release_0_2_3": {
     "version": "0.2.3",
     "issue": 30,

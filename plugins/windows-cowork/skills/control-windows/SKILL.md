@@ -17,7 +17,7 @@ description: Use for Windows desktop-app GUI tasks, including opening apps, insp
 
 ## 每个聊天独立使用
 
-1. 首次先 `health`。`prepare_session` → `new_session` 得到本聊天独有的 session_id/key，保留在当前任务上下文；不读其他聊天凭据，不从全局“最近会话”接管。使用持续 stdio MCP，不把独立 CLI 进程生成的 ticket 跨进程创建会话。
+1. 首次先 `health`。`prepare_session` → `new_session` 得到本聊天独有的 session_id/key，保留在当前任务上下文；不读其他聊天凭据，不从全局“最近会话”接管。使用持续 stdio MCP，不把独立 CLI 进程生成的 ticket 跨进程创建会话。`prepare_session` 失败可读取脱敏诊断 `error`、`stage`、`ticket_outcome` 和 `check_state_access`（含义参见 [README](../../README.md)）。`automatic_retry=false`，`unknown`、`created` 或没有回执时停止重发。`not_created` 可在核实并修正故障后独立请求；保持真实共享 broker、账号和权限边界，不自行修改状态目录权限、改用生产 `--home` 或提升权限来规避错误。
 2. **默认 `mode=shared`**：新开普通桌面窗口，显示在当前任务栏，不请求激活、不置顶，将新进程自己的窗口降到其他窗口后面。不设置永久 NOACTIVATE，不改变用户正常点击激活。任务栏可能按应用合并图标；工具窗口/无主界面/启动器未产生普通窗口时如实报告，不能把 `taskbar_eligible` 当作已亲眼看到图标。
 3. 仅用户明确选择隔离桌面时用 `mode=private`。这类窗口不在当前任务栏中；不能为扩大可控范围静默改为 private。不是 VM、独立账户或文件隔离，现有窗口不能搬过去。无桌面切换工具。
 4. `launch_app` 启动用户任务所需的已安装本地 exe；必要启动已包含在任务授权内，不要求用户再说一次“打开”。已运行应用先附加明确目标；只有查证应用支持独立实例及其启动参数时才用 `independent_instance=true`，不能猜参数或任由单实例转发到用户窗口。成功后 `list_windows` 核对实际进程、窗口、任务栏资格和启动观察。

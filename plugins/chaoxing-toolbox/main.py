@@ -7,7 +7,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VERSION = "0.4.4"
+VERSION = "0.4.5"
 VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 
 
@@ -59,6 +59,8 @@ def call(home, role, operation, arguments):
         raise ValueError("Update chaoxing-browser to 0.4.2+ and restart it; this MCP requires native teacher review actions and bound grading policy")
     if health.get("quiet_browser") is not True:
         raise ValueError("Update chaoxing-browser to 0.4.3+ and restart it; this MCP requires quiet browser process startup and no explicit window activation during recovery")
+    if health.get("empty_page_recovery") is not True:
+        raise ValueError("Update chaoxing-browser to 0.4.4+ and restart it; this MCP requires shared background page recovery")
     if operation == "health":
         return health
     return request("/call",{"role":role,"operation":operation,"arguments":arguments})["result"]
@@ -93,7 +95,7 @@ def tools(role):
              {"request_id":STRING},["request_id"]),
         tool("relogin","Only on the user's explicit account-switch/relogin request: disconnect both roles and open a clean shared login window. Reuse request_id on retry.",
              {"request_id":STRING},["request_id"]),
-        tool("list_courses","Read role courses using the native Chaoxing course page."),
+        tool("list_courses","Read role courses using the native Chaoxing course page; recover a missing background tab when the shared session is present."),
         tool("list_pages","List owned Chaoxing pages with stable page_id values; does not focus, close or navigate tabs.",readonly=True),
         tool("browse","Open a recognized read-page URL or click a native course section. Returns chapters, homework, links and material text.",
              {"page_id":STRING,"url":STRING,"view":{"type":"string","enum":["chapters","assignments"] + (["classes","submissions"] if role == "teacher" else [])}}),
@@ -192,7 +194,7 @@ def main():
         body = json.loads(args.request.read_text(encoding="utf-8"))
         print(json.dumps(dispatch(args.home,args.role,body["name"],body.get("arguments",{})),ensure_ascii=False))
         return
-    print("超星融合插件 0.4.4（实验版，共享账号、完整源图与教师原生批阅）\n通过 Codex 的教师/学生 MCP 使用。请由工具库管理器准备并启动 chaoxing-browser。")
+    print(f"超星融合插件 {VERSION}（实验版，共享账号、完整源图与教师原生批阅）\n通过 Codex 的教师/学生 MCP 使用。请由工具库管理器准备并启动 chaoxing-browser。")
     print(json.dumps(call(args.home,args.role,"health",{}),ensure_ascii=False))
 
 

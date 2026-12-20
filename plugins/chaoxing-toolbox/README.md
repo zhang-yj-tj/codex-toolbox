@@ -1,4 +1,6 @@
-# 超星融合工具箱 0.4.4（实验版）
+# 超星融合工具箱 0.4.5（实验版）
+
+0.4.5 修复 Issue #1 的后台无页面状态，配套 chaoxing-browser 0.4.4。共享账号仍有会话 Cookie 而没有可绑定页面时，list_courses 或带受支持只读 URL 的 browse 可以在当前后台浏览器创建页面；普通 inspect_page、资源读取和旧写回计划不会猜测目标。account_status 的 page_recovery_required 区分无页与多页歧义，恢复后若平台要求认证仍报告 LOGIN_REQUIRED。客户端检查 health.empty_page_recovery=true。
 
 0.4.4 配套 chaoxing-browser 0.4.3：普通查询、恢复和验证默认无头，Node 探测、浏览器和桥接进程在 Windows 使用无控制台启动。普通任务遇到认证需求时返回 `LOGIN_REQUIRED` 和 `interaction_required`，明确执行 `login` 或可见模式操作时才打开窗口。移除会话恢复的显式标签激活，系统浏览器仍可能在可见启动时自行激活。新版客户端会检查 `health.quiet_browser=true`。
 
@@ -22,7 +24,7 @@
 
 0.1.1 修复课程 shell 需点击实际菜单、非 a 标签的作业菜单、课程中转跳转、隐藏重复标签及 iframe 竞态；导航与登录错误分开诊断。读取失败不再统称可能登录过期。隔离回归及当前学生测试账号的课程/作业只读实测通过；其他租户、教师写回和学生提交仍需分别验收。
 
-Python 3.11+、Node.js 20+、已安装 Chrome/Edge。管理器负责配套服务准备与启停；新 MCP 要求配套服务 0.4.3+，更新时插件与服务需一起更新并重启。安装时不运行 npm/pip，也不自动下载浏览器，不接管日常浏览器或上传账号资料。详见[首次验收与工作流](skills/chaoxing-teacher/references/workflow.md)。
+Python 3.11+、Node.js 20+、已安装 Chrome/Edge。管理器负责配套服务准备与启停；新 MCP 要求配套服务 0.4.4+，更新时插件与服务需一起更新并重启。安装时不运行 npm/pip，也不自动下载浏览器，不接管日常浏览器或上传账号资料。详见[首次验收与工作流](skills/chaoxing-teacher/references/workflow.md)。
 
 教师：用户明确要求批改并提交时直接执行，保留预览、幂等日志和独立读回。学生：最终提交前展示完整内容并等用户确认；暂存无新增审批。三份 Skill 均 allow_implicit_invocation: true，自动发现不扩大用户授权范围。
 
