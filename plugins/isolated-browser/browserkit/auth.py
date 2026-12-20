@@ -26,6 +26,13 @@ AUTH_PROTOCOL = 2
 SYNC_TIMEOUT = 40
 
 
+def age_seconds(stamp):
+    if type(stamp) not in (int, float) or not math.isfinite(stamp) or stamp <= 0:
+        return None
+    age = time.time() - stamp
+    return int(age) if age >= 0 else None
+
+
 def decrypt_snapshot(value, origin, envelope):
     node = os.environ.get('ISOLATED_BROWSER_NODE') or shutil.which('node')
     if not node:
@@ -89,12 +96,16 @@ class Sources:
         state = ('disabled' if not value['enabled'] else
                  'awaiting_pairing' if value['synced_at'] is None else
                  'awaiting_refresh' if value['pending'] else 'snapshot_available')
+        pending_since = value.get('pending_since')
         return {k: value[k] for k in ['id', 'label', 'origin', 'synced_at', 'pending', 'enabled']} | {
             'state': state, 'cookie_count': len(value['cookies']),
             'received_cookie_count': value.get('received_cookie_count', len(value['cookies'])),
             'skipped_cookie_counts': value.get('skipped_cookie_counts', {}),
             'store_id': value.get('store_id'), 'revision': value.get('revision', 0),
-            'browser': value.get('native_binding', {}).get('browser')}
+            'browser': value.get('native_binding', {}).get('browser'),
+            'last_success_age_seconds': age_seconds(value['synced_at']),
+            'pending_age_seconds': (age_seconds(pending_since / 1000) if value['pending'] and
+                                    type(pending_since) in (int, float) else None)}
 
     def list(self):
         return [self.metadata(self.load(p.stem)) for p in sorted((self.home / 'sources').glob('*.dpapi'))]
@@ -133,7 +144,25 @@ class Sources:
             time.sleep(min(.25, max(0, deadline - time.monotonic())))
         if value['synced_at'] is None:
             raise ValueError('LOGIN_SOURCE_PAIRING_INCOMPLETE: no authenticated snapshot received; install/enable the source extension in the selected browser profile and check extension status')
-        raise ValueError('LOGIN_SOURCE_REFRESH_TIMEOUT: no new authenticated snapshot received; check that the selected browser/profile and its extension are running. The previous snapshot is retained.')
+        message = ('LOGIN_SOURCE_REFRESH_TIMEOUT: no new authenticated snapshot received; check that the selected '
+                   'browser/profile and its extension are running. The previous snapshot is retained.')
+        if value.get('native_binding', {}).get('browser') == 'chrome':
+            from .chrome_load import MISSING, MISSING_HINT
+            from .native import chrome_extension_load
+            diagnostic = chrome_extension_load(self.home)
+            # The persisted standard-profile path cannot establish which
+            # profile owns this source. Do not skip the actual refresh wait.
+            current = self.load(ident)
+            if not current['enabled']:
+                raise ValueError('LOGIN_SOURCE_DISABLED: enable the selected source in local setup')
+            if current.get('revision', 0) > revision and current.get('last_issued_at', 0) >= requested_at:
+                return current
+            if diagnostic and diagnostic['state'] == MISSING:
+                message += (' ' + MISSING_HINT + ': the standard Chrome profile references a missing versioned '
+                            'plugin-cache extension; its association with this login source is unverified. '
+                            'If that is the selected profile, load the persistent extension directory without '
+                            'uninstalling the existing extension, then retry.')
+        raise ValueError(message)
 
     def request_sync(self, ident):
         return self.metadata(self.refresh(ident, pairing_timeout=5)) | {'state': 'refreshed'}
@@ -167,6 +196,11 @@ def valid_partition_key(value):
         # original single-label host before urlsplit can normalize whitespace.
         host = top_level_site[len('chrome://'):]
         return bool(re.fullmatch(r'[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?', host) and valid_domain(host))
+    if top_level_site.startswith('chrome-extension://'):
+        # Chromium extension IDs are exactly 32 lowercase letters in a-p.
+        # Match the original schemeful-site serialization, without URL parsing
+        # that could normalize otherwise invalid input.
+        return bool(re.fullmatch(r'chrome-extension://[a-p]{32}', top_level_site))
     try:
         site = urlsplit(value['topLevelSite'])
         return (site.scheme in {'http', 'https'} and bool(site.hostname) and

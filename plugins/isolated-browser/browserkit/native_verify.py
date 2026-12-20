@@ -5,6 +5,7 @@ import uuid
 
 from . import VERSION
 from .auth import AUTH_PROTOCOL, Sources
+from .chrome_load import MISSING_HINT
 from .runtime import Driver
 from .state import atomic, lease, plain, read
 
@@ -77,6 +78,8 @@ def current_receipt(record):
             return None
     if record.get('error') in ERROR_CODES:
         result['error'] = record['error']
+    if result.get('error') == 'LOGIN_SOURCE_REFRESH_TIMEOUT' and record.get('diagnostic') == MISSING_HINT:
+        result['diagnostic'] = MISSING_HINT
     return result
 
 
@@ -180,6 +183,8 @@ def verify_one(home, source_id, deadline, driver_factory):
         result = actual_import(created, status)
     except Exception as error:
         result = {'state': 'failed', 'error': error_code(error)}
+        if result['error'] == 'LOGIN_SOURCE_REFRESH_TIMEOUT' and MISSING_HINT in str(error):
+            result['diagnostic'] = MISSING_HINT
     finally:
         if session is not None:
             try:

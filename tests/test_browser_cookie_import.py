@@ -74,7 +74,7 @@ class CookieSnapshotTests(unittest.TestCase):
                  'chrome://synthetic\\host', 'chrome://中文', 'chrome://-synthetic', 'chrome://synthetic-',
                  'chrome://synthetic_host', 'chrome://synthetic.host', 'chrome://synthetic.',
                  'chrome://127', 'chrome://0x7f', 'chrome://' + 'a' * 64,
-                 'chrome-extension://' + 'a' * 32, 'file://', 'file:///tmp')
+                 'chrome-extension://' + 'q' * 32, 'file://', 'file:///tmp')
         for site in sites:
             with self.subTest(site=site):
                 with self.assertRaisesRegex(ValueError, 'unsupported_partition_key'):
@@ -83,6 +83,47 @@ class CookieSnapshotTests(unittest.TestCase):
         for key in ({}, [], {'hasCrossSiteAncestor': False}, good | {'topLevelSite': None},
                     good | {'hasCrossSiteAncestor': 0}, good | {'hasCrossSiteAncestor': 'false'},
                     good | {'opaque': True}, good | {'partitionKeyOpaque': True}, good | {'nonce': 'synthetic'}):
+            with self.subTest(key=key):
+                with self.assertRaisesRegex(ValueError, 'unsupported_partition_key'):
+                    validate_cookies([row(partitionKey=key)])
+
+    def test_preserves_chrome_extension_partition_keys_in_full_snapshot(self):
+        ordinary = [row(name='ordinary-' + str(index)) for index in range(577)]
+        webui = [row(value='webui-' + host + '-' + str(ancestor),
+                     partitionKey={'topLevelSite': 'chrome://' + host, 'hasCrossSiteAncestor': ancestor})
+                 for host in ('synthetic-host', 'fixture2') for ancestor in (False, True)]
+        site = 'chrome-extension://' + 'abcdefghijklmnop' * 2
+        extension = [row(value='extension-' + str(ancestor),
+                         partitionKey={'topLevelSite': site, 'hasCrossSiteAncestor': ancestor})
+                     for ancestor in (False, True)]
+        fixture = ordinary + webui + [extension[1]]
+        value = {'pending_since': 0, 'cookies': [], 'origin': None, 'pending': True}
+        self.assertTrue(accept_snapshot(value, payload(100, cookies=fixture), 'chrome-extension://' + 'a' * 32))
+        self.assertEqual(value['received_cookie_count'], 582)
+        self.assertEqual(value['cookies'], fixture)
+        self.assertEqual(value['skipped_cookie_counts'], {})
+        self.assertEqual(validate_cookies(extension), extension)
+
+    def test_chrome_extension_partition_keys_reject_noncanonical_sites_and_attributes(self):
+        prefix = 'chrome-extension://'
+        ident = 'a' * 32
+        good = {'topLevelSite': prefix + ident, 'hasCrossSiteAncestor': False}
+        sites = (prefix, prefix + 'a' * 31, prefix + 'a' * 33, prefix + 'q' * 32,
+                 prefix + 'A' * 32, prefix + '1' * 32, prefix + ident + '.',
+                 prefix + ident + '/', prefix + ident + '/path', prefix + ident + ':443',
+                 prefix + ident + ':', prefix + '@' + ident, prefix + ident + '?',
+                 prefix + ident + '?x', prefix + ident + '#', prefix + ident + '#x',
+                 ' ' + prefix + ident, prefix + ident + ' ', prefix + '\t' + ident,
+                 prefix + ident + '\n', prefix + ident + '\r', prefix + ident + '\x00',
+                 prefix + 'a' * 31 + '-', prefix + 'a' * 31 + '%61', prefix + '/' + ident,
+                 prefix + '\\' + ident, 'CHROME-EXTENSION://' + ident)
+        for site in sites:
+            with self.subTest(site=site):
+                with self.assertRaisesRegex(ValueError, 'unsupported_partition_key'):
+                    validate_cookies([row(partitionKey={'topLevelSite': site, 'hasCrossSiteAncestor': False})])
+        for key in (good | {'hasCrossSiteAncestor': 0}, good | {'hasCrossSiteAncestor': 'true'},
+                    good | {'opaque': True}, good | {'partitionKeyOpaque': True}, good | {'nonce': 'synthetic'},
+                    good | {'unexpected': True}):
             with self.subTest(key=key):
                 with self.assertRaisesRegex(ValueError, 'unsupported_partition_key'):
                     validate_cookies([row(partitionKey=key)])

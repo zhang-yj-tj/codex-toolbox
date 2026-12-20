@@ -12,7 +12,8 @@ import tempfile
 import time
 import uuid
 
-from .auth import Sources, ensure
+from .auth import Sources, SYNC_TIMEOUT, ensure
+from .chrome_load import MISSING, inspect_chrome_registration
 from .state import atomic, lease, plain, read
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -360,6 +361,22 @@ def ready_registration(home, browser, record, registry, namespace):
         return False
 
 
+def chrome_extension_load(home, *, record=None, prepared_path=None):
+    """Only report Chrome registration metadata for an explicitly selected browser."""
+    try:
+        if record is None:
+            record = config(home)['browsers'].get('chrome', {})
+        if record.get('namespace') != HOST_NAMESPACE:
+            return None
+        prepared = prepared_path or ready_extension(home, 'chrome', record)
+        if prepared:
+            return inspect_chrome_registration(ROOT, prepared, extension_id())
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        pass
+    return {'state': 'unknown', 'profile_count': None, 'evidence': 'chrome_preferences',
+            'source_binding_verified': False}
+
+
 def onboarding_status(home, *, registry=None, host_namespace=HOST_NAMESPACE):
     rows = detected_browsers()
     state = config(home)
@@ -382,14 +399,27 @@ def onboarding_status(home, *, registry=None, host_namespace=HOST_NAMESPACE):
         status = 'awaiting_extension'
     else:
         status = 'ready'
+    chrome_load = None
     for row in rows:
         row['selected'] = row['id'] in selected
         row['native_ready'] = row['id'] in ready
         if row['id'] in selected:
             row['extension_path'] = ready_extension(home, row['id'], records[row['id']])
+            if row['id'] == 'chrome' and host_namespace == HOST_NAMESPACE:
+                chrome_load = chrome_extension_load(home, record=records['chrome'], prepared_path=row['extension_path'])
+                row['extension_load'] = chrome_load
         row['connected_sources_count'] = sum(1 for source in connected if source['browser'] == row['id'])
     actions = {'browser_unavailable': '安装或检查支持的浏览器。', 'selection_required': '在对话中选择并准备常用浏览器。',
                'awaiting_extension': '在选定浏览器的目标配置安装/启用扩展，等待自动连接。', 'ready': '已有来源完成首次认证同步。新会话仍需实时刷新。'}
+    advice = None
+    if chrome_load and chrome_load['state'] == MISSING:
+        chrome_sources = [source for source in connected if source['browser'] == 'chrome']
+        if (status == 'ready' and len(chrome_sources) == 1 and
+                (chrome_sources[0].get('pending_age_seconds') or 0) >= SYNC_TIMEOUT and
+                (chrome_sources[0].get('last_success_age_seconds') or 0) >= SYNC_TIMEOUT):
+            status = 'awaiting_extension'
+        advice = ('Chrome 标准配置登记了已缺失的旧插件缓存扩展目录；该配置与登录来源的对应关系尚未验证。'
+                  '如正在使用该配置，请通过扩展管理页加载提供的持久扩展目录，保留原扩展 ID 和存储，再验证新同步。')
     from .native_verify import verification_status
     verification = verification_status(home, source_rows=sources)
     return {'state': status, 'detected_browsers': rows, 'selected_browsers': selected, 'ready_browsers': ready,
@@ -397,7 +427,7 @@ def onboarding_status(home, *, registry=None, host_namespace=HOST_NAMESPACE):
             'legacy_sources_count': sum(source['browser'] is None for source in connected),
             'manual_install_required': status == 'awaiting_extension', 'compiler_available': bool(compiler_path()),
             'verification_ready': verification['verification_ready'], 'verification': verification,
-            'next_action': actions[status]}
+            'next_action': actions[status] + (' ' + advice if advice else '')}
 
 
 def connection(home, browser, namespace, stamp, caller, request):

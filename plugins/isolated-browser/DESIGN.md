@@ -8,7 +8,7 @@ Python3.11+标准库主入口main.py提供对话式首次引导、stdio MCP、�
 
 `health` 包含 `onboarding` 状态，MCP `setup` 与 `main.py --json setup` 返回当前接入状态与对话式引导。`launch_mode=conversation` 表示无需插件前端界面。用户在对话中选择一个或多个已安装且支持的浏览器，准备后由插件返回每个目标的实际扩展目录；浏览器扩展安装及权限操作仍由平台处理。
 
-Windows 上先使用 `main.py --json onboarding-status` 只读检查已检测浏览器、已选浏览器、已准备浏览器、连接来源数量、扩展版本、现有配置完整性及导入验证回执。`selection_required` 包括尚未选择和已选主机需要重新准备的情形，`awaiting_extension` 表示已准备但尚未完成所有选定浏览器的首次接入，`browser_unavailable` 表示未找到支持的浏览器。连接状态 `ready` 表示已完成首次认证同步，或存在已经同步的旧配对来源。独立的 `verification` 报告实际导入测试状态，实时刷新仍由会话创建流程执行。
+Windows 上先使用 `main.py --json onboarding-status` 只读检查已检测浏览器、已选浏览器、已准备浏览器、连接来源数量、扩展版本、现有配置完整性及导入验证回执。`selection_required` 包括尚未选择和已选主机需要重新准备的情形，`awaiting_extension` 表示已准备但尚未完成所有选定浏览器的首次接入，或已取得旧缓存缺失且单一 Chrome 来源长期等待刷新等证据，需要恢复扩展。`browser_unavailable` 表示未找到支持的浏览器。连接状态 `ready` 表示已完成首次认证同步，或存在已经同步的旧配对来源。独立的 `verification` 报告已记录的导入测试状态，实时刷新仍由会话创建流程执行。
 
 准备操作 `main.py --json prepare-native --browser chrome --browser edge` 接收明确选择的浏览器 ID，可重复给出 `--browser`；MCP 对应 `prepare_browser_connections(browsers)`。它只准备已选择且安装、支持的浏览器的当前用户 Native Messaging 注册项，无需扫描或修改浏览器 Profile、Preferences、企业策略或扩展安装列表。Windows 现有 .NET Framework 的 csc.exe 编译本包 C# 源文件生成无控制台子系统启动器，保留 Native Messaging 管道，子进程无控制台且有超时截止。没有编译器时报告实际缺失，不自动下载安装。
 
@@ -17,6 +17,10 @@ Windows 上先使用 `main.py --json onboarding-status` 只读检查已检测浏
 唯一扩展源码位于 `extension/`，含 manifest、后台脚本和选项页。`browserkit.native.extension_payload` 为 Firefox 将 `background.service_worker` 转为 `background.scripts`，移除 Chromium 的公开 key 和最低版本字段，设置固定 Gecko ID、最低版本 140.0 及数据收集声明。三个 JavaScript/HTML 文件按相同字节分发。Chrome、Edge、现代 360 安全浏览器 `360se` 和 360 极速浏览器 X `360chromex` 共享原 Chromium manifest（MV3，最低版本 120）及全部扩展文件。传统 `360chrome` 暂无可准备的 Native Messaging 登记，显示 `requires_modern_core`。Firefox 与现代 360 的兼容性标记为 `experimental`，尚无实际原生连接验收。
 
 扩展按版本和摘要保存到 HOME 的 `native-messaging/extensions/<version>-<digest>/chromium` 或 `firefox`，不在 Codex 安装缓存中持有用户加载的唯一副本。固定摘要复检拒绝意外变化，重复准备可复用已经核验的文件和注册。插件更新时，核对并沿用 `selected_browsers` 重新准备绑定新入口的主机，保留旧扩展目录及来源，不自动选择其他浏览器。如果扩展目录发生变化，应在目标配置内通过浏览器支持的加载步骤使用新目录。
+
+0.1.9 增加 `browserkit.chrome_load` 的只读扩展登记诊断。已选 Chrome 且当前入口为经识别的市场安装包时，从当前 Windows 用户 Chrome 标准目录的 `Local State` 识别唯一且无歧义的 `Default` 或 `Profile N` 配置，读取 `Secure Preferences` 和 `Preferences` 的固定扩展 ID 登记，核对 unpacked 扩展的 `location=4` 及路径。每份输入限制为 8 MiB，拒绝重复 JSON 键、异常字段、冲突登记、非本地绝对路径、未知目录布局、符号链接或重解析点。只有路径与已核验的持久目录一致，或精确匹配当前插件的版本缓存布局，才检查目标目录及 `manifest.json` 是否存在。多个配置、不可读取、其他路径或无法唯一判断时返回 `unknown`。只读探测不启动 Chrome、不改 Preferences，也不访问 Cookie、Login Data、历史或扩展存储数据库。
+
+`onboarding.detected_browsers[]` 的选定 Chrome 行返回 `extension_load`，`auth_sources.extension_load.chrome` 也提供此信息。状态包括 `persistent_path_present`、`cached_path_present`、`missing_cached_extension` 和 `unknown`，仅返回安全的路径类型、目录/manifest 存在性、缓存版本、配置数量及证据来源等字段。`source_binding_verified=false` 始终提示，Native Messaging 的扩展 UUID 与标准 Chrome 配置名没有可据此验证的对应关系。这个字段描述静态登记及文件存在性，不能证明浏览器正在运行扩展工作线程、脚本已经健康同步或网站登录有效。其他浏览器暂无该登记诊断。Chrome 缓存缺失会出现在 `next_action`，保留原有四种接入状态枚举。已有 `ready` 状态时，仅在一个已接入的 Chrome 来源且等待时间、距上次成功时间都至少达到同步等待限额时将状态更新为 `awaiting_extension`。近期成功同步的来源仍可使用。
 
 Chromium 的 Native Messaging 清单限制稳定的扩展 Origin，Firefox 清单限制扩展 ID。Chrome、Edge、Firefox 和两个现代 360 产品使用不同的主机名。现代 360 的候选登记位置为当前用户 Chromium 与 Chrome Native MessagingHosts 键。共用脚本在 Chromium 上按检测到的产品尝试候选连接，启动器仍核对本次进程的浏览器祖先实际可执行路径，并限制单个消息的长度及等待时间。协议1的本机连接请求包含扩展 Origin、随机实例 UUID 和有限有效时间，不使用 HTTP 发放配对资料。扩展在初次启动时生成并保存独立 UUID，收到协议1的本机连接回执后保存该来源的信息。服务端按浏览器 ID 和实例 UUID 重用同一来源，并核对绑定信息，重试或扩展工作线程重启不会为同一实例重复创建来源。不同浏览器配置分别安装扩展，各自生成 UUID 和独立来源，不合并其他配置或容器。已有扩展私有存储中的旧配对继续使用。Firefox 临时加载和永久签名要求保留。Brave 当前不支持自动接入。
 
@@ -40,9 +44,13 @@ prepare_session分配随机创建票据（10分钟内首次使用）；new_sessi
 
 用户选定的source_id → 检查本机接收端 → 记录本次快照刷新时间与原版本 → 等待扩展下一份经认证的新采样 → DPAPI快照在接收账号内存解密 → stdin传到自有worker → 新context导入Cookie并读回实际记录 → 页面/网络操作。已配对源最多等40秒；首次未配对的新建会话短时等待后提示配置，刷新超时保留旧快照且不自动导入。重复的已创建会话请求在刷新前读取原创建结果。原配置不被控制或写回。浏览器内存状态、localStorage/IndexedDB、设备/SSO/验证码与服务端会话策略仍可能影响网站登录的可用性。
 
+来源元数据新增 `last_success_age_seconds` 与 `pending_age_seconds`，仅在相应时间有效时返回秒数。新会话和验证仍完整执行有界的新快照采样，需要 revision 增长且采样时间不早于本次请求。Chrome 来源实际刷新超时后，再查询上述静态登记，最后重新读取来源以识别迟到但符合本次请求条件的快照。仍超时且登记指向已缺失的版本缓存时，在原 `LOGIN_SOURCE_REFRESH_TIMEOUT` 后附 `CHROME_DEFAULT_EXTENSION_PATH_MISSING`。`verify_sources` 对这个情况保留原错误代码及安全诊断标记，不保存偏好文件内容或实际登记路径。若确认该标准配置是用户选定的来源，恢复原扩展在持久目录的登记并重新同步验证即可。
+
 接收端协议2沿用配对加密及签名回执，快照更新新增本地自增revision、采样时刻、原始Cookie数量、保留和跳过计数及容器标识；拒绝同一配对切换容器及范围不清的混合容器。逐行校验隔离错误，全部无效时保留旧快照。新版接收端检测已运行服务的协议版本；不兼容时明确要求重启正确服务，保留固定端口。来源端调用Cookie官方API的partitionKey:{}，保留来源属性及分区的hasCrossSiteAncestor。目标导入通过Playwright的domain/path组合保存精确作用域，未声明SameSite时保持原始声明状态，session无expiry；已过期Cookie均跳过。浏览器拒绝或调整逐批读回并返回无凭据的统计。参见[Chrome Cookie API](https://developer.chrome.com/docs/extensions/reference/api/cookies)、[Playwright BrowserContext](https://playwright.dev/docs/api/class-browsercontext)。
 
 0.1.8 修复接收端 `valid_partition_key`（#28）。Chrome 官方 Cookie API 会在分区键中返回 `chrome://` 站点。新增分支直接匹配原始字符串，允许 `chrome://` 加 1 至 63 个 ASCII 字符的单标签主机名，首字符须为小写字母，末字符须为小写字母或数字，中间可包含小写字母、数字和连字符。端口、路径（包括尾斜杠）、用户信息、查询、片段、空白和控制字符等非规范形式继续拒绝。原 HTTP(S) 校验继续使用，分区对象仍按 `topLevelSite` 字符串和可选布尔值 `hasCrossSiteAncestor` 校验，其他字段及不支持的分区形式继续拒绝。接收端保留原分区值。现有 worker 将 `topLevelSite` 和祖先跨站标记传给 Playwright `addCookies`，读回时将两者与域、路径和名称一起作为 Cookie 标识。这一分支的作用限于 Cookie 分区元数据的校验与导入。来源扩展仍为 0.1.3，继续使用原协议、官方 API、权限和加密流程。独立会话中的导入及站点认证分别验收。
+
+0.1.9 进一步允许 `chrome-extension://[a-p]{32}` 的原始字符串全匹配。扩展 ID 恰为 32 个 ASCII 小写字符 `a` 至 `p`，尾斜杠、路径、端口、用户信息、查询、片段、空白、控制字符及其他非规范形式仍拒绝。该分支也只接纳已有认证快照中的分区元数据。原 HTTP(S) 与 `chrome://` 校验，以及 worker 的分区字段映射、精确标识和读回机制沿用。
 
 凭据、来源和加密抓包在%LOCALAPPDATA%/CodexToolbox/isolated-browser；各MCP命名空间的会话产物在sessions/<namespace>/<session>。不做自动清理或Git发布。下载与DOM等产物仍可能含用户资料，默认私有处理。
 

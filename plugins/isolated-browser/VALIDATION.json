@@ -1,7 +1,171 @@
 {
   "status": "validated-for-marketplace",
+  "release_0_1_9": {
+    "version": "0.1.9",
+    "extension_version": "0.1.3",
+    "issues": [
+      28
+    ],
+    "baseline_real_chrome_sync_timeout": {
+      "receiver_plugin_version": "0.1.8",
+      "chrome_running": true,
+      "receiver_running": true,
+      "error": "LOGIN_SOURCE_REFRESH_TIMEOUT",
+      "duration_seconds": 40.36,
+      "previous_revision": 109,
+      "revision_unchanged": true,
+      "actual_registration": {
+        "standard_profile_count": 1,
+        "unpacked_location": 4,
+        "directory_kind": "versioned_plugin_cache",
+        "cache_version": "0.1.7",
+        "registered_directory_missing": true,
+        "prepared_persistent_directory_available": true
+      }
+    },
+    "real_source_sync_recovery_before_candidate": {
+      "owner_loaded_existing_persistent_directory_in_original_profile": true,
+      "existing_extension_uninstalled": false,
+      "pairing_replaced": false,
+      "same_source_id": true,
+      "actual_registration_matches_persistent_directory": true,
+      "extension_manifest_version_matches_0_1_3": true,
+      "extension_content_digest_matches": true,
+      "automatic_snapshot_revisions": {
+        "before": 109,
+        "after": 114
+      },
+      "separate_cli_refreshes_crossing_timer_cycle": [
+        {
+          "before_revision": 120,
+          "after_revision": 121,
+          "duration_seconds": 27.22
+        },
+        {
+          "before_revision": 122,
+          "after_revision": 123,
+          "duration_seconds": 17.33
+        }
+      ],
+      "received_count_each": 582,
+      "snapshot_valid_count_each": 581,
+      "snapshot_skipped_counts_each": {
+        "unsupported_partition_key": 1
+      },
+      "limit": "Real selected Chrome recovery used stock receiver 0.1.8; subsequent candidate import evidence is recorded separately."
+    },
+    "additional_partition_key_diagnosis": {
+      "count": 1,
+      "topLevelSite_shape": "chrome-extension:// followed by a 32-character lowercase extension ID from a through p",
+      "hasCrossSiteAncestor_type": "boolean",
+      "separate_from_sync_timeout": true,
+      "real_browser_capability_probe": {
+        "state": "passed",
+        "browser_version": "158.0.8127.108",
+        "playwright_core_version": "1.66.0",
+        "playwright_count": 7,
+        "raw_cdp_count": 7,
+        "playwright_exact": true,
+        "raw_cdp_exact": true,
+        "separate_context_empty": true,
+        "navigation_performed": false,
+        "synthetic_same_name_domain_path_unpartitioned_count": 1,
+        "synthetic_https_partition_count": 2,
+        "synthetic_chrome_partition_count": 2,
+        "synthetic_extension_partition_count": 2,
+        "both_ancestor_values_preserved_for_each_partition_scheme": true,
+        "synthetic_snapshot_received": 582,
+        "synthetic_snapshot_valid": 582,
+        "synthetic_snapshot_skipped": {}
+      }
+    },
+    "full_repository_suite": {
+      "total": 563,
+      "passed": 557,
+      "skipped": 6,
+      "failures": 0,
+      "errors": 0,
+      "duration_seconds": 486.219,
+      "skip_scope": "Environment-dependent fixtures; detailed local test log is not part of the public package"
+    },
+    "final_candidate_regression": {
+      "state": "passed",
+      "synthetic_snapshot_and_real_browser_probe": {
+        "state": "passed",
+        "browser_version": "158.0.8127.108",
+        "playwright_core_version": "1.66.0",
+        "playwright_count": 7,
+        "raw_cdp_count": 7,
+        "playwright_exact": true,
+        "raw_cdp_exact": true,
+        "separate_context_empty": true,
+        "navigation_performed": false,
+        "synthetic_same_name_domain_path_unpartitioned_count": 1,
+        "synthetic_https_partition_count": 2,
+        "synthetic_chrome_partition_count": 2,
+        "synthetic_extension_partition_count": 2,
+        "both_ancestor_values_preserved_for_each_partition_scheme": true,
+        "synthetic_snapshot_received": 582,
+        "synthetic_snapshot_valid": 582,
+        "synthetic_snapshot_skipped": {}
+      },
+      "frozen_package_files_checked_excluding_evidence_documents": 36
+    },
+    "personal_chrome_candidate_acceptance": {
+      "state": "passed",
+      "receiver_version": "0.1.9",
+      "fresh_authenticated_snapshot_matched_creation_and_status_receipts": true,
+      "counts": {
+        "received_count": 585,
+        "snapshot_valid_count": 585,
+        "imported_count": 585,
+        "expired_count": 0,
+        "duplicate_count": 0,
+        "browser_rejected_count": 0,
+        "browser_adjusted_count": 0,
+        "snapshot_skipped_counts": {}
+      },
+      "source_chrome_partition_count": 4,
+      "browser_chrome_partition_count": 4,
+      "source_extension_partition_count": 0,
+      "browser_extension_partition_count": 0,
+      "full_chrome_partition_identity_exact_in_owned_raw_cdp_context": true,
+      "extension_partition_observed": false,
+      "extension_partition_counts_match": true,
+      "extension_partition_identity_exact_in_owned_raw_cdp_context": null,
+      "live_extension_partition_positive_case_verified": false,
+      "only_about_blank_no_site_navigation": true,
+      "session_close_and_closed_status_confirmed": true,
+      "dedicated_driver_exited": true,
+      "new_task_encrypted_capture_removed": true,
+      "original_receiver_identity_verified_before_handoff": true,
+      "candidate_receiver_identity_verified_and_closed": true,
+      "candidate_tree_unchanged_during_verification": true,
+      "original_receiver_restored_at_original_port": true,
+      "restored_identity_and_repeated_ensure_matched": true,
+      "source_metadata_preserved": true,
+      "actual_website_login_verified": false,
+      "limit": "Actual selected Chrome source tested locally. Public evidence contains only counts and safe classifications; the synthetic snapshot and this live snapshot are independent. If no extension-partition records exist in the fresh live snapshot, matching zero counts are recorded and positive extension-partition capability is established by the separate synthetic browser probe."
+    },
+    "final_installed_runtime_acceptance": {
+      "state": "separate_post_publication_operation",
+      "note": "The release records frozen candidate acceptance. Native registration, exact installed digest and fresh installed-entry source retesting remain separate post-publication checks."
+    },
+    "firefox_real_native_connection_verified": false,
+    "modern_360_real_native_connection_verified": false,
+    "actual_lhomedesk_queue_and_delivery_verified": false,
+    "approval_gates_added": 0,
+    "remaining_decision_ids": [],
+    "source_extension_content_changed": false,
+    "repository_agents_review": {
+      "AGENTS.md": "No change. Existing requirements distinguish prepared files, actual registration/loading, privacy, shutdown and real verification.",
+      "docs/templates/AGENTS.md": "Updated browser-extension instructions to check the actual registered directory, use the persistent directory and distinguish prior verification from current online status."
+    },
+    "note": "Full frozen source suite and actual selected personal Chrome candidate import passed. Package publication, installed runtime acceptance and Issue closure are separate read-back operations. Issue #25 and arbitrary website login remain outside this repair."
+  },
   "release_0_1_8": {
     "version": "0.1.8",
+    "record_state": "historical",
     "extension_version": "0.1.3",
     "issues": [
       28

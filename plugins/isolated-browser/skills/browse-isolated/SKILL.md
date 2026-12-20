@@ -45,9 +45,11 @@ export_capture输出脱敏JSON/HAR；需要准确敏感协议数据时raw=true�
 
 来源是已授权配置的Cookie快照。不同浏览器配置中的扩展分别完成自动接入并独立登记，既有旧配对继续使用。`onboarding.state=ready` 表示有首次认证同步的来源，另一个 `verification` 字段报告逐来源导入验收。安装后 `verify_sources` 让每一个待验来源独立完成新快照导入和浏览器记录读回，退出对应无头测试会话，并报告已验证、部分导入、失败、空或待接入。真实站点登录仍需当前任务中的实际访问结果。带 source_id 的新会话在创建前启动或检查本机接收端，等待所选扩展提交的新认证快照。扩展通常在Cookie变化后或30秒周期同步，已接入来源最多等待40秒，首次待认证快照时很快给出配置提示。未接入、停用或刷新超时会明确报错，旧快照保留。扩展暂停后需在对应配置的扩展状态页主动恢复，服务端停用后按用户明确要求用 `set_source_enabled` 启用。同一票据和request_id重试已创建的会话直接返回原结果。
 
+0.1.9 在 `auth_sources` 增加来源 `last_success_age_seconds`、`pending_age_seconds` 及已选 Chrome 的 `extension_load.chrome`。`health` 的选定 Chrome 行也返回 `extension_load`。`persistent_path_present` 与 `cached_path_present` 表示静态登记及文件存在，`missing_cached_extension` 表示已登记的版本缓存扩展缺失，`unknown` 表示无法可靠判断。若实际刷新超时并附 `CHROME_DEFAULT_EXTENSION_PATH_MISSING`，按 [登录来源管理](../manage-browser-auth/SKILL.md) 检查用户选定的配置及实际扩展登记；不要用准备状态、历史 `verification` 或静态登记判断当前来源在线，也不要推断标准 Chrome 配置与某个来源 UUID 的绑定。仍需通过新认证快照实际验证。
+
 检查 new_session / session_status 的 cookie_snapshot_time 与 cookie_import。received_count、imported_count、snapshot_skipped_counts、expired_count、duplicate_count、browser_rejected_count 与 browser_adjusted_count 描述实际导入结果，partial 或 no_cookies_imported 需如实报告。Cookie为空仍可能是来源当前状态，网站也可能要求 localStorage/IndexedDB、设备绑定、验证码或SSO等额外认证。导入后两会话本地状态不互相写回，但共用网站账号的服务端操作可能互相影响。
 
-0.1.8 接收端支持 Chrome 官方 Cookie API 返回的规范 `chrome://` 单标签站点分区键，保留分区站点和祖先跨站标记进入原导入流程。对 `unsupported_partition_key` 检查新认证快照及后续实际导入计数，不通过删去分区标志重试。仅报告脱敏计数；目标站点登录仍依据实际访问结果判断。已有 0.1.3 来源扩展无需为此重新加载。
+接收端支持 Chrome 官方 Cookie API 返回的规范 `chrome://` 单标签站点，以及从 0.1.9 起支持 `chrome-extension://[a-p]{32}` 形式的分区键，保留分区站点和祖先跨站标记进入原导入流程。对 `unsupported_partition_key` 检查新认证快照及后续实际导入计数，不通过删去分区标志重试。仅报告脱敏计数，目标站点登录仍依据实际访问结果判断。只要实际登记的 0.1.3 来源扩展及同步正常，即可沿用。
 
 如果来源刷新遇到 `AUTH_RUNTIME_CHANGED`，接收服务健康结果与本地运行记录尚未取得一致，等待并核对实际实例、端口与启动入口后再继续。稳定的旧协议2服务可能返回 `identity_verified=false`，只代表旧元数据兼容，现代实例身份未获验证。
 

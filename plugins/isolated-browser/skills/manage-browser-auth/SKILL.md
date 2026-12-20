@@ -14,7 +14,7 @@ description: Guide the user in conversation to select browsers on first installa
 3. 在对话中列出每个已准备浏览器返回的实际 `extension_path`（绝对路径）和安装步骤。Chrome 用 `chrome://extensions`，Edge 用 `edge://extensions`，开启开发者模式并通过“加载已解压的扩展”选择该目录。现代 360 安全浏览器 (`360se`) 和 360 极速浏览器 X (`360chromex`) 也使用相同的 Chromium 扩展，可尝试 `chrome://extensions`，需 Manifest V3 和 Chromium 120+。这两个 360 来源仍属实验性，原生接入尚未实机验证。Firefox（实验性，140+）用 `about:debugging` 临时加载生成的 Gecko 包 manifest.json，浏览器重启后需要重新加载，长期安装要求签名发布。传统 360 极速浏览器 (`360chrome`) 和 Brave 暂未支持自动接入。对应配置的浏览器权限及安装手势按平台实际要求处理。保留浏览器安全策略、Preferences 和签名限制。
 4. 扩展自动获得本机连接资料、登记独立来源并提交第一次认证快照，无需填写端口、密钥或复制配对 JSON。用户告知安装完成后，检查各选定浏览器的接入状态和 `auth_sources`，可对尚未出现的来源短时有限重查。调用 `verify_sources` MCP 或 `python -B main.py --json verify-sources`，插件逐个获取来源新认证快照、导入独立无头浏览器上下文、读回实际 Cookie 计数并关闭对应测试会话。已有当前版本验证回执自动复用。无需逐项请用户配置或批准导入验证。逐浏览器和逐来源报告通过、部分导入、失败、无 Cookie、等待接入等实际情况，不混用不同来源的 Cookie，不声称 Cookie 计数证明站点登录成功。若来源尚未接入或没有 Cookie，直接报告当前待处理状态。最后再读取 `onboarding-status` 或工具库管理器 verify 核对 `verification`。连接 `state=ready` 只表示已有首次认证同步，整体首装要同时完成独立的 Cookie 导入验证。
 
-准备命令在当前用户下只注册选定浏览器的 Native Messaging 主机和持久扩展目录，使用本机 `.NET Framework csc.exe` 编译，无额外下载。`extension/` 是唯一源码，准备操作按浏览器生成适用的 manifest，Chrome、Edge、现代 360 共享同一 Chromium 路径，Firefox 生成 Gecko manifest 并共享脚本和选项页。扩展文件按版本和摘要保存在隔离浏览器私有 HOME，使用实际 `extension_path`。旧 Codex 插件缓存清除时扩展目录仍保留，必要时对状态里原来的浏览器选择重新准备，使启动器绑定当前已安装入口。升级时查看扩展目录是否变化，按浏览器支持的方式加载新目录，保留已有来源。自定义 HOME 仅传入插件实际使用的本地路径。
+准备命令在当前用户下只注册选定浏览器的 Native Messaging 主机和持久扩展目录，使用本机 `.NET Framework csc.exe` 编译，无额外下载。`extension/` 是唯一源码，准备操作按浏览器生成适用的 manifest，Chrome、Edge、现代 360 共享同一 Chromium 路径，Firefox 生成 Gecko manifest 并共享脚本和选项页。扩展文件按版本和摘要保存在隔离浏览器私有 HOME，浏览器使用返回的实际 `extension_path`，避免加载可能随 Codex 插件升级清理的版本缓存。升级时核对目标配置实际登记的加载路径，必要时对状态里原来的浏览器选择重新准备，使启动器绑定当前已安装入口，按浏览器支持的方式恢复持久目录并保留已有来源。自定义 HOME 仅传入插件实际使用的本地路径。
 
 更新会替换旧缓存时，也要交接仍引用旧目录的接收服务。先核对保存的接收实例、实际启动脚本和参数、同一 Windows 用户及进程启动时间，再在已授权更新中停止这个已核验实例；保留来源、配置和固定端口，新版本安装核验后通过其接收入口恢复。不能仅凭旧 `/health` 的协议兼容就认定其运行文件仍存在，也不能只依据 PID 文件停进程。不能核实身份时报告技术限制，保留数据，不操作其他聊天或用户进程。
 
@@ -26,9 +26,13 @@ Native Messaging 协议1只负责受授权扩展的本机连接，扩展将配�
 
 扩展按 Cookie 变化和30秒周期进行同步。`auth_sources` 列出来源名称、首次配对或刷新状态、数量、跳过原因、启用状态及最后同步时间。后续 `sync_source` 和带 `source_id` 的新会话等待新认证快照，最长40秒，已配对的来源同步无需逐次审批。超时、停用或尚未接入明确报错，旧快照保留供诊断，创建会话不使用旧登录。扩展状态页显示实际同步时间、接收及跳过数量、错误，并提供立即同步、暂停和主动恢复。用户明确要求启停某来源时调用 `set_source_enabled(source_id, enabled)`，CLI 对应 `source-enable --source-id ID` 或 `source-disable --source-id ID`，原数据和现有独立会话保留。扩展暂停在重启及定时任务中保持，服务端停用也不会被连接动作自动解除。
 
+0.1.9 新增 `auth_sources` 的 `last_success_age_seconds` 与 `pending_age_seconds`，并在 `auth_sources.extension_load.chrome` 及 `onboarding-status.detected_browsers` 选定 Chrome 行中提供静态扩展登记状态。检查限于当前 Windows 用户已选且无歧义的标准 Chrome 配置，不读取 Cookie 数据库或扩展存储，不返回实际登记路径。`persistent_path_present` 或 `cached_path_present` 说明登记目录及 manifest 存在，`missing_cached_extension` 说明版本缓存中的登记目标缺失，`unknown` 表示无法可靠判断。`source_binding_verified=false` 表示无法仅凭 Chrome 配置名认定它对应哪一个来源 UUID。其他浏览器暂不具备同类登记诊断。
+
+收到 `LOGIN_SOURCE_REFRESH_TIMEOUT` 和附加诊断 `CHROME_DEFAULT_EXTENSION_PATH_MISSING` 时，先核对用户选定的 Chrome 配置当前使用的目录。若确认是该缺失登记，通过原配置的 `chrome://extensions` 加载工具返回的持久目录，无须卸载扩展、清空存储或重新配对。多个配置或未知登记无法精确对应来源时，按实际情况报告。已有 0.1.3 扩展登记在正确持久目录且当前同步正常时，无需再次加载。刷新以 revision 增长和本次请求之后的认证快照为准，随后对已授权来源执行实际导入读回。历史验证或静态登记不足以判断当前是否可用。
+
 再次请求导入验收时可运行 `verify_sources` 指定来源 ID，或 CLI `verify-sources --source-id ID`。首次批次达到截止时，对回执中尚未实际测试的来源继续下一有限批次，避免遗漏用户已安装的来源；若返回忙，先读取已有验证状态，避免重复测试。已失败的测试按其实际原因报告，需要明确复验时传 `recheck=true` 或 `--recheck`。工具返回来源状态与实际导入计数，不包含 Cookie 值。
 
-插件 0.1.8 修复了 Chrome 来源中规范 `chrome://` 站点分区键被计为 `unsupported_partition_key` 的问题。已有 0.1.3 扩展可继续使用原目录及配对。按已有更新流程核对接收端版本，从已选来源取得新认证快照，再执行 `verify_sources`（明确复验使用 `recheck=true`）读回实际导入计数。报告实际接收、有效、跳过及导入数量，保留不兼容分区的诊断。
+Chrome 来源中的规范 `chrome://` 站点和 0.1.9 新增支持的 `chrome-extension://[a-p]{32}` 分区键保留至实际导入。按已有更新流程核对接收端版本，从已选来源取得新认证快照，再执行 `verify_sources`（明确复验使用 `recheck=true`）读回实际导入计数。报告实际接收、有效、跳过及导入数量，保留不兼容分区的诊断。
 
 `AUTH_SERVICE_UPGRADE_REQUIRED` 表示已有接收端协议不兼容，先核实对应本地服务，再重启为新版，保留原固定端口及配对。仅在用户已授权安装、更新、修复本插件或配置登录来源时执行准备及浏览器扩展安装流程。普通制作或上架不得操作本机插件。缺 Node、浏览器或本机编译器时报告实际前提，不自动下载执行任意程序。凭据、DPAPI、网络、端口等问题按真实错误诊断，保留原有数据。浏览器配置的选择属于业务输入，无额外总审批条件。
 

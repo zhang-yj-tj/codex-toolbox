@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'plugins/isolated-browser'))
 from browserkit import native_verify as verify
 from browserkit import native
+from browserkit.chrome_load import MISSING_HINT
 from browserkit.state import atomic, lease
 
 
@@ -113,6 +114,15 @@ class NativeVerificationTests(unittest.TestCase):
         self.assertEqual(len(self.drivers), 3)
         self.go(['a' * 32], recheck=True)
         self.assertEqual(len(self.drivers), 4)
+
+    def test_refresh_timeout_receipt_preserves_only_the_safe_chrome_hint(self):
+        self.rows = [source('a')]
+        self.failures['a' * 32] = 'LOGIN_SOURCE_REFRESH_TIMEOUT: ' + MISSING_HINT + ': private fixture path'
+        result = self.go()['sources'][0]
+        self.assertEqual(result['error'], 'LOGIN_SOURCE_REFRESH_TIMEOUT')
+        self.assertEqual(result['diagnostic'], MISSING_HINT)
+        self.assertEqual(verify.verification_status(self.home)['sources'][0]['diagnostic'], MISSING_HINT)
+        self.assertNotIn('private fixture path', verify.receipts_path(self.home).read_text(encoding='utf-8'))
 
     def test_old_unpaired_legacy_placeholder_does_not_block_verified_new_install(self):
         self.rows = [source('a', browser=None, synced=False, count=0), source('b', browser='chrome')]

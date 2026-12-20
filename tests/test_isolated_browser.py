@@ -1,5 +1,6 @@
 """Local synthetic HTTP/Chromium fixtures; never access real profiles or accounts."""
 from pathlib import Path
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import base64
@@ -412,7 +413,7 @@ class IsolatedBrowserTests(unittest.TestCase):
         base = {'name': 'fixture', 'domain': 'example.test', 'path': '/private', 'session': True,
                 'hostOnly': True, 'secure': True, 'httpOnly': True, 'sameSite': 'no_restriction'}
         first_rows = [base | {'value': 'unpartitioned-fixture'}]
-        for schemeful_site in ('chrome://synthetic-host', 'https://partition.test'):
+        for schemeful_site in ('chrome://synthetic-host', 'https://partition.test', 'chrome-extension://' + 'a' * 32):
             for ancestor in (False, True):
                 first_rows.append(base | {'value': schemeful_site + '-' + str(ancestor),
                                          'partitionKey': {'topLevelSite': schemeful_site,
@@ -433,7 +434,7 @@ class IsolatedBrowserTests(unittest.TestCase):
             raw = Path(capture['encrypted_capture_path']).read_bytes()
             cookies = json.loads(seal(raw, capture['encryption_label'], True))['cookies']
             self.assertEqual(len(cookies), len(expected))
-            self.assertEqual({identity(cookie) for cookie in cookies}, {identity(cookie) for cookie in expected})
+            self.assertEqual(Counter(identity(cookie) for cookie in cookies), Counter(identity(cookie) for cookie in expected))
             self.assertTrue(all(cookie['secure'] and cookie['httpOnly'] and cookie['session'] for cookie in cookies))
             imports = session['cookie_import']
             self.assertEqual(imports['state'], 'complete')
