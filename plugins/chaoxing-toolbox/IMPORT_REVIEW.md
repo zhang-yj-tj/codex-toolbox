@@ -1,3 +1,23 @@
+# chaoxing-toolbox 0.4.4 / chaoxing-browser 0.4.3：静默浏览器与认证入口
+
+最终重新追踪 `plugin.json` → 三份 Skill/agents 及工作流 → 双角色 `mcp.json` → 插件 `main.py` → 服务 `main.py` 的 health/call、`core.py` → `browser.py` 的 endpoint/login/maintain_background/_open/_bridge → `bridge.cjs` 的 restore_session、account_status。普通业务恢复只能启动无头浏览器，遇未完成的可见认证恢复时返回 `LOGIN_REQUIRED` 和 `interaction_required`，提供 login 入口；显式 login/relogin 或已授权的可见模式仍可使用，认证后空闲监测自动转后台。删除恢复标签页的 `bringToFront` 显式激活动作；Windows 的 Node 探测、桥接和浏览器进程使用 `CREATE_NO_WINDOW`，桥接保留 JSON 管道、退出码和超时。系统 Chrome/Edge 在明确可见启动时仍可能自行激活。服务新增 `health.quiet_browser=true`，客户端拒绝缺少该能力的旧服务，需同时更新并重启配套服务。固定依赖、已有共享账号、配置、检查点格式、请求 ID 及业务写回保持。
+
+| ID | 最终状态、触发与依据 |
+|---|---|
+| CX-TEACHER-WRITE-01 | 保留：明确批改并提交后预览执行；原教师写回授权、绑定、幂等与读回不变。 |
+| CX-TEACHER-PASSING-01 | 保留：低于平台及格线未获退回授权时须预览并等待本次决定；原0.4.2明确逐项决定适用。 |
+| CX-TEACHER-MODAL-01 | 保留：未获零分授权时须预览并等待本次决定；未批完先补齐。原0.4.2决定适用。 |
+| CX-STUDENT-SUBMIT-01 | 保留：学生最终提交预览后的本次明确确认；既有学生提交决定适用。 |
+| CX-NATIVE-DIALOG-01 | 保留：只处理已授权原生确认，不扩大未知弹窗范围；既有匹配规则和0.4.2两项决定适用。 |
+| CX-ACCOUNT-CHANGE-01 | 保留：仅明确退出或切号才轮换账号，无重复确认；既有共享账号决定适用。 |
+| CX-AUTH-UI-01 | 修改后保留外部认证输入：普通任务只返回认证需求；明确执行登录才显示认证窗口，认证完成自动回后台。依据所有者本次静默启动要求及既有必要人工认证决定。 |
+| CX-MANUAL-UI-01 | 保留：仅明确要求人工导航/调试才选择 manual 可见模式；系统浏览器激活限制如实报告，依据本次静默启动与既有人工模式决定。 |
+| CX-SIGNIN-OUT-01 | 保留：原课程、作业和评分范围，签到刷课没有运行入口。 |
+
+最终保留3类包内条件人工审批（学生最终提交、未获授权的低分退回、未获授权的零分提交），无新增、删除或改变业务审批；待决 ID 为空。外部登录、验证码、Windows DPAPI 及宿主权限仍有效，三份 Skill 均明确 `allow_implicit_invocation: true`。同一变更已经更新仓库根 `AGENTS.md` 的自动静默启动、GUI 首次显示规则及 `docs/templates/AGENTS.md` 的“工具静默启动与前台保护”；重新核对最终入口、README、Skill 和工作流，现行规则一致，其余业务授权说明无需调整。
+
+八项新静默合成专项通过，包括无 GUI 的 Node 桥接夹具、恢复没有显式焦点请求、自动恢复无头、旧服务能力门槛、隐藏控制台及原管道。原后台 9 项在当前受限沙箱的直接运行中4项通过，4项受既有 DPAPI 上下文限制失败，1项可见 Chromium 测试默认跳过；可见测试逻辑保留，只有在明确授权显示或可靠不激活测试环境下设置 `CHAOXING_VISIBLE_BROWSER_TEST=1` 才执行。真实 Windows 用户上下文的 DPAPI 回归及可见窗口激活行为需分别验收；本次未打开实际窗口，也未访问学校、真实账号或实际写回。
+
 # chaoxing-toolbox 0.4.3：仓库所有者地址修正
 
 所有者已将项目转入个人账号zhang-yj，本版本将本包仓库/市场/Issue的可执行地址改为该账号名下；不创建仓库、不改认证权限或既定人工断点、不安装本机。固定第三方来源与原始证据保留，历史加密标识仅用于读取原凭据，不能成为网络目标。所有运行Skill的主动选择策略与既定确认条件保持。

@@ -27,8 +27,8 @@ def tools():
     return [
         tool('health', 'Read local bridge/CLI availability without login prompts or model calls.', read=True),
         tool('account_status', 'Read official agy login status, without exposing the account email or cached credentials.', read=True),
-        tool('setup', 'On explicit installation/setup: create the shared folder and open the visual official-login manager. Reuse an existing login.', {'shared_dir': text}),
-        tool('login', 'Open the visual manager and official browser OAuth flow; the user signs in directly. Never request a password/token in chat.'),
+        tool('setup', 'On explicit installation/setup: create the shared folder and return a nonactivating visual-login entry. Reuse an existing login.', {'shared_dir': text}),
+        tool('login', 'Request the nonactivating visual manager; click Login for official OAuth; the user signs in directly. Never request a password/token in chat.'),
         tool('quota', 'Read official model-group limits. Below 30 percent: notify and continue by default. Zero applicable quota: stop. Never auto-buy credits. Report a quota footer only when AGY actually collaborates on the task in the current user turn (including continuing a delegated task or using its new results). Setup, login, installation/plugin management, status/quota checks alone, staging inputs, reading/editing AGY code or skills, Codex subagents, and earlier-turn use do not trigger a footer. Reuse the latest real quota result obtained in this turn through normal collaboration and label the check timing when needed. If unavailable, state quota was not obtained this turn. Never query quota just for a footer or redelegate for it. Answer an explicit quota question in the body. Unknown stays unknown. This query does not call a model.', {'model': text}, read=True),
         tool('plugins', 'Read installed AGY plugins, or perform an explicitly requested install/uninstall/enable/disable using the native CLI. Reuse request_id; uncertain writes are never replayed.',
              {'action': {'type': 'string', 'enum': ['list', 'install', 'uninstall', 'enable', 'disable']}, 'target': text, 'request_id': text}, ['action']),
@@ -65,12 +65,14 @@ def validate(name, args):
 
 
 def open_window(home, start_login=False):
-    command = [sys.executable, '-B', str(Path(__file__).resolve()), '--home', str(home), '--gui']
-    if start_login:
-        command.append('--login-now')
-    subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0, start_new_session=os.name != 'nt')
-    return {'window_requested': True, 'authentication': 'User completes the official browser login; no credentials pass through MCP'}
+    # A hidden console does not prevent a normal Tk root from taking focus.
+    # The caller uses the verified cooperative entry through windows-cowork.
+    return {'window_requested': True, 'window_opened': False,
+            'state': 'interaction_required', 'launch_mode': 'background_tk',
+            'entry': str(Path(__file__).resolve().with_name('background_ui.py')),
+            'home': str(Path(home).resolve()),
+            'login_requested': bool(start_login),
+            'notice': 'Use the verified windows-cowork launch_app entry; click Login in the window for official OAuth. Without a safe GUI adapter provide the manual entry, never launch raw Tk automatically.'}
 
 
 def dispatch(home, name, args):
@@ -171,6 +173,8 @@ def main():
         print(json.dumps(dispatch(args.home, value['name'], value.get('arguments', {})), ensure_ascii=False))
     elif args.command == 'health':
         print(json.dumps(dispatch(args.home, 'health', {}), ensure_ascii=False))
+    elif args.command == 'setup' and not args.gui:
+        print(json.dumps(dispatch(args.home, 'setup', {'shared_dir': str(args.shared_dir)} if args.shared_dir else {}), ensure_ascii=False))
     else:
         from bridge.ui import window
         return window(args.home, args.shared_dir, args.login_now)

@@ -47,19 +47,21 @@ def open_login(home):
     with lock(home):
         store=Store(home);old=store.load('login',{})
         if old.get('state')=='open' and alive(old.get('pid')):return {'state':'login_window_open','reused':True}
-        process=subprocess.Popen([sys.executable,'-B',str(Path(__file__).resolve().parents[1]/'main.py'),'--home',str(Path(home).resolve()),'setup'],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
-        store.save('login',{'state':'open','pid':process.pid});return {'state':'login_window_open','reused':False}
+        return {'state':'interaction_required','reused':False,'window_opened':False,'launch_mode':'background_tk','entry':str(Path(__file__).resolve().parents[1]/'background_ui.py'),'home':str(Path(home).resolve()),'notice':'Use the verified windows-cowork launch_app entry. Without it, provide the manual setup entry; never automatically launch a normal Tk root.'}
 
-def gui(home):
+def gui(home, *, root_factory=None):
     import tkinter as tk
     from tkinter import ttk
-    root=tk.Tk();root.title('我的 Git 发布器 · 多平台登录');root.geometry('830x580')
+    root=(root_factory or tk.Tk)();
+    with lock(home):Store(home).save('login',{'state':'open','pid':os.getpid()})
+    root.title('我的 Git 发布器 · 多平台登录');root.geometry('830x580')
     frame=ttk.Frame(root,padding=14);frame.pack(fill='both',expand=True)
     ttk.Label(frame,text='独立连接 GitHub / Gogs / Gitea，无需 OpenAI GitHub 插件。可保存多个账号，发布时复用。',wraplength=790).pack(anchor='w')
     form=ttk.Frame(frame);form.pack(fill='x',pady=12)
     provider=tk.StringVar(value='github');server=tk.StringVar(value='https://github.com');token=tk.StringVar()
-    for label,widget in [('平台',ttk.Combobox(form,textvariable=provider,values=['github','gogs','gitea'],state='readonly')),('服务器 HTTPS 地址',ttk.Entry(form,textvariable=server)),('个人访问令牌（加密保存）',ttk.Entry(form,textvariable=token,show='*'))]:
-        row=ttk.Frame(form);row.pack(fill='x',pady=4);ttk.Label(row,text=label,width=25).pack(side='left');widget.pack(in_=row,side='left',fill='x',expand=True)
+    fields=[('平台',lambda parent:ttk.Combobox(parent,textvariable=provider,values=['github','gogs','gitea'],state='readonly')),('服务器 HTTPS 地址',lambda parent:ttk.Entry(parent,textvariable=server)),('个人访问令牌（加密保存）',lambda parent:ttk.Entry(parent,textvariable=token,show='*'))]
+    for label,make_widget in fields:
+        row=ttk.Frame(form);row.pack(fill='x',pady=4);ttk.Label(row,text=label,width=25).pack(side='left');make_widget(row).pack(side='left',fill='x',expand=True)
     ttk.Label(frame,text='令牌需有代码、Issue/PR及所需写权限。建仓查重还需可枚举全部个人公私库；classic/OAuth可凭完整 repo scope核对私库覆盖；否则需私有profile计数相符。工作流文件另需权限。令牌仅当前 Windows 用户加密保存，不进项目。',wraplength=780).pack(anchor='w')
     output=tk.Text(frame,height=15,wrap='word');output.pack(fill='both',expand=True,pady=10)
     events=queue.Queue();busy=False;buttons=[]

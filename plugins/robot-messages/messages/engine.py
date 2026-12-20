@@ -15,12 +15,18 @@ class Engine:
             try:return 'lan',self.http.probe(channel,'lan')
             except NetworkUnavailable:mode='public'
         return mode,self.http.probe(channel,mode)
+    @staticmethod
+    def login_required(channel):
+        return {'state':'login_required','opened':False,'interaction_required':True,
+                'channel':channel,'transport':'public','login_tool':'login',
+                'login_arguments':{'channel':channel},
+                'message':'Public SSO requires manual authentication. Use the login tool when ready to open its browser window.'}
     def status(self,channel='mail',mode='auto'):
         try:
             selected,data=self.resolve(channel,mode)
             if channel=='sms':data={'count':data['count'],'updated_at':data.get('updated_at'),'source':'background-history','update_interval_seconds':30,'read_only':True}
             return {'channel':channel,'transport':selected,'reachable':True,'api':data,'session':self.auth.status()}
-        except LoginRequired:return {**self.auth.open(channel),'channel':channel,'transport':'public','reachable':False}
+        except LoginRequired:return {**self.login_required(channel),'reachable':False}
     def prepare(self,channel,request_id,recipients,content,subject='',attachments=None,mode='auto'):
         if channel not in ('mail','sms') or mode not in ('auto','lan','public'):raise ValueError('Select mail/sms and auto/lan/public')
         if not isinstance(request_id,str) or not re.fullmatch(r'[A-Za-z0-9_-]{8,80}',request_id):raise ValueError('Use one stable request_id (8–80 letters/digits/_/-) per user-requested message; reuse it after timeout')
@@ -60,7 +66,9 @@ class Engine:
             if item['plan_hash']!=plan_hash:raise ValueError('Message preview changed; nothing was sent')
             if item['state']!='prepared':return self.public(item)
             try:mode,_=self.resolve(plan['channel'],plan['mode'])
-            except LoginRequired:return {**self.public(item),**self.auth.open(plan['channel']),'message':'Complete SSO, then use this SAME operation_id/plan_hash; nothing was sent'}
+            except LoginRequired:return {**self.public(item),**self.login_required(plan['channel']),
+                'not_sent':True,'operation_state':'prepared',
+                'message':'Public SSO is required. Use the login tool when ready to open its browser window, then retry this SAME operation_id/plan_hash. Nothing was sent.'}
             if mode=='public' and self.vault.load().get('epoch',0)!=plan['epoch']:raise ValueError('ACCOUNT_CHANGED: prepare a new plan after reviewing the message; old public plan cannot execute')
             if not self.journal.claim(operation_id,plan_hash):return self.public(self.journal.get(operation_id))
             try:
@@ -81,14 +89,14 @@ class Engine:
         if type(limit)is not int or not 1<=limit<=100:raise ValueError('limit must be 1–100')
         try:
             selected,data=self.resolve('sms',mode)
-        except LoginRequired:return self.auth.open('sms')
+        except LoginRequired:return self.login_required('sms')
         rows=[m for m in data['messages'] if phone in str(m.get('phone','')) and contains in str(m.get('content',''))]
         return {'transport':selected,'updated_at':data.get('updated_at'),'total_matching':len(rows),'messages':rows[:limit],'source':'background-history','update_interval_seconds':30,'read_only':True}
     def list_emails(self,limit=20,contains='',mode='auto'):
         if type(limit)is not int or not 1<=limit<=100:raise ValueError('limit must be 1–100')
         try:
             selected,_=self.resolve('mail',mode);status,data=self.http.request('mail',selected,'/api/emails')
-        except LoginRequired:return self.auth.open('mail')
+        except LoginRequired:return self.login_required('mail')
         rows=data.get('emails')
         if status!=200 or not isinstance(rows,list):raise ValueError('Mail response schema did not match')
         rows=[m for m in rows if contains in str(m.get('subject','')) or contains in str(m.get('body',''))]

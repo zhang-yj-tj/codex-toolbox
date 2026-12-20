@@ -9,11 +9,11 @@ from .state import lock
 from .cli import clean
 
 
-def window(home, shared_dir=None, login_now=False, smoke=False):
+def window(home, shared_dir=None, login_now=False, smoke=False, *, root_factory=None):
     engine = Engine(home)
     engine.setup(shared_dir)
     with lock(engine.home, 'visual-manager'):
-        root = tk.Tk()
+        root = (root_factory or tk.Tk)()
         root.title('反重力协作 · 登录与共享文件夹')
         root.geometry('820x580')
         if smoke:

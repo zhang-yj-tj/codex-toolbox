@@ -14,6 +14,18 @@ from urllib.parse import urlsplit
 
 SERVICE = "watermarks-service"
 MAX_INPUT = 32 * 1024 * 1024
+NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+
+
+def python_process_options():
+    if os.name != "nt" or sys.prefix == sys.base_prefix:
+        return {"creationflags": NO_WINDOW}
+    # The Windows venv redirector starts the real Python with creation flags 0.
+    # A console hidden from creation is inherited by that Python and its children.
+    startup = subprocess.STARTUPINFO()
+    startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    startup.wShowWindow = subprocess.SW_HIDE
+    return {"creationflags": subprocess.CREATE_NEW_CONSOLE, "startupinfo": startup}
 
 
 def default_home():
@@ -118,7 +130,10 @@ def main(argv=None):
         script = {"text-inspect": "inspect_text.py", "text-clean": "clean_text.py", "text-score": "score_stylometry.py"}[args.command]
         path = Path(__file__).resolve().parent / "skills/clean-user-facing-text/scripts" / script
         arguments = args.arguments[1:] if args.arguments[:1] == ["--"] else args.arguments
-        return subprocess.run([sys.executable, "-B", str(path), *arguments], check=False).returncode
+        # Set the handles explicitly so a hidden Windows child keeps redirected streams.
+        return subprocess.run([sys.executable, "-B", str(path), *arguments],
+                              stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr,
+                              check=False, **python_process_options()).returncode
     url, key, expected = connection(args.home.resolve())
     health = request(url, key, "/health")
     if health.get("ok") is not True:

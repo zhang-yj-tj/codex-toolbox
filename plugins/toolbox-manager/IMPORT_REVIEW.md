@@ -1,3 +1,23 @@
+# toolbox-manager 0.3.4：自动子进程静默启动
+
+重新追踪 manifest、运行 Skill 及引用、main.py → CLI/GUI → Manager._codex/_git、AntigravityManager.git/Bridge.call、services.start 和依赖探测。Windows 非交互 Codex CLI、市场 Git、反重力资源 Git 均显式使用 `CREATE_NO_WINDOW`；原反重力 worker、依赖探测及后台服务已有等效保护。参数、标准输入输出、环境、超时、退出码及原错误处理保留。正常启动参数只适用于直接创建的进程，第三方程序内部再启动窗口的行为需另行验证。
+
+| ID | 最终处理及依据 |
+|---|---|
+| MANAGE-MIGRATION-01 / MANAGE-INSTALL-01 / MANAGE-CAPTURE-01 | 原来源迁移、明确的目标安装、依赖探测与外部授权边界保留。 |
+| MANAGE-QUEUE-01 / MANAGE-RECOVERY-01 | 原锁、超时、回执及恢复路径保留，不引入重复操作。 |
+| MANAGE-AGY-OPTIONAL-01 / MANAGE-AGY-WRITE-01 / MANAGE-AGY-AUTH-01 / MANAGE-AGY-CHECK-01 | 原可选桥接、目标授权、交互登录和实际原生验证边界保留。 |
+| MANAGE-AGENTS-APPLY-01 | 原明确应用目标、预览摘要、备份、写前检查和读回保留。 |
+
+依据所有者当前工具静默启动与前台保护要求，本次修复自动 CLI 子进程启动方式，无新增、删除或修改人工审批断点，待决 0；运行 Skill 保持 `allow_implicit_invocation: true`。Windows UAC、安全桌面、宿主执行审批及认证仍为独立机制。
+
+| AGENTS.md 审查路径 | 结论 | 同批同步及复核 |
+|---|---|---|
+| 仓库根 `AGENTS.md` | 需修改 | 同批同步开发与验证的静默启动原则，约束 Windows 自动子进程和必要交互入口。 |
+| `docs/templates/AGENTS.md` | 需修改 | 同批同步“工具静默启动与前台保护”，覆盖非交互无窗口启动、后台窗口及实际用户/系统交互。 |
+
+新增 `tests/test_core_silent_launch.py` 的六项隔离验证全部通过，覆盖 Codex CLI、市场 Git、反重力 Git、发布器 Git 及导入器 Git/桥接调用的参数、环境、输出捕获、超时和 Windows 创建标志。其中真实 Windows Python 桥接子进程确认没有附属控制台，JSON stdin/stdout 正常。没有调用生产 CLI、网络或服务安装，未做真实 GUI 或完整第三方进程树的前台验收。
+
 # toolbox-manager 0.3.3：独立插件与全局 AGENTS.md 管理
 
 本次为仓库原创自维护升级。重新追踪 manifest、实际运行 Skill 和引用、main.py → CLI/GUI → Manager、AntigravityManager、AgentsManager、storage，确认三项管理职责与实际入口对应。GUI 使用同一后台工作队列和原有可选 root_factory，分为 Codex插件、可选反重力插件、AGENTS.md 页。新增标准库 AGENTS 模块，不引入外部依赖、MCP、服务或自动启动动作。
@@ -144,3 +164,5 @@ manage-toolbox 的 agents/openai.yaml 明确设置 allow_implicit_invocation: tr
 - 验证使用隔离 HOME；来源保留、冲突、旧记录兼容、版本漂移、重复操作、恢复和真实服务/MCP 通路由仓库测试检查。原生安装集成默认跳过，本次不安装插件；自建源目录读取另做隔离客户端验证，实际结果见 docs/validation.md。
 
 本次仅发布源文件和市场更新，不改用户本机插件/配置。所有表项都有适用决定；无待决项，可依照既有部署和发布请求继续。
+
+自动 Git 刷新同时使用每进程 `GCM_INTERACTIVE=0` 和单次 `credential.interactive=false`，避免仅禁用终端提示后凭据助手仍打开 GUI；不修改用户全局 Git 配置、不删除登录。依据 [GCM 环境文档](https://github.com/git-ecosystem/git-credential-manager/blob/main/docs/environment.md) 与 [Git 配置文档](https://git-scm.com/docs/git-config)。

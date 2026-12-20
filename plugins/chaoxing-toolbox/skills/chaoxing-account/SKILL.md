@@ -9,15 +9,15 @@ description: Manage the single shared Chaoxing/Xuexitong account used by teacher
 
 ## 状态与首次使用
 
-1. 使用当前可用的 chaoxing-teacher 或 chaoxing-student MCP 调用 health，再调用 account_status。服务需 0.4.2+、health.page_resources=true、source_images=true及native_teacher_review=true，health.account_scope 必须为 shared、background_browser 与 automatic_background 均为 true；旧服务不支持时由管理器按已授权更新任务更新并重启，不能把旧服务说成已有后台能力。
-2. 共享账号首次使用仍按所有者决定**不采用旧 teacher/student 登录资料**。没有当前共享配置、明确需要登录或平台返回 LOGIN_REQUIRED 时调用 login，用户在临时可见的共享窗口登录。已有 can_resume_background=true 的当前账号，不因 browser_running=false 就要求重新登录，先继续只读任务，让服务后台恢复。不要复制旧角色 Cookie、合并旧账号或读取日常浏览器资料；导入市场或安装插件本身不触发账号登录。
+1. 使用当前可用的 chaoxing-teacher 或 chaoxing-student MCP 调用 health，再调用 account_status。服务需 0.4.3+、health.page_resources=true、source_images=true、native_teacher_review=true 与 quiet_browser=true，health.account_scope 必须为 shared、background_browser 与 automatic_background 均为 true；旧服务不支持时由管理器按已授权更新任务更新并重启。
+2. 共享账号首次使用仍按所有者决定**不采用旧 teacher/student 登录资料**。普通任务遇到没有当前共享配置或平台返回 LOGIN_REQUIRED、interaction_required=true 时，告知用户需要认证及 login 入口；明确执行登录时才启动临时可见共享窗口。已有 can_resume_background=true 的当前账号，browser_running=false 时先继续只读任务，让服务后台恢复。不要复制旧角色 Cookie、合并旧账号或读取日常浏览器资料；导入市场或安装插件本身不触发账号登录。
 3. login 重复调用复用同一共享窗口，不要求两端各登录一次。验证码、扫码、二次认证在窗口由用户完成，密码和 Cookie 不进入聊天、命令行或公开仓库。平台登录失效时仍可能需要重新认证，不承诺永不失效。
 4. page_selection_required=true 表示当前共享账号存在但活动业务标签不明确。用 list_pages 列出受管页，再给业务读取传入 page_id；这不是要求人工登录，不调用 relogin，不为此切到前台。真实认证页/验证码仍保留原人工输入与自动后台规则。
 5. account_status 的 session_present 只表示检测到当前会话，不证明所有课程/教师权限；应以实际页面和平台授权为准。使用教师端需要该账号拥有相应教师权限，不能通过切换 MCP 获得权限。
 
 ## 无头后台与恢复
 
-- 服务默认无头。只有首次登录、平台认证过期、扫码/验证码/二次认证等确需人工输入时，login 才打开可见认证窗口；已有有效会话时 login 直接复用后台，不为角色切换或普通读页弹窗。
+- 服务默认无头。只有首次登录、平台认证过期、扫码/验证码/二次认证等确需人工输入且明确执行 login 时才打开可见认证窗口；普通读页、探测、恢复及角色切换保持静默。已有有效会话时 login 直接复用后台。恢复无显式窗口激活动作；启动可见窗口时系统 Chrome/Edge 仍可能激活，因此应在需要人工输入时告知用户。
 - 认证完成后，服务每两秒在空闲时检查页面并自动返回 background，不依赖模型再调用模式工具；检测到验证码/验证输入时即使已有 UID Cookie 也保留可见认证窗口。业务锁忙时跳过，不中断正在执行的操作。只恢复当前共享阶段，不切号、不重放评分或提交。
 - 用户明确要求手动导航/调试/保留窗口时才用 set_browser_mode(visible,purpose=manual,request_id=稳定ID)；服务不会自动关闭这个人工窗口。完成后按用户要求或继续正常任务改回 background。purpose=authentication 只用于必要认证，已登录且无需认证会被拒绝。临时窗口切换可能丢失未保存页面编辑，准备新计划前核对当前目标。后台仍使用 Chrome/Edge，不宣称已有直接 HTTP 平台后端。
 - set_browser_mode 的 request_id 与退出/重登 ID 一样由模型生成，无须用户输入；失败、超时或响应丢失后复用原 ID。mode_transition_pending 时，读取 pending_mode_request_id / pending_browser_mode 并沿原请求恢复，不用新 ID 重启；不要手动删文件或强杀浏览器。相同请求跨角色/重启只执行一次，旧账号请求不能切换新账号。

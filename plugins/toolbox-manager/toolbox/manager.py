@@ -202,7 +202,8 @@ class Manager:
             prefix = [node, str(script)]
         try:
             result = subprocess.run([*prefix, *arguments], text=True, encoding="utf-8", errors="replace",
-                                    capture_output=True, timeout=120)
+                                    capture_output=True, timeout=120,
+                                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
         except subprocess.TimeoutExpired as exc:
             raise ToolboxError("Codex command timed out; no mutation was repeated. Inspect the selected marketplace and installation state.") from exc
         if result.returncode:
@@ -217,12 +218,13 @@ class Manager:
         if not git:
             raise ToolboxError("Git is required to refresh the selected marketplace source")
         root = Path(root).resolve()
-        env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+        env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="0")
         try:
             result = subprocess.run([git, "-c", f"safe.directory={root.as_posix()}",
-                                     "-c", "core.fsmonitor=false", "-C", str(root), *arguments],
+                                     "-c", "core.fsmonitor=false", "-c", "credential.interactive=false", "-C", str(root), *arguments],
                                     capture_output=True, text=True, encoding="utf-8", errors="replace",
-                                    timeout=60, env=env)
+                                    timeout=60, env=env,
+                                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
         except subprocess.TimeoutExpired as exc:
             raise ToolboxError("Selected marketplace Git request timed out; no plugin install was repeated") from exc
         if result.returncode:

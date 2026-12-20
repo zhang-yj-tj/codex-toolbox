@@ -5,19 +5,19 @@ ROOT=Path(__file__).resolve().parent
 sys.path.insert(0,str(ROOT))
 from messages.state import default_home
 
-VERSION='0.1.3'
+VERSION='0.1.4'
 SUPPORTED={'2024-11-05','2025-03-26','2025-06-18','2025-11-25'}
 def tools():
     s={'type':'string'};channel={'type':'string','enum':['mail','sms']};mode={'type':'string','enum':['auto','lan','public']};limit={'type':'integer','minimum':1,'maximum':100}
     def t(name,description,props=None,required=None,read=False,idempotent=False,destructive=False):
         return {'name':name,'description':description,'inputSchema':{'type':'object','properties':props or {},'required':required or [],'additionalProperties':False},'annotations':{'readOnlyHint':read,'idempotentHint':idempotent,'destructiveHint':destructive,'openWorldHint':True}}
     return [
-      t('service_status','Probe the exact owner mail/SMS API; auto prefers LAN and only falls back to public on network failure. Required public SSO opens a dedicated login window.',{'channel':channel,'mode':mode},read=True),
-      t('login','Ensure public SSO, reuse the shared encrypted session or open a manual login window; never sends a message.',{'channel':channel},['channel'],idempotent=True),
+      t('service_status','Probe the exact owner mail/SMS API; auto prefers LAN and only falls back to public on network failure. Required public SSO is reported with the login entrypoint; this tool opens no window.',{'channel':channel,'mode':mode},read=True),
+      t('login','Explicit interactive login: reuse the shared encrypted public SSO session or open a manual authentication window. The browser may activate on launch. Never sends a message.',{'channel':channel},['channel'],idempotent=True),
       t('session_status','Read local login progress and saved-session availability. A saved session is not proof it is still valid.',read=True,idempotent=True),
       t('logout','Only on explicit request: clear this plugin shared session and cancel its login window. Does not revoke the identity-provider session. Invalidates prepared public messages.',idempotent=True),
       t('prepare_message','Snapshot explicit recipients, content and chosen attachment files into an encrypted immutable plan. No network send. Reuse request_id for the same intent; a new ID is a new send.',{'channel':channel,'request_id':s,'recipients':{'type':'array','items':s,'minItems':1,'maxItems':100},'content':s,'subject':s,'attachments':{'type':'array','items':s,'maxItems':50},'mode':mode},['channel','request_id','recipients','content'],idempotent=True),
-      t('send_message','Execute a matching prepared message once, only for an explicit send request. Return sent/sending/unknown or login_required. On BUSY, inspect message_status before retrying. Never automatically retries an unconfirmed POST; no extra human approval if the exact send is already requested.',{'operation_id':s,'plan_hash':s},['operation_id','plan_hash'],idempotent=True),
+      t('send_message','Execute a matching prepared message once, only for an explicit send request. Return sent/sending/unknown or login_required (no window and no POST before authentication; retry the same plan). On BUSY, inspect message_status before retrying. Never automatically retries an unconfirmed POST; no extra human approval if the exact send is already requested.',{'operation_id':s,'plan_hash':s},['operation_id','plan_hash'],idempotent=True),
       t('message_status','Read the local durable receipt only; no inspected remote status endpoint exists. An unknown send is not resubmitted.',{'operation_id':s},['operation_id'],read=True,idempotent=True),
       t('list_sms','Read background-maintained SMS history with its updated_at timestamp. One GET, no CPE connection, manual sync, cleanup, notifications, read marking or deletion; background service updates independently every 30 seconds.',{'limit':limit,'phone':s,'contains':s,'mode':mode},read=True,idempotent=True),
       t('list_emails','Read cached owner mail and attachment metadata, filter subject/body. Does not mark read, delete, download or send.',{'limit':limit,'contains':s,'mode':mode},read=True)]
@@ -63,7 +63,7 @@ def gui(home):
     from tkinter import ttk
     from messages.auth import Auth
     root=tk.Tk();root.title('我的消息机器人 · 邮件与短信');root.geometry('760x440');frame=ttk.Frame(root,padding=14);frame.pack(fill='both',expand=True)
-    ttk.Label(frame,text='内网直接调用；公网按需打开 SSO 窗口。登录会话由当前 Windows 用户加密保存。',wraplength=710).pack(anchor='w')
+    ttk.Label(frame,text='内网直接调用；点击登录可启动必要的公网 SSO 窗口。登录会话由当前 Windows 用户加密保存。',wraplength=710).pack(anchor='w')
     output=tk.Text(frame,wrap='word',height=18);output.pack(fill='both',expand=True,pady=12)
     bar=ttk.Frame(frame);bar.pack();buttons=[];events=queue.Queue();busy=False
     def action(name,args):

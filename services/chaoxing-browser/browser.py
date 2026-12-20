@@ -37,7 +37,8 @@ class Browser:
         node = os.environ.get("CHAOXING_NODE") or shutil.which("node")
         if not node or not Path(node).is_file():
             raise ValueError("Node.js >=20 required; set CHAOXING_NODE to its absolute executable path")
-        major = int(subprocess.check_output([node, "-p", "process.versions.node.split('.')[0]"], timeout=10, text=True).strip())
+        major = int(subprocess.check_output([node, "-p", "process.versions.node.split('.')[0]"], timeout=10, text=True,
+                                            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0).strip())
         if major < 20:
             raise ValueError("Node.js >=20 required")
         return node
@@ -93,11 +94,14 @@ class Browser:
             endpoint = self._endpoint(generation)
         except ValueError:
             if not self.accounts.profile(generation).exists():
-                raise ValueError("LOGIN_REQUIRED: call login to authenticate the shared account") from None
+                raise ValueError("LOGIN_REQUIRED: interaction_required=true; call login to open the shared authentication window when ready") from None
             self._open(generation,"background")
             return self._endpoint(generation)
         if mode.get("ready") is False:
-            self._open(generation,mode["mode"])
+            if mode.get("mode") == "visible":
+                raise ValueError("LOGIN_REQUIRED: interaction_required=true; call login to resume the unfinished authentication window when ready")
+            self._open(generation,"background")
+            endpoint = self._endpoint(generation)
         return endpoint
 
     def _endpoint(self, generation):
@@ -139,7 +143,8 @@ class Browser:
                         "message":"Existing shared login reused without opening an authentication window"}
         pending = self._mode_state()["generations"].get(generation,{}).get("pending")
         request_id = pending if pending and pending.startswith("login-") else "login-" + uuid.uuid4().hex
-        return self.set_browser_mode(role,"visible",request_id)
+        result = self.set_browser_mode(role,"visible",request_id)
+        return {**result,"login_state":"login_required","interaction_required":True,"login_tool":"login"}
 
     def _mode_state(self):
         path = self.data / "browser-modes.json"
@@ -226,7 +231,7 @@ class Browser:
         if current["pending"] not in {None,request_id}:
             raise ValueError("BROWSER_MODE_PENDING: retry the original set_browser_mode request_id")
         if mode == "background" and not self.accounts.profile(generation).exists():
-            raise ValueError("LOGIN_REQUIRED: call login before switching to background")
+            raise ValueError("LOGIN_REQUIRED: interaction_required=true; call login before switching to background")
         if mode == "visible" and purpose == "authentication" and not previous:
             try:
                 active = self._endpoint(generation)
@@ -261,6 +266,8 @@ class Browser:
         state = self._mode_state()
         state["generations"][generation]["pending"] = None
         result = {**opened,"browser_mode":mode,"request_id":request_id,"replayed":False}
+        if mode == "visible":
+            result["window_activation"] = "The system browser may activate on launch; no explicit focus request is made."
         state["requests"][request_id]["result"] = result
         self._save_modes(state)
         return result
@@ -293,7 +300,8 @@ class Browser:
                 "--no-first-run", "--no-default-browser-check", "--disable-session-crashed-bubble",
                 *(["--headless=new","--window-size=1440,1000"] if mode == "background" else []),
                 "about:blank"],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
         for _ in range(80):
             try:
                 endpoint = self._endpoint(generation)
@@ -329,8 +337,14 @@ class Browser:
         try:
             endpoint = self._endpoint(state["generation"])
         except ValueError:
+            if not result["can_resume_background"]:
+                result.update(interaction_required=True,login_tool="login")
             return result
         details = self._bridge({"role":"student","operation":"account_status","args":{},"endpoint":endpoint})
+        if details.get("login_state") == "login_required":
+            result.update(interaction_required=True,login_tool="login")
+        else:
+            result["interaction_required"] = False
         if details.get("login_state") == "session_present" and not mode.get("pending"):
             try:
                 self._checkpoint(state["generation"],endpoint)
@@ -367,7 +381,8 @@ class Browser:
             old_session.save({"cookies":[],"tabs":[]})  # Keep the receipt, revoke its recovery payload.
         if action == "relogin":
             result.update(self._open(record["generation"],"visible"))
-            result["login_state"] = "login_required"
+            result.update(login_state="login_required",interaction_required=True,login_tool="login",
+                          window_activation="The system browser may activate on launch; no explicit focus request is made.")
         return self.accounts.finish(request_id,result)
 
     def call(self, role, operation, args):
@@ -388,7 +403,8 @@ class Browser:
     def _bridge(self, request):
         try:
             process = subprocess.run([self.node(), str(ROOT / "bridge.cjs"), str(self.package())],
-                input=json.dumps(request), capture_output=True, encoding="utf-8", timeout=80)
+                input=json.dumps(request), capture_output=True, encoding="utf-8", timeout=80,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
         except subprocess.TimeoutExpired:
             raise ValueError("BROWSER_TIMEOUT: bridge timed out; inspect actual state before retrying, login expiry is not assumed") from None
         try:
@@ -399,7 +415,7 @@ class Browser:
             raise ValueError("BRIDGE_PROTOCOL_ERROR: bridge returned an invalid response")
         if process.returncode or not result.get("ok"):
             messages = {
-                "LOGIN_REQUIRED":"Role browser is on a login page; complete login there",
+                "LOGIN_REQUIRED":"interaction_required=true; role browser requires authentication. Call login to open or resume its shared login window when ready",
                 "PAGE_NOT_READY":"Frames are still navigating; retry the read after the page settles",
                 "PAGE_TIMEOUT":"Page/navigation timed out; login expiry is not assumed",
                 "PAGE_SELECTION_REQUIRED":"Multiple owned tabs are present; use list_pages then pass page_id",

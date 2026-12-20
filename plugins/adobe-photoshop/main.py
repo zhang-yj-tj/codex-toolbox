@@ -18,6 +18,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parent
 IGNORED = {"__pycache__", ".pytest_cache", ".git"}
+NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
 
 def descriptor():
@@ -109,7 +110,7 @@ def node(saved=None):
     executable=os.environ.get("ADOBE_MCP_NODE") or saved or shutil.which("node")
     if not executable or not Path(executable).is_file():
         raise ValueError("Node.js 22.12+ required; set ADOBE_MCP_NODE to the existing node.exe path")
-    version=subprocess.check_output([executable,"-p","process.versions.node"],text=True,timeout=10).strip()
+    version=subprocess.check_output([executable,"-p","process.versions.node"],text=True,timeout=10,creationflags=NO_WINDOW).strip()
     parts=tuple(int(p) for p in version.split(".")[:2])
     if parts<(22,12): raise ValueError("Node.js 22.12+ required")
     return str(Path(executable).resolve())
@@ -139,6 +140,32 @@ def child_env(home):
         env["PHOTOSHOP_MCP_CAPABILITIES"]=str(data/"capabilities.json")
         env["PHOTOSHOP_MCP_WORKFLOWS"]=str(data/"workflows.json")
     return env
+
+
+def venv_process_options():
+    if os.name != "nt":
+        return {"creationflags": 0}
+    # The Windows venv redirector starts the real Python with creation flags 0.
+    # A console hidden from creation is inherited by that Python and its children.
+    startup = subprocess.STARTUPINFO()
+    startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    startup.wShowWindow = subprocess.SW_HIDE
+    return {"creationflags": subprocess.CREATE_NEW_CONSOLE, "startupinfo": startup}
+
+
+def create_venv(directory):
+    """Bootstrap bundled pip, keeping the redirector and ensurepip descendants hidden."""
+    directory = Path(directory).resolve()
+    venv.EnvBuilder(with_pip=False).create(directory)
+    interpreter = str(directory / "Scripts/python.exe")
+    env = os.environ.copy()
+    env["VIRTUAL_ENV"] = str(directory)
+    env.pop("PYTHONHOME", None)
+    env.pop("PYTHONPATH", None)
+    subprocess.check_output(
+        [interpreter, "-m", "ensurepip", "--upgrade", "--default-pip"],
+        cwd=directory, env=env, stderr=subprocess.STDOUT, **venv_process_options(),
+    )
 
 
 def prepare(home):
@@ -171,10 +198,10 @@ def prepare(home):
         if item["kind"]!="python": receipt["node"]=executable
         if item["kind"]=="python":
             interpreter=base/"venv/Scripts/python.exe"
-            if not interpreter.exists(): venv.EnvBuilder(with_pip=True).create(base/"venv")
+            if not interpreter.exists(): create_venv(base/"venv")
             result=subprocess.run([str(interpreter),"-I","-X","utf8","-B","-m","pip","install",
                 "--no-index","--no-compile","--disable-pip-version-check","--require-hashes","--find-links",str(package/"wheels"),
-                "-r",str(package/"requirements.lock")],stdout=sys.stderr,env=child_env(home),timeout=360)
+                "-r",str(package/"requirements.lock")],stdout=sys.stderr,env=child_env(home),timeout=360,**venv_process_options())
             if result.returncode: raise ValueError("Offline Python dependencies did not prepare; runtime remains unready")
             receipt["site_digest"]=digest(base/"venv/Lib/site-packages")
         atomic(base/"ready.json",receipt)
@@ -237,7 +264,9 @@ def run_mcp(home):
     command=([str(base/"venv/Scripts/python.exe"),"-I","-X","utf8","-B","-m",item["entry"],"--embedded"]
              if item["kind"]=="python" else [node(json.loads((base/"ready.json").read_text(encoding="utf-8")).get("node")),str(base/"package"/item["entry"])])
     data=Path(home)/"data"/item["id"];data.mkdir(parents=True,exist_ok=True)
-    return subprocess.call(command,cwd=data,env=child_env(home))
+    process_options=venv_process_options() if item["kind"]=="python" else {"creationflags":NO_WINDOW}
+    return subprocess.call(command,cwd=data,env=child_env(home),
+                           stdin=sys.stdin,stdout=sys.stdout,stderr=sys.stderr,**process_options)
 
 
 def gui(home):

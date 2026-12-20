@@ -459,7 +459,9 @@ print(json.dumps({'event':'result','result':{'status':'SUCCESS','response':'Comp
     @unittest.skipUnless(os.name == 'nt', 'Windows native Tk startup smoke')
     def test_visual_login_window_builds_without_login_or_real_config(self):
         from bridge.ui import window
-        window(self.base / 'ui-state', self.base / 'ui-shared', smoke=True)
+        sys.path.insert(0, str(ROOT / 'plugins/windows-cowork'))
+        from cowork.tk_host import BackgroundTk
+        window(self.base / 'ui-state', self.base / 'ui-shared', smoke=True, root_factory=BackgroundTk)
         self.assertTrue((self.base / 'ui-state/config.json').is_file())
         self.assertEqual(list((self.base / 'ui-shared').iterdir()), [self.base / 'ui-shared/.gitignore'])
 

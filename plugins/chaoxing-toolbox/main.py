@@ -7,7 +7,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VERSION = "0.4.3"
+VERSION = "0.4.4"
 VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 
 
@@ -57,6 +57,8 @@ def call(home, role, operation, arguments):
         raise ValueError("Update chaoxing-browser to 0.4.1+ and restart it; this MCP requires complete source-image reads")
     if health.get("native_teacher_review") is not True:
         raise ValueError("Update chaoxing-browser to 0.4.2+ and restart it; this MCP requires native teacher review actions and bound grading policy")
+    if health.get("quiet_browser") is not True:
+        raise ValueError("Update chaoxing-browser to 0.4.3+ and restart it; this MCP requires quiet browser process startup and no explicit window activation during recovery")
     if operation == "health":
         return health
     return request("/call",{"role":role,"operation":operation,"arguments":arguments})["result"]
@@ -82,11 +84,11 @@ def tools(role):
                                "openWorldHint":name != "health"}}
     result = [
         tool("health","Check companion health; does not start or install services.",readonly=True),
-        tool("login","Open/reuse the shared Chaoxing browser. Log in once for both roles; never request passwords or cookies in chat."),
+        tool("login","Explicit interactive login: reuse a valid shared session in the background, or open the required authentication window. The system browser may activate on launch. Log in once for both roles; never request passwords or cookies in chat."),
         tool("account_status","Read shared login state and account generation used by all Chaoxing components.",readonly=True),
         tool("set_browser_mode","Switch the SAME account between background headless and visible login modes. Does not logout. Reuse request_id on retry; after login normally choose background.",
              {"mode":{"type":"string","enum":["background","visible"]},"request_id":STRING,
-              "purpose":{"type":"string","enum":["authentication","manual"],"description":"Visible windows are for required authentication. manual requires an explicit user request for human navigation/debugging; never use it for ordinary reads."}},["mode","request_id"]),
+              "purpose":{"type":"string","enum":["authentication","manual"],"description":"Visible windows require explicit interactive authentication or manual navigation/debugging; never use visible mode for ordinary reads. The system browser may activate on launch."}},["mode","request_id"]),
         tool("logout","Only on the user's explicit logout request: disconnect the shared account for both roles and invalidate old plans. Reuse request_id on retry.",
              {"request_id":STRING},["request_id"]),
         tool("relogin","Only on the user's explicit account-switch/relogin request: disconnect both roles and open a clean shared login window. Reuse request_id on retry.",
@@ -190,7 +192,7 @@ def main():
         body = json.loads(args.request.read_text(encoding="utf-8"))
         print(json.dumps(dispatch(args.home,args.role,body["name"],body.get("arguments",{})),ensure_ascii=False))
         return
-    print("超星融合插件 0.4.3（实验版，共享账号、完整源图与教师原生批阅）\n通过 Codex 的教师/学生 MCP 使用。请由工具库管理器准备并启动 chaoxing-browser。")
+    print("超星融合插件 0.4.4（实验版，共享账号、完整源图与教师原生批阅）\n通过 Codex 的教师/学生 MCP 使用。请由工具库管理器准备并启动 chaoxing-browser。")
     print(json.dumps(call(args.home,args.role,"health",{}),ensure_ascii=False))
 
 

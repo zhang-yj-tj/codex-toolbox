@@ -17,7 +17,7 @@ def executable():
 def node():
     path=os.environ.get('ROBOT_MESSAGES_NODE') or shutil.which('node')
     if not path or not Path(path).is_file():raise ValueError('Node.js >=20 is required for SSO; no runtime was installed')
-    if int(subprocess.check_output([path,'-p','process.versions.node.split(".")[0]'],text=True,timeout=8).strip())<20:raise ValueError('Node.js >=20 is required for SSO')
+    if int(subprocess.check_output([path,'-p','process.versions.node.split(".")[0]'],text=True,timeout=8,creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0).strip())<20:raise ValueError('Node.js >=20 is required for SSO')
     return path
 
 def pending(home):
@@ -58,7 +58,7 @@ class Auth:
         with lock(self.home):
             existing=pending(self.home)
             if existing.get('state')=='pending' and time.time()-existing.get('started',0)<620 and alive(existing.get('pid')):
-                return {'state':'login_required','opened':False,'login_pending':True,'channel':existing.get('channel'),'message':'Complete the existing SSO window, then retry the same operation_id; nothing was sent'}
+                return {'state':'login_required','opened':False,'login_pending':True,'interaction_required':True,'channel':existing.get('channel'),'message':'Complete authentication in the existing SSO window, then retry the same operation_id; nothing was sent'}
             ident=uuid.uuid4().hex;epoch=self.vault.load().get('epoch',0)
             atomic(self.home/'login.json',{'id':ident,'channel':channel,'state':'pending','started':time.time(),'epoch':epoch})
             try:
@@ -67,7 +67,8 @@ class Auth:
                 atomic(self.home/'login.json',{'id':ident,'state':'failed','message':'Could not start the owned login worker'})
                 raise ValueError('Could not start the SSO window; saved session retained') from None
             atomic(self.home/'login.json',{'id':ident,'channel':channel,'state':'pending','started':time.time(),'epoch':epoch,'pid':process.pid})
-            return {'state':'login_required','opened':True,'login_pending':True,'message':'Complete SSO in the opened window; after it closes retry the SAME operation_id. Nothing was sent.'}
+            return {'state':'login_required','opened':True,'window_starting':True,'login_pending':True,'interaction_required':True,'channel':channel,
+                    'message':'The SSO worker started; complete authentication when its browser window appears. The system browser may activate on launch. Check session_status for completion, then retry the SAME operation_id. Nothing was sent.'}
     def logout(self):
         with lock(self.home,'send'),lock(self.home):
             epoch=self.vault.load().get('epoch',0)+1

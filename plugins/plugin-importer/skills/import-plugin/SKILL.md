@@ -15,7 +15,7 @@ description: Inspect actual Skill/MCP plugin packages before importing, updating
 
 `publisher_bridge.py` 从明确选定的市场 catalog 或管理器真实回执发现 Git 插件，并校验内容摘要和最低版本；不猜缓存路径、不编辑缓存。MCP 尚未加载时调用同一个已校验插件的 JSON stdin CLI，不回退浏览器或 OpenAI GitHub 插件。缺少市场 checkout 时先按 manage-toolbox 选择/取得既有 Gogs 主源，再继续安装；不静默采用 GitHub 或第二个本地市场。
 
-市场账号固定 **zhang-yj**。已有 `%LOCALAPPDATA%/CodexToolbox/credentials/plugin-importer-gogs.dpapi` 直接复用；首次缺失时由 setup 在本机遮罩窗口询问密码并以当前 Windows 用户 DPAPI 保存。密码不进聊天、Skill、命令参数或仓库；原 Basic tokens GET 仅核对状态、不读取令牌列表、不创建 Token。网络/权限/DPAPI故障不当作密码失效，不清旧文件。
+市场账号固定 **zhang-yj**。已有 `%LOCALAPPDATA%/CodexToolbox/credentials/plugin-importer-gogs.dpapi` 直接复用；首次缺失时，非交互 setup 返回 INTERACTION_REQUIRED，不自动开窗；通过下方非激活本地遮罩入口询问密码并以当前 Windows 用户 DPAPI 保存，然后重跑 setup 完成共享登录。用户手动 setup --interactive 或双击可使用原生窗口。密码不进聊天、Skill、命令参数或仓库；原 Basic tokens GET 仅核对状态、不读取令牌列表、不创建 Token。网络/权限/DPAPI故障不当作密码失效，不清旧文件。
 
 Git 插件的 `reuse_importer_login` 按引用共用上述原文件，不复制密码，也不再向使用不同 Skill 的用户重复询问。GitHub/其他平台由 Git 插件原生登录窗口管理，多账号加密复用；普通切换账号不改变本市场固定 owner、来源或分支。
 
@@ -80,3 +80,9 @@ Git 插件的 `reuse_importer_login` 按引用共用上述原文件，不复制�
 - 完成相关插件修复/更新和验证后，主动运行插件根 `main.py feedback check --repo <市场根>`，检查已有问题记录并用 sync 只读核对；发现适用的已修复问题，按同包反馈 Skill 自动编辑/补充记录，实际复验修复后写入修复思路、提交与验证再关闭；未验证保留打开。不得仅因版本提升自动关闭，不再设置 Issue 人工等待点。
 
 交付市场链接、插件/Skill 名称与版本、检查范围、自动选择结果、断点的保留/改造决定、两份仓库 AGENTS.md 的同步结论、验证和剩余外部审批。区分已发布、已安装和实际客户端已加载；本 Skill 不因导入成功而自动安装插件。
+
+## 自动化静默启动
+
+自动化入口不直接启动普通 Tk 设置窗口。首次无凭据的非交互 `setup` 返回 INTERACTION_REQUIRED，使用本包 `background_ui.py`；这不是窗口已经打开，也不是新增审批。先复用已保存账号，确需交互才继续。Windows 上核对已安装且启用的 windows-cowork 包根和内容摘要，通过它的本聊天 shared `launch_app` 调用已核对的 Python，参数为 `-B -E <本包/background_ui.py> --cowork-root <已核验控制器包根>`；本包支持 `--home` 时传实际私有状态目录。入口显式使用 `root_factory=BackgroundTk`，首次显示不激活、不置顶并保留任务栏。仅把包名检查当身份提示，不代替调用前的实际安装与摘要核验；不猜缓存路径，不动态搜索加载代码。
+
+没有这个适配器或实际入口不支持时，提供用户可手动运行的原生设置入口及限制，不自动安装控制器、不自动启动裸 Tk，也不先弹出后最小化。密码和配对资料仅在本地字段输入，不能放入聊天或命令参数。官方 OAuth、文件选择与 UAC 等确需本人操作的机制保留；后台进程隐藏控制台不能约束第三方浏览器/应用自身的激活行为。仅检查、发送、查询或恢复失败，不因此打开登录窗口。手动双击的原生界面继续可用。

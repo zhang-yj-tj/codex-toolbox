@@ -92,9 +92,35 @@ def check_platform():
 def verify_runtime(home):
     result = subprocess.run([str(interpreter(home)), "-I", "-B", "-c",
                              "from importlib.metadata import version; print(version('mifblender-mcp'))"],
-                            capture_output=True, text=True, timeout=20, env=child_env())
+                            capture_output=True, text=True, timeout=20, env=child_env(), **venv_process_options())
     if result.returncode or result.stdout.strip() != VERSION:
         raise ValueError("Isolated official MifBlender package version check failed")
+
+
+def venv_process_options():
+    if os.name != "nt":
+        return {"creationflags": 0}
+    # The Windows venv redirector starts the real Python with creation flags 0.
+    # A console hidden from creation is inherited by that Python and its children.
+    startup = subprocess.STARTUPINFO()
+    startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    startup.wShowWindow = subprocess.SW_HIDE
+    return {"creationflags": subprocess.CREATE_NEW_CONSOLE, "startupinfo": startup}
+
+
+def create_venv(directory):
+    """Bootstrap bundled pip, keeping the redirector and ensurepip descendants hidden."""
+    directory = Path(directory).resolve()
+    venv.EnvBuilder(with_pip=False).create(directory)
+    interpreter = str(directory / "Scripts/python.exe")
+    env = os.environ.copy()
+    env["VIRTUAL_ENV"] = str(directory)
+    env.pop("PYTHONHOME", None)
+    env.pop("PYTHONPATH", None)
+    subprocess.check_output(
+        [interpreter, "-m", "ensurepip", "--upgrade", "--default-pip"],
+        cwd=directory, env=env, stderr=subprocess.STDOUT, **venv_process_options(),
+    )
 
 
 def _prepare_runtime(home, wheelhouse=None):
@@ -105,7 +131,7 @@ def _prepare_runtime(home, wheelhouse=None):
     destination = runtime(home)
     destination.mkdir(parents=True, exist_ok=True)
     # Keep the final path during creation: venv launchers embed their original path.
-    venv.EnvBuilder(with_pip=True).create(destination / "venv")
+    create_venv(destination / "venv")
     command = [str(interpreter(home)), "-I", "-B", "-m", "pip", "--isolated",
                "--disable-pip-version-check", "install", "--only-binary=:all:",
                "--require-hashes", "-r", str(LOCK)]
@@ -114,7 +140,7 @@ def _prepare_runtime(home, wheelhouse=None):
     else:
         command += ["--index-url", "https://pypi.org/simple"]
     # Installation diagnostics belong on stderr; stdout remains clean JSON / MCP.
-    result = subprocess.run(command, stdout=sys.stderr, env=child_env(), timeout=600)
+    result = subprocess.run(command, stdout=sys.stderr, env=child_env(), timeout=600, **venv_process_options())
     if result.returncode:
         raise ValueError("Official package installation failed; runtime is not marked ready")
     verify_runtime(home)
@@ -148,11 +174,11 @@ def prepare(home, blender, wheelhouse=None):
     with operation_lock(home):
         result = _prepare_runtime(home, wheelhouse)
         # Upstream retains its running-Blender check, token handling and readback.
-        applied = subprocess.run(command, env=child_env(), stdout=sys.stderr, timeout=360)
+        applied = subprocess.run(command, env=child_env(), stdout=sys.stderr, timeout=360, **venv_process_options())
         if applied.returncode:
             raise ValueError("Runtime prepared, but Blender add-on setup did not succeed; inspect stderr, do not claim installation complete")
         checked = subprocess.run(setup_command(home, blender, check=True), env=child_env(),
-                                 stdout=sys.stderr, timeout=360)
+                                 stdout=sys.stderr, timeout=360, **venv_process_options())
         if checked.returncode:
             raise ValueError("Add-on setup returned success, but upstream --check failed")
         return {**result, "addon_checked": True, "blender": str(Path(blender).resolve()),
@@ -163,8 +189,9 @@ def run_mcp(home):
     if not status(home)["prepared"]:
         raise ValueError("MifBlender runtime is not prepared. Run this plugin's main.py prepare --blender PATH after an installation request")
     verify_runtime(home)
-    # Inherit stdin/stdout verbatim; package startup never downloads or installs.
-    return subprocess.call([str(interpreter(home)), "-I", "-B", "-m", "mifblender_mcp"], env=child_env())
+    # Pass streams explicitly to preserve MCP through the hidden Windows console.
+    return subprocess.call([str(interpreter(home)), "-I", "-B", "-m", "mifblender_mcp"], env=child_env(),
+                           stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr, **venv_process_options())
 
 
 def gui():

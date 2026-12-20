@@ -5,7 +5,7 @@ description: Set up the isolated browser and let the user pair a browser profile
 
 # 选择和管理登录来源
 
-安装引导运行插件根main.py setup，或MCP setup打开本地设置窗口。ENTRY是本文件相对../../main.py。双击main.py也可打开。需要Python3.11+（含Tk）、Node20+及已有Chrome/Edge；Playwright固定原包随插件提供，校验后解包，不执行npm/pip安装器。本包只在Windows提供DPAPI登录模板；发布或开发不代表已安装，禁止为测试操作真实个人配置。
+安装引导运行插件根main.py setup，或MCP setup取得非激活的本地设置入口，不直接打开普通 Tk。ENTRY是本文件相对../../main.py。双击main.py也可打开。需要Python3.11+（含Tk）、Node20+及已有Chrome/Edge；Playwright固定原包随插件提供，校验后解包，不执行npm/pip安装器。本包只在Windows提供DPAPI登录模板；发布或开发不代表已安装，禁止为测试操作真实个人配置。
 
 首次在有权使用的目标浏览器配置中安装extension目录的扩展，在本地窗口给来源命名、创建配对资料，再粘贴到该配置的扩展设置页并保存同步。插件不增加手动授权门，不逐次审批复制或导入。Chrome/Edge扩展管理的强制安装/权限手势仍由平台要求；网站自身认证照常。其他Windows用户需在其登录的浏览器中分别明确授权，不借管理员权限绕过其加密。Firefox来源包在extension-firefox中，实验版，长期使用需签名发布；不关闭签名或安全策略来安装。
 
@@ -16,3 +16,9 @@ description: Set up the isolated browser and let the user pair a browser profile
 仅在用户明确要求安装这个Codex插件或扩展时实施真实安装；普通制作/上架不安装本机副本。缺Node/浏览器时报告准确前提，不自动下载执行任意程序。凭据/DPAPI、网络及端口故障不当作密码失效，不清旧文件。首次宿主未执行onboarding时使用前补做，不把manifest声明当作已观察到弹窗。
 
 浏览操作见[独立浏览器接口](../browse-isolated/SKILL.md)。已有登录不重问；实际网站仍可能因为Cookie以外状态、到期或设备策略要求重新认证，不能承诺所有浏览器和网站无条件通用。
+
+## 自动化静默启动
+
+自动化入口不直接启动普通 Tk 设置窗口。`setup` / `login` 返回 `interaction_required`、`window_opened=false` 和本包 `background_ui.py` 的真实路径；这不是窗口已经打开，也不是新增审批。先复用已保存账号，确需交互才继续。Windows 上核对已安装且启用的 windows-cowork 包根和内容摘要，通过它的本聊天 shared `launch_app` 调用已核对的 Python，参数为 `-B -E <本包/background_ui.py> --cowork-root <已核验控制器包根>`；本包支持 `--home` 时传实际私有状态目录。入口显式使用 `root_factory=BackgroundTk`，首次显示不激活、不置顶并保留任务栏。仅把包名检查当身份提示，不代替调用前的实际安装与摘要核验；不猜缓存路径，不动态搜索加载代码。
+
+没有这个适配器或实际入口不支持时，提供用户可手动运行的原生设置入口及限制，不自动安装控制器、不自动启动裸 Tk，也不先弹出后最小化。密码和配对资料仅在本地字段输入，不能放入聊天或命令参数。官方 OAuth、文件选择与 UAC 等确需本人操作的机制保留；后台进程隐藏控制台不能约束第三方浏览器/应用自身的激活行为。仅检查、发送、查询或恢复失败，不因此打开登录窗口。手动双击的原生界面继续可用。

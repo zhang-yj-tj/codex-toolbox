@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "mifblender",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Original Codex connector for official MifBlender 1.5.5: modeling, materials, nodes, animation and rendering, with generative tools disabled.",
   "author": {"name": "zhang-yj"},
   "homepage": "https://github.com/mifsopo1/MifBlender",

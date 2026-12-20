@@ -92,7 +92,14 @@ class PublisherTests(unittest.TestCase):
   from publisher.ui import gui
   observed=[]
   def finish(root):
-   try:root.update_idletasks();observed.append(root.title())
+   try:
+    root.update_idletasks();observed.append(root.title())
+    pending=[root];fields=[]
+    while pending:
+     widget=pending.pop();pending.extend(widget.winfo_children())
+     if widget.winfo_class() in ('TEntry','TCombobox'):fields.append(widget)
+    self.assertEqual(len(fields),3)
+    self.assertTrue(all(widget.winfo_parent()==str(widget.pack_info()['in']) for widget in fields),'Each login field must be a child of its layout row, not a sibling covered by that row')
    finally:root.destroy()
   # Construct the real widgets without raw Tk's first-wrapper activation or
   # showing a test settings window on the user's input desktop.

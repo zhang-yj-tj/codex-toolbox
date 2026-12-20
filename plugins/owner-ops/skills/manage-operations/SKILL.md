@@ -7,7 +7,7 @@ description: Inspect the owner private infrastructure inventory and route operat
 
 先调用 owner-ops.devices/services，读取本机私有清单中的当前设备、角色、地址、项目根目录和 iframe 策略，不凭记忆猜连接地址。services 是带时间的盘点快照，不是实时健康证明；用 inspect_device、router_read 或实际 HTTP/浏览器调用核验。网关是实际自建 Web Gateway，不按原版 Lucky API 猜接口。不要把经反代解析到旁路由的域名 :22 当作被代理设备 SSH。
 
-所有本包 Skill 共用同一 Store 和设备清单。已有账号直接复用；凭据缺失或明确要重新认证时使用插件根 main.py setup 的本机遮罩窗口，不能要求把密码/口令粘贴到聊天、命令参数、报告或源码。网络/权限/主机身份失败不代表密码过期，不重置或反复询问。US 只引用原私钥文件；不输出、复制到包或提交其内容。主机身份严格复用已知记录；未知或变化密钥拒绝，插件不提供自动信任/改写信任记录的入口。
+所有本包 Skill 共用同一 Store 和设备清单。已有账号直接复用；凭据缺失或明确要重新认证时，通过本包 background_ui.py 及已核验 windows-cowork 的 shared launch_app 打开首次不激活的状态窗口，参数和限制见插件 README。由用户点击“首次凭据”输入；该用户交互子窗口尚未作不激活兼容承诺。没有受支持后台入口时提供用户手动 main.py setup，不自动启动普通 Tk，不新增“是否允许显示”审批。不能要求把密码/口令粘贴到聊天、命令参数、报告或源码。网络/权限/主机身份失败不代表密码过期，不重置或反复询问。US 只引用原私钥文件；不输出、复制到包或提交其内容。主机身份严格复用已知记录；未知或变化密钥拒绝，插件不提供自动信任/改写信任记录的入口。
 
 ## 当前 Windows 执行身份与 DPAPI 恢复
 

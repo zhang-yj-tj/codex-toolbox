@@ -18,11 +18,11 @@
     },
     {
       "id": "git-publisher",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "title": "我的 Git 发布器",
       "description": "独立GitHub/Gogs发布与仓库查重，Issue、PR、分支与Release；维护项目默认关闭独立CI自动触发，保留手动校验。",
       "path": "plugins/git-publisher",
-      "sha256": "516e1b61490c8fbabdd378db9fac490aee3e67718cd279cca9c2bdae90e49ad3",
+      "sha256": "9b8ad5eb1eaa72ce31fd1d668ba48fa6f0e5ffd72d196ed0d6bde9db94ae33ca",
       "platforms": [
         "windows"
       ],
@@ -30,11 +30,11 @@
     },
     {
       "id": "antigravity-bridge",
-      "version": "0.1.5",
+      "version": "0.1.6",
       "title": "反重力协作中枢",
       "description": "官方反重力CLI登录、消息与共享文件、插件管理、额度和防卡死；明确无头MCP授权限制及可验证产物状态，使用范围由用户决定。",
       "path": "plugins/antigravity-bridge",
-      "sha256": "c390c004442002e7909a1ca34834cb2fab2ed92026dd1c497f28eca2564c1679",
+      "sha256": "7077584f14ce09453b6cc0eacc131ce7370b49087dcf55cc18858b79e92b5269",
       "platforms": [
         "windows"
       ],
@@ -42,11 +42,11 @@
     },
     {
       "id": "toolbox-manager",
-      "version": "0.3.3",
+      "version": "0.3.4",
       "title": "工具库管理器",
       "description": "查询、安装及更新Codex插件、可选反重力插件，管理AGENTS.md比较合并、显式应用及原文备份，区分原生登记和依赖就绪。",
       "path": "plugins/toolbox-manager",
-      "sha256": "6216477f4bbca3ceb93b0613218943e26e3d698be7fbea7e3aa3eb4c157b22b9",
+      "sha256": "4b249a2f2ad620bb571c69b2342f3e44f055dd9617d336adeca082c5ee74f8e6",
       "platforms": [
         "windows",
         "linux",
@@ -56,11 +56,11 @@
     },
     {
       "id": "plugin-importer",
-      "version": "0.3.6",
+      "version": "0.3.7",
       "title": "插件导入与改造",
       "description": "审查导入及修复插件，每次检查并同步仓库AGENTS.md；复用Git发布器维护详细Issue，原场景验证后关闭。",
       "path": "plugins/plugin-importer",
-      "sha256": "27e616a66a15cf3315612f2f2eddd63d98e4b8b1eb8ca371d2b275c4f7af8fde",
+      "sha256": "f25b1fdc9ff338ff5faef5534065f68fd8283ba26109e8a6d05e405ebb0a05fc",
       "platforms": [
         "windows",
         "linux",
@@ -98,11 +98,11 @@
     },
     {
       "id": "watermarks-remover",
-      "version": "0.2.2",
+      "version": "0.2.3",
       "title": "Watermarks Remover · 来源标记清理",
       "description": "含改写的任务先按中英 Humanizer 改写，再清理改写产物并复检；纯字符或元数据清理不额外改写，激进 Unicode 清理保留确认。",
       "path": "plugins/watermarks-remover",
-      "sha256": "9e48c0cec2a5caedb2c967834b19a921e34baf652650f23f85696878abf06b4a",
+      "sha256": "882f006e92f2b76a5fad69c68cdbcf488c4778679fb488c194b9381357d69528",
       "platforms": [
         "windows",
         "linux",
@@ -114,11 +114,11 @@
     },
     {
       "id": "chaoxing-toolbox",
-      "version": "0.4.3",
+      "version": "0.4.4",
       "title": "超星融合工具箱（实验版）",
       "description": "教师/学生共享账号；仅必要认证前台，完成后服务自动无头；课程作业批阅、草稿和确认后提交，手动退出换号。",
       "path": "plugins/chaoxing-toolbox",
-      "sha256": "9088427c8e8f3d13610335b0545cf217cd2685744ca374f4e346924322b963f4",
+      "sha256": "bf0b0b4ee6719bcf68110f9d67efbee7ab64b878a3107e93eb99865607005309",
       "platforms": [
         "windows",
         "linux",
@@ -130,11 +130,11 @@
     },
     {
       "id": "mifblender",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "title": "MifBlender · Blender 参数控制",
       "description": "官方 MifBlender 1.5.5 原包接入：建模、材质、节点、动画和渲染；Windows x64/Python 3.12，独立环境，固定禁用生成式。",
       "path": "plugins/mifblender",
-      "sha256": "e92bff8ee37b66c5192165bab702be32bcc1c93ad9717e6cf3e2d7c25407f5e8",
+      "sha256": "fb37e123a2d7e9fef9ce0b2785a231b2ab32a437dfb6df15aca6c697509eb179",
       "platforms": [
         "windows"
       ],
@@ -142,11 +142,11 @@
     },
     {
       "id": "adobe-photoshop",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "title": "Photoshop · 图像与图层控制（实验版）",
       "description": "图层、选区、蒙版、滤镜、图像处理及保存导出；UXP 面板实验接入",
       "path": "plugins/adobe-photoshop",
-      "sha256": "fe9692e5b248fa0ca80f00f2a1d99bbb1bba442de9397c69749dd25858f12191",
+      "sha256": "d41fa6d63a54d26aa40fade28210dfd29ee7cb7b18ef1aeef9046b5a85a18ba8",
       "platforms": [
         "windows"
       ],
@@ -154,11 +154,11 @@
     },
     {
       "id": "adobe-after-effects",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "title": "After Effects · 合成与动画控制（实验版）",
       "description": "合成、图层、关键帧、表达式、预检与渲染；Surehand CEP 面板实验接入",
       "path": "plugins/adobe-after-effects",
-      "sha256": "5d143adfbe2ba9208713969320994aa06e6eebf4594ed38d14ebf023adfede2a",
+      "sha256": "65fd5ba972765ddf4885d6ab81df4e5db90daec430ec701cc356903c328888cf",
       "platforms": [
         "windows"
       ],
@@ -166,11 +166,11 @@
     },
     {
       "id": "adobe-animate",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "title": "Animate · 时间轴与绘图控制（实验版）",
       "description": "文档、时间轴、帧、矢量绘图、元件和导出；CEP/JSFL 实验接入",
       "path": "plugins/adobe-animate",
-      "sha256": "ca657ec8b7e81ba3491c674c4844a46ec726527f8b495eb694bee9eda46a9b4f",
+      "sha256": "e082fa768a25b158f01cad4cadda0d2e6760f7428fbbe26c2ee26dd9753fb222",
       "platforms": [
         "windows"
       ],
@@ -178,11 +178,11 @@
     },
     {
       "id": "adobe-illustrator",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "title": "Illustrator · 矢量与画板控制（实验版）",
       "description": "矢量路径、对象、文字、画板、颜色和导出；CEP 面板实验接入",
       "path": "plugins/adobe-illustrator",
-      "sha256": "943e269fe30ce2233a269dd96cc8a2f7c3afd3a358c6f7527fcffc8b765697ac",
+      "sha256": "87b82a752e09696e90c8e4785b2f5b0a18717d9f777db91e2390f19ad1fb22a9",
       "platforms": [
         "windows"
       ],
@@ -190,11 +190,11 @@
     },
     {
       "id": "adobe-premiere",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "title": "Premiere Pro · 剪辑与导出控制（实验版）",
       "description": "项目、素材、序列、轨道、字幕、剪辑计划和导出；CEP 面板实验接入",
       "path": "plugins/adobe-premiere",
-      "sha256": "90e6a04a1e46e23448938cd07c41dd02bbea8bbb74d9fef48de471260de3a3b0",
+      "sha256": "3543f847a453c0328381fe25b266c7acce8a656d2bf4a6261f0c91286ba77659",
       "platforms": [
         "windows"
       ],
@@ -202,11 +202,11 @@
     },
     {
       "id": "owner-ops",
-      "version": "0.1.5",
+      "version": "0.1.6",
       "title": "我的运维工具箱（实验版）",
       "description": "个人设备与服务盘点、共享加密凭据、SSH 运维、原生分流监控/转发、双入口代理、SSO 及 iframe 维护。",
       "path": "plugins/owner-ops",
-      "sha256": "78f90c977c1d460ec5888f6c90b7d53ceb9824444511ef3feb487973121ca6d8",
+      "sha256": "8446bbfe2a6565a568062b70270dffedf469edb29a68d11f03587685e0c68fca",
       "platforms": [
         "windows"
       ],
@@ -214,11 +214,11 @@
     },
     {
       "id": "robot-messages",
-      "version": "0.1.3",
+      "version": "0.1.4",
       "title": "我的消息机器人",
       "description": "自建邮件附件与短信发送、消息查询、共享加密SSO登录及发送去重；公网按需认证。",
       "path": "plugins/robot-messages",
-      "sha256": "1a6d85fd163b09e2051a3e9cc2a4cd489943c8a2244da6db79c858f297246b6b",
+      "sha256": "350957a233afe6327518de5f083ab90e9994c3667a7ff65347e5dce73c5dad55",
       "platforms": [
         "windows"
       ],
@@ -226,11 +226,11 @@
     },
     {
       "id": "isolated-browser",
-      "version": "0.1.3",
+      "version": "0.1.4",
       "title": "我的隔离浏览器",
       "description": "普通网页导航、阅读、填表和截图优先入口；多聊天隔离、选定登录复用、网络调试、视频流及指定扩展脚本。",
       "path": "plugins/isolated-browser",
-      "sha256": "8f2004ffa1138787140a413b034cbbea6709fdd10ec520d6ad180b9a2ce97bdc",
+      "sha256": "de469fd063e82130678bd314ccd57036e73f9e052b2ced9a97074b18268b4ec3",
       "platforms": [
         "windows"
       ],
@@ -270,15 +270,15 @@
     },
     {
       "id": "chaoxing-browser",
-      "version": "0.4.2",
-      "description": "超星共享账号桥接；默认无头、必要认证前台并自动回后台；Python3.11、Node20、Chrome/Edge，不自动安装运行环境。",
+      "version": "0.4.3",
+      "description": "超星共享账号桥接；默认无头，明确交互认证才提供可见入口，普通读取与恢复不弹窗；Python3.11、Node20、Chrome/Edge。",
       "runner": "python-http",
       "entrypoint": "main.py",
       "source": {
         "type": "bundled",
         "path": "services/chaoxing-browser"
       },
-      "sha256": "6dc1a4fd3a1879690ec108d6979866440b668cf67ccbf7e868dde3b31f9acf03",
+      "sha256": "a7be3f781fb6c646dae3913c0ab42655e28e174c3ba0d64cdce2d1b925375dd5",
       "depends_on": [],
       "platforms": [
         "windows",

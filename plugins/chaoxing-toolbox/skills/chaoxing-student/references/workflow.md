@@ -4,7 +4,7 @@
 
 通过工具库管理器安装/准备本插件并启动 chaoxing-browser 后，重新加载 Codex 插件会话；服务健康、MCP 列表和实际客户端加载分别核验。导入市场本身不安装本机插件。
 
-1. 任一端调用 account_status；已有 can_resume_background 时先继续只读任务触发后台恢复。需要认证时 login，在临时共享窗口登录一次；认证结束后服务空闲监测自动返回 background，验证码尚未完成时保留认证窗口；不依赖模型再次切换。确认 browser_mode=background 且两端均可读取，无需保留可见窗口。需要退出或换号时按明确请求调用 logout / relogin，细节见 [统一账号](../../chaoxing-account/SKILL.md)。
+1. 任一端调用 account_status；已有 can_resume_background 时先继续只读任务触发后台恢复。发现需要认证时告知 login 入口，明确执行登录后才在临时共享窗口登录；系统浏览器可能自行激活。认证结束后服务空闲监测自动返回 background，验证码尚未完成时保留认证窗口；不依赖模型再次切换。确认 browser_mode=background 且两端均可读取。需要退出或换号时按明确请求调用 logout / relogin，细节见 [统一账号](../../chaoxing-account/SKILL.md)。
 2. list_courses，打开返回的课程链接，browse 的 chapters/assignments；教师另外读取 classes/submissions。菜单或链接不识别时，手动在该角色窗口进入页面，inspect_page 留下实际模板证据。
 3. 选一份可恢复的测试作业，核对题面、图片、已有答案和身份。当前页必须同时包含 context 中的可见课程、作业及教师场景的学生标识；不符合时拒绝写回，不能用猜测替代。
 4. prepare_plan 只准备预览。例如教师 kind=grade，changes=[{control_id:来自快照的评分框,value:"88"}]、max_score=100、action_id=快照中保存评分的 key。另给出实际 context、snapshot_id、rationale。教师明确提交范围后可执行。

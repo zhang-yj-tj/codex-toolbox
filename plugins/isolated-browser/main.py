@@ -97,8 +97,7 @@ def dispatch(home, driver, name, args):
     if name == 'health':
         return {'plugin': 'isolated-browser', 'version': VERSION, 'browser_available': bool(browser_path()), 'node_available': bool(__import__('shutil').which('node') or os.environ.get('ISOLATED_BROWSER_NODE')), 'isolation': 'Independent browser process/context and capability per session; no outside browser attach', 'installed': 'Health is not native registration or actual Codex tool loading'}
     if name == 'setup':
-        subprocess.Popen([sys.executable, '-B', str(Path(__file__).resolve()), '--home', str(home), '--gui'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
-        return {'window_requested': True, 'notice': 'Pairing credentials only appear in the local window; never ask for cookie values in chat'}
+        return {'window_requested': True, 'window_opened': False, 'state': 'interaction_required', 'launch_mode': 'background_tk', 'entry': str(Path(__file__).resolve().with_name('background_ui.py')), 'home': str(Path(home).resolve()), 'notice': 'Use the verified windows-cowork entry. Without it, give the manual setup entry instead of automatically starting raw Tk. Pairing credentials stay in the local window.'}
     if name == 'auth_sources':
         return {'sources': Sources(home).list()}
     if name=='search_addons':return search(args['source'],args['query'],args.get('limit',10))
@@ -197,6 +196,8 @@ def main():
         return serve(args.home, args.port)
     if args.command == 'health':
         return print(json.dumps(dispatch(args.home, None, 'health', {}), ensure_ascii=False))
+    if args.command == 'setup' and not args.gui:
+        return print(json.dumps(dispatch(args.home, None, 'setup', {}), ensure_ascii=False))
     from browserkit.ui import window
     window(args.home)
 

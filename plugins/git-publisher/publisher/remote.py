@@ -130,7 +130,8 @@ def git(repo,*args,account=None,remote=None,timeout=60,input_data=None,index=Non
             # Git credential helper disabled. Isolate only this child process.
             env.update(HOME=hooks,USERPROFILE=hooks,NETRC=str(Path(hooks)/'empty-netrc'))
         argv=[executable,'-c','safe.directory='+Path(repo).resolve().as_posix(),'-c','core.hooksPath='+hooks,*args]
-        try:result=subprocess.run(argv,cwd=repo,env=env,capture_output=True,input=input_data,timeout=timeout)
+        try:result=subprocess.run(argv,cwd=repo,env=env,capture_output=True,input=input_data,timeout=timeout,
+                                  creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
         except subprocess.TimeoutExpired:raise ValueError('GIT_TIMEOUT: read the target ref before retrying; the push may have succeeded') from None
     if result.returncode:raise ValueError('GIT_FAILED: check network, permission, or conflicting remote commits; no force push or browser fallback')
     return result.stdout

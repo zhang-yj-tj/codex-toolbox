@@ -9,7 +9,7 @@ description: Independently publish projects to GitHub and custom Gogs/Gitea serv
 
 ## 安装与登录
 
-安装引导必须运行 ENTRY setup，显示本机多平台账号窗口。首次安装/使用缺少账号时调用 login；密码、令牌和 Cookie 不进聊天、MCP 参数、源码或命令参数。用户可在平台账号设置页生成个人访问令牌并在遮罩字段输入，也可复用可选 GitHub CLI 已有登录；Git/平台 API 的发布过程完全独立于 gh 和 OpenAI 连接器。首次引导依赖宿主执行 onboardingSkill；若宿主未执行，首次使用补做，不声称仅 manifest 就保证安装 UI 自动弹出。
+安装引导通过 login 取得非激活的本机多平台账号窗口入口，按下方静默方式启动。ENTRY setup 保留为用户手动本地入口，自动化不直接调用它开窗。首次安装/使用缺少账号时调用 login；密码、令牌和 Cookie 不进聊天、MCP 参数、源码或命令参数。用户可在平台账号设置页生成个人访问令牌并在遮罩字段输入，也可复用可选 GitHub CLI 已有登录；Git/平台 API 的发布过程完全独立于 gh 和 OpenAI 连接器。首次引导依赖宿主执行 onboardingSkill；若宿主未执行，首次使用补做，不声称仅 manifest 就保证安装 UI 自动弹出。
 
 accounts(probe=true) 核对实际身份；同一服务器可存多个账号，默认账号按服务器分别记录。正常使用直接复用；Token 身份的401才提示重新认证；共享 Gogs 密码在 Token-only 接口的401返回 API_TOKEN_REQUIRED，不误报密码过期。固定市场的 list_issues/read_issue 自动走本插件原生 Gogs HTTP；其他 Issue 读取及未适配的认证 API 明确说明 Token 要求，不静默创建 Token。403 检查权限，网络/重定向/DPAPI/服务错误不清凭据、不反复索要密码。仅用户明确要求时 switch_account 或 logout；退出只处理指定账号，不注销其他平台，也不宣称撤销服务器令牌。已有项目切换账号时传 project，保持原仓库 owner/name，不把切号当迁仓。用户明确要求该平台今后使用新发布账号时，先通过既有切号确认身份，在同一明确请求范围内更新长期平台清单对应 account_id，再按需要调整已绑定项目身份；普通登录或默认账号变化不自动变更长期清单。
 
@@ -71,3 +71,9 @@ PR等写操作：只有用户明确要求创建/评论/审查/合并等具体操
 GitHub协作完整常用路径独立实现，Gogs/Gitea按能力返回；本版Gogs PR/Actions不支持时明确报告，不换OpenAI或网页。每项写操作复用同request_id/operation_id及持久加密回执；unknown先forge_action_status核对marker或实际状态，不换ID补发。实际权限不足、字段风险或状态改变为技术拒绝，不加“是否绕过”的人工等待点。
 
 导入器 publish_marketplace 使用已确认长期平台清单，支持已存在的Gogs/GitHub同源 main，其他平台通过 bind_marketplace_repository 预览并确定真实既有仓库后同步。预检同一精确SHA、权限、源历史与归档扫描后仅快进推送；逐端读回和持久回执确认全部结果，发生部分完成先核对同一冻结提交及选择范围。marketplace_feedback 继续使用固定Gogs Issue。首次引导调用 reuse_importer_login 可直接共用旧密码文件；普通Git平台API写操作仍使用对应平台Token，不把旧密码发送给GitHub。
+
+## 自动化静默启动
+
+自动化入口不直接启动普通 Tk 设置窗口。`setup` / `login` 返回 `interaction_required`、`window_opened=false` 和本包 `background_ui.py` 的真实路径；这不是窗口已经打开，也不是新增审批。先复用已保存账号，确需交互才继续。Windows 上核对已安装且启用的 windows-cowork 包根和内容摘要，通过它的本聊天 shared `launch_app` 调用已核对的 Python，参数为 `-B -E <本包/background_ui.py> --cowork-root <已核验控制器包根>`；本包支持 `--home` 时传实际私有状态目录。入口显式使用 `root_factory=BackgroundTk`，首次显示不激活、不置顶并保留任务栏。仅把包名检查当身份提示，不代替调用前的实际安装与摘要核验；不猜缓存路径，不动态搜索加载代码。
+
+没有这个适配器或实际入口不支持时，提供用户可手动运行的原生设置入口及限制，不自动安装控制器、不自动启动裸 Tk，也不先弹出后最小化。密码和配对资料仅在本地字段输入，不能放入聊天或命令参数。官方 OAuth、文件选择与 UAC 等确需本人操作的机制保留；后台进程隐藏控制台不能约束第三方浏览器/应用自身的激活行为。仅检查、发送、查询或恢复失败，不因此打开登录窗口。手动双击的原生界面继续可用。

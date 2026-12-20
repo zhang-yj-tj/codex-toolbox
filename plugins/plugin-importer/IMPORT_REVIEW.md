@@ -1,3 +1,22 @@
+# plugin-importer 0.3.7：静默 Git 与发布器桥接子进程
+
+复核两份运行 Skill、引用、manifest、main.py setup/publish/feedback → publisher_bridge → 已核验发布器的 stdin CLI，兼容 Git 路径亦纳入审查。Windows 上直接调用 Git 和发布器 Python 子进程均显式使用 `CREATE_NO_WINDOW`；原有参数、标准输入输出、认证环境、超时与错误边界保留。缺少实际登录输入时，自动入口报告 `interaction_required` 及受支持的交互入口，不创建默认裸 Tk 登录窗口。用户主动登录或已核验 cowork 后台宿主仍可提供原密码输入能力，不新增业务审批或改变认证。第三方程序内部启动窗口的行为需另行验证。
+
+| ID | 最终处理及依据 |
+|---|---|
+| IMPORT-CHECKPOINT-01 / IMPORT-VISIBILITY-01 / IMPORT-AGENTS-REVIEW-01 | 原逐项审查、未决门槛和两份规则同步审查继续适用。 |
+| IMPORT-GIT-BOOTSTRAP-01 / IMPORT-AUTH-01 / IMPORT-OS-01 | 原 Git 依赖、凭据复用、必要输入与外部机制保留，交互展示入口按所有者工具静默启动要求落实。 |
+| IMPORT-PUBLISH-01 / FEEDBACK-OPEN-01 / FEEDBACK-CLOSE-01 / FEEDBACK-EDIT-01 | 原多平台、Issue 自动处理及实际复验边界保留。 |
+
+本次依据所有者明确的工具静默启动与前台保护要求，无新增、删除或修改人工审批断点，待决 0；两个运行 Skill 保持隐式选择。发布范围、原密码加密保存和 Git 最低依赖等原有约定保留。实际用户交互和系统审批仍依据真实机制。
+
+| AGENTS.md 审查路径 | 结论 | 同批同步及复核 |
+|---|---|---|
+| 仓库根 `AGENTS.md` | 需修改 | 同批同步开发与验证的静默启动、自动子进程与必要交互约束。 |
+| `docs/templates/AGENTS.md` | 需修改 | 同批同步“工具静默启动与前台保护”，按自动后台运行及必要登录交互落实。 |
+
+新增 `tests/test_core_silent_launch.py` 六项全部通过。其中真实 Windows 隔离 Python 进程通过桥接入口读取合成 JSON stdin、返回 stdout，检测 `GetConsoleWindow()` 返回空；另外验证两种桥接超时、Git 环境和作用域参数。本次专项无实际安装、身份认证、远程发布、问题写入或真实 GUI 验收。
+
 # plugin-importer 0.3.6：每次改动同步审查 AGENTS.md
 
 本次更新实际两份运行 Skill、导入审查模板及两份引用说明、manifest 和 README。复核现有 main.py setup/publish/feedback → publisher_bridge/Git 插件与自动选择策略，保留其运行逻辑，继续使用固定来源和已核对的 Git 依赖。

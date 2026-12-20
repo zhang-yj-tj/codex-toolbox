@@ -1,3 +1,12 @@
+# mifblender 0.1.2：自动工具静默启动
+
+复核最终 manifest、stdio MCP、控制 Skill 与 main.py。环境包版本探测、依赖准备、官方 add-on setup/--check 及 MCP 子进程通过下述首次隐藏的专用控制台启动；保持命令、MIF 禁用生成式环境、stdio、超时与结束码。CPython 3.12 的 Windows venv 重定向器启动真实 Python 时使用创建标志 0，并仅转交标准句柄相关 startup flags。给外层 venv 重定向器单独设置 CREATE_NO_WINDOW 不能保证真实 Python 及 ensurepip 的后代静默。venv 子进程采用 CREATE_NEW_CONSOLE 与 STARTF_USESHOWWINDOW/SW_HIDE，使专用控制台从创建起隐藏并由后代继承。先创建无 pip 的 venv，再显式运行原离线 ensurepip 参数，保持 VIRTUAL_ENV、工作目录、PYTHONHOME/PYTHONPATH 清理、输出捕获和异常。官方上游源与锁定依赖内容继续按原固定记录复用。
+
+- 仓库根 AGENTS.md：需修改并在同一源码变更加入 Windows 非交互进程从创建起静默、保留 MCP stdio、隐式 bootstrap 和重试采用相同规则，以及 GUI 首次显示不激活的要求。最终入口已按适用条款复核。
+- docs/templates/AGENTS.md：需修改并同步加入“工具静默启动与前台保护”段落，限制自动打开网页/终端等展示行为，明确真实手工输入与宿主安全机制。该模板同步与应用到用户本机是两项操作。
+- 最终断点沿用此前逐项决定依据和触发条件（MIF-SETUP-01、MIF-MODE-01、MIF-PROJECT-01、MIF-DESTRUCTIVE-01、MIF-OVERWRITE-01、MIF-WRITE-ROOT-01、MIF-VISIBILITY-01）。实际安装/认证/宿主批准由原明示授权及实际平台机制处理。本次修复依据所有者要求工具静默启动，未新增、删除或修改业务人工审批；待决 ID：无。运行 Skill 的自动选择仍明确启用。
+- 验证：test_quiet_wrappers 8 项、test_mifblender 8 项通过（包括准备失败/复用、CLI plan/status 与 MCP 启动参数）。测试验证 Windows 原生 CREATE_NO_WINDOW 子进程 GetConsoleWindow()==0 且 stdin/stdout 往返完整；真实无 pip 临时 venv 重定向器与其默认启动的后代 Python 返回相同的控制台 HWND 且 IsWindowVisible=false，stdin/stdout 完整。Mock 检查命令、stdio、环境及离线 bootstrap 的隐藏创建参数。{limit}
+
 # mifblender 0.1.1：仓库所有者地址修正
 
 所有者已将项目转入个人账号zhang-yj，本版本将本包仓库/市场/Issue的可执行地址改为该账号名下；不创建仓库、不改认证权限或既定人工断点、不安装本机。固定第三方来源与原始证据保留，历史加密标识仅用于读取原凭据，不能成为网络目标。所有运行Skill的主动选择策略与既定确认条件保持。
@@ -57,3 +66,5 @@ Codex/OS 执行权限、Blender 本地令牌、Allow run_python 偏好及官方�
 - 最终入口、安装范围、生成式强制关闭、授权边界、自动选择与引用均重新复核；安装/失败/重复请求与真实 MCP 协议检查结果记录到 docs/validation.md。
 - 全部测试仅在工作区隔离目录；不操作用户实际 Blender、Codex 缓存和安装配置。
 - 尚未验证：真实 Blender 场景操作、所有版本/第三方插件、当前 Codex 会话已加载。不能把协议检查当成这些验收。
+
+静默转发专项复验：Windows 默认标准句柄继承会在新增静默创建选项时丢失输出或等待输入。现对转发型调用显式传递 stdin/stdout/stderr，保持原退出码；10项包装器专项通过，其中9次真实进程链使用合成子程序验证JSON输入输出、stderr、退出23及直接/venv隐藏状态，另验证真实文本工具的Unicode流和错误退出2。不将合成MCP入口子程序等同于实际Adobe/Blender业务验收。该未发布回归与修复记录见市场Issue #27；无新审批点，两份AGENTS的标准流保留规范持续适用。

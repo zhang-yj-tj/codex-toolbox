@@ -124,22 +124,33 @@ def check_password(password):
         raise ValueError("Gogs authentication check unavailable; saved credential was not changed") from None
 
 
-def prompt_password():
+def prompt_password(*, root_factory=None):
+    if root_factory is None and not (sys.stdin and sys.stdin.isatty()):
+        raise ValueError('INTERACTION_REQUIRED: use background_ui.py through verified windows-cowork, or run setup --interactive manually. No window was opened.')
     try:
         import tkinter as tk
-        from tkinter import simpledialog
-        root = tk.Tk()
-        root.withdraw()
-        root.attributes("-topmost",True)
-        try:
-            password = simpledialog.askstring("Gogs 首次凭据设置",
-                f"市场：{SOURCE}\n用户名：{USERNAME}\n请输入密码（加密保存在本机，后续自动复用）：",show="*",parent=root)
-        finally:
-            root.destroy()
+        from tkinter import ttk
+        root = (root_factory or tk.Tk)()
+        root.title('Gogs 首次凭据设置')
+        root.geometry('680x230')
+        frame = ttk.Frame(root, padding=16)
+        frame.pack(fill='both', expand=True)
+        ttk.Label(frame, text=f'市场：{SOURCE}\n用户名：{USERNAME}\n密码仅在本机加密保存，不发送到聊天。', wraplength=640).pack(anchor='w')
+        secret = tk.StringVar(master=root)
+        ttk.Entry(frame, textvariable=secret, show='*').pack(fill='x', pady=12)
+        result = []
+        def accept():
+            if secret.get():
+                result.append(secret.get())
+                secret.set('')
+                root.destroy()
+        ttk.Button(frame, text='保存并验证', command=accept).pack(anchor='e')
+        root.mainloop()
+        password = result[0] if result else None
     except Exception:
-        raise ValueError("Password window unavailable; run main.py setup interactively in Windows. Do not send passwords in chat or command arguments") from None
+        raise ValueError('Password window unavailable; use the supported local setup entry. Do not send passwords in chat or command arguments') from None
     if not password:
-        raise ValueError("Credential setup cancelled; nothing was saved")
+        raise ValueError('Credential setup cancelled; nothing was saved')
     return password
 
 
@@ -181,7 +192,8 @@ def git(repo,*arguments,password=None,timeout=45):
         # execution identity differs. No wildcard or persistent Git config.
         result = subprocess.run([executable,"-c","safe.directory=" + Path(repo).resolve().as_posix(),
             "-c","core.hooksPath=" + hooks,*arguments],cwd=repo,
-            env=safe_environment(password),capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=timeout)
+            env=safe_environment(password),capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=timeout,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name=="nt" else 0)
     if result.returncode:
         # Never replay Git stderr, which may include transport headers/configuration.
         raise ValueError("Git operation failed; inspect source/repository/network without printing credentials")
@@ -207,6 +219,7 @@ def main():
     parser.add_argument("--input",type=Path,help="Report or fix-evidence JSON; no passwords")
     parser.add_argument("--id",dest="report_id")
     parser.add_argument("--confirm",help="Optional legacy integrity digest; Issue submission/verified closure no longer needs human approval")
+    parser.add_argument("--interactive",action="store_true",help="Manual local setup window only; automated callers use background_ui.py")
     args = parser.parse_args()
     if args.action == "feedback":
         return feedback_command(args)
@@ -216,7 +229,7 @@ def main():
     if args.action == "setup":
         import publisher_bridge
         dependency=publisher_bridge.bootstrap(args.repo) if not args.credential_file else {'isolated_setup':True,'installation_not_requested':True}
-        result = setup(store)
+        result = setup(store, prompt=lambda: prompt_password(root_factory=__import__("tkinter").Tk)) if args.interactive or len(sys.argv)==1 else setup(store)
         if not args.credential_file:
             result['git_publisher']=dependency;result['shared_login']=publisher_bridge.invoke('reuse_importer_login',{},repo=args.repo)
     elif args.action == "status":

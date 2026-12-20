@@ -1,3 +1,12 @@
+# owner-ops 0.1.6：自动工具静默启动
+
+复核最终 manifest、stdio MCP、四份 Skill、main.py、ownerops/runtime.py 和受控 background_ui.py 入口。离线依赖准备、受当前授权触发的交互设置解释器转接及 MCP/CLI 解释器转接均使用下述首次隐藏的专用控制台，保持环境过滤、命令和 stdio。CPython 3.12 的 Windows venv 重定向器启动真实 Python 时使用创建标志 0，并仅转交标准句柄相关 startup flags。给外层 venv 重定向器单独设置 CREATE_NO_WINDOW 不能保证真实 Python 及 ensurepip 的后代静默。venv 子进程采用 CREATE_NEW_CONSOLE 与 STARTF_USESHOWWINDOW/SW_HIDE，使专用控制台从创建起隐藏并由后代继承。先创建无 pip 的 venv，再显式运行原离线 ensurepip 参数，保持 VIRTUAL_ENV、工作目录、PYTHONHOME/PYTHONPATH 清理、输出捕获和异常。受控单根 Tk 入口允许注入已核验的 BackgroundTk，普通手工界面保留。自动流程优先复用凭据和无界面工具；确需凭据输入按受控首次非激活路径或明确的手工入口处理。
+
+- 仓库根 AGENTS.md：需修改并在同一源码变更加入 Windows 非交互进程从创建起静默、保留 MCP stdio、隐式 bootstrap 和重试采用相同规则，以及 GUI 首次显示不激活的要求。最终入口已按适用条款复核。
+- docs/templates/AGENTS.md：需修改并同步加入“工具静默启动与前台保护”段落，限制自动打开网页/终端等展示行为，明确真实手工输入与宿主安全机制。该模板同步与应用到用户本机是两项操作。
+- 最终断点沿用此前逐项决定依据和触发条件（OPS-PUBLIC-SSO-01、OPS-DATA-01（两类条件式人工授权边界）；必要输入/认证 OPS-AUTH-INPUT-01、OPS-DPAPI-01、OPS-MISSING-INPUT-01；原范围和技术守卫 OPS-IFRAME-01、OPS-SETUP-01、OPS-STDIN-01、OPS-STATUS-01）。实际安装/认证/宿主批准由原明示授权及实际平台机制处理。本次修复依据所有者要求工具静默启动，未新增、删除或修改业务人工审批；待决 ID：无。运行 Skill 的自动选择仍明确启用。
+- 验证：test_quiet_wrappers 8 项、test_owner_ops 的 PackagingTests 2 项通过（解释器转接参数与无依赖的 MCP 拒绝路径均检查）。测试验证 Windows 原生 CREATE_NO_WINDOW 子进程 GetConsoleWindow()==0 且 stdin/stdout 往返完整；真实无 pip 临时 venv 重定向器与其默认启动的后代 Python 返回相同的控制台 HWND 且 IsWindowVisible=false，stdin/stdout 完整。Mock 检查命令、stdio、环境及离线 bootstrap 的隐藏创建参数。{limit}
+
 # owner-ops 0.1.5：POSIX 长命令及传输回执复核
 
 真实只读验收已补齐：已安装 0.1.4 在原 OpenWrt 目标对全新精确 10,212 字节纯注释/输出脚本复现空文本 EOFError 和 unknown，未重放。修复源 0.1.5 通过真实 MCP initialize/tools/list/prepare/apply/status，两个 OpenWrt 新操作分别传输 10,212 和 28,000 字节，后者含 Unicode、引号、heredoc 和 EOF read，独立读回均为 12,000 字节；Windows 新操作执行 14,000 字节 PowerShell 并核对数字 42。每项仅一次执行、正文及读回 exit 0、唯一标记各一次、两次状态查询均 completed。没有远端文件、服务或配置写入，没有 SFTP，也未读取或重放旧业务部署脚本。设备具体 SSH 产品/长度上限仍未知。此为修复源实测，本机原生版本及发布状态另核对。
@@ -131,3 +140,5 @@ ADDR-OWNER-01：地址变更由本次明确迁移要求授权；最终没有新�
 21 项隔离单元测试通过，包括共享 DPAPI、成对代理/SSO、已验证的公网 SSO 决定跨实例复用、LAN-only 关闭公网、重复/丢响应、基线变化、主机身份变化、Windows 工作目录、原生 DNAT del、cflow 只读参数及 iframe 语义。真实 stdio 初始化/工具发现及五台设备管理通道只读验收通过；四台 SSH 身份与路由 HTTP、网关原生读取均实际验证。真实 iframe HTTP 跳转到登录页通过，不冒称已登录业务的内嵌交互验收。
 
 没有为了测试创建生产端口转发、改代理、重启远端或修改业务代码。隔离写入测试不是生产写入验收；FreePBX 容器存在也不等于电话业务健康。市场发布、用户本机准备/注册、当前会话实际加载分别报告。仓库完整测试与最终安装验证见 docs/owner-ops-validation.md。
+
+静默转发专项复验：Windows 默认标准句柄继承会在新增静默创建选项时丢失输出或等待输入。现对转发型调用显式传递 stdin/stdout/stderr，保持原退出码；10项包装器专项通过，其中9次真实进程链使用合成子程序验证JSON输入输出、stderr、退出23及直接/venv隐藏状态，另验证真实文本工具的Unicode流和错误退出2。不将合成MCP入口子程序等同于实际Adobe/Blender业务验收。该未发布回归与修复记录见市场Issue #27；无新审批点，两份AGENTS的标准流保留规范持续适用。

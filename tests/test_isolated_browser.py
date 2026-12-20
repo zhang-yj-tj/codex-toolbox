@@ -149,8 +149,10 @@ if(readCount!==1)throw Error('cookies were read for a non-loopback pairing');con
     @unittest.skipUnless(os.name == 'nt', 'Windows native Tk setup')
     def test_double_click_setup_builds_without_profile_or_service(self):
         from browserkit.ui import window
+        sys.path.insert(0, str(ROOT / 'plugins/windows-cowork'))
+        from cowork.tk_host import BackgroundTk
         with tempfile.TemporaryDirectory() as tmp:
-            window(Path(tmp) / 'state', smoke=True)
+            window(Path(tmp) / 'state', smoke=True, root_factory=BackgroundTk)
             self.assertFalse((Path(tmp) / 'state/auth-runtime.json').exists())
 
 

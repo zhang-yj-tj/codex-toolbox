@@ -84,7 +84,7 @@ class Driver:
             node = os.environ.get('ISOLATED_BROWSER_NODE') or shutil.which('node')
             if not node or not executable:
                 raise ValueError('Node.js >=20 and Chrome/Edge required; open setup for paths')
-            major = int(subprocess.check_output([node, '-p', 'process.versions.node.split(".")[0]'], timeout=5, text=True).strip())
+            major = int(subprocess.check_output([node, '-p', 'process.versions.node.split(".")[0]'], timeout=5, text=True, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0).strip())
             if major < 20:
                 raise ValueError('Node.js >=20 required')
             dependency = package(self.home)

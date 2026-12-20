@@ -481,7 +481,6 @@ async function main() {
     // Restore into a fresh owned tab and leave existing tabs/data untouched.
     const page = await context.newPage();
     await page.goto(tabs.at(-1)?.url || 'https://i.chaoxing.com/base?t=course', {waitUntil:'domcontentloaded'});
-    await page.bringToFront();
     process.stdout.write(JSON.stringify({ok:true,result:{restored:true}}));
     process.exit(0);
   }

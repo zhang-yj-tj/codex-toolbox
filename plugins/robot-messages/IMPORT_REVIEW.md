@@ -1,3 +1,19 @@
+# robot-messages 0.1.4：静默预检与明确登录入口
+
+复核最终 `plugin.json` → `mcp.json` → `main.py` tool schema/dispatch → `messages/engine.py` HTTP 预检、持久计划及 `messages/auth.py` → `login.cjs` 与固定 Playwright 依赖。普通状态、查询及发送预检遇到公网 SSO 时返回 `login_required`、`opened=false`、`interaction_required=true` 和 login 的实际参数；原先的自动 `Auth.open` 调用全部移除。发送预检保留 prepared 记录及原 operation_id/plan_hash，明确 not_sent；POST 后认证或响应异常仍 unknown。显式 login 与用户主动打开的登录管理窗口继续使用原有认证机制。Windows 的 Node 探测、认证辅助进程均无控制台启动，标准输入输出管道按原用途保留；固定 Playwright 含隐藏子进程启动参数，可见系统浏览器的首次激活由应用决定。依赖和账号数据不变，窗口启动回执明确区分工作进程已发起和实际认证完成。
+
+| ID | 最终状态、触发与依据 |
+|---|---|
+| MSG-SEND-01 | 保留：明确要求发送且目标内容齐全时执行，计划、哈希、原子 claim、状态、unknown 不重放沿用既有决定；未增加一般发送确认。 |
+| MSG-AUTH-01 | 修改后保留外部认证：普通任务报告必要 SSO 与入口，明确登录才启动可见认证；依据所有者“工具静默启动与前台保护”和既有公网人工 SSO 决定。 |
+| MSG-LOGOUT-01 | 保留：仅明确退出/换号才清共享本地会话；既有账号选择决定继续适用。 |
+| MSG-SMS-QUERY-01 | 保留：后台消息只读契约及一次 GET；既有服务改造决定仍适用。 |
+| MSG-PUBLIC-SSO-01 | 保留：公网管理员 SSO、内网直连；既有逐服务选择不变。 |
+
+最终包内新增、删除或修改人工审批均为零，待决 ID 为空；需要用户完成的外部认证保持。只有运行时 Skill 仍显式 `allow_implicit_invocation: true`。依照本次静默启动要求，同一变更已更新仓库根 `AGENTS.md` 的自动进程和 GUI 首次显示规则、`docs/templates/AGENTS.md` 的“工具静默启动与前台保护”；最终入口、README、Skill 和契约与两份文件一致，无其他触发/授权规则需要增补。
+
+`tests/test_quiet_browser.py` 八项合成专项全部通过；验证状态及两种查询和发送预检不启动浏览器，发送仍可用同一计划仅执行一次，明确登录才启动隐藏辅助进程，Node 探测保持管道。原 `RobotTests` 11项全部通过。本次未打开真实登录界面、发送真实消息、读取真实账号或安装本机插件；没有实测第三方可见浏览器的首次窗口激活。
+
 # robot-messages 0.1.3：进程锁竞争异常修复（Issue #20）
 
 GitHub Actions Ubuntu runner 的非阻塞 `flock` 竞争返回 `EAGAIN`，旧版本没有将它转换成 `BUSY` 业务错误。`messages/state.py` 现在统一处理实际锁竞争的 `EACCES/EAGAIN/EWOULDBLOCK`，由 `main.py` 的 MCP `ValueError` 分支返回状态查询提示，其他 I/O 错误仍正常上报。锁未取得时不会进入临界区或执行解锁，不改变 SQLite claim、request_id 或发送/会话授权规则。

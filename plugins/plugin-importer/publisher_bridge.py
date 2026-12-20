@@ -63,7 +63,9 @@ def invoke(name,arguments,repo=None,publisher_root=None):
     root=Path(publisher_root) if publisher_root else locate(repo)
     request=json.dumps({'name':name,'arguments':arguments},ensure_ascii=False).encode()
     if len(request)>1024*1024:raise ValueError('Publisher request too large')
-    try:result=subprocess.run([sys.executable,'-B',str(root/'main.py'),'--request-stdin'],input=request,capture_output=True,timeout=600 if name=='publish_marketplace' else 240)
+    try:result=subprocess.run([sys.executable,'-B',str(root/'main.py'),'--request-stdin'],input=request,
+                              capture_output=True,timeout=600 if name=='publish_marketplace' else 240,
+                              creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
     except subprocess.TimeoutExpired:raise ValueError('PUBLISHER_TIMEOUT: reconcile the existing remote action; never assume it failed') from None
     try:value=json.loads(result.stdout)
     except (ValueError,UnicodeDecodeError):raise ValueError('Publisher returned an invalid response; no alternative transport was used') from None

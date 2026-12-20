@@ -261,7 +261,8 @@ class AntigravityManager:
         env.update(GIT_CONFIG_NOSYSTEM='1',GIT_CONFIG_GLOBAL=os.devnull,GIT_TERMINAL_PROMPT='0',GIT_ASKPASS=os.devnull)
         with tempfile.TemporaryDirectory(prefix='toolbox-no-hooks-') as hooks:
             command=[executable,'-c','safe.directory='+self.repo.as_posix(),'-c','core.hooksPath='+hooks,'-c','core.autocrlf=false','-c','credential.helper=','-c','http.followRedirects=false',*args]
-            try:result=subprocess.run(command,cwd=self.repo,env=env,capture_output=True,timeout=60)
+            try:result=subprocess.run(command,cwd=self.repo,env=env,capture_output=True,timeout=60,
+                    creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
             except subprocess.TimeoutExpired:raise ToolboxError('AGY_REPOSITORY_TIMEOUT: installation was not changed') from None
         if result.returncode:raise ToolboxError('AGY_REPOSITORY_UNAVAILABLE: check source/network, preserve login and installed plugins')
         return result.stdout.decode('utf8').strip()

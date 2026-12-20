@@ -163,6 +163,8 @@ class BackgroundTests(unittest.TestCase):
             self.assertTrue(self.browser.maintain_background()["recovered"])
         change.assert_called_once_with("student","background",pending)
 
+    @unittest.skipUnless(os.environ.get("CHAOXING_VISIBLE_BROWSER_TEST") == "1",
+                         "Visible Chromium test needs explicitly authorized display or a supported non-activating GUI path; set CHAOXING_VISIBLE_BROWSER_TEST=1 there")
     def test_real_visible_login_headless_shared_reads_restart_expiry_and_logout(self):
         if os.name != "nt" and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
             self.skipTest("Temporary visible-login acceptance requires a display")
@@ -172,7 +174,8 @@ class BackgroundTests(unittest.TestCase):
             self.skipTest(str(error))
         controller = subprocess.Popen([node,str(ROOT / "tests/fixtures/chaoxing-background.cjs"),
             str(self.browser.package()),exe,str(self.data / "unrelated-profile")],
-            stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,encoding="utf-8")
+            stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,encoding="utf-8",
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
         responses = queue.Queue()
         def reader():
             for line in controller.stdout: responses.put(line)

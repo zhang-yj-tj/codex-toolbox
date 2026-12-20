@@ -41,7 +41,7 @@ def mcp(home):
    if ident is None:continue
    if method=='initialize':
     requested=request.get('params',{}).get('protocolVersion');supported={'2024-11-05','2025-03-26','2025-06-18','2025-11-25'}
-    value={'protocolVersion':requested if requested in supported else '2025-03-26','capabilities':{'tools':{}},'serverInfo':{'name':'owner-ops','version':'0.1.5'}}
+    value={'protocolVersion':requested if requested in supported else '2025-03-26','capabilities':{'tools':{}},'serverInfo':{'name':'owner-ops','version':'0.1.6'}}
    elif method=='ping':value={}
    elif method=='tools/list':value={'tools':tools()}
    elif method=='tools/call':
@@ -58,10 +58,10 @@ def mcp(home):
    print(json.dumps({'jsonrpc':'2.0','id':ident,'result':value},ensure_ascii=False),flush=True)
   except Exception as error:
    print(json.dumps({'jsonrpc':'2.0','id':None,'error':{'code':-32700,'message':'Invalid request'}}),flush=True)
-def gui(home):
+def gui(home, *, root_factory=None):
  import queue,threading,tkinter as tk
  from tkinter import ttk,filedialog
- root=tk.Tk();root.title('我的运维工具箱');root.geometry('820x490');frame=ttk.Frame(root,padding=12);frame.pack(fill='both',expand=True)
+ root=(root_factory or tk.Tk)();root.title('我的运维工具箱');root.geometry('820x490');frame=ttk.Frame(root,padding=12);frame.pack(fill='both',expand=True)
  output=tk.Text(frame,wrap='word',height=19);output.pack(fill='both',expand=True);bar=ttk.Frame(frame);bar.pack(pady=8);events=queue.Queue();buttons=[];busy=False
  def show(value):output.delete('1.0','end');output.insert('end',json.dumps(value,ensure_ascii=False,indent=2))
  def action(fn):
@@ -86,7 +86,7 @@ def gui(home):
   if name:action(lambda:install_profile(home,Path(name)))
  def setup():
   if runtime.status(home)['prepared'] and Path(sys.prefix).resolve()!=runtime.interpreter(home).parent.parent.resolve():
-   subprocess.Popen([str(runtime.interpreter(home)),'-I','-X','utf8','-B',str(ROOT/'main.py'),'--home',str(home),'setup']);root.destroy();return
+   subprocess.Popen([str(runtime.interpreter(home)),'-I','-X','utf8','-B',str(ROOT/'main.py'),'--home',str(home),'setup'],**runtime.venv_process_options());root.destroy();return
   from ownerops.setup_ui import credential_window
   credential_window(root,home)
  for label,fn in [('状态',lambda:action(lambda:{'runtime':runtime.status(home),'profile_present':(Path(home)/'inventory.json').exists()})),('准备离线环境',lambda:action(lambda:runtime.prepare(home))),('设备清单',lambda:action(lambda:dispatch(home,'devices',{}))),('首次凭据',setup),('导入私有清单',import_profile)]:
@@ -115,12 +115,18 @@ def main():
  elif args.action=='status':result={'runtime':runtime.status(args.home),'profile_present':(args.home/'inventory.json').exists()}
  elif args.action=='import-profile':result=install_profile(args.home,args.input)
  elif args.action in (None,'setup'):
-  if runtime.status(args.home)['prepared'] and Path(sys.prefix).resolve()!=runtime.interpreter(args.home).parent.parent.resolve():return subprocess.call([str(runtime.interpreter(args.home)),'-I','-X','utf8','-B',str(ROOT/'main.py'),*sys.argv[1:]],env={k:v for k,v in os.environ.items() if k.upper() not in ('PYTHONPATH','PYTHONHOME')})
+  if runtime.status(args.home)['prepared'] and Path(sys.prefix).resolve()!=runtime.interpreter(args.home).parent.parent.resolve():
+   return subprocess.call([str(runtime.interpreter(args.home)),'-I','-X','utf8','-B',str(ROOT/'main.py'),*sys.argv[1:]],
+    env={k:v for k,v in os.environ.items() if k.upper() not in ('PYTHONPATH','PYTHONHOME')},
+    stdin=sys.stdin,stdout=sys.stdout,stderr=sys.stderr,**runtime.venv_process_options())
   return gui(args.home)
  else:
   if not runtime.status(args.home)['prepared']:raise ValueError('Prepare the offline environment after an explicit install request; MCP startup does not install anything')
   executable=runtime.interpreter(args.home)
-  if Path(sys.prefix).resolve()!=(executable.parent.parent).resolve():return subprocess.call([str(executable),'-I','-X','utf8','-B',str(ROOT/'main.py'),*sys.argv[1:]],env={k:v for k,v in os.environ.items() if k.upper() not in ('PYTHONPATH','PYTHONHOME')})
+  if Path(sys.prefix).resolve()!=(executable.parent.parent).resolve():
+   return subprocess.call([str(executable),'-I','-X','utf8','-B',str(ROOT/'main.py'),*sys.argv[1:]],
+    env={k:v for k,v in os.environ.items() if k.upper() not in ('PYTHONPATH','PYTHONHOME')},
+    stdin=sys.stdin,stdout=sys.stdout,stderr=sys.stderr,**runtime.venv_process_options())
   if args.action=='mcp':return mcp(args.home)
   result=dispatch(args.home,args.tool,json.loads(args.input.read_text(encoding='utf-8')) if args.input else json.loads(args.arguments))
  print(json.dumps({'ok':True,'result':result},ensure_ascii=False));return 0

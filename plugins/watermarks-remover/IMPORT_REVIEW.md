@@ -1,3 +1,12 @@
+# watermarks-remover 0.2.3：自动工具静默启动
+
+复核最终 manifest、四份 Skill、main.py 的独立 text-inspect/text-clean/text-score 启动链。入口以 Windows CREATE_NO_WINDOW 启动原有文本脚本；当前解释器处于 venv 时，使用 CREATE_NEW_CONSOLE 与 STARTF_USESHOWWINDOW/SW_HIDE 创建不可见且供重定向器后代继承的控制台。保持原参数（包含 -- 分隔）、stdio、返回码及异常。文本脚本、上游来源材料和原有服务访问规则继续复用。
+
+- 仓库根 AGENTS.md：需修改并在同一源码变更加入 Windows 非交互进程从创建起静默、保留 MCP stdio、隐式 bootstrap 和重试采用相同规则，以及 GUI 首次显示不激活的要求。最终入口已按适用条款复核。
+- docs/templates/AGENTS.md：需修改并同步加入“工具静默启动与前台保护”段落，限制自动打开网页/终端等展示行为，明确真实手工输入与宿主安全机制。该模板同步与应用到用户本机是两项操作。
+- 最终断点沿用此前逐项决定依据和触发条件（WM-NORMALIZE-01（唯一一类包内人工审批），WM-CODE-01、WM-REWRITE-01、WM-INSTALL-01、HUMANIZER-INSTALL-01 沿用下表适用决定）。实际安装/认证/宿主批准由原明示授权及实际平台机制处理。本次修复依据所有者要求工具静默启动，未新增、删除或修改业务人工审批；待决 ID：无。运行 Skill 的自动选择仍明确启用。
+- 验证：test_quiet_wrappers 8 项通过，文本客户端返回原子进程退出码，并保留传入参数与 stdio。测试验证 Windows 原生 CREATE_NO_WINDOW 子进程 GetConsoleWindow()==0 且 stdin/stdout 往返完整；真实无 pip 临时 venv 重定向器与其默认启动的后代 Python 返回相同的控制台 HWND 且 IsWindowVisible=false，stdin/stdout 完整。Mock 检查命令、stdio、环境及离线 bootstrap 的隐藏创建参数。{limit}
+
 # watermarks-remover 0.2.2：仓库所有者地址修正
 
 所有者已将项目转入个人账号zhang-yj，本版本将本包仓库/市场/Issue的可执行地址改为该账号名下；不创建仓库、不改认证权限或既定人工断点、不安装本机。固定第三方来源与原始证据保留，历史加密标识仅用于读取原凭据，不能成为网络目标。所有运行Skill的主动选择策略与既定确认条件保持。
@@ -111,3 +120,5 @@ ADDR-OWNER-01：地址变更由本次明确迁移要求授权；最终没有新�
 - 新增真实流程测试：认证、身份和重复启停；文本无外部模型也可清理；拒绝服务端改写；PNG 元数据与像素流；服务离线保留输出；重复清理不重写相同文件；独立文本入口；原始材料摘要与 vendor 模块一致性。
 - 完整市场回归、目录锁定、便携包构建和跨平台 CI 的实际结果见本次发布记录。静态规则与模拟回执不证明未来模型每次决策都会正确。
 - 本次没有安装任何插件到用户真实 Codex，也没有部署本机服务；只在隔离临时目录运行测试。
+
+静默转发专项复验：Windows 默认标准句柄继承会在新增静默创建选项时丢失输出或等待输入。现对转发型调用显式传递 stdin/stdout/stderr，保持原退出码；10项包装器专项通过，其中9次真实进程链使用合成子程序验证JSON输入输出、stderr、退出23及直接/venv隐藏状态，另验证真实文本工具的Unicode流和错误退出2。不将合成MCP入口子程序等同于实际Adobe/Blender业务验收。该未发布回归与修复记录见市场Issue #27；无新审批点，两份AGENTS的标准流保留规范持续适用。

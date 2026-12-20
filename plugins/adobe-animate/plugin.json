@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "adobe-animate",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "文档、时间轴、帧、矢量绘图、元件和导出；CEP/JSFL 实验接入",
   "author": {
     "name": "zhang-yj"

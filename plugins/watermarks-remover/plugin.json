@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "watermarks-remover",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Humanizer English/Chinese rewriting upstream of deterministic watermark cleanup, with automatic skill discovery and task-scoped rewriting.",
   "author": {
     "name": "Guillaume Meyer, Siqi Chen, 歸藏 and contributors"

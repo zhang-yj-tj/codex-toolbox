@@ -6,6 +6,8 @@
 
 默认后台恢复当前账号；任一端必要可见认证完成 → 服务空闲监测自动 set_browser_mode(background, 稳定内部 request_id) → 两端共享后台读取。验证码/二次认证输入仍在时保留可见窗口；业务锁忙时监测跳过，明确要求的 purpose=manual 窗口保留。模式切换先保存当前阶段的私有会话，再正常关闭受管浏览器，同一配置以 --headless=new 重启。需要认证或人工操作时 login 切回 visible，不轮换账号。只恢复经白名单识别的只读页面，不重放 POST 或提交按钮；未保存的页面编辑内容可能丢失，写回前仍重新检查快照/身份。后台/服务退出后下一次业务调用自动以 background 恢复当前配置，没有当前配置或明确登录页时提示登录，不自动切号。
 
+配套服务 0.4.3 增加 `health.quiet_browser=true`：普通业务保持无头或使用准备完成的已有会话，认证需求返回 `LOGIN_REQUIRED`、`interaction_required=true` 及 `login` 入口；明确执行 login 或可见模式才显示窗口。删除 restore_session 的显式 bringToFront；Windows 的 Node 探测、桥接及浏览器子进程使用无控制台启动。可见模式由系统 Chrome/Edge 创建，仍可能在启动时自行激活。
+
 browser-modes.json 保存当前阶段模式、准备/关闭/打开阶段和 request_id 回执，不含凭据。模式转换与业务操作复用服务锁；重复请求跨角色/重启只读回已完成结果。关闭响应丢失后沿同一请求继续，不反复关闭/重启。待恢复模式转换阻止业务，状态工具给出原请求 ID 和目标模式；旧账号请求拒绝作用于新账号。
 
 sessions/GENERATION.session 保存 Cookie 与只读页 sessionStorage 的私有检查点，以补足仅靠原生配置无法保证保存的会话级数据。Windows 用当前用户 DPAPI 并以固定用途熵隔离，失败不降级明文；POSIX 为 0700 目录/0600 文件。原生配置自身保留 localStorage/IndexedDB。本版未实现特殊认证介质、所有页面内存或任意附件恢复，也不保证平台永不过期。检查点只在 Python 服务与固定本地 Node 子进程间传递，不经 MCP、参数、日志或仓库；恢复仅允许超星域 Cookie 和白名单只读页面。退出轮换账号后清空旧阶段检查点载荷，保留历史文件，不将旧账号重新采用。

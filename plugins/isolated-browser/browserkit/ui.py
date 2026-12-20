@@ -11,9 +11,9 @@ from .runtime import ROOT, browser_path
 from .state import lease
 
 
-def window(home, smoke=False):
+def window(home, smoke=False, *, root_factory=None):
     with lease(home, 'setup-ui'):
-        root = tk.Tk()
+        root = (root_factory or tk.Tk)()
         root.title('隔离浏览器 · 选择登录来源')
         root.geometry('860x670')
         if smoke:
