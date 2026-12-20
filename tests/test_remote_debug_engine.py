@@ -1,0 +1,687 @@
+"""Host approval, Engine connection ownership, and UTF-8 worker/stdio contracts."""
+
+import hashlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import queue
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+PLUGIN = Path(__file__).resolve().parents[1] / 'plugins/lhomedesk-debug'
+sys.path.insert(0, str(PLUGIN))
+spec = importlib.util.spec_from_file_location('lhomedesk_debug_test_entry', PLUGIN / 'main.py')
+entry = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(entry)
+from remotedebug.activation import ActivationError, ActivationManager
+from remotedebug.approval import ApprovalError, ApprovalManager, IDLE_SECONDS
+from remotedebug.activity import ActivityEvent, ActivityError
+from remotedebug.state import StateError
+from remotedebug import runtime
+from test_remote_debug_activation import encoded, fixture as activation_fixture, URL as ACTIVATION_URL
+
+SIGNAL = 'wss://debug.example.test/signal'
+TARGET = '123456789'
+THREAD = 'fixture-chat-1'
+OTHER = 'fixture-chat-2'
+
+
+class FakeActivation:
+    def __init__(self):
+        self.signal = SIGNAL
+        self.error = None
+
+    def get(self):
+        if self.error:
+            raise ActivationError(self.error)
+        return {'signal_url': self.signal, 'passwordless_remote_control': True}
+
+    def status(self):
+        return {'activated': self.error is None}
+
+
+class FakeBridge:
+    def __init__(self):
+        self.identity = 'fixture-controller'
+        self.error = None
+        self.calls = []
+
+    def validate(self, signal_url, passwordless=None):
+        self.calls.append((signal_url, passwordless))
+        if self.error:
+            raise ActivationError(self.error)
+        return {'ready': True, 'controller_identity': self.identity}
+
+
+class FakeWorker:
+    def __init__(self):
+        self.calls = []
+        self.connect_hook = None
+        self.write_error = None
+        self.on_failure = None
+        self.closed = False
+
+    def call(self, operation, args=None, timeout=None):
+        self.calls.append((operation, dict(args or {})))
+        if operation == 'connect' and self.connect_hook:
+            self.connect_hook(args['session'])
+        if operation == 'write' and self.write_error:
+            raise runtime.RuntimeErrorCode(self.write_error)
+        if operation == 'devices':
+            return {'devices': [{'id': TARGET, 'name': '测试设备'}]}
+        return {'session': args['session'], 'state': 'closed' if operation == 'close' else 'connected'}
+
+    def close(self):
+        self.closed = True
+
+    def operations(self, operation):
+        return [args for op, args in self.calls if op == operation]
+
+
+class ActivitySource:
+    """Feed controlled wall times into the actual approval implementation."""
+    def __init__(self):
+        self.wall = 2_000_000_000.0
+        self.mono = 100.0
+        self.invalid = set()
+        self.queues = {}
+
+    def reader(self, home, thread):
+        pending = self.queues.setdefault(thread, [])
+        pending.append(ActivityEvent(self.wall, 1))
+
+        def poll():
+            if thread in self.invalid:
+                raise ActivityError('fixture source unavailable')
+            events = pending.copy()
+            pending.clear()
+            return events
+
+        return SimpleNamespace(poll=poll)
+
+    def advance(self, seconds):
+        self.wall += seconds
+        self.mono += seconds
+
+    def message(self, thread):
+        self.queues.setdefault(thread, []).append(ActivityEvent(self.wall, 2))
+
+
+class EngineTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='debug-engine-')
+        self.addCleanup(self.tmp.cleanup)
+        self.source = ActivitySource()
+        self.worker, self.activation, self.bridge = FakeWorker(), FakeActivation(), FakeBridge()
+        self.approvals = ApprovalManager(Path(self.tmp.name), reader_factory=self.source.reader,
+                                         monotonic=lambda: self.source.mono, wall=lambda: self.source.wall)
+        self.engine = entry.Engine(Path(self.tmp.name), worker=self.worker, activation=self.activation,
+                                   bridge=self.bridge, approvals=self.approvals)
+        self.addCleanup(self.engine.close)
+        # Drive timing explicitly rather than racing the background watchdog.
+        self.engine.stopped.set()
+        self.engine.monitor.join(1)
+        self.engine.binding_monitor.join(1)
+        self.prompts = []
+
+    def approve(self, prompt):
+        self.prompts.append(prompt)
+        self.assertEqual(self.worker.operations('connect'), self.connects_before_approval)
+        return True
+
+    def call(self, name, args=None, thread=THREAD, approval=None, cancelled=None):
+        self.connects_before_approval = self.worker.operations('connect')
+        return self.engine.dispatch({'name': name, 'arguments': args or {}, '_meta': {'threadId': thread}},
+                                    approval or self.approve, cancelled)
+
+    def connect(self, request='request1', mode='ssh', thread=THREAD, target=TARGET, approval=None, cancelled=None):
+        return self.call('connect', {'target': target, 'mode': mode, 'request_id': request}, thread,
+                         approval, cancelled)['session']
+
+    def test_explicit_approval_required_prior_to_first_connection(self):
+        with self.assertRaises(ApprovalError) as denied:
+            self.connect(approval=lambda _: False)
+        self.assertEqual(denied.exception.code, 'APPROVAL_DENIED')
+        self.assertFalse(self.worker.operations('connect'))
+        session = self.connect()
+        self.assertEqual(len(self.prompts), 1)
+        self.assertEqual(self.prompts[0]['capabilities'], ['ssh', 'watch'])
+        self.assertEqual(self.worker.operations('connect')[0], {
+            'session': session, 'target': TARGET, 'mode': 'ssh',
+            'expected_signal': SIGNAL, 'expected_controller': self.bridge.identity, 'expected_passwordless': True})
+
+    def test_same_chat_reuses_grant_but_other_chat_cannot_access_connection(self):
+        ssh = self.connect()
+        watch = self.connect('request2', 'watch')
+        self.assertEqual(len(self.prompts), 1)
+        with self.assertRaisesRegex(entry.DebugError, '^CONNECTION_NOT_OWNED$'):
+            self.call('disconnect', {'session': ssh}, OTHER)
+        with self.assertRaisesRegex(entry.DebugError, '^CONNECTION_NOT_OWNED$'):
+            self.call('connection_status', {'session': watch}, OTHER)
+        self.assertFalse(self.worker.operations('close'))
+        self.connect('request1', thread=OTHER)
+        self.assertEqual(len(self.prompts), 2)
+
+    def test_reject_mismatched_activation_bridge_and_injected_scope(self):
+        self.activation.error = 'ACTIVATION_REQUIRED'
+        with self.assertRaisesRegex(ActivationError, '^ACTIVATION_REQUIRED$'):
+            self.connect()
+        self.assertFalse(self.bridge.calls)
+        self.activation.error = None
+        self.bridge.error = 'BRIDGE_SIGNAL_MISMATCH'
+        with self.assertRaisesRegex(ActivationError, '^BRIDGE_SIGNAL_MISMATCH$'):
+            self.connect()
+        self.assertFalse(self.worker.calls)
+        self.assertFalse(self.prompts)
+        self.bridge.error = None
+        with self.assertRaisesRegex(entry.DebugError, '^INVALID_ARGUMENTS$'):
+            self.connect(mode='control')
+        with self.assertRaisesRegex(entry.DebugError, '^INVALID_ARGUMENTS$'):
+            self.call('connect', {'target': TARGET, 'request_id': 'x', 'threadId': THREAD})
+        with self.assertRaises(ApprovalError) as missing:
+            self.engine.dispatch({'name': 'connect', 'arguments': {'target': TARGET, 'request_id': 'x'}}, self.approve)
+        self.assertEqual(missing.exception.code, 'NO_THREAD_ID')
+        self.assertFalse(self.worker.operations('connect'))
+
+    def test_directory_read_does_not_approve_a_different_target(self):
+        self.assertEqual(self.call('list_devices')['devices'][0]['name'], '测试设备')
+        self.assertFalse(self.prompts)
+        self.assertFalse(self.worker.operations('connect'))
+        self.connect()
+        self.assertEqual(len(self.prompts), 1)
+        with self.assertRaises(ApprovalError) as denied:
+            self.connect('other', target='987654321', approval=lambda _prompt: False)
+        self.assertEqual(denied.exception.code, 'APPROVAL_DENIED')
+        self.assertEqual(len(self.worker.operations('connect')), 1)
+
+    def test_failed_private_activation_save_preserves_cache_config_and_existing_grant(self):
+        next_site = 'https://second.example.test/'
+        next_url = next_site + 'api/activation'
+        original_value = activation_fixture()
+        now = original_value['issued_at'] + 1
+        next_value = activation_fixture(now)
+        next_value['website_url'] = next_site
+        next_value['signal_url'] = 'wss://second.example.test/signal'
+        next_value['updates']['full_url'] = next_site + 'update/full'
+        next_value['updates']['lite_url'] = next_site + 'update/lite'
+
+        def fetch(url, maximum):
+            values = {ACTIVATION_URL: original_value, next_url: next_value}
+            return 200, 'application/json', encoded(values[url])
+
+        # DPAPI is unavailable in the restricted test host. Only its boundary
+        # is substituted here; PrivateConfig's real atomic save remains in use.
+        def fixture_protection(data, decrypt=False):
+            return data[8:][::-1] if decrypt else b'fixture:' + data[::-1]
+
+        manager = ActivationManager(fetcher=fetch, clock=lambda: now)
+        manager.activate(ACTIVATION_URL)
+        self.engine.activation = manager
+        original_config = {'activation_url': ACTIVATION_URL, 'node_path': str(self.engine.home / 'node.exe')}
+        self.engine.config.update(original_config)
+        with patch('remotedebug.state.dpapi', side_effect=fixture_protection):
+            self.engine.config_store.save(original_config)
+        session = self.connect()
+        grant = self.engine.connections[session]['grant']
+        with patch('remotedebug.state.dpapi', side_effect=StateError('DPAPI_UNAVAILABLE')):
+            with self.assertRaisesRegex(StateError, '^DPAPI_UNAVAILABLE$'):
+                self.call('activate', {'url': next_url})
+        self.assertEqual(manager.get(), original_value)
+        self.assertEqual(self.engine.config, original_config)
+        self.assertFalse(self.worker.operations('close'))
+        self.assertTrue(self.approvals.valid(grant))
+        self.assertEqual(self.call('connection_status', {'session': session})['state'], 'connected')
+        with patch('remotedebug.state.dpapi', side_effect=fixture_protection):
+            self.assertEqual(self.engine.config_store.load(), original_config)
+            result = self.call('activate', {'url': next_url})
+            self.assertEqual(self.engine.config_store.load(), original_config | {'activation_url': next_url})
+        self.assertTrue(result['activated'])
+        self.assertEqual(manager.get(), next_value)
+        self.assertEqual(self.engine.config, original_config | {'activation_url': next_url})
+        self.assertFalse(self.approvals.valid(grant))
+        self.assertEqual(self.worker.operations('close'), [{'session': session}])
+
+    def test_connect_idempotence_and_request_conflict(self):
+        original = self.connect()
+        self.assertEqual(self.connect(), original)
+        self.assertEqual(len(self.worker.operations('connect')), 1)
+        self.assertEqual(self.worker.operations('status'), [{'session': original}])
+        with self.assertRaisesRegex(entry.DebugError, '^REQUEST_CONFLICT$'):
+            self.connect(mode='watch')
+        self.call('disconnect', {'session': original})
+        with self.assertRaisesRegex(entry.DebugError, '^CONNECTION_CLOSED_USE_NEW_REQUEST$'):
+            self.connect()
+        self.assertEqual(len(self.worker.operations('connect')), 1)
+
+    def test_scope_specific_operations_and_unknown_input_not_replayed(self):
+        ssh = self.connect()
+        watch = self.connect('view', 'watch')
+        with self.assertRaisesRegex(entry.DebugError, '^SSH_CONNECTION_REQUIRED$'):
+            self.call('send_ssh', {'session': watch, 'text': 'fixture', 'request_id': 'x'})
+        with self.assertRaisesRegex(entry.DebugError, '^WATCH_CONNECTION_REQUIRED$'):
+            self.call('capture_screen', {'session': ssh})
+        with self.assertRaisesRegex(entry.DebugError, '^INVALID_ARGUMENTS$'):
+            self.call('mouse_click', {'session': watch})
+        self.worker.write_error = 'BROWSER_OPERATION_UNKNOWN'
+        with self.assertRaisesRegex(runtime.RuntimeErrorCode, '^BROWSER_OPERATION_UNKNOWN$'):
+            self.call('send_ssh', {'session': ssh, 'text': '命令\r', 'request_id': 'once'})
+        self.assertEqual(self.worker.operations('write'), [{'session': ssh, 'text': '命令\r', 'request_id': 'once'}])
+
+    def test_inactivity_closes_only_expired_owned_connections(self):
+        first = self.connect()
+        alive = self.connect(thread=OTHER)
+        self.source.advance(IDLE_SECONDS - 1)
+        self.source.message(OTHER)
+        self.engine.sweep()
+        self.source.advance(1)
+        self.engine.sweep()
+        self.assertEqual(self.worker.operations('close'), [{'session': first}])
+        with self.assertRaisesRegex(entry.DebugError, '^CONNECTION_APPROVAL_REQUIRED$'):
+            self.call('connection_status', {'session': first})
+        self.assertEqual(self.call('connection_status', {'session': alive}, OTHER)['state'], 'connected')
+        self.source.invalid.add(OTHER)
+        self.engine.sweep()
+        self.assertEqual(self.worker.operations('close'), [{'session': first}, {'session': alive}])
+        self.assertFalse(self.worker.closed)
+
+    def test_identity_change_and_worker_failure_revoke_live_grants(self):
+        session = self.connect()
+        self.bridge.identity = 'fixture-other-controller'
+        with self.assertRaisesRegex(entry.DebugError, '^CONNECTION_APPROVAL_REQUIRED$'):
+            self.call('connection_status', {'session': session})
+        self.assertEqual(self.worker.operations('close'), [{'session': session}])
+        fresh = self.connect('fresh')
+        self.worker.on_failure()
+        with self.assertRaisesRegex(entry.DebugError, '^CONNECTION_APPROVAL_REQUIRED$'):
+            self.call('connection_status', {'session': fresh})
+        self.connect('fresh2')
+        self.assertEqual(len(self.prompts), 3)
+
+    def test_cancelled_after_approval_and_late_worker_result(self):
+        cancelled = threading.Event()
+
+        def approve_then_cancel(prompt):
+            cancelled.set()
+            return True
+
+        with self.assertRaisesRegex(entry.DebugError, '^REQUEST_CANCELLED$'):
+            self.connect(cancelled=cancelled, approval=approve_then_cancel)
+        self.assertFalse(self.worker.operations('connect'))
+        cancelled.clear()
+
+        def late_connect(session):
+            grant = self.engine.connections[session]['grant']
+            self.approvals.revoke(grant)
+            self.engine.sweep()  # Close queued while connect hasn't returned yet.
+            cancelled.set()
+
+        self.worker.connect_hook = late_connect
+        with self.assertRaisesRegex(entry.DebugError, '^CONNECTION_APPROVAL_REQUIRED$'):
+            self.connect(cancelled=cancelled)
+        session = self.worker.operations('connect')[0]['session']
+        self.assertEqual(self.worker.operations('close'), [{'session': session}, {'session': session}])
+        self.assertEqual(len(self.prompts), 1)
+
+
+class QueueInput:
+    def __init__(self):
+        self.lines = queue.Queue()
+
+    def readline(self, limit):
+        return self.lines.get(timeout=5)
+
+
+class QueueOutput:
+    def __init__(self):
+        self.lines = queue.Queue()
+
+    def write(self, raw):
+        self.lines.put(raw)
+
+    def flush(self):
+        pass
+
+
+class ElicitationEngine:
+    def __init__(self):
+        self.entered = threading.Event()
+        self.approvals = []
+
+    def dispatch(self, params, approve, cancelled):
+        if params.get('name') == 'connect':
+            self.entered.set()
+            granted = approve({'target_id': TARGET})
+            self.approvals.append(granted)
+            return {'granted': granted}
+        return {'alive': True}
+
+    def close(self):
+        pass
+
+
+class StdioTests(unittest.TestCase):
+    def setUp(self):
+        self.engine = ElicitationEngine()
+        self.input, self.output = QueueInput(), QueueOutput()
+        self.stdin = patch.object(entry.sys, 'stdin', SimpleNamespace(buffer=self.input))
+        self.stdout = patch.object(entry.sys, 'stdout', SimpleNamespace(buffer=self.output))
+        self.stdin.start()
+        self.stdout.start()
+        self.stdio = entry.Stdio(self.engine)
+        self.thread = threading.Thread(target=self.stdio.run, daemon=True)
+        self.thread.start()
+        self.addCleanup(self.cleanup)
+
+    def cleanup(self):
+        try:
+            self.input.lines.put(b'')
+            self.thread.join(5)
+        finally:
+            self.stdout.stop()
+            self.stdin.stop()
+        self.assertFalse(self.thread.is_alive())
+
+    def send(self, payload):
+        self.input.lines.put((json.dumps(payload, ensure_ascii=False) + '\n').encode('utf-8'))
+
+    def recv(self):
+        return json.loads(self.output.lines.get(timeout=5))
+
+    def req(self, ident, method, params=None):
+        self.send({'jsonrpc': '2.0', 'id': ident, 'method': method, 'params': params or {}})
+
+    def initialize(self, capabilities=None):
+        if capabilities is None:
+            capabilities = {'elicitation': {'form': {}}}
+        self.req(1, 'initialize', {'capabilities': capabilities})
+        self.assertEqual(self.recv()['id'], 1)
+
+    def start_approval(self, ident):
+        self.req(ident, 'tools/call', {'name': 'connect'})
+        prompt = self.recv()
+        self.assertEqual(prompt['method'], 'elicitation/create')
+        self.assertIn('允许本聊天连接设备', prompt['params']['message'])
+        return prompt['id']
+
+    def reply(self, nonce, action, allow):
+        self.send({'jsonrpc': '2.0', 'id': nonce, 'result': {'action': action, 'content': {'allow_connection': allow}}})
+
+    def result(self, expected_id):
+        response = self.recv()
+        self.assertEqual(response['id'], expected_id)
+        return json.loads(response['result']['content'][0]['text'])
+
+    def test_requires_accept_and_boolean_true_stale_nonce_cannot_approve(self):
+        self.initialize()
+        old = self.start_approval(2)
+        self.reply(old, 'decline', True)
+        self.assertFalse(self.result(2)['granted'])
+        nonce = self.start_approval(3)
+        self.reply(old, 'accept', True)  # no impact on the new pending prompt
+        self.reply(nonce, 'accept', 1)
+        self.assertFalse(self.result(3)['granted'])
+        nonce = self.start_approval(4)
+        self.reply(nonce, 'accept', True)
+        self.assertTrue(self.result(4)['granted'])
+        self.assertEqual(self.engine.approvals, [False, False, True])
+
+    def test_cancel_and_late_accept_never_grant(self):
+        self.initialize()
+        nonce = self.start_approval(2)
+        self.send({'jsonrpc': '2.0', 'method': 'notifications/cancelled', 'params': {'requestId': 2}})
+        self.assertFalse(self.result(2)['granted'])
+        self.reply(nonce, 'accept', True)
+        nonce2 = self.start_approval(3)
+        self.reply(nonce2, 'decline', False)
+        self.assertFalse(self.result(3)['granted'])
+
+    def test_missing_form_elicitation_fails_closed(self):
+        self.initialize({'elicitation': {'url': {}}})
+        self.req(2, 'tools/call', {'name': 'connect'})
+        result = self.recv()
+        self.assertEqual(result['id'], 2)
+        self.assertTrue(result['result']['isError'])
+        self.assertEqual(result['result']['content'][0]['text'], 'HOST_ELICITATION_REQUIRED')
+        self.assertFalse(self.engine.approvals)
+
+    def test_busy_queue_returns_error_without_killing_stdio(self):
+        self.initialize()
+        nonce = self.start_approval(2)
+        for ident in range(10, 42):
+            self.req(ident, 'tools/call', {'name': 'health'})
+        self.req(42, 'tools/call', {'name': 'health'})
+        busy = self.recv()
+        self.assertEqual(busy['id'], 42)
+        self.assertEqual(busy['error']['message'], 'REQUEST_BUSY')
+        self.req(43, 'ping')
+        self.assertEqual(self.recv()['id'], 43)
+        self.reply(nonce, 'decline', False)
+        self.assertFalse(self.result(2)['granted'])
+        for ident in range(10, 42):
+            self.assertTrue(self.result(ident)['alive'])
+
+
+class ActualStdioTests(unittest.TestCase):
+    def test_actual_entry_binary_stdout_under_non_utf8_codepage(self):
+        with tempfile.TemporaryDirectory(prefix='debug-stdio-') as home:
+            env = dict(os.environ, LHOMEDESK_DEBUG_HOME=home, PYTHONIOENCODING='cp1252', PYTHONDONTWRITEBYTECODE='1')
+            process = subprocess.Popen([sys.executable, '-B', str(PLUGIN / 'main.py'), '--home', home, '--stdio'],
+                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+                                       creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            outputs = queue.Queue()
+
+            def read():
+                try:
+                    for line in process.stdout:
+                        outputs.put(line)
+                finally:
+                    outputs.put(None)
+
+            reader = threading.Thread(target=read, daemon=True)
+            reader.start()
+            try:
+                requests = [
+                    {'id': 1, 'method': 'initialize', 'params': {'clientInfo': {'name': '中文客户端'}}},
+                    {'id': 2, 'method': 'tools/list'},
+                    {'id': 3, 'method': 'tools/call', 'params': {'name': 'health'}},
+                    {'id': '中文编号', 'method': 'ping'},
+                ]
+                for request in requests:
+                    request['jsonrpc'] = '2.0'
+                    process.stdin.write((json.dumps(request, ensure_ascii=False) + '\n').encode('utf-8'))
+                    process.stdin.flush()
+                    try:
+                        raw = outputs.get(timeout=20)
+                    except queue.Empty:
+                        self.fail(f'Stdio response timed out for request {request["id"]}, child status {process.poll()}')
+                    self.assertIsNotNone(raw, f'Stdio ended before request {request["id"]} received a reply')
+                    reply = json.loads(raw)
+                    self.assertEqual(reply['id'], request['id'])
+                    if request['id'] == 1:
+                        self.assertEqual(reply['result']['serverInfo']['name'], 'lhomedesk-debug')
+                    if request['id'] == 2:
+                        self.assertIn('connect', [item['name'] for item in reply['result']['tools']])
+                    if request['id'] == 3:
+                        health = json.loads(reply['result']['content'][0]['text'])
+                        self.assertFalse(health['activation']['activated'])
+                        self.assertFalse(health['window_opened'])
+                process.stdin.close()
+                self.assertEqual(process.wait(timeout=8), 0)
+                self.assertEqual(process.stderr.read(), b'')
+                self.assertEqual(list(Path(home).iterdir()), [])
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=5)
+                for stream in (process.stdin, process.stdout, process.stderr):
+                    stream.close()
+
+
+class FakeProcess:
+    def __init__(self, respond=False, eof_on_terminate=True):
+        self.stdout = QueueInput()
+        self.stdin = SimpleNamespace(write=self.write, flush=lambda: None)
+        self.messages = []
+        self.respond = respond
+        self.eof_on_terminate = eof_on_terminate
+        self.code = None
+        self.terminated = 0
+
+    def write(self, raw):
+        message = json.loads(raw)
+        self.messages.append(message)
+        if self.respond:
+            self.stdout.lines.put((json.dumps({'id': message['id'], 'ok': True, 'result': {'echo': message['args']}},
+                                              ensure_ascii=False) + '\n').encode('utf-8'))
+
+    def poll(self):
+        return self.code
+
+    def terminate(self):
+        self.terminated += 1
+        self.code = 1
+        if self.eof_on_terminate:
+            self.stdout.lines.put(b'')
+
+    def kill(self):
+        self.terminate()
+
+    def wait(self, timeout):
+        return self.code
+
+
+class FakeJob:
+    def __init__(self, process):
+        self.process = process
+        self.handle = 1
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+        self.handle = None
+
+
+class RuntimeTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='debug-worker-')
+        self.addCleanup(self.temp.cleanup)
+        self.home = Path(self.temp.name)
+
+    def test_worker_environment_disables_inspector_and_tls_overrides_without_mutating_parent(self):
+        injected = {
+            'NODE_OPTIONS': '--trace-warnings', 'NODE_PATH': 'fixture-node-path',
+            'NODE_TLS_REJECT_UNAUTHORIZED': '0', 'NODE_EXTRA_CA_CERTS': 'fixture-ca.pem',
+            'DEBUG': 'pw:*', 'PWDEBUG': 'inspector', 'npm_config_pwdebug': '1',
+            'LHOME_DEBUG_TEST_ORIGIN': 'https://fixture.example.test',
+        }
+        process = FakeProcess(respond=True)
+        worker = runtime.BrowserWorker(self.home, {'node_path': 'fixture-node'})
+        original_parent = dict(os.environ)
+        with patch.dict(os.environ, injected), \
+                patch.object(runtime, 'prepare_playwright', return_value=self.home), \
+                patch.object(runtime, 'locate_browser', return_value='fixture-browser'), \
+                patch.object(runtime.subprocess, 'Popen', return_value=process) as spawn, \
+                patch.object(runtime, 'ProcessJob', side_effect=FakeJob):
+            parent = dict(os.environ)
+            try:
+                worker.start()
+                env = {key.upper(): value for key, value in spawn.call_args.kwargs['env'].items()}
+                self.assertEqual(env['PWDEBUG'], '0')
+                self.assertEqual(env['NPM_CONFIG_PWDEBUG'], '1')
+                for key in ('NODE_OPTIONS', 'NODE_PATH', 'NODE_TLS_REJECT_UNAUTHORIZED',
+                            'NODE_EXTRA_CA_CERTS', 'DEBUG', 'LHOME_DEBUG_TEST_ORIGIN'):
+                    self.assertNotIn(key, env)
+                self.assertEqual(dict(os.environ), parent)
+                if os.name == 'nt':
+                    self.assertEqual(spawn.call_args.kwargs['creationflags'], subprocess.CREATE_NO_WINDOW)
+            finally:
+                worker._retire(process)
+        self.assertEqual(dict(os.environ), original_parent)
+
+    def test_timeout_retires_only_owned_process_and_old_eof_cannot_retire_restart(self):
+        first, second = FakeProcess(eof_on_terminate=False), FakeProcess(respond=True)
+        unrelated = FakeProcess()
+        jobs = []
+
+        def job(process):
+            value = FakeJob(process)
+            jobs.append(value)
+            return value
+
+        worker = runtime.BrowserWorker(self.home, {'node_path': 'fixture-node'})
+        failed = []
+        worker.on_failure = lambda: failed.append(True)
+        retired = []
+        late_eof = threading.Event()
+        real_retire = worker._retire
+
+        def monitor_retirement(process):
+            real_retire(process)
+            retired.append(process)
+            if retired.count(first) == 2:
+                late_eof.set()
+
+        worker._retire = monitor_retirement
+        with patch.object(runtime, 'prepare_playwright', return_value=self.home), \
+                patch.object(runtime, 'locate_browser', return_value='fixture-browser'), \
+                patch.object(runtime.subprocess, 'Popen', side_effect=[first, second]) as spawn, \
+                patch.object(runtime, 'ProcessJob', side_effect=job):
+            try:
+                with self.assertRaisesRegex(runtime.RuntimeErrorCode, '^BROWSER_OPERATION_UNKNOWN$'):
+                    worker.call('write', {'text': '未知结果'}, timeout=.03)
+                self.assertEqual(first.terminated, 1)
+                self.assertTrue(jobs[0].closed)
+                self.assertEqual(failed, [True])
+                self.assertEqual(len(first.messages), 1)
+                self.assertEqual(worker.call('read', {'text': '中文'}, timeout=1), {'echo': {'text': '中文'}})
+                self.assertEqual(worker.generation, 2)
+                first.stdout.lines.put(b'')  # old reader EOF arrives after restart
+                self.assertTrue(late_eof.wait(1))
+                self.assertIs(worker.process, second)
+                self.assertFalse(jobs[1].closed)
+                self.assertEqual(second.terminated, 0)
+                self.assertEqual(unrelated.terminated, 0)
+                self.assertEqual(failed, [True])
+                self.assertEqual(spawn.call_count, 2)
+                if os.name == 'nt':
+                    self.assertEqual(spawn.call_args.kwargs['creationflags'], subprocess.CREATE_NO_WINDOW)
+            finally:
+                worker._retire(second)
+
+    def test_dependency_archive_digest_and_extracted_tree_tamper(self):
+        package = self.home / 'dist'
+        vendor = package / 'vendor'
+        vendor.mkdir(parents=True)
+        archive = vendor / 'playwright-core.tgz'
+        body = b'fixture-package'
+        with tarfile.open(archive, 'w:gz') as stream:
+            member = tarfile.TarInfo('package/index.js')
+            member.size = len(body)
+            stream.addfile(member, io.BytesIO(body))
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        manifest = vendor / 'playwright.json'
+        manifest.write_text(json.dumps({'sha256': digest}), encoding='utf-8')
+        with patch.object(runtime, 'ROOT', package):
+            sandbox_home = self.home / 'runtime'
+            extracted = runtime.prepare_playwright(sandbox_home)
+            self.assertEqual((extracted / 'index.js').read_bytes(), body)
+            self.assertEqual(runtime.prepare_playwright(sandbox_home), extracted)
+            (extracted / 'index.js').write_bytes(b'tampered')
+            with self.assertRaisesRegex(runtime.RuntimeErrorCode, '^DEPENDENCY_RUNTIME_CHANGED$'):
+                runtime.prepare_playwright(sandbox_home)
+            archive.write_bytes(b'changed')
+            with self.assertRaisesRegex(runtime.RuntimeErrorCode, '^DEPENDENCY_DIGEST_MISMATCH$'):
+                runtime.prepare_playwright(sandbox_home)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,11 @@
+{
+  "implementation": "Original toolbox integration; reuses the documented LHomeDesk full-client v2 console, SSH and read-only watch contracts examined in the 2.4.62 source.",
+  "lhomedesk_files_reviewed": ["activation.go", "console.go", "ssh_controller_windows.go", "ssh_controller_signal_windows.go", "controller_login_windows.go", "ssh_controller_pins_windows.go", "web/ssh.js", "web/web_client.js", "web/lhome-windows.js"],
+  "internal_reuse": "Windows DPAPI and owned ProcessJob implementation from the existing MIT toolbox. Independent state namespace and browser process; no dependency on another installed toolbox plugin.",
+  "dependencies": [
+    {"name": "playwright-core", "version": "1.66.0", "license": "Apache-2.0", "url": "https://registry.npmjs.org/playwright-core/-/playwright-core-1.66.0.tgz", "sha256": "48c71e982a7bfa578df2dd534f26aab915d19e85ea7aa931ea550da25ef30890"}
+  ],
+  "protocol_sources": ["https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation", "https://github.com/openai/codex/blob/main/codex-rs/core/src/mcp_tool_call.rs"],
+  "private_deployment_material_bundled": false,
+  "paid_third_party_services_required": false
+}

@@ -1,0 +1,5 @@
+interface:
+  display_name: "远程设备调试"
+  short_description: "审批后优先 SSH 排障，以只读画面辅助"
+policy:
+  allow_implicit_invocation: true

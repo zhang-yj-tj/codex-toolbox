@@ -1,0 +1,11 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "lhomedesk-debug": {
+      "type": "stdio",
+      "command": "python",
+      "args": ["-B", "${PLUGIN_ROOT}/main.py", "--stdio"],
+      "cwd": "${PLUGIN_ROOT}"
+    }
+  }
+}

@@ -5,6 +5,18 @@
   "marketplace_source": "https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox.git",
   "plugins": [
     {
+      "id": "lhomedesk-debug",
+      "version": "0.1.0",
+      "title": "LHomeDesk 远程调试（实验版）",
+      "description": "通过可信激活API配合本机完整版，审批后优先SSH调试、只读画面辅助；同聊天三小时无真实消息自动断开。",
+      "path": "plugins/lhomedesk-debug",
+      "sha256": "090f76052e418122d92857090053bf542999d81a5bee2b5650c0a3a16fc84882",
+      "platforms": [
+        "windows"
+      ],
+      "services": []
+    },
+    {
       "id": "network-capture",
       "version": "0.2.1",
       "title": "本机网络抓包台（实验版）",

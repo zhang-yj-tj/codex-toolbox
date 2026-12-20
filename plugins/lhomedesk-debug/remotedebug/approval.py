@@ -1,0 +1,275 @@
+"""In-process, thread-bound approvals based on genuine Codex message activity."""
+
+from __future__ import annotations
+
+import getpass
+import os
+import re
+import threading
+import time
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Iterable
+
+from .activity import ActivityError, ActivityReader
+
+
+IDLE_SECONDS = 3 * 60 * 60
+
+
+class ApprovalError(RuntimeError):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def _valid_identity(value: object) -> bool:
+    return isinstance(value, str) and bool(value) and value.strip() == value and len(value) <= 512
+
+
+def thread_id_from_metadata(params: object) -> str:
+    """Extract a chat identity from host-supplied MCP request metadata.
+
+    A transport session can be shared by chats, so its sessionId is insufficient.
+    Tool arguments are deliberately not read by this function.
+    """
+    metadata = params.get("_meta") if isinstance(params, dict) else None
+    thread_id = metadata.get("threadId") if isinstance(metadata, dict) else None
+    if not _valid_identity(thread_id):
+        raise ApprovalError("NO_THREAD_ID", "The host did not supply a trusted chat identity.")
+    return thread_id
+
+
+@dataclass(frozen=True)
+class GrantKey:
+    os_user: str
+    thread_id: str
+    local_identity: str
+    target_id: str
+    activation_identity: str
+    capabilities: frozenset[str]
+    grant_id: str
+
+
+@dataclass
+class _Grant:
+    last_mono: float
+    last_wall: float
+
+
+@dataclass
+class _ThreadActivity:
+    reader: ActivityReader
+    anchor_mono: float
+    anchor_wall: float
+    last_stamp: float | None = None
+
+
+def _os_user() -> str:
+    username = getpass.getuser()
+    if hasattr(os, "getuid"):
+        return f"{os.getuid()}:{username}"
+    domain = os.environ.get("USERDOMAIN")
+    return f"{domain}\\{username}" if domain else username
+
+
+class ApprovalManager:
+    """Keep approvals in memory and queue revoked connection identities.
+
+    Only the host's trusted interactive approval callback may create a grant.
+    The callback is deliberately called outside the state lock so the watchdog
+    can expire existing approvals while a human decides.
+    """
+
+    def __init__(
+        self,
+        codex_home: str | Path | None = None,
+        *,
+        monotonic: Callable[[], float] = time.monotonic,
+        wall: Callable[[], float] = time.time,
+        reader_factory: Callable = ActivityReader,
+    ):
+        self._home = codex_home
+        self._monotonic = monotonic
+        self._wall = wall
+        self._reader_factory = reader_factory
+        self._user = _os_user()
+        self._lock = threading.RLock()
+        self._threads: dict[str, _ThreadActivity] = {}
+        self._grants: dict[GrantKey, _Grant] = {}
+        self._pending: dict[str, object] = {}
+        self._revoked: set[GrantKey] = set()
+
+    def _discard(self, key: GrantKey) -> None:
+        if self._grants.pop(key, None) is not None:
+            self._revoked.add(key)
+
+    def _thread_keys(self, thread_id: str) -> list[GrantKey]:
+        return [key for key in self._grants if key.thread_id == thread_id]
+
+    def _forget_if_idle(self, thread_id: str) -> None:
+        if thread_id not in self._pending and not self._thread_keys(thread_id):
+            self._threads.pop(thread_id, None)
+
+    def _lose_source(self, thread_id: str) -> None:
+        for key in self._thread_keys(thread_id):
+            self._discard(key)
+        self._threads.pop(thread_id, None)
+        self._pending.pop(thread_id, None)
+
+    def _refresh(self, thread_id: str) -> _ThreadActivity:
+        try:
+            state = self._threads.get(thread_id)
+            if state is None:
+                state = _ThreadActivity(
+                    self._reader_factory(self._home, thread_id), self._monotonic(), self._wall()
+                )
+                self._threads[thread_id] = state
+            events = state.reader.poll()
+            now_mono = self._monotonic()
+            now_wall = self._wall()
+            for event in events:
+                stamp = event.timestamp
+                if stamp > now_wall + 60 or (state.last_stamp is not None and stamp < state.last_stamp):
+                    raise ActivityError("Activity message times are inconsistent.")
+                state.last_stamp = stamp
+                # The fixed monotonic anchor prevents a wall-clock rollback
+                # from moving an existing grant's inactivity deadline forward.
+                event_mono = min(now_mono, state.anchor_mono + stamp - state.anchor_wall)
+                for key in self._thread_keys(thread_id):
+                    grant = self._grants[key]
+                    if event_mono - grant.last_mono >= IDLE_SECONDS or stamp - grant.last_wall >= IDLE_SECONDS:
+                        self._discard(key)
+                    elif event_mono > grant.last_mono:
+                        grant.last_mono = event_mono
+                        grant.last_wall = max(grant.last_wall, stamp)
+            for key in self._thread_keys(thread_id):
+                if now_mono - self._grants[key].last_mono >= IDLE_SECONDS:
+                    self._discard(key)
+            if state.last_stamp is None:
+                raise ActivityError("No genuine completed message was found for this chat.")
+            return state
+        except ActivityError as error:
+            self._lose_source(thread_id)
+            raise ApprovalError("NO_ACTIVITY_SOURCE", str(error)) from None
+
+    def ensure(
+        self,
+        thread_id: str,
+        local_identity: str,
+        target_id: str,
+        activation_identity: str,
+        capabilities: Iterable[str],
+        approve: Callable[[dict], bool],
+    ) -> GrantKey:
+        """Return an existing live approval or ask the host for a new one."""
+        if not _valid_identity(thread_id):
+            raise ApprovalError("NO_THREAD_ID", "The host did not supply a trusted chat identity.")
+        if not _valid_identity(local_identity) or not _valid_identity(activation_identity):
+            raise ApprovalError("INVALID_BINDING", "The local controller or activation identity is unavailable.")
+        if not isinstance(target_id, str) or not re.fullmatch(r"[0-9]{9}", target_id):
+            raise ApprovalError("INVALID_BINDING", "The target must be a nine-digit device identity.")
+        try:
+            requested = frozenset(capabilities)
+        except TypeError:
+            raise ApprovalError("INVALID_BINDING", "The requested remote capabilities are invalid.") from None
+        if not requested or not requested <= {"ssh", "watch"}:
+            raise ApprovalError("INVALID_BINDING", "The requested remote capabilities are invalid.")
+
+        with self._lock:
+            self._refresh(thread_id)
+            for key in self._thread_keys(thread_id):
+                if (
+                    key.os_user == self._user
+                    and key.local_identity == local_identity
+                    and key.target_id == target_id
+                    and key.activation_identity == activation_identity
+                    and key.capabilities == requested
+                ):
+                    return key
+            if thread_id in self._pending:
+                raise ApprovalError("APPROVAL_PENDING", "The chat already has a pending approval request.")
+            if not callable(approve):
+                self._forget_if_idle(thread_id)
+                raise ApprovalError("APPROVAL_REQUIRED", "A trusted interactive approval is required.")
+            for key in self._thread_keys(thread_id):
+                if (
+                    key.os_user != self._user
+                    or key.local_identity != local_identity
+                    or key.activation_identity != activation_identity
+                    or key.target_id == target_id
+                ):
+                    self._discard(key)
+            ticket = object()
+            self._pending[thread_id] = ticket
+
+        prompt = {
+            "message": f"Allow this chat to use {', '.join(sorted(requested))} on device {target_id}? "
+            "The approval expires after three hours without a genuine message in this chat.",
+            "thread_id": thread_id,
+            "local_identity": local_identity,
+            "target_id": target_id,
+            "activation_identity": activation_identity,
+            "capabilities": sorted(requested),
+        }
+        try:
+            accepted = approve(prompt) is True
+        except Exception:
+            accepted = False
+
+        with self._lock:
+            if self._pending.get(thread_id) is not ticket:
+                raise ApprovalError("APPROVAL_STALE", "The pending approval is no longer valid.")
+            self._pending.pop(thread_id)
+            if not accepted:
+                self._forget_if_idle(thread_id)
+                raise ApprovalError("APPROVAL_DENIED", "The remote device approval was declined or unavailable.")
+            state = self._refresh(thread_id)
+            now_mono = self._monotonic()
+            key = GrantKey(
+                self._user, thread_id, local_identity, target_id, activation_identity, requested, uuid.uuid4().hex
+            )
+            # A fresh human approval starts a new inactivity window. Reusing
+            # the same grant on later tool calls never resets this timestamp.
+            effective_wall = state.anchor_wall + (now_mono - state.anchor_mono)
+            self._grants[key] = _Grant(now_mono, effective_wall)
+            return key
+
+    def valid(self, key: GrantKey) -> bool:
+        """Check live activity before starting another protected operation."""
+        with self._lock:
+            if key not in self._grants:
+                return False
+            try:
+                self._refresh(key.thread_id)
+            except ApprovalError:
+                return False
+            self._forget_if_idle(key.thread_id)
+            return key in self._grants
+
+    def sweep(self) -> set[GrantKey]:
+        """Expire grants and return connection identities for the watchdog to close."""
+        with self._lock:
+            thread_ids = {key.thread_id for key in self._grants} | set(self._pending)
+            for thread_id in thread_ids:
+                try:
+                    self._refresh(thread_id)
+                except ApprovalError:
+                    continue
+                self._forget_if_idle(thread_id)
+            revoked = self._revoked
+            self._revoked = set()
+            return revoked
+
+    def revoke(self, key: GrantKey) -> None:
+        with self._lock:
+            self._discard(key)
+            self._forget_if_idle(key.thread_id)
+
+    def revoke_all(self) -> None:
+        with self._lock:
+            for key in list(self._grants):
+                self._discard(key)
+            self._pending.clear()
+            self._threads.clear()

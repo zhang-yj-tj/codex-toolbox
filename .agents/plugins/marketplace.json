@@ -5,6 +5,12 @@
   },
   "plugins": [
     {
+      "name": "lhomedesk-debug",
+      "source": {"source": "local", "path": "./plugins/lhomedesk-debug"},
+      "policy": {"installation": "AVAILABLE", "authentication": "ON_USE"},
+      "category": "Developer Tools"
+    },
+    {
       "name": "network-capture",
       "source": {"source": "local", "path": "./plugins/network-capture"},
       "policy": {"installation": "AVAILABLE", "authentication": "ON_USE"},
