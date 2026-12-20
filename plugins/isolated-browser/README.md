@@ -1,8 +1,12 @@
-# isolated-browser 0.1.7
+# isolated-browser 0.1.8
+
+修复 Chrome 登录来源的分区 Cookie 接收校验（#28）。官方 Cookie API 返回的分区键可能包含 `chrome://` 加合法单标签主机名的规范站点。接收端保留原 `topLevelSite` 和 `hasCrossSiteAncestor`，按原分区导入独立会话并读回实际记录。不合法或尚不支持的分区键仍计入 `unsupported_partition_key`。扩展继续使用 0.1.3，已有扩展及配对可直接复用。更新接收端后，用选定来源的新快照验证实际导入即可。各项实测范围见 [验证记录](VALIDATION.json)。
+
+# isolated-browser 0.1.7（历史）
 
 登录来源扩展升级至 0.1.3。`extension/` 是唯一 JavaScript/HTML 实现，准备时按浏览器生成适用的 manifest。Chrome、Edge 和现代 360 浏览器共享 Chromium 包（Manifest V3，内核至少 120）。Firefox 使用同一脚本和页面的 Gecko 包（140+）。具体兼容性和安装步骤见下文。
 
-本次修复上传时的原生文件选择器（#25）、已加载 MCP 的运行文件丢失诊断（#29）和登录接收服务身份读回（#31）。上传回执中的 `selection_completed` 只表示浏览器完成文件选择，应用入队和实际送达需独立核实。`health.state=reload_required` 表示当前已加载包的必要运行文件缺失，新建会话不可用。接收服务更换过程中若无法取得一致身份，报告 `AUTH_RUNTIME_CHANGED` 并保留原连接和快照。各项实测范围见 [验证记录](VALIDATION.json)。
+该版本修复上传时的原生文件选择器（#25）、已加载 MCP 的运行文件丢失诊断（#29）和登录接收服务身份读回（#31）。上传回执中的 `selection_completed` 只表示浏览器完成文件选择，应用入队和实际送达需独立核实。`health.state=reload_required` 表示当前已加载包的必要运行文件缺失，新建会话不可用。接收服务更换过程中若无法取得一致身份，报告 `AUTH_RUNTIME_CHANGED` 并保留原连接和快照。各项实测范围见 [验证记录](VALIDATION.json)。
 
 # isolated-browser 0.1.6 首次扩展配置与自动接入（历史）
 

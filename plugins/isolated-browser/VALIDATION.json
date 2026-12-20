@@ -1,7 +1,141 @@
 {
-  "status": "validated-for-marketplace-with-documented-original-scenario-limits",
+  "status": "validated-for-marketplace",
+  "release_0_1_8": {
+    "version": "0.1.8",
+    "extension_version": "0.1.3",
+    "issues": [
+      28
+    ],
+    "baseline_personal_chrome_diagnosis": {
+      "received_cookie_count": 577,
+      "snapshot_valid_count": 573,
+      "snapshot_skipped_counts": {
+        "unsupported_partition_key": 4
+      },
+      "rejected_partition_key_shape": {
+        "count": 4,
+        "topLevelSite": "chrome:// followed by a canonical single-label hostname",
+        "hasCrossSiteAncestor_type": "boolean"
+      },
+      "root_cause": "The receiver accepted only HTTP(S) partition sites, rejecting the four records returned by the selected Chrome configuration's official cookie API."
+    },
+    "pre_patch_real_browser_capability_probe": {
+      "browser": "Chrome 158",
+      "playwright_core_version": "1.66.0",
+      "synthetic_same_name_domain_path_cookie_count": 5,
+      "distinct_identity_round_trip": [
+        "unpartitioned",
+        "chrome partition with cross-site ancestor",
+        "chrome partition without cross-site ancestor",
+        "https partition with cross-site ancestor",
+        "https partition without cross-site ancestor"
+      ],
+      "separate_context_empty": true,
+      "limit": "Browser capability probe with synthetic cookies. Final candidate receiver and installed runtime acceptance are separate."
+    },
+    "full_repository_suite": {
+      "total": 549,
+      "passed": 543,
+      "skipped": 6,
+      "failures": 0,
+      "errors": 0,
+      "duration_seconds": 486.797,
+      "skip_scope": "Environment-dependent fixtures; detailed local test log is not part of the public package"
+    },
+    "final_candidate_regression": {
+      "state": "passed",
+      "synthetic_snapshot_and_real_browser_probe": {
+        "chrome_version": "158.0.8127.108",
+        "playwright_count": 5,
+        "raw_cdp_count": 5,
+        "playwright_exact": true,
+        "raw_cdp_exact": true,
+        "separate_context_empty": true,
+        "rows": [
+          {
+            "site": "chrome://synthetic-host",
+            "ancestor": false
+          },
+          {
+            "site": "chrome://synthetic-host",
+            "ancestor": true
+          },
+          {
+            "site": "https://partition.test",
+            "ancestor": false
+          },
+          {
+            "site": "https://partition.test",
+            "ancestor": true
+          },
+          {
+            "site": null,
+            "ancestor": null
+          }
+        ],
+        "navigation_performed": false,
+        "synthetic_snapshot_received": 577,
+        "synthetic_snapshot_valid": 577,
+        "synthetic_snapshot_skipped": {},
+        "playwright_version": "1.66.0"
+      },
+      "real_authenticated_two_source_worker_integration": true,
+      "tuple_identity_includes_site_and_both_ancestor_values": true,
+      "strict_canonical_and_invalid_boundary_cases_in_full_suite": true,
+      "frozen_package_files_checked_excluding_evidence_documents": 35
+    },
+    "personal_chrome_candidate_acceptance": {
+      "state": "passed",
+      "receiver_version": "0.1.8",
+      "fresh_authenticated_snapshot_matched_creation_and_status_receipts": true,
+      "counts": {
+        "received_count": 577,
+        "snapshot_valid_count": 577,
+        "imported_count": 577,
+        "expired_count": 0,
+        "duplicate_count": 0,
+        "browser_rejected_count": 0,
+        "browser_adjusted_count": 0,
+        "snapshot_skipped_counts": {}
+      },
+      "source_chrome_partition_count": 4,
+      "browser_chrome_partition_count": 4,
+      "full_chrome_partition_identity_exact_in_owned_raw_cdp_context": true,
+      "only_about_blank_no_site_navigation": true,
+      "session_close_and_closed_status_confirmed": true,
+      "dedicated_driver_exited": true,
+      "new_task_encrypted_capture_removed": true,
+      "original_receiver_restored_at_original_port": true,
+      "source_metadata_preserved": true,
+      "actual_website_login_verified": false,
+      "limit": "Actual selected personal Chrome source tested locally. Only counts and classifications are included; Cookie values and actual partition sites are not published."
+    },
+    "final_installed_runtime_acceptance": {
+      "state": "separate_post_publication_operation",
+      "note": "The release records frozen candidate acceptance. Native registration, exact installed digest and a fresh installed-entry personal-source retest are verified after publication and recorded in the associated Issue. Current host hot reload is not claimed."
+    },
+    "firefox_real_native_connection_verified": false,
+    "modern_360_real_native_connection_verified": false,
+    "actual_lhomedesk_queue_and_delivery_verified": false,
+    "approval_gates_added": 0,
+    "remaining_decision_ids": [],
+    "source_extension_content_changed": false,
+    "repository_agents_review": {
+      "AGENTS.md": "No change. Existing release, validation, silent execution and private state requirements cover the receiver's partition-key validation fix.",
+      "docs/templates/AGENTS.md": "No change. The existing source selection, fresh authenticated snapshot, per-source import verification and authorization rules cover this fix."
+    },
+    "note": "Full frozen source suite and the actual selected personal Chrome candidate import passed. Package publication, native installation and Issue closure are separate read-back operations. Issue #25 and arbitrary website login remain outside this repair.",
+    "publication_fixture_recheck": {
+      "runtime_changed": false,
+      "change": "Replaced redundant credential-shaped synthetic invalid URL inputs with a credential-free empty-userinfo invalid URL; retained port and canonical syntax rejection cases. Publication scanner policy is unchanged.",
+      "related_test_methods": 10,
+      "passed": 10,
+      "full_suite_scope": "The 549-method suite ran on the same frozen runtime; the later test-data-only edit was independently rechecked by the complete 10-method affected module."
+    }
+  },
   "release_0_1_7": {
     "version": "0.1.7",
+    "record_state": "historical",
     "extension_version": "0.1.3",
     "issues": [
       25,
@@ -332,7 +466,7 @@
   "limitations": [
     "Built-in userscript runner supports DOM scripts and GM addStyle/log/info; full third-party manager APIs/UI not accepted as tested",
     "Firefox source remains experimental and unsigned",
-    "Personal daily-profile migration remains unverified; browser installation/permissions and Firefox signing retain their platform requirements. Brave automatic native onboarding is not supported."
+    "Selected personal Chrome snapshot/import was actually verified in release 0.1.8; arbitrary website login, other personal browser sources and all other non-HTTP partition schemes are not implied. Browser installation/permissions and Firefox signing retain their platform requirements; Brave automatic onboarding is not supported."
   ],
   "paid_third_party_services": false,
   "previous_release_0_1_1": {

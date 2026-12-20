@@ -47,6 +47,8 @@ export_capture输出脱敏JSON/HAR；需要准确敏感协议数据时raw=true�
 
 检查 new_session / session_status 的 cookie_snapshot_time 与 cookie_import。received_count、imported_count、snapshot_skipped_counts、expired_count、duplicate_count、browser_rejected_count 与 browser_adjusted_count 描述实际导入结果，partial 或 no_cookies_imported 需如实报告。Cookie为空仍可能是来源当前状态，网站也可能要求 localStorage/IndexedDB、设备绑定、验证码或SSO等额外认证。导入后两会话本地状态不互相写回，但共用网站账号的服务端操作可能互相影响。
 
+0.1.8 接收端支持 Chrome 官方 Cookie API 返回的规范 `chrome://` 单标签站点分区键，保留分区站点和祖先跨站标记进入原导入流程。对 `unsupported_partition_key` 检查新认证快照及后续实际导入计数，不通过删去分区标志重试。仅报告脱敏计数；目标站点登录仍依据实际访问结果判断。已有 0.1.3 来源扩展无需为此重新加载。
+
 如果来源刷新遇到 `AUTH_RUNTIME_CHANGED`，接收服务健康结果与本地运行记录尚未取得一致，等待并核对实际实例、端口与启动入口后再继续。稳定的旧协议2服务可能返回 `identity_verified=false`，只代表旧元数据兼容，现代实例身份未获验证。
 
 调用超时/未知时先用session_status、network和downloads检查实际结果；不得盲目重复提交/发送。后台操作有截止时间，迟迟未完成会标记uncertain；close_session优先关闭自己的浏览器，保留输出且不影响其他会话。停止会话不会退出用户原浏览器或删除旧文件。宿主退出时清理插件拥有的浏览器，不关闭外部窗口。

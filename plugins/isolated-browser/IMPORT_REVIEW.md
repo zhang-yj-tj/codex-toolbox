@@ -1,4 +1,55 @@
-# isolated-browser 0.1.7 共同扩展实现与 Issue #25、#28、#29、#31 复核
+# isolated-browser 0.1.8 Issue #28 分区 Cookie 接收校验复核
+
+所有者要求查清实际 Chrome 登录来源中四条分区 Cookie 被跳过的原因，修复并通过实测后更新市场及关闭 #28。本次以仓库原版 0.1.7（`bcf9ceeb1ed2c320e7812b807677684e95f64df2`）为基线，插件版本提升为 0.1.8，来源扩展 0.1.3 的源码、权限及两种浏览器分发包沿用。原 MIT 许可证、`UPSTREAM.json` 及 Playwright-core 1.66.0 原包和许可、Windows/.NET Framework、Node、DPAPI 等依赖保留。市场路径、名称和安装策略沿用，不涉及其他插件或配套服务。
+
+## 实际问题与检查范围
+
+在用户已选 Chrome 配置的官方扩展快照中收到 577 条 Cookie，接收端保留 573 条，剩余 4 条均被记为 `unsupported_partition_key`。四条键都包含字符串 `topLevelSite` 和布尔值 `hasCrossSiteAncestor`，站点采用 `chrome://` 加单标签主机名的规范形式。原 `browserkit/auth.py` 只允许 HTTP(S) 站点，故在导入前过滤了这些记录。公开证据仅记录计数与字段结构。
+
+修改 `browserkit/auth.py:157` 的 `valid_partition_key`，直接匹配原始 `chrome://` 字符串，不让 URL 解析器先清理或变更其字符。主机名采用 `[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?` 并复用域校验，允许 1 至 63 个小写 ASCII 单标签字符，首字符为小写字母，末字符为小写字母或数字。中间可以有数字或连字符。路径（含尾斜杠）、端口、用户信息、查询、片段、空白、控制字符、多标签及其他非规范形式仍拒绝。既有 HTTP(S) 分支及分区对象字段校验沿用，坏记录继续计入 `unsupported_partition_key`。接收端保留原分区键，而现有 worker 已支持将两个字段传入 Playwright 并按分区标识读回。操作范围限于已授权来源的 Cookie 分区元数据。
+
+| 入口 | 最终检查覆盖及证据 |
+|---|---|
+| `plugin.json` / `mcp.json` / 两份运行 Skill、调用策略 | 继续使用原 `main.py --stdio` 和对话式引导。两份 Skill 的 `agents/openai.yaml` 均保持 `policy.allow_implicit_invocation: true`，正文补充新鲜认证快照及分区导入实测说明。 |
+| `extension/background.js:91,104,138`、`extension/manifest.json`、`browserkit/native.py:124,279,403`、`native-launcher.cs` | 共同扩展使用官方 Cookie API 获取当前容器的分区记录，原 Native Messaging 连接、选定浏览器、固定扩展身份及 AES-GCM/HMAC 同步。扩展仍为 0.1.3，原目录和配对可直接复用。 |
+| `browserkit/auth.py:157,181,204,221,250`、`auth-crypto.cjs` | 分区键校验、逐条拒绝计数、完整快照保留策略、容器限制及 TCP loopback 接收路径复核。Origin、Host、认证、时间窗、随机请求号、来源启停及 DPAPI 加密保存的路径与 0.1.7 一致。 |
+| `main.py:98,161`、`browserkit/runtime.py:198`、`browserkit/native_verify.py:163,198` | `sync_source`、`new_session`、`verify_sources` 沿现有入口取得新认证快照，使用独立会话导入并核对全部计数，验证回执按当前插件版本保存。 |
+| `worker.cjs:51,54,134,143` | 实际分区字段映射、Cookie 标识、批次拒绝降级、浏览器读回与会话隔离入口复查。预先使用固定 Playwright 1.66.0 和实际 Chrome 158 做合成记录能力探测，同名称、域、路径的未分区记录、`chrome://` 与 HTTPS 各两种祖先跨站标记记录共五条同时精确往返，另一独立上下文为空。最终接收端及已安装包的实际验收单列于 `VALIDATION.json`。 |
+
+仍适用已接受的上游源码审查范围。Firefox 签名、实际 Firefox 和现代 360 原生接入未验收，任意网站登录及 #25 真实应用入队、送达也未验收。#25 不属于此次修复。真实浏览器分区读回不能替代这些验收。
+
+## 最终断点及决定
+
+| ID | 最终处理、位置与触发条件 | 决定依据与范围 |
+|---|---|---|
+| IB-SOURCE-01 | 保留选定来源范围，已删除的逐次手动授权继续删除。`manage-browser-auth` 首装及同步入口、`main.py:98`、`Sources.refresh` 获取已选来源新快照。 | 既有首次选择为配置输入、已授权来源免逐次批准、隔离复用的明确决定。此次要求修复并真实验证现有来源。 |
+| IB-ACCOUNT-01 | 修改后保留账号及容器边界。`auth.py:157,181,221,250` 只扩展规范分区键格式，接收端按原绑定、启用状态及来源容器接收并加密保存记录。 | 既有账号、权限和凭据保护决定，以及本次修复四条被误拒记录的明确要求。 |
+| IB-EXT-01 / IB-NATIVE-01 | 保留平台加载、权限、签名、网站认证和选定浏览器登记。扩展 manifest、`native.py:279,403` 与启动器沿用；0.1.3 扩展目录和配对可复用。 | 既有共同扩展、平台边界及选定配置接入决定。此次只修复接收校验，无需重新加载现有扩展。 |
+| IB-PAIR-01 / IB-PAUSE-01 | 手配 JSON、端口和密钥的旧断点继续删除；原自动配对、显式启停及暂停状态保留。`extension/background.js`、`native.py:403`、`auth.py` 连接与同步入口。 | 既有扩展装好即用、来源启停及凭据保护的明确决定。 |
+| IB-ENTRY-01 / IB-VERIFY-01 | 保留对话引导、已核验安装入口及逐来源限时导入验证。`main.py:98,161`、`native_verify.py:163,198` 以及 `runtime.py:198`。补充说明接收端新版验证与原扩展复用。 | 既有静默启动、实际入口、逐来源核实和新鲜快照决定。本次明确要求实测后更新市场。 |
+| IB-CONTEXT-01 / IB-WRITE-01 / IB-BOUNDS-01 | 保留独立上下文、稳定票据与请求、任务内写操作授权及容量截止。`main.py:98`、`runtime.py:198`、`worker.cjs:51,54,134,143`、`browse-isolated` 的会话及上传入口。 | 既有多会话隔离、明确的任务操作授权、未知结果先读回及禁止盲目重发的决定。此次 Cookie 数据格式修复不涉及上传或页面权限。 |
+| IB-DOWNLOAD-01 / IB-TRACE-01 / IB-MEDIA-01 | 保留授权资源、脱敏与敏感数据加密、容量、媒体及 DRM 边界。`worker.cjs`、`media.cjs` 和 `browse-isolated` 的文件、媒体入口。 | 既有授权下载、凭据保密及视频流任务决定。 |
+| IB-ADDON-01 / IB-DEV-01 / IB-SCRIPT-01 | 保留用户指定扩展与脚本的范围、固定副本校验和隔离配置。`browserkit/addons.py`、`addons.cjs:45,64` 与 `browse-isolated/references/addons.md`。 | 既有用户指定扩展及脚本加载决定，继续使用独立会话和平台实际权限。 |
+| IB-SCOPE-01 | 保留固定上游依赖检查范围及实际兼容性限制。`UPSTREAM.json`、`vendor/playwright.json`、`VALIDATION.json` 及两份 Skill。 | 既有已接受的范围，以及本次仅针对既有 Chrome 选定来源的明确实测目标。 |
+
+本次新增人工审批断点 0，删除人工审批断点 0，最终包内人工审批断点 0，待决 ID 为空。现有来源选择是必要业务输入，浏览器安装、Windows 权限、宿主强制审核及站点认证依原平台机制处理。两份运行 Skill 继续允许隐式选择。
+
+## AGENTS.md 同步审查
+
+| 仓库文件 | 结论与最终复核 |
+|---|---|
+| 仓库根 `AGENTS.md` | 无需修改。原静默启动、临时测试、保留配置、发布、校验及隐私规则覆盖此次仅限接收端分区键校验的修复。未变更工具入口、依赖、执行权限或全仓治理规则。 |
+| `docs/templates/AGENTS.md` | 无需修改。“账号、运维与操作边界”已要求选定来源、统一扩展实现、新鲜快照、逐来源验证、独立会话及准确报告实际兼容性。此次修复不改变触发场景、凭据范围、用户授权或协作方式。 |
+
+两份文件分别对照最终源码分支、版本清单和 Skill 说明复核，均无须同步更新。本机全局指令文件不在此次发布变更范围。
+
+验证记录见 `VALIDATION.json` 的 0.1.8 条目。冻结候选的完整仓库测试及个人 Chrome 来源实际验收已通过；真实安装入口由发布后独立核验并记录到关联 Issue，现有未决审批为零。源码、市场发布、安装与当前工具加载各自核实，#28 依原问题实测再关闭。
+
+最终冻结候选全库回归 549 项：543 通过、6 条件跳过，0 失败、0 错误。真实个人 Chrome 本次收到、有效、导入均为 577 条，跳过、过期、重复、浏览器拒绝及调整均为 0；4 条 chrome 分区记录完整身份在实际 CDP 读回中一致。只使用 about:blank，测试会话关闭及关闭后状态、专属 Driver 退出均确认。最终发布后的原生登记、安装摘要及新鲜复验单独核对。
+
+发布归档检查后，将测试中冗余的凭据形状反例替换为不含凭据的空用户信息反例，端口和规范格式拒绝测试保留；未改运行代码或发布扫描规则。相关完整模块 10 项重新验证通过，549 项全库验证对应的冻结运行文件保持不变。
+
+# isolated-browser 0.1.7 共同扩展实现与 Issue #25、#28、#29、#31 复核（历史）
 
 所有者本次要求实际加载 Chrome 登录来源扩展，扩展共用实现并兼容 Chrome、Edge、Firefox、360，修复全部打开的相关问题，并在原场景复验后关闭已通过的问题。最终插件版本 0.1.7，来源扩展版本 0.1.3。保留原有许可、Playwright-core 1.66.0、Windows/.NET Framework、Node 及 DPAPI 依赖，扩展不引入新权限类别。原有两份运行 Skill 的 `allow_implicit_invocation` 均为 true。
 

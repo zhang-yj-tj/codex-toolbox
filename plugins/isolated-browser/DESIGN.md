@@ -42,6 +42,8 @@ prepare_session分配随机创建票据（10分钟内首次使用）；new_sessi
 
 接收端协议2沿用配对加密及签名回执，快照更新新增本地自增revision、采样时刻、原始Cookie数量、保留和跳过计数及容器标识；拒绝同一配对切换容器及范围不清的混合容器。逐行校验隔离错误，全部无效时保留旧快照。新版接收端检测已运行服务的协议版本；不兼容时明确要求重启正确服务，保留固定端口。来源端调用Cookie官方API的partitionKey:{}，保留来源属性及分区的hasCrossSiteAncestor。目标导入通过Playwright的domain/path组合保存精确作用域，未声明SameSite时保持原始声明状态，session无expiry；已过期Cookie均跳过。浏览器拒绝或调整逐批读回并返回无凭据的统计。参见[Chrome Cookie API](https://developer.chrome.com/docs/extensions/reference/api/cookies)、[Playwright BrowserContext](https://playwright.dev/docs/api/class-browsercontext)。
 
+0.1.8 修复接收端 `valid_partition_key`（#28）。Chrome 官方 Cookie API 会在分区键中返回 `chrome://` 站点。新增分支直接匹配原始字符串，允许 `chrome://` 加 1 至 63 个 ASCII 字符的单标签主机名，首字符须为小写字母，末字符须为小写字母或数字，中间可包含小写字母、数字和连字符。端口、路径（包括尾斜杠）、用户信息、查询、片段、空白和控制字符等非规范形式继续拒绝。原 HTTP(S) 校验继续使用，分区对象仍按 `topLevelSite` 字符串和可选布尔值 `hasCrossSiteAncestor` 校验，其他字段及不支持的分区形式继续拒绝。接收端保留原分区值。现有 worker 将 `topLevelSite` 和祖先跨站标记传给 Playwright `addCookies`，读回时将两者与域、路径和名称一起作为 Cookie 标识。这一分支的作用限于 Cookie 分区元数据的校验与导入。来源扩展仍为 0.1.3，继续使用原协议、官方 API、权限和加密流程。独立会话中的导入及站点认证分别验收。
+
 凭据、来源和加密抓包在%LOCALAPPDATA%/CodexToolbox/isolated-browser；各MCP命名空间的会话产物在sessions/<namespace>/<session>。不做自动清理或Git发布。下载与DOM等产物仍可能含用户资料，默认私有处理。
 
 ## 功能接口

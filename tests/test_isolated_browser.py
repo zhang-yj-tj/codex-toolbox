@@ -333,21 +333,23 @@ class IsolatedBrowserTests(unittest.TestCase):
         cls.driver = Driver(cls.home)
 
     @classmethod
-    def sync(cls, payload, origin=None, credential=True, stamp=None, tamper=False):
+    def sync(cls, payload, origin=None, credential=True, stamp=None, tamper=False, *, source=None):
+        source = source or cls.source
         headers = {'Content-Type': 'application/json', 'Origin': origin or cls.origin}
         nonce=uuid.uuid4().hex;issued=stamp if stamp is not None else int(time.time()*1000)
         message={**payload,'request_nonce':nonce,'issued_at':issued}
         if credential:
-            data={'mode':'encrypt','secret':cls.source['secret'],'source_id':cls.source['id'],'origin':origin or cls.origin,'payload':message}
-            result=subprocess.run(['node',str(PLUGIN/'auth-crypto.cjs')],input=json.dumps(data).encode(),capture_output=True,timeout=5)
+            data={'mode':'encrypt','secret':source['secret'],'source_id':source['id'],'origin':origin or cls.origin,'payload':message}
+            result=subprocess.run(['node',str(PLUGIN/'auth-crypto.cjs')],input=json.dumps(data).encode(),capture_output=True,timeout=5,
+                                  creationflags=subprocess.CREATE_NO_WINDOW)
             assert result.returncode==0
             envelope=json.loads(result.stdout)
             if tamper:envelope['tag']=base64.b64encode(b'x'*16).decode()
         else:envelope=message
-        req = urllib.request.Request('http://127.0.0.1:' + str(cls.runtime['port']) + '/source/' + cls.source['id'] + '/sync', data=json.dumps(envelope).encode(), headers=headers)
+        req = urllib.request.Request('http://127.0.0.1:' + str(cls.runtime['port']) + '/source/' + source['id'] + '/sync', data=json.dumps(envelope).encode(), headers=headers)
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=10) as r:
             value=json.load(r)
-            assert value['proof']==hmac.new(cls.source['secret'].encode(),(nonce+'|'+str(issued)).encode(),hashlib.sha256).hexdigest()
+            assert value['proof']==hmac.new(source['secret'].encode(),(nonce+'|'+str(issued)).encode(),hashlib.sha256).hexdigest()
             return value
 
     @classmethod
@@ -405,6 +407,73 @@ class IsolatedBrowserTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError):self.sync({'cookies':[]},stamp=previous['last_issued_at']-1)
         self.assertEqual(len(Sources(self.home).snapshot(self.source['id'])['cookies']), 1)
         self.assertNotIn('secret', json.dumps(Sources(self.home).list()))
+
+    def test_chrome_partitioned_cookie_import_roundtrips_without_source_mixing(self):
+        base = {'name': 'fixture', 'domain': 'example.test', 'path': '/private', 'session': True,
+                'hostOnly': True, 'secure': True, 'httpOnly': True, 'sameSite': 'no_restriction'}
+        first_rows = [base | {'value': 'unpartitioned-fixture'}]
+        for schemeful_site in ('chrome://synthetic-host', 'https://partition.test'):
+            for ancestor in (False, True):
+                first_rows.append(base | {'value': schemeful_site + '-' + str(ancestor),
+                                         'partitionKey': {'topLevelSite': schemeful_site,
+                                                          'hasCrossSiteAncestor': ancestor}})
+        second_rows = [base | {'value': 'second-source-fixture', 'partitionKey': {
+            'topLevelSite': 'chrome://synthetic-host', 'hasCrossSiteAncestor': False}}]
+
+        def identity(cookie):
+            partition = cookie.get('partitionKey') or {}
+            return (cookie['name'], cookie['domain'], cookie['path'], cookie['value'],
+                    partition.get('topLevelSite'), partition.get('hasCrossSiteAncestor'))
+
+        def assert_owned_cookies(session, expected, tag):
+            info = self.call('devtools', session, request_id=tag+'-context', target='page',
+                             command='Target.getTargetInfo')['value']['targetInfo']
+            capture = self.call('devtools', session, request_id=tag+'-cookies', target='browser',
+                                command='Storage.getCookies', params={'browserContextId': info['browserContextId']}, raw=True)
+            raw = Path(capture['encrypted_capture_path']).read_bytes()
+            cookies = json.loads(seal(raw, capture['encryption_label'], True))['cookies']
+            self.assertEqual(len(cookies), len(expected))
+            self.assertEqual({identity(cookie) for cookie in cookies}, {identity(cookie) for cookie in expected})
+            self.assertTrue(all(cookie['secure'] and cookie['httpOnly'] and cookie['session'] for cookie in cookies))
+            imports = session['cookie_import']
+            self.assertEqual(imports['state'], 'complete')
+            self.assertEqual(imports['received_count'], len(expected))
+            self.assertEqual(imports['snapshot_valid_count'], len(expected))
+            self.assertEqual(imports['imported_count'], len(expected))
+            self.assertEqual(imports['snapshot_skipped_counts'], {})
+            for field in ('expired_count', 'duplicate_count', 'browser_rejected_count', 'browser_adjusted_count'):
+                self.assertEqual(imports[field], 0)
+            self.assertEqual(self.call('session_status', session)['cookie_import'], imports)
+
+        original = type(self).fixture_snapshot
+        try:
+            type(self).fixture_snapshot = {'cookies': first_rows}
+            first = self.session(source=True)
+            assert_owned_cookies(first, first_rows, 'first-source')
+            second_source = Sources(self.home).create('Synthetic separate Chrome profile')
+            second_snapshot = {'cookies': second_rows}
+            self.sync(second_snapshot, source=second_source)
+            ticket = self.driver.call('prepare_session', {})['session_ticket']
+            with ThreadPoolExecutor(1) as pool:
+                pending = pool.submit(self.driver.new, session_ticket=ticket, request_id='second-source-create',
+                                      source_id=second_source['id'], headless=True)
+                deadline = time.monotonic() + 8
+                while time.monotonic() < deadline and not pending.done():
+                    if Sources(self.home).load(second_source['id'])['pending']:
+                        self.sync(second_snapshot, source=second_source)
+                        break
+                    time.sleep(.05)
+                else:
+                    self.fail('Second source did not request a fresh snapshot')
+                second = pending.result(timeout=50)
+            self.addCleanup(lambda: self.driver.call('close_session', self.cap(second)))
+            assert_owned_cookies(second, second_rows, 'second-source')
+            assert_owned_cookies(first, first_rows, 'first-source-again')
+            self.assertEqual(first['pages'][0]['url'], 'about:blank')
+            self.assertEqual(second['pages'][0]['url'], 'about:blank')
+        finally:
+            type(self).fixture_snapshot = original
+            self.sync(original)
 
     def test_duplicate_pairing_creation_reuses_the_original_credential(self):
         with ThreadPoolExecutor(2) as pool:

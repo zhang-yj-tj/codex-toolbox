@@ -161,6 +161,12 @@ def valid_partition_key(value):
         return False
     if 'hasCrossSiteAncestor' in value and type(value['hasCrossSiteAncestor']) is not bool:
         return False
+    top_level_site = value['topLevelSite']
+    if top_level_site.startswith('chrome://'):
+        # Chromium serializes WebUI schemeful sites as chrome://host. Check the
+        # original single-label host before urlsplit can normalize whitespace.
+        host = top_level_site[len('chrome://'):]
+        return bool(re.fullmatch(r'[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?', host) and valid_domain(host))
     try:
         site = urlsplit(value['topLevelSite'])
         return (site.scheme in {'http', 'https'} and bool(site.hostname) and

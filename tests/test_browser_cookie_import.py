@@ -47,6 +47,46 @@ class CookieSnapshotTests(unittest.TestCase):
         self.assertEqual(skipped, {'invalid_attributes': 1, 'invalid_expiry': 1,
                                    'unsupported_partition_key': 2, 'unsupported_first_party_domain': 1})
 
+    def test_preserves_canonical_chrome_partition_keys_in_full_snapshot(self):
+        ordinary = [row(name='ordinary-' + str(index)) for index in range(573)]
+        partitioned = [row(value='synthetic-' + host + '-' + str(ancestor),
+                           partitionKey={'topLevelSite': 'chrome://' + host, 'hasCrossSiteAncestor': ancestor})
+                       for host in ('synthetic-host', 'fixture2') for ancestor in (False, True)]
+        fixture = ordinary + partitioned
+        value = {'pending_since': 0, 'cookies': [], 'origin': None, 'pending': True}
+        self.assertTrue(accept_snapshot(value, payload(100, cookies=fixture), 'chrome-extension://' + 'a' * 32))
+        self.assertEqual(value['received_cookie_count'], 577)
+        self.assertEqual(value['cookies'], fixture)
+        self.assertEqual(value['skipped_cookie_counts'], {})
+        self.assertEqual(validate_cookies([row(partitionKey={'topLevelSite': 'chrome://a'})]),
+                         [row(partitionKey={'topLevelSite': 'chrome://a'})])
+        long_host = 'a' + 'x' * 61 + '9'
+        self.assertEqual(len(validate_cookies([row(partitionKey={'topLevelSite': 'chrome://' + long_host})])), 1)
+
+    def test_chrome_partition_keys_reject_noncanonical_sites_and_extra_attributes(self):
+        sites = ('null', 'opaque', '', 'chrome://', 'chrome:///synthetic-host', 'chrome://synthetic-host/',
+                 'chrome://synthetic-host/path', 'chrome://synthetic-host:80', 'chrome://synthetic-host:',
+                 'chrome://@synthetic-host', 'chrome://synthetic-host?',
+                 'chrome://synthetic-host?query', 'chrome://synthetic-host#', 'chrome://synthetic-host#fragment',
+                 ' chrome://synthetic-host', 'chrome://synthetic-host ', 'chrome://synthetic\thost',
+                 'chrome://synthetic\rhost', 'chrome://synthetic\nhost', 'chrome://synthetic\x00host',
+                 'CHROME://synthetic-host', 'chrome://Synthetic-host', 'chrome://synthetic%2dhost',
+                 'chrome://synthetic\\host', 'chrome://中文', 'chrome://-synthetic', 'chrome://synthetic-',
+                 'chrome://synthetic_host', 'chrome://synthetic.host', 'chrome://synthetic.',
+                 'chrome://127', 'chrome://0x7f', 'chrome://' + 'a' * 64,
+                 'chrome-extension://' + 'a' * 32, 'file://', 'file:///tmp')
+        for site in sites:
+            with self.subTest(site=site):
+                with self.assertRaisesRegex(ValueError, 'unsupported_partition_key'):
+                    validate_cookies([row(partitionKey={'topLevelSite': site, 'hasCrossSiteAncestor': False})])
+        good = {'topLevelSite': 'chrome://synthetic-host', 'hasCrossSiteAncestor': True}
+        for key in ({}, [], {'hasCrossSiteAncestor': False}, good | {'topLevelSite': None},
+                    good | {'hasCrossSiteAncestor': 0}, good | {'hasCrossSiteAncestor': 'false'},
+                    good | {'opaque': True}, good | {'partitionKeyOpaque': True}, good | {'nonce': 'synthetic'}):
+            with self.subTest(key=key):
+                with self.assertRaisesRegex(ValueError, 'unsupported_partition_key'):
+                    validate_cookies([row(partitionKey=key)])
+
     def test_nonce_replay_old_sampling_and_invalid_snapshot_keep_state(self):
         value = {'pending_since': 200, 'cookies': [], 'origin': None, 'pending': True}
         origin = 'chrome-extension://' + 'a' * 32
