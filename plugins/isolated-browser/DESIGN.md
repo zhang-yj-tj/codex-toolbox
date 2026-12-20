@@ -14,13 +14,17 @@ Windows 上先使用 `main.py --json onboarding-status` 只读检查已检测浏
 
 本机状态 `native-messaging.json` 保留各浏览器注册、启动器与扩展摘要。启动器与清单在 HOME 的 `native-messaging/<namespace>/<browser>` 下保留，并核对其摘要、绑定的解释器、已安装入口和目标浏览器可执行路径。注册只使用当前用户的专用 Native Messaging 键，发生同名未知注册冲突时停止对应浏览器准备，保留已有状态并报告。每个浏览器使用独立主机名。
 
-扩展的公共文件按版本和摘要保存到 HOME 的 `native-messaging/extensions/<version>-<digest>/chromium` 或 `firefox`，不在 Codex 安装缓存中持有用户加载的唯一副本。Chrome 和 Edge 共享兼容的 Chromium 扩展目录。固定摘要复检拒绝意外变化，重复准备可复用已经核验的文件和注册。插件更新时，核对并沿用 `selected_browsers` 重新准备绑定新入口的主机，保留旧扩展目录及来源，不自动选择其他浏览器。如果扩展目录发生变化，应由用户在目标配置内通过浏览器支持的加载步骤使用新目录。
+唯一扩展源码位于 `extension/`，含 manifest、后台脚本和选项页。`browserkit.native.extension_payload` 为 Firefox 将 `background.service_worker` 转为 `background.scripts`，移除 Chromium 的公开 key 和最低版本字段，设置固定 Gecko ID、最低版本 140.0 及数据收集声明。三个 JavaScript/HTML 文件按相同字节分发。Chrome、Edge、现代 360 安全浏览器 `360se` 和 360 极速浏览器 X `360chromex` 共享原 Chromium manifest（MV3，最低版本 120）及全部扩展文件。传统 `360chrome` 暂无可准备的 Native Messaging 登记，显示 `requires_modern_core`。Firefox 与现代 360 的兼容性标记为 `experimental`，尚无实际原生连接验收。
 
-Chrome/Edge 的 Native Messaging 清单限制稳定的扩展 Origin，Firefox 清单限制扩展 ID。启动器还核对本次进程的浏览器祖先实际可执行路径，限制单个消息的长度及等待时间。协议1的本机连接请求包含扩展 Origin、随机实例 UUID 和有限有效时间，不使用 HTTP 发放配对资料。扩展在初次启动时生成并保存独立 UUID，收到协议1的本机连接回执后保存该来源的信息。服务端按浏览器 ID 和实例 UUID 重用同一来源，并核对绑定信息，重试或扩展工作线程重启不会为同一实例重复创建来源。不同浏览器配置分别安装扩展，各自生成 UUID 和独立来源，不合并其他配置或容器。已有扩展私有存储中的旧配对继续使用。Firefox 自动接入仍为实验功能，临时加载和永久签名要求保留。Brave 当前不支持自动接入。
+扩展按版本和摘要保存到 HOME 的 `native-messaging/extensions/<version>-<digest>/chromium` 或 `firefox`，不在 Codex 安装缓存中持有用户加载的唯一副本。固定摘要复检拒绝意外变化，重复准备可复用已经核验的文件和注册。插件更新时，核对并沿用 `selected_browsers` 重新准备绑定新入口的主机，保留旧扩展目录及来源，不自动选择其他浏览器。如果扩展目录发生变化，应在目标配置内通过浏览器支持的加载步骤使用新目录。
+
+Chromium 的 Native Messaging 清单限制稳定的扩展 Origin，Firefox 清单限制扩展 ID。Chrome、Edge、Firefox 和两个现代 360 产品使用不同的主机名。现代 360 的候选登记位置为当前用户 Chromium 与 Chrome Native MessagingHosts 键。共用脚本在 Chromium 上按检测到的产品尝试候选连接，启动器仍核对本次进程的浏览器祖先实际可执行路径，并限制单个消息的长度及等待时间。协议1的本机连接请求包含扩展 Origin、随机实例 UUID 和有限有效时间，不使用 HTTP 发放配对资料。扩展在初次启动时生成并保存独立 UUID，收到协议1的本机连接回执后保存该来源的信息。服务端按浏览器 ID 和实例 UUID 重用同一来源，并核对绑定信息，重试或扩展工作线程重启不会为同一实例重复创建来源。不同浏览器配置分别安装扩展，各自生成 UUID 和独立来源，不合并其他配置或容器。已有扩展私有存储中的旧配对继续使用。Firefox 临时加载和永久签名要求保留。Brave 当前不支持自动接入。
 
 每个来源的DPAPI文件包含配对凭据、绑定扩展Origin及Cookie快照。HTTP接收端使用快照协议2，验证Origin/自定义扩展Origin、AES-GCM认证、来源启用状态、Host和大小，拒绝一般网页、错误来源及不合法记录。浏览器扩展通过cookies.getAll读取安装它的配置/容器，无需访问数据库、密码库或其他Windows账号路径。Cookie在扩展端按配对密钥派生AES-256-GCM密钥加密，AAD绑定来源ID与扩展Origin，接收端用Node标准库验证/解密，并以HMAC证明接收身份。配对密钥不放HTTP头或URL。时间窗、已见随机请求号及最后时间戳防止旧快照覆盖新登录。HTTP端口被其他程序占用时，传输仍保持加密。Windows DPAPI负责落盘加密。
 
 新自动连接与旧配对共用快照协议2。来源停用状态保存在服务端，本机连接拒绝已停用来源。扩展私有存储另行保持暂停状态，扩展启动、定时同步或接收端恢复时不自动清除。用户明确要求启用或停用某来源后使用 `set_source_enabled`，扩展本身暂停时在扩展状态页恢复同步。暂停或停用保留旧快照。
+
+接收端 `/health` 和原子写入的 `auth-runtime.json` 包含 `service`、`version`、`snapshot_protocol`、`port`、`pid` 和随机 `instance`。连接前在请求 health 的两侧读回 runtime 文件，现代接收服务须逐项一致且身份字段有效，至多三次采样。并发更换或身份持续不一致时返回 `AUTH_RUNTIME_CHANGED`，随后检查实际服务再恢复，避免将旧端口与新 PID 拼成一次成功连接。旧的协议2接收服务只有稳定的旧元数据时可继续兼容，`identity_verified=false` 明确其尚无现代接收实例身份验证。
 
 ## 逐来源导入验收
 
@@ -31,6 +35,8 @@ Chrome/Edge 的 Native Messaging 清单限制稳定的扩展 Origin，Firefox �
 ## 会话隔离与数据流
 
 prepare_session分配随机创建票据（10分钟内首次使用）；new_session凭票据和稳定request_id分配随机session_id/session_key。票据属于当前调用方，不可跨对话共享。会话内启动独立Chromium BrowserServer进程、context和页面；CDP只由该实例连接产生，调用方不能传外部WebSocket地址。即使宿主多个对话共用一个MCP进程，相同人类请求名称也不合并会话。16活动/正在创建会话上限，不自动关闭其他对话。
+
+`health` 只读检查当前 MCP 源码目录的必要运行文件及 Node/浏览器可用性，返回 `runtime_assets.available`、缺失文件的相对路径和 `session_creation_available`。若旧缓存被替换或运行文件为空，状态为 `reload_required`，准备新票据及真正新建会话返回 `BROWSER_RUNTIME_RELOAD_REQUIRED`。已有 worker 仍在运行时，原会话查询、关闭及同一票据和请求的成功创建回执仍可取回。使用当前已核验的安装包，在新聊天中重新加载或建立本聊天专属持久 stdio 连接后再创建新会话。
 
 用户选定的source_id → 检查本机接收端 → 记录本次快照刷新时间与原版本 → 等待扩展下一份经认证的新采样 → DPAPI快照在接收账号内存解密 → stdin传到自有worker → 新context导入Cookie并读回实际记录 → 页面/网络操作。已配对源最多等40秒；首次未配对的新建会话短时等待后提示配置，刷新超时保留旧快照且不自动导入。重复的已创建会话请求在刷新前读取原创建结果。原配置不被控制或写回。浏览器内存状态、localStorage/IndexedDB、设备/SSO/验证码与服务端会话策略仍可能影响网站登录的可用性。
 
@@ -45,6 +51,8 @@ health/setup/prepare_browser_connections/auth_sources/sync_source/verify_sources
 所有会话操作带session_id/session_key；涉及效果的动作带request_id，不能因HTTP/MCP超时换ID重复操作。操作记录先写executing摘要，再写completed或unknown；不落输入密码、原消息或原始响应。并发同请求共享原Promise，参数变化冲突。worker/宿主断开时不恢复旧动作，只保留产物和事实状态。
 
 示例流程：health → 用户已配对时auth_sources → prepare_session → new_session(ticket,request_id,source_id可选) → action(navigate) → snapshot/network → 所需交互或调试/下载 → 核对实际结果 → close_session。操作45秒、RPC60秒有截止；长下载后台进行并提供状态；超时未完成不冒称成功。取消优先于被卡住的页面操作。
+
+`action` 的 `upload` 需要 `selector`（文件 input）、存在且有权上传的 `files`，可选 `trigger_selector`（应用打开文件选择器的按钮）。无触发定位器时使用 Playwright 的 `setInputFiles`。有触发定位器时先订阅原生 `filechooser`，同一次 action 点击按钮，核验选择器的 frame、input 元素身份后使用 `chooser.setFiles`。点击失败、事件未出现或输入不匹配均明确报错，选择中途发生错误时报告 `UPLOAD_SELECTION_UNCERTAIN`，先读回业务队列再考虑后续步骤。两种方式成功时只报告 `selection_completed` 及请求文件数，`queue_state` 和 `delivery_state` 为 `unverified`，须依据网站待发队列、网络或实际送达回执核对。页面可能已经消费并清空文件输入，不能仅靠此 input 判断上传结果。
 
 ## 调试和下载范围
 
@@ -64,7 +72,7 @@ media.cjs将实际播放器及网络资源映射为会话内stream_id，HLS递�
 
 可选本机FFmpeg仅处理生成的离线清单，协议限制file/pipe/data、禁止覆盖、120秒截止，未配置则不安装。普通HTTP下载/清单抓取可能与浏览器代理或TLS身份不同，不保证所有受设备绑定网站兼容。程序化授权与平台强制手势分开：包内没有额外人工授权对话框；配置输入、浏览器安装权限和网站认证不是可由插件声明免除的步骤。
 
-首次使用在对话中选择待接入的 Chrome/Edge 浏览器，准备后由用户在有权使用的每个目标配置内安装扩展，接入和同步自动完成。准备操作仅更新明确所选的当前用户 Native Messaging 主机，扩展安装与权限授予通过浏览器正常入口完成。Firefox 来源扩展为实验版，遵循数据收集声明，长期使用需官方签名，不能关闭签名限制或修改策略来强制安装。Brave 暂未支持自动接入，其他 Chromium 衍生浏览器需分别验证。浏览器进程及存储相互独立，并使用正常 Chromium sandbox。操作系统用户隔离、容器或虚拟机不在此插件实现范围内。
+首次使用在对话中选择实际检测到、支持接入的浏览器，准备后在有权使用的每个目标配置内按浏览器要求安装扩展，接入和同步随后自动完成。准备操作仅更新明确所选的当前用户 Native Messaging 主机，扩展安装与权限授予通过浏览器正常入口完成。Firefox、现代 360 为实验性来源，需要实机验收，Firefox 长期使用仍需官方签名。传统 360 极速浏览器与 Brave 暂未支持自动接入。浏览器进程及存储相互独立，并使用正常 Chromium sandbox。操作系统用户隔离、容器或虚拟机不在此插件实现范围内。
 
 已完成的 Chrome/Edge 临时浏览器配置、本地HTTP/WS合成数据及本批 Native Messaging 接入验收范围见VALIDATION.json和IMPORT_REVIEW.md。日常个人配置、真实目标网站及Firefox永久签名流程需按实际环境验收。插件登记、扩展就绪以及Codex当前会话工具加载分别核对。通过工具库管理器安装后，组件就绪待处理返回部分完成；独立 Codex 安装由本包 onboarding Skill 提供首次引导，宿主未触发时在首次使用补做。
 

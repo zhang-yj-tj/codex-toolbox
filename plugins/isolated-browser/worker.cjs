@@ -235,6 +235,35 @@ async function download(s,p) {
     }catch(e){entry.state=controller.signal.aborted?'cancelled':'failed';entry.error=/^DOWNLOAD_[A-Z0-9_]+$/.test(e.message)?e.message:'DOWNLOAD_FAILED';record(s,'downloads',entry);}finally{clearTimeout(timer);delete entry.abort;}
   })();return {download_id:did,state:'running',path:file,notice:'Streamed asynchronously; query downloads before retrying. Files are never executed.'};
 }
+async function upload(s,p,page,target) {
+  if(!p.trigger_selector){
+    await target.locator(p.selector).setInputFiles(p.files);
+  }else{
+    // Intercept the picker before the application click. A separate click and
+    // setInputFiles can cancel the application-owned picker in between calls.
+    const [event,clicked]=await Promise.allSettled([
+      page.waitForEvent('filechooser',{timeout:15000}),
+      target.locator(p.trigger_selector).click({timeout:15000})
+    ]);
+    if(clicked.status!=='fulfilled')throw Error('FILE_CHOOSER_TRIGGER_FAILED: no files applied; inspect the application state');
+    if(event.status!=='fulfilled')throw Error('FILE_CHOOSER_NOT_OBSERVED: no files applied; inspect the application picker');
+    const chooser=event.value,input=chooser.element();
+    const frame=p.frame_id?target:page.mainFrame();
+    if(await input.ownerFrame()!==frame)throw Error('FILE_CHOOSER_TARGET_MISMATCH: chooser belongs to a different frame; no files applied');
+    let expected;
+    try{
+      expected=await target.locator(p.selector).elementHandle({timeout:2000});
+      if(!await input.evaluate((element,other)=>element===other,expected))throw Error('Different file input');
+    }catch{
+      throw Error('FILE_CHOOSER_TARGET_MISMATCH: chooser is not the selected input; no files applied');
+    }finally{await expected?.dispose().catch(()=>{});}
+    try{await chooser.setFiles(p.files,{timeout:15000});}
+    catch{throw Error('UPLOAD_SELECTION_UNCERTAIN: inspect the application queue before continuing; do not retry with a different request ID');}
+  }
+  return {...summary(s),upload:{mode:p.trigger_selector?'filechooser':'direct_input',
+    state:'selection_completed',requested_file_count:p.files.length,queue_state:'unverified',delivery_state:'unverified',
+    notice:'The browser selection operation completed. Verify the application queue and delivery separately; the application may clear the input.'}};
+}
 async function act(s,p) {
   if(p.action==='new_page'){const child=await s.context.newPage();await attachPage(s,child);if(p.url)await child.goto(webUrl(p.url).href,{waitUntil:'domcontentloaded',timeout:30000});return summary(s);}
   const page=pageOf(s,p),target=frameOf(s,p);page.setDefaultTimeout(15000);
@@ -249,7 +278,7 @@ async function act(s,p) {
     case 'hover':await target.locator(p.selector).hover();break;
     case 'back':await page.goBack({waitUntil:'domcontentloaded',timeout:30000});break;
     case 'scroll':await page.mouse.wheel(0,Number(p.value)||600);break;
-    case 'upload':await target.locator(p.selector).setInputFiles(p.files);break;
+    case 'upload':return upload(s,p,page,target);
     case 'dialog':{const d=s.dialogs.get(p.page_id||s.active);if(!d)throw Error('No pending dialog');if(p.value==='dismiss')await d.dismiss();else await d.accept(p.value||'');s.dialogs.delete(p.page_id||s.active);break;}
     default:throw Error('Unknown browser action');
   }return summary(s);

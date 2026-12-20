@@ -1,5 +1,287 @@
 {
-  "status": "validated-for-marketplace",
+  "status": "validated-for-marketplace-with-documented-original-scenario-limits",
+  "release_0_1_7": {
+    "version": "0.1.7",
+    "extension_version": "0.1.3",
+    "issues": [
+      25,
+      28,
+      29,
+      31
+    ],
+    "full_repository_suite": {
+      "total": 546,
+      "passed": 540,
+      "skipped": 6,
+      "failures": 0,
+      "errors": 0,
+      "duration_seconds": 444.438,
+      "skip_scope": "Environment-dependent fixtures; full local log retained outside the public repository"
+    },
+    "final_installed_runtime_acceptance": {
+      "state": "separate_post_publication_operation",
+      "note": "This package records frozen source acceptance. Native registration, exact installed digest and fresh installed-entry checks are verified separately after publication; existing host processes are not claimed to hot-reload."
+    },
+    "extension_source": "Single extension/ implementation; generated Firefox manifest",
+    "chromium_minimum_major": 120,
+    "firefox_minimum_major": 140,
+    "firefox_real_native_connection_verified": false,
+    "modern_360_real_native_connection_verified": false,
+    "personal_chrome_extension_loading_verified": false,
+    "actual_lhomedesk_queue_and_delivery_verified": false,
+    "actual_lhomedesk_target_identity_matched": false,
+    "package_manual_approval_gates_added": 0,
+    "remaining_decision_ids": [],
+    "note": "Final frozen source suite passed. Historical evidence belongs to its labelled earlier release. Personal Chrome loading and actual LHomeDesk queue/delivery remain unverified.",
+    "final_runtime_real_acceptance": {
+      "source_unchanged_during_test": true,
+      "test_namespace_randomized": true,
+      "fixture_variation": "Temporary extension copy uses a randomized HOST_NAMESPACE and records per-browser native messaging exceptions for diagnostics; the production registry is untouched.",
+      "chrome": {
+        "registered_test_host": true,
+        "persistent_extension_outside_runtime": true,
+        "launcher_pe_gui_subsystem": true,
+        "browser_version": "158.0.8127.108",
+        "ordinary_web_native_unavailable": true,
+        "automatic_registration_two_distinct_profiles": true,
+        "synthetic_snapshots_separate": true,
+        "sequential_verification": {
+          "unknown_failure": true,
+          "awaiting_extension": true,
+          "two_real_sources_verified": true,
+          "fresh_revisions": true,
+          "overall_state": "partial"
+        },
+        "worker_restart_no_duplicate": true,
+        "isolated_browser_import_separate": true,
+        "disabled_not_reconfigured": true,
+        "receiver_restart_recovery": {
+          "resumed_with_fresh_snapshot": true,
+          "failure_code": null,
+          "old_snapshot_retained": true
+        },
+        "offline_when_host_unavailable": {
+          "reported_failure": true,
+          "code": "NATIVE_UNAVAILABLE",
+          "old_snapshot_retained": true,
+          "source_count_unchanged": true
+        }
+      },
+      "edge": {
+        "registered_test_host": true,
+        "persistent_extension_outside_runtime": true,
+        "launcher_pe_gui_subsystem": true,
+        "browser_version": "159.0.4402.72",
+        "ordinary_web_native_unavailable": true,
+        "automatic_registration_two_distinct_profiles": true,
+        "synthetic_snapshots_separate": true,
+        "worker_restart_no_duplicate": true,
+        "isolated_browser_import_separate": true,
+        "disabled_not_reconfigured": true,
+        "receiver_restart_recovery": {
+          "resumed_with_fresh_snapshot": true,
+          "failure_code": null,
+          "old_snapshot_retained": true
+        },
+        "offline_when_host_unavailable": {
+          "reported_failure": true,
+          "code": "NATIVE_UNAVAILABLE",
+          "old_snapshot_retained": true,
+          "source_count_unchanged": true
+        }
+      },
+      "random_registry_keys_removed": true,
+      "foreground_sampling": {
+        "foreground_changes": 0,
+        "samples": 2816
+      },
+      "window_sampling": {
+        "samples": 1816,
+        "host_processes_observed": 21,
+        "descendant_processes_observed": 229,
+        "observed_visible_window_owners": 0
+      },
+      "limits": "Temporary headless profiles and synthetic cookies; the test copy randomizes the native host namespace and adds failure-branch diagnostics. No personal profile, real website login, Firefox or 360 acceptance. Sampling does not exclude every transient window."
+    },
+    "issue_regressions": {
+      "remote_issues_read_live": [
+        25,
+        29,
+        31
+      ],
+      "baseline": "0.1.6 source copied immediately before repair; earlier shared-extension edits retained",
+      "issue_25": {
+        "baseline_real_headless_mcp": {
+          "direct_upload_returned_only_session_summary": true,
+          "direct_upload_change_events": 1,
+          "direct_upload_app_queue_count": 0,
+          "split_picker_click_cancel_events": 1,
+          "split_picker_click_session_preserved": false,
+          "split_upload_app_queue_count": 0
+        },
+        "fixed_real_headless_mcp": {
+          "atomic_picker_app_queue_count": 1,
+          "atomic_picker_input_files_after_application_cleared_value": 0,
+          "same_request_replay_app_queue_count": 1,
+          "wrong_expected_input": "FILE_CHOOSER_TARGET_MISMATCH",
+          "missing_picker": "FILE_CHOOSER_NOT_OBSERVED",
+          "ordinary_input_change_events": 1,
+          "receipt_state": "selection_completed",
+          "receipt_queue_state": "unverified",
+          "receipt_delivery_state": "unverified"
+        },
+        "persistent_regression": "test_application_filechooser_preserves_original_session_and_deduplicates: PASS, real isolated Chromium, concurrent same-request, frame ownership and another-session isolation",
+        "production_LHomeDesk_retest": "pending; fixture is contract-equivalent only; no actual remote file delivery attempted"
+      },
+      "issue_29": {
+        "baseline_real_stdio_mcp_temp_package_removed_while_loaded": {
+          "browser_available": true,
+          "node_available": true,
+          "prepare_error": "[Errno 2] No such file or directory"
+        },
+        "fixed_real_stdio_mcp_temp_package_removed_while_loaded": {
+          "health_state": "reload_required",
+          "runtime_assets_available": false,
+          "session_creation_available": false,
+          "prepare_error": "BROWSER_RUNTIME_RELOAD_REQUIRED"
+        },
+        "fixed_real_stdio_live_browser": {
+          "original_creation_receipt_recovered": true,
+          "existing_session_status_available": true,
+          "existing_session_close_and_repeated_close": true,
+          "fresh_declared_stdio_entry_create_and_close": true
+        },
+        "persistent_regressions": [
+          "test_loaded_mcp_reports_deleted_package_and_verified_entry_recovers: PASS",
+          "test_existing_worker_recovers_creation_receipt_and_closes_after_package_removal: PASS"
+        ],
+        "limits": "This reproduces the reported missing-package condition with a task-owned copy; the actual host's cache deletion trigger was not replayed or changed. Recovery uses the verified current entry; existing loaded old binaries do not gain the new behavior without reload."
+      },
+      "issue_31": {
+        "baseline_original_metadata_race": {
+          "returned_synthetic_pid": 1001,
+          "readback_synthetic_pid": 1002,
+          "probes": 1
+        },
+        "fixed_original_metadata_race": {
+          "returned_synthetic_pid": 1002,
+          "readback_synthetic_pid": 1002,
+          "probes": 2
+        },
+        "fixed_real_receiver_same_port_restart": {
+          "health_matches_runtime_metadata": true,
+          "new_instance_differs": true,
+          "same_port": true
+        },
+        "persistent_regressions": [
+          "test_ensure_rechecks_metadata_replaced_during_health: PASS",
+          "test_ensure_rejects_unstable_receiver_and_reused_pid_with_another_instance: PASS",
+          "test_real_receiver_identity_matches_health_after_same_port_restart: PASS",
+          "test_old_daemon_is_reported_and_compatible_protocol_is_reused: PASS"
+        ],
+        "limits": "The actual observed old process had already been repaired diagnostically before this task; reproduced the exact interleaving with synthetic metadata and verified real receiver restart in an unrelated temporary home. No process lookup by returned PID and no real production receiver modification."
+      },
+      "quiet_worker_launch_regression": "PASS",
+      "tests_permissions": "Real Chromium and DPAPI require the normal current-user Windows execution context on this host; default sandbox returned browserContext.newPage: Browser closed / DPAPI_UNAVAILABLE before task fixture. Passed with authorized execution."
+    },
+    "discovery_limits": "Direct UNC candidates are excluded before probing. Drive-letter mappings are not classified as local or network drives.",
+    "remaining_original_scenarios": [
+      25,
+      28
+    ],
+    "cookie_attribute_acceptance": {
+      "method": "synthetic legacy pairing in isolated extension storage",
+      "source_unchanged_during_test": true,
+      "chrome": {
+        "browser": "Chrome",
+        "loaded": true,
+        "version": "158.0.8127.108",
+        "fixture_seed": {
+          "success": true
+        },
+        "pair": {
+          "synced": true,
+          "cookie_count": 5,
+          "received_cookie_count": 5,
+          "skipped_cookie_counts": {},
+          "revision": 1
+        },
+        "snapshot": {
+          "count": 5,
+          "host_path": true,
+          "domain": true,
+          "session": true,
+          "expiry": true,
+          "partition": true,
+          "partition_same_site": true,
+          "dpapi_no_plaintext": true,
+          "revision": 1
+        },
+        "automatic_refresh": true,
+        "import": {
+          "host_path": true,
+          "host_domain": true,
+          "domain": true,
+          "session": true,
+          "expiry": true,
+          "partition": true,
+          "partition_same_site": true,
+          "new_login": true
+        },
+        "fresh_session_isolated": true,
+        "different_source_isolated": true
+      },
+      "edge": {
+        "browser": "Edge",
+        "loaded": true,
+        "version": "159.0.4402.72",
+        "fixture_seed": {
+          "success": true
+        },
+        "pair": {
+          "synced": true,
+          "cookie_count": 10,
+          "received_cookie_count": 10,
+          "skipped_cookie_counts": {},
+          "revision": 1
+        },
+        "snapshot": {
+          "count": 8,
+          "host_path": true,
+          "domain": true,
+          "session": true,
+          "expiry": true,
+          "partition": true,
+          "partition_same_site": true,
+          "dpapi_no_plaintext": true,
+          "revision": 1
+        },
+        "automatic_refresh": true,
+        "import": {
+          "host_path": true,
+          "host_domain": true,
+          "domain": true,
+          "session": true,
+          "expiry": true,
+          "partition": true,
+          "partition_same_site": true,
+          "new_login": true
+        },
+        "fresh_session_isolated": true,
+        "different_source_isolated": true
+      },
+      "limit": "Synthetic legacy-pairing migration in disposable browser profiles; separate native first-pairing proof is above."
+    },
+    "initial_full_suite_observation": {
+      "tests": 546,
+      "passed": 539,
+      "skipped": 6,
+      "errors": 1,
+      "error": "PermissionError while cleaning an already-exited temporary compiled native host image; no protocol assertion failed",
+      "change": "Owned fixture cleanup retries PermissionError for at most three seconds and still raises if cleanup does not complete",
+      "after_change": "The final full suite result above includes this cleanup correction"
+    }
+  },
   "runtime": "Python 3.11+ stdlib, Node >=20, bundled playwright-core 1.66.0; Windows built-in .NET Framework csc for optional selected native hosts",
   "previous_release_0_1_0": {
     "full_repository_run": {

@@ -1,3 +1,21 @@
+# windows-cowork 0.2.3 MCP stdio UTF-8（#30）复核
+
+所有者明确要求修复打开的问题并在原场景复验通过后关闭。复查 `plugin.json`、`mcp.json` → `main.py --stdio` → Engine/State 的会话创建及读回、control-windows Skill 与同实现安装入口、原有会话和窗口租约、后台控件、UAC 和 unknown 回执。原 stdio 入口按默认文本码页读写 JSON-RPC，在 Windows 非 UTF-8 环境会使中文输入或输出损坏。新入口使用二进制 stdin/stdout、显式 UTF-8 编解码及 LF 分帧，解析错误返回 JSON-RPC 错误并允许后续独立请求继续。未新增依赖、服务或控件能力。版本 0.2.3，运行 Skill 保持 `allow_implicit_invocation=true`。
+
+| ID | 最终处理及明确决定依据 |
+|---|---|
+| WC-CONSENT-01 / WC-SCOPE-01 | 原有任务内授权、必要启动、具体对象和租约事实输入保留；本次编码修复无需新增批准，依据所有者既有任务授权及本次修复要求。 |
+| WC-INPUT-01 / WC-DESKTOP-01 | 保留 shared 默认、普通任务栏入口和前台保护。编码修复与桌面选择、后台控件及真实输入无关。 |
+| WC-DATA-01 / WC-ENTRY-01 | 修改后保留实际入口、原会话和操作回执的既有规则。旧版返回中文解码错误后先核对原状态，避免重复创建或操作。依据本次原场景故障和既有 unknown 不重发的明确决定。 |
+| WC-OS-01 | 保留既有管理员窗口受限单次正常 UAC、Windows ACL、安全桌面与宿主审核机制；编码处理无需提升，也未放宽原权限范围。 |
+
+新增、删除及未决包内人工审批均为 0。所有权、任务范围、OS 及宿主外部权限要求继续适用。Windows 非 UTF-8 码页下的 stdio 定向回归共 15 项通过。全仓库测试及最终部署后实际入口的原问题复验结果见 `VALIDATION.json` 的 0.2.3 条目；当前条目记录冻结源码验收，本机入口在发布后单独核验。
+
+| AGENTS.md 同步审查 | 结论与依据 |
+|---|---|
+| 仓库根 `AGENTS.md` | 需修改，新增 MCP stdio 二进制 UTF-8/LF 和非 ASCII 真实入口验证通用开发规则，覆盖 Windows 管道默认码页问题。 |
+| `docs/templates/AGENTS.md` | 共用控制器无需专属修改。既有受支持安装入口、授权、会话、前台及回执规则已覆盖本次内部编码修复；本批浏览器共享扩展兼容性条款已单独修订。 |
+
 # windows-cowork 0.2.2：合作式 Tk 截图后事件循环唤醒（#24）
 
 本次按真实问题修复需求，复核 `plugin.json`、control-windows Skill、原有 `main.py` MCP/schema → engine/backend/NativeWorker 的窗口启动、租约、截图与关闭，以及 `cowork/tk_host.py` 合作式宿主及独立测试。实际修改仅在合作式 Tk 原生外框建立一个 100 毫秒的原生窗口定时器，窗口过程处理自身固定 ID 的 WM_TIMER 时直接返回。创建失败在显示前回收隐藏外框；销毁先取消定时器，仍尝试回收外框与类并如实报告失败。Win32 UINT_PTR 使用指针宽度类型。保留原有应用入口、公开签名及 GUI 队列。
@@ -133,3 +151,6 @@ WPF 的 ValuePattern.SetValue/Invoke 在 shared 测试中自行激活窗口；�
 实际验收仅使用自建 Native/WPF 夹具，无用户原窗口写入、私人数据读取或本机插件安装。最终共享窗口两会话并发实际提交不同文本并读文件、截图肉眼核对；private两会话真正调用Windows-MCP完成写入/按钮/读回。测试源码可复现，不发布测试二进制和运行截图/数据库/能力密钥。
 
 可见性限制：未逐行重审 comtypes 全部 COM/服务端实现；已读实际client/cache路径和运行调用，未调用其安装/服务端/第三方下载。上游原包里保留但未暴露的输入函数不是MCP工具，外部模型只能走固定白名单；不构成任意Python沙箱。任意应用provider仍可能失败/自激活/改变系统状态，不能保证全覆盖。最终 runtime和协议/租约测试结果见VALIDATION.json；市场注册、当前会话加载与真实应用验收分别说明。
+
+
+最终冻结源码全库回归：546 项，540 通过，6 条件跳过，0 失败、0 错误。最终当前版验证见 VALIDATION.json 对应发行条目；发布后的原生登记和真实安装摘要单独核对，不声称现有宿主已热加载。

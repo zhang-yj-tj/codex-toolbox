@@ -9,6 +9,8 @@ description: "Use for ordinary website UI tasks too: open, read, navigate, fill 
 
 先 `health` 并读取其中的 `onboarding` 状态。首次安装后尚未执行引导时，按 [manage-browser-auth](../manage-browser-auth/SKILL.md) 在对话中告知接入状态、选择一个或多个浏览器，准备用户选定的浏览器并给出实际持久扩展目录。用户安装后扩展自动登记来源，无需手工填写连接资料，插件自动逐来源验证新 Cookie 导入并报告结果。若当前只是访问公开页面，可直接 prepare_session → new_session，不提供 source_id 即全新登录状态，无需等待扩展或登录。需要复用登录时用 `auth_sources` 选择已授权来源，未接入时继续对话中的安装引导，已接入来源同步和导入无需逐次批准。不要解密个人浏览器数据库或扫描其他 Windows 用户。当前 MCP 未暴露但插件已安装且启用时，先按实际安装入口使用同一实现的 stdio MCP，不猜缓存、不自动安装/注册/更新，无法使用才正常回退。
 
+检查 `health.state`、`runtime_assets.available` 和 `session_creation_available`。遇到 `reload_required` 或 `BROWSER_RUNTIME_RELOAD_REQUIRED`，当前 MCP 引用的必要运行文件已不存在或不可读。仍存活的原 worker 可处理已有会话状态、关闭及同一票据与请求已成功创建的回执。新建会话需要新聊天加载当前已核验的安装包，或通过其实际 `mcp.json` 声明建立本聊天专属持久 `python -B main.py --stdio` 连接；不复制缓存或跨进程借用旧票据。
+
 ## 每个对话自己的会话
 
 先prepare_session取得本对话专属随机session_ticket，再new_session(session_ticket,request_id,source_id可选)。只保留和使用本对话返回的session_id/session_key，不分享票据或能力给其他对话；不同对话不得复用同一个ticket。相同请求名称不代表可以共享浏览器。不提供source_id就是全新登录状态，不能自动替用户选一个可能错误的账号。
@@ -27,6 +29,8 @@ network分页列出HTTP/HTTPS请求、响应、POST和可用body。WebSocket、S
 
 ## 文件与媒体
 
+上传用 `action(action="upload", selector=文件输入定位器, files=已授权的本地文件路径数组, request_id=稳定ID, ...)`。网站有专用打开文件选择器的按钮时，同一 action 带上 `trigger_selector=该按钮定位器`，保持输入与触发项位于实际对应 frame。工具会先监听原生 `filechooser`，再触发按钮并核对实际输入元素。避免将 click 和 upload 拆开造成选择器取消。`upload.state=selection_completed` 表示浏览器完成文件选择，`queue_state=unverified`、`delivery_state=unverified` 表明应用入队与送达还需分别验证。查看待发队列、网络请求和应用送达回执，结合实际页面状态判断；网站消费文件后可以清空 input。收到 `UPLOAD_SELECTION_UNCERTAIN` 或超时时保留原 request_id，先核实应用状态再决定后续步骤。
+
 download_url可传url或本会话network_id，签名资源优先用network_id以免把认证签名放到聊天。该接口异步流式保存用户有权访问的HTTP(S)资源，任何文件类型都可保存，包括exe、zip、安装构件、图片、音视频；不因扩展名拒绝，不自动执行下载内容。下载使用本上下文Cookie及同URL实际观察到的请求认证信息，跨源重定向不带走原Bearer。轮询downloads核对completed、字节数与路径；running/part不是完成，超时不等于未下载，不重复点击或换ID重发。
 
 save_response把已捕获的响应body直接存盘，不重新请求或重放POST。大资源优先download_url流式保存；response body的16MiB/256MiB总缓存上限与请求保留数量都有明确标记，不能冒称无限缓存。206响应标记partial，需要核对Content-Range；下载一个分片或播放清单不等于完整视频。blob/MediaSource通常需查找底层资源和分片。提供普通授权资源下载，不绕过DRM、付费墙、服务端权限或加密密钥保护，不自动购买/上传第三方服务。
@@ -42,6 +46,8 @@ export_capture输出脱敏JSON/HAR；需要准确敏感协议数据时raw=true�
 来源是已授权配置的Cookie快照。不同浏览器配置中的扩展分别完成自动接入并独立登记，既有旧配对继续使用。`onboarding.state=ready` 表示有首次认证同步的来源，另一个 `verification` 字段报告逐来源导入验收。安装后 `verify_sources` 让每一个待验来源独立完成新快照导入和浏览器记录读回，退出对应无头测试会话，并报告已验证、部分导入、失败、空或待接入。真实站点登录仍需当前任务中的实际访问结果。带 source_id 的新会话在创建前启动或检查本机接收端，等待所选扩展提交的新认证快照。扩展通常在Cookie变化后或30秒周期同步，已接入来源最多等待40秒，首次待认证快照时很快给出配置提示。未接入、停用或刷新超时会明确报错，旧快照保留。扩展暂停后需在对应配置的扩展状态页主动恢复，服务端停用后按用户明确要求用 `set_source_enabled` 启用。同一票据和request_id重试已创建的会话直接返回原结果。
 
 检查 new_session / session_status 的 cookie_snapshot_time 与 cookie_import。received_count、imported_count、snapshot_skipped_counts、expired_count、duplicate_count、browser_rejected_count 与 browser_adjusted_count 描述实际导入结果，partial 或 no_cookies_imported 需如实报告。Cookie为空仍可能是来源当前状态，网站也可能要求 localStorage/IndexedDB、设备绑定、验证码或SSO等额外认证。导入后两会话本地状态不互相写回，但共用网站账号的服务端操作可能互相影响。
+
+如果来源刷新遇到 `AUTH_RUNTIME_CHANGED`，接收服务健康结果与本地运行记录尚未取得一致，等待并核对实际实例、端口与启动入口后再继续。稳定的旧协议2服务可能返回 `identity_verified=false`，只代表旧元数据兼容，现代实例身份未获验证。
 
 调用超时/未知时先用session_status、network和downloads检查实际结果；不得盲目重复提交/发送。后台操作有截止时间，迟迟未完成会标记uncertain；close_session优先关闭自己的浏览器，保留输出且不影响其他会话。停止会话不会退出用户原浏览器或删除旧文件。宿主退出时清理插件拥有的浏览器，不关闭外部窗口。
 

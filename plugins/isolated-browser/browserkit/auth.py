@@ -244,6 +244,7 @@ def accept_snapshot(value, data, origin):
 def serve(home, port=0):
     home = plain(home)
     sources = Sources(home)
+    instance = secrets.token_hex(16)
     with lease(home, 'auth-daemon'):
         guard = threading.Lock()
         class Handler(BaseHTTPRequestHandler):
@@ -293,7 +294,9 @@ def serve(home, port=0):
 
             def do_GET(self):
                 if self.path == '/health' and self.headers.get('Host') == '127.0.0.1:' + str(self.server.server_port):
-                    return self.respond(200, {'service': 'isolated-browser-auth', 'version': VERSION, 'snapshot_protocol': AUTH_PROTOCOL})
+                    return self.respond(200, {'service': 'isolated-browser-auth', 'version': VERSION,
+                                              'snapshot_protocol': AUTH_PROTOCOL, 'port': self.server.server_port,
+                                              'pid': os.getpid(), 'instance': instance})
                 self.handle_source(False)
 
             def do_POST(self):
@@ -325,7 +328,8 @@ def serve(home, port=0):
 
         server = ThreadingHTTPServer(('127.0.0.1', port), Handler)
         server.daemon_threads = True
-        atomic(home / 'auth-runtime.json', {'service': 'isolated-browser-auth', 'version': VERSION, 'snapshot_protocol': AUTH_PROTOCOL, 'port': server.server_port, 'pid': os.getpid()})
+        atomic(home / 'auth-runtime.json', {'service': 'isolated-browser-auth', 'version': VERSION,
+               'snapshot_protocol': AUTH_PROTOCOL, 'port': server.server_port, 'pid': os.getpid(), 'instance': instance})
         atomic(home / 'auth-config.json', {'port': server.server_port})
         server.serve_forever(poll_interval=.5)
 
@@ -333,20 +337,48 @@ def serve(home, port=0):
 def ensure(home):
     home = plain(home)
     def alive():
-        runtime = read(home / 'auth-runtime.json', {})
-        if not runtime.get('port'):
-            return None
-        try:
-            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            with opener.open('http://127.0.0.1:' + str(runtime['port']) + '/health', timeout=1) as response:
-                result = json.load(response)
-        except (OSError, ValueError):
-            return None
-        if not isinstance(result, dict) or result.get('service') != 'isolated-browser-auth':
-            raise ValueError('AUTH_PORT_IN_USE: fixed pairing port belongs to an unexpected service; inspect local setup')
-        if result.get('snapshot_protocol') != AUTH_PROTOCOL:
-            raise ValueError('AUTH_SERVICE_UPGRADE_REQUIRED: an older or incompatible local receiver is running. Restart that receiver using the new plugin, preserving the existing pairing and port.')
-        return runtime | {'version': result.get('version'), 'snapshot_protocol': AUTH_PROTOCOL}
+        changed = False
+        for attempt in range(3):
+            if attempt:
+                time.sleep(.05)
+            runtime = read(home / 'auth-runtime.json', {})
+            if not runtime.get('port'):
+                if changed:
+                    continue
+                return None
+            try:
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                with opener.open('http://127.0.0.1:' + str(runtime['port']) + '/health', timeout=1) as response:
+                    result = json.load(response)
+                reachable = True
+            except (OSError, ValueError):
+                reachable = False
+            current = read(home / 'auth-runtime.json', {})
+            if runtime != current:
+                changed = True
+                continue
+            if not reachable:
+                if changed:
+                    continue
+                return None
+            if not isinstance(result, dict) or result.get('service') != 'isolated-browser-auth':
+                raise ValueError('AUTH_PORT_IN_USE: fixed pairing port belongs to an unexpected service; inspect local setup')
+            if result.get('snapshot_protocol') != AUTH_PROTOCOL:
+                raise ValueError('AUTH_SERVICE_UPGRADE_REQUIRED: an older or incompatible local receiver is running. Restart that receiver using the new plugin, preserving the existing pairing and port.')
+            # Current receivers advertise their own metadata identity. Older
+            # protocol-2 receivers remain usable with a stable readback, but
+            # their PID is only a local metadata hint, not an HTTP identity.
+            modern = 'instance' in runtime or 'instance' in result
+            identity_matches = (not modern or
+                isinstance(current.get('instance'), str) and bool(ID.fullmatch(current['instance'])) and
+                all(current.get(key) == result.get(key) for key in ('service', 'version', 'snapshot_protocol', 'instance', 'pid', 'port')) and
+                type(current.get('pid')) is int and current['pid'] > 0)
+            if not identity_matches or (current.get('version') is not None and current['version'] != result.get('version')):
+                changed = True
+                continue
+            return current | {'version': result.get('version'), 'snapshot_protocol': AUTH_PROTOCOL,
+                              'identity_verified': modern}
+        raise ValueError('AUTH_RUNTIME_CHANGED: receiver metadata changed or its identity did not match health; recheck before starting another receiver')
     current = alive()
     if current:
         return current

@@ -1,3 +1,29 @@
+# isolated-browser 0.1.7 共同扩展实现与 Issue #25、#28、#29、#31 复核
+
+所有者本次要求实际加载 Chrome 登录来源扩展，扩展共用实现并兼容 Chrome、Edge、Firefox、360，修复全部打开的相关问题，并在原场景复验后关闭已通过的问题。最终插件版本 0.1.7，来源扩展版本 0.1.3。保留原有许可、Playwright-core 1.66.0、Windows/.NET Framework、Node 及 DPAPI 依赖，扩展不引入新权限类别。原有两份运行 Skill 的 `allow_implicit_invocation` 均为 true。
+
+复查最终 `plugin.json` / `mcp.json` → `main.py` 的 setup、health、action、prepare_session、new_session、stdio 传输和来源入口 → `browserkit/native.py` 扩展打包、浏览器检测、连接与注册，`native-launcher.cs` 浏览器祖先身份核对，`extension/` 共用后台与选项页，`browserkit/auth.py` 接收端健康状态和并发读回，`browserkit/native_verify.py` 来源验证，`browserkit/runtime.py` 运行文件诊断及既有会话恢复，`worker.cjs` 原生文件选择器与操作幂等。现有 `extension-firefox/` 的重复 JavaScript/HTML 源码已删除，`extension_payload` 从唯一扩展源码生成 Gecko manifest，保留固定 ID 并要求 Firefox 140+。Chrome、Edge、现代 360 共享 MV3 / Chromium 120+ 版本。传统 360 极速浏览器未开放自动接入。Firefox、现代 360 尚无实机原生接入验收，永久 Firefox 签名须走浏览器正常流程。未逐行重审 Playwright 与浏览器上游完整源码，既有审查范围和依赖仍适用。
+
+最终安全复核中，`native.py` 的 App Paths 候选采用盘符路径且过滤直接 UNC，不额外判别映射盘，每个候选先经 `plain()` 路径核验再检查文件，按候选捕获路径与系统错误，其他浏览器检测可继续。`main.py` 的 MCP 输出经显式 UTF-8 编码和 LF 分帧写入二进制 stdout，避免 Windows 文本管道码页损坏非 ASCII 回执，与同批仓库开发规则一致。这两项技术修正没有新增读取浏览器配置或权限范围，也没有新增人工审批断点。
+
+| ID | 最终处理与明确决定依据 |
+|---|---|
+| IB-SOURCE-01 / IB-ACCOUNT-01 | 保留选定浏览器、Profile 与账号、容器独立、原有来源保留。由所有者要求实现共同扩展并沿用既有已选配置；首次选择仍是目标信息。 |
+| IB-EXT-01 / IB-NATIVE-01 | 修改后保留浏览器官方 Native Messaging、安装与权限边界。现代 360 新增候选主机登记及实验兼容标记，Chrome/Edge/Firefox 复用共同源码；依据所有者明确要求支持这些浏览器。Firefox 签名、浏览器用户手势、网站认证和未验收的兼容性是平台事实。未改变任务内授权，也未取得单次激活个人 Chrome 的例外许可。 |
+| IB-PAIR-01 / IB-PAUSE-01 | 已删除的手配 JSON 断点继续删除；保留原来源的自动配对、凭据保护与启停决定。不因接收器更换或浏览器识别回退解除原停用。 |
+| IB-ENTRY-01 / IB-VERIFY-01 | 修改后保留实际安装入口、静默准备和逐来源验证。#29：检测旧加载包运行资产，返回 reload_required；真正新建会话报 `BROWSER_RUNTIME_RELOAD_REQUIRED`，原 worker 存活时可取回原会话状态、关闭及相同创建回执。新聊天或来自已核验安装包的持久 stdio 恢复；#31：接收器前后元数据与 `/health` 实例核对，至多三次采样，失败报 `AUTH_RUNTIME_CHANGED`，稳定旧协议2接收服务标记 `identity_verified=false`。这些处理依据本次修复及原有真实读回、固定端口和禁止盲目重试的决定。 |
+| IB-CONTEXT-01 / IB-WRITE-01 / IB-BOUNDS-01 | 修改后保留原会话隔离、稳定请求与写操作授权。#25 增加可选 `trigger_selector`，同一操作监听真正 filechooser 后触发并核对目标 frame/input。仅报告文件选择完成，应用队列及送达必须独立核实；真实接收端身份、上传对象和外发授权仍按所有者原有任务范围执行。 |
+| IB-DOWNLOAD-01 / IB-TRACE-01 / IB-MEDIA-01 / IB-ADDON-01 / IB-DEV-01 / IB-SCRIPT-01 / IB-SCOPE-01 | 保留资源授权、加密及脱敏、容量、DRM、用户指定扩展/脚本、实验和实际验收的界限；本次未引入第三方资源或新增许可要求。 |
+
+新增包内人工审批 0、删除 0、最终包内人工审批 0，未决包内断点 0。个人浏览器的安装手势、签名与浏览器/Windows/宿主外部权限机制按其实际要求保留。所有者要求的真实 Chrome 加载仍受前台保护约定约束，个人配置尚待完成，不将此项视为新包内审批。真实应用上传尚未验收，本次观察到的应用目标身份不能与本机预定接收身份一致核对，因此未向该目标发送文件。#25 和 #28 保留原问题的实测与关闭条件，修复版本及全套测试结果本身不能替代验收。
+
+| AGENTS.md 同步审查 | 结论与依据 |
+|---|---|
+| 仓库根 `AGENTS.md` | 需修改，本批两个 MCP 的传输修复引入通用的二进制 UTF-8/LF 与非 ASCII 真实入口验证要求。浏览器 MCP 输出已按该要求修改，静默启动及测试路径规范继续覆盖当前浏览器改动。 |
+| `docs/templates/AGENTS.md` | 需修改，已加入浏览器扩展共享源码、两种生成 manifest、内核版本、实验兼容和平台签名手势边界，与 native.py 的检测、准备和现有来源选择流程一致。模板保持通用，无私有路径或连接地址。 |
+
+验证状态和实际范围见 `VALIDATION.json` 的 0.1.7 条目。最终全仓库结果见当前发行验证条目，真实安装入口属于发布后单独核验，保留旧版本验证记录；源码、市场发布、插件登记、当前会话加载、个人配置扩展加载及实际站点登录分别核对。
+
 # isolated-browser 0.1.5：Cookie 登录导入修复复核
 
 本次所有者明确要求修复 Chrome/Edge 的 Cookie 导入并验证、发布、安装。包内修复涵盖原始配对扩展到本机接收端、DPAPI快照及独立浏览器导入，不修改其他未决上传问题。版本 0.1.5，Chrome/Edge 和实验 Firefox 来源扩展版本 0.1.1；固定 Playwright-core 1.66.0 及原有许可证、依赖、加密实现不变。
@@ -139,3 +165,6 @@ Chromium 来源扩展 0.1.2 使用浏览器官方 Native Messaging；Windows 为
 最终包内新增人工审批门为 0；手配 JSON 断点已删除，未决 ID 为空。浏览器选择、平台加载手势和签名要求分别列明，没有将它们假称为已由代码绕过。源码发布、Codex 登记、扩展接入、个人站点登录和当前会话实际加载分别报告。
 
 AGENTS 同步复核：仓库根 `AGENTS.md` 无需修改，其当前用户配置、静默启动、保留数据和验证要求已覆盖本实现；`docs/templates/AGENTS.md` 需修改，已将浏览器首装规则改为多选、自动连接、零手配和就绪状态分离。两份文件均已最终对照；不将仓库模板变更自动应用到本机全局文件。验证事实与剩余限制记录于 `VALIDATION.json` 当前发行条目；未取得的真实个人来源迁移验收不得以临时浏览器夹具替代。
+
+
+最终冻结源码全库回归：546 项，540 通过，6 条件跳过，0 失败、0 错误。最终当前版验证见 VALIDATION.json 对应发行条目；发布后的原生登记和真实安装摘要单独核对，不声称现有宿主已热加载。

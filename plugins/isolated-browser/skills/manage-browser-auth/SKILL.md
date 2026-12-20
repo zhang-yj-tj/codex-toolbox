@@ -11,10 +11,10 @@ description: Guide the user in conversation to select browsers on first installa
 
 1. 首次安装后读取已核验插件的 `health`、MCP `setup`、`main.py --json onboarding-status` 或工具库管理器返回的 `browser_onboarding`。核对 `state`、`detected_browsers`、`selected_browsers`、扩展版本、已连接来源数及 `verification`。原生登记、本会话工具加载、扩展连接和实际导入验证分别核对。本插件 manifest 声明了此 onboarding Skill，若 Codex 宿主没有执行，在首次使用时补做。
 2. 尚未选择时，在对话中列出实际检测到、已安装且支持的常用浏览器，询问用户需要哪一个或多个。已明确选择的浏览器直接沿用。调用 `prepare_browser_connections(browsers)` 或在已核验插件包内运行 `python -B main.py --json prepare-native --browser chrome --browser edge` 这样的参数组合，仅传入用户实际选择的 ID。更新或修复按已保存 `selected_browsers` 重新准备新安装入口，已有来源和原选择继续使用，无需重新挑选或自动加入未选浏览器。逐条核对 `results`，编译器、未知注册冲突或检测失败按实际情况报告；单独查询和 verify 不触发准备操作。
-3. 在对话中列出每个已准备浏览器返回的实际 `extension_path`（绝对路径）和安装步骤。Chrome 用 `chrome://extensions`，Edge 用 `edge://extensions`，开启开发者模式并通过“加载已解压的扩展”选择该目录。Firefox（实验性）用 `about:debugging` 临时加载对应目录的 manifest.json，浏览器重启后需要重新加载。Firefox 长期安装要求签名发布，Brave 暂未支持自动接入。用户在自己的目标浏览器配置完成安装，浏览器权限及安装手势按平台实际要求处理。禁止强制安装、修改策略、Preferences 或绕过签名。
+3. 在对话中列出每个已准备浏览器返回的实际 `extension_path`（绝对路径）和安装步骤。Chrome 用 `chrome://extensions`，Edge 用 `edge://extensions`，开启开发者模式并通过“加载已解压的扩展”选择该目录。现代 360 安全浏览器 (`360se`) 和 360 极速浏览器 X (`360chromex`) 也使用相同的 Chromium 扩展，可尝试 `chrome://extensions`，需 Manifest V3 和 Chromium 120+。这两个 360 来源仍属实验性，原生接入尚未实机验证。Firefox（实验性，140+）用 `about:debugging` 临时加载生成的 Gecko 包 manifest.json，浏览器重启后需要重新加载，长期安装要求签名发布。传统 360 极速浏览器 (`360chrome`) 和 Brave 暂未支持自动接入。对应配置的浏览器权限及安装手势按平台实际要求处理。保留浏览器安全策略、Preferences 和签名限制。
 4. 扩展自动获得本机连接资料、登记独立来源并提交第一次认证快照，无需填写端口、密钥或复制配对 JSON。用户告知安装完成后，检查各选定浏览器的接入状态和 `auth_sources`，可对尚未出现的来源短时有限重查。调用 `verify_sources` MCP 或 `python -B main.py --json verify-sources`，插件逐个获取来源新认证快照、导入独立无头浏览器上下文、读回实际 Cookie 计数并关闭对应测试会话。已有当前版本验证回执自动复用。无需逐项请用户配置或批准导入验证。逐浏览器和逐来源报告通过、部分导入、失败、无 Cookie、等待接入等实际情况，不混用不同来源的 Cookie，不声称 Cookie 计数证明站点登录成功。若来源尚未接入或没有 Cookie，直接报告当前待处理状态。最后再读取 `onboarding-status` 或工具库管理器 verify 核对 `verification`。连接 `state=ready` 只表示已有首次认证同步，整体首装要同时完成独立的 Cookie 导入验证。
 
-准备命令在当前用户下只注册选定浏览器的 Native Messaging 主机和持久扩展目录，使用本机 `.NET Framework csc.exe` 编译，无额外下载。扩展文件按版本和摘要保存在隔离浏览器私有 HOME，使用实际 `extension_path`。旧 Codex 插件缓存清除时扩展目录仍保留，必要时对状态里原来的浏览器选择重新准备，使启动器绑定当前已安装入口。升级时查看扩展目录是否变化，按浏览器支持的方式加载新目录，保留已有来源。自定义 HOME 仅传入插件实际使用的本地路径。
+准备命令在当前用户下只注册选定浏览器的 Native Messaging 主机和持久扩展目录，使用本机 `.NET Framework csc.exe` 编译，无额外下载。`extension/` 是唯一源码，准备操作按浏览器生成适用的 manifest，Chrome、Edge、现代 360 共享同一 Chromium 路径，Firefox 生成 Gecko manifest 并共享脚本和选项页。扩展文件按版本和摘要保存在隔离浏览器私有 HOME，使用实际 `extension_path`。旧 Codex 插件缓存清除时扩展目录仍保留，必要时对状态里原来的浏览器选择重新准备，使启动器绑定当前已安装入口。升级时查看扩展目录是否变化，按浏览器支持的方式加载新目录，保留已有来源。自定义 HOME 仅传入插件实际使用的本地路径。
 
 更新会替换旧缓存时，也要交接仍引用旧目录的接收服务。先核对保存的接收实例、实际启动脚本和参数、同一 Windows 用户及进程启动时间，再在已授权更新中停止这个已核验实例；保留来源、配置和固定端口，新版本安装核验后通过其接收入口恢复。不能仅凭旧 `/health` 的协议兼容就认定其运行文件仍存在，也不能只依据 PID 文件停进程。不能核实身份时报告技术限制，保留数据，不操作其他聊天或用户进程。
 
@@ -29,6 +29,8 @@ Native Messaging 协议1只负责受授权扩展的本机连接，扩展将配�
 再次请求导入验收时可运行 `verify_sources` 指定来源 ID，或 CLI `verify-sources --source-id ID`。首次批次达到截止时，对回执中尚未实际测试的来源继续下一有限批次，避免遗漏用户已安装的来源；若返回忙，先读取已有验证状态，避免重复测试。已失败的测试按其实际原因报告，需要明确复验时传 `recheck=true` 或 `--recheck`。工具返回来源状态与实际导入计数，不包含 Cookie 值。
 
 `AUTH_SERVICE_UPGRADE_REQUIRED` 表示已有接收端协议不兼容，先核实对应本地服务，再重启为新版，保留原固定端口及配对。仅在用户已授权安装、更新、修复本插件或配置登录来源时执行准备及浏览器扩展安装流程。普通制作或上架不得操作本机插件。缺 Node、浏览器或本机编译器时报告实际前提，不自动下载执行任意程序。凭据、DPAPI、网络、端口等问题按真实错误诊断，保留原有数据。浏览器配置的选择属于业务输入，无额外总审批条件。
+
+`AUTH_RUNTIME_CHANGED` 表示接收端 PID、随机 instance、协议、版本、端口等运行记录在请求期间发生变化，或读取后与 health 始终不一致。接入端最多采样三次，错误后先核实原接收服务实际身份及状态，不能据此直接再起另一个接收器。稳定的旧协议2接收器可继续兼容，结果明确标记 `identity_verified=false`。如果本次 MCP 的 `health` 返回 `reload_required` 或准备、验证、同步报 `BROWSER_RUNTIME_RELOAD_REQUIRED`，需从已核验的新安装包恢复实际工具入口，原会话在原进程仍存活时可继续状态读回和清理。
 
 浏览操作见[独立浏览器接口](../browse-isolated/SKILL.md)。已有登录不重问；实际网站仍可能因为Cookie以外状态、到期或设备策略要求重新认证，不能承诺所有浏览器和网站无条件通用。
 

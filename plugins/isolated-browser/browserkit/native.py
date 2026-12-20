@@ -21,11 +21,18 @@ PROTOCOL = 1
 MAX_REQUEST = 16 * 1024
 FIREFOX_ID = 'isolated-browser-login@zhang-yj.local'
 EXTENSION_FILES = ('manifest.json', 'background.js', 'options.html', 'options.js')
+CHROME_HOST_ROOT = r'Software\Google\Chrome\NativeMessagingHosts'
+CHROMIUM_HOST_ROOTS = (r'Software\Chromium\NativeMessagingHosts', CHROME_HOST_ROOT)
+EXPERIMENTAL_BROWSERS = frozenset({'360se', '360chromex'})
+UNCONFIRMED_CORE_BROWSERS = frozenset({'360chrome'})
 BROWSERS = {
-    'chrome': ('Google Chrome', 'Google/Chrome/Application/chrome.exe', r'Software\Google\Chrome\NativeMessagingHosts', 'chrome://extensions'),
-    'edge': ('Microsoft Edge', 'Microsoft/Edge/Application/msedge.exe', r'Software\Microsoft\Edge\NativeMessagingHosts', 'edge://extensions'),
-    'firefox': ('Mozilla Firefox', 'Mozilla Firefox/firefox.exe', r'Software\Mozilla\NativeMessagingHosts', 'about:debugging#/runtime/this-firefox'),
-    'brave': ('Brave', 'BraveSoftware/Brave-Browser/Application/brave.exe', None, None),
+    'chrome': ('Google Chrome', ('Google/Chrome/Application/chrome.exe',), (CHROME_HOST_ROOT,), 'chrome://extensions'),
+    'edge': ('Microsoft Edge', ('Microsoft/Edge/Application/msedge.exe',), (r'Software\Microsoft\Edge\NativeMessagingHosts',), 'edge://extensions'),
+    'firefox': ('Mozilla Firefox', ('Mozilla Firefox/firefox.exe',), (r'Software\Mozilla\NativeMessagingHosts',), 'about:debugging#/runtime/this-firefox'),
+    '360se': ('360安全浏览器', ('360se6/Application/360se.exe', '360/360se6/Application/360se.exe'), CHROMIUM_HOST_ROOTS, 'chrome://extensions'),
+    '360chrome': ('360极速浏览器', ('360Chrome/Chrome/Application/360chrome.exe', '360/360Chrome/Chrome/Application/360chrome.exe'), (), None),
+    '360chromex': ('360极速浏览器X', ('360ChromeX/Chrome/Application/360ChromeX.exe', '360/360ChromeX/Chrome/Application/360ChromeX.exe'), CHROMIUM_HOST_ROOTS, 'chrome://extensions'),
+    'brave': ('Brave', ('BraveSoftware/Brave-Browser/Application/brave.exe',), (), None),
 }
 
 
@@ -35,27 +42,75 @@ def extension_id():
     return ''.join(chr(97 + int(c, 16)) for c in digest)
 
 
-def extension_dir(browser):
-    return ROOT / ('extension-firefox' if browser == 'firefox' else 'extension')
+def selectable_browsers():
+    return [browser for browser, (_, _, roots, _) in BROWSERS.items() if roots]
+
+
+def app_paths(executable):
+    """Discover custom installations using Windows' documented read-only App Paths."""
+    if os.name != 'nt':
+        return []
+    import winreg
+    key = r'Software\Microsoft\Windows\CurrentVersion\App Paths' + '\\' + executable
+    candidates = []
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        for view in (winreg.KEY_WOW64_32KEY, winreg.KEY_WOW64_64KEY):
+            try:
+                with winreg.OpenKey(hive, key, 0, winreg.KEY_READ | view) as handle:
+                    value, kind = winreg.QueryValueEx(handle, None)
+                if kind in (winreg.REG_SZ, winreg.REG_EXPAND_SZ) and isinstance(value, str):
+                    path = Path(os.path.expandvars(value.strip('"')))
+                    if re.fullmatch(r'[A-Za-z]:', path.drive) and path.is_absolute() and path.name.lower() == executable.lower():
+                        candidates.append(path)
+            except OSError:
+                continue
+    return candidates
 
 
 def detected_browsers():
     rows = []
-    for ident, (name, suffix, registry, url) in BROWSERS.items():
+    for ident, (name, suffixes, registry, url) in BROWSERS.items():
         candidates = []
+        executable = Path(suffixes[0]).name
         explicit = os.environ.get('ISOLATED_BROWSER_EXECUTABLE')
-        if explicit and Path(explicit).name.lower() == Path(suffix).name:
+        if explicit and Path(explicit).name.lower() == executable.lower():
             candidates.append(Path(explicit))
-        for base in ('PROGRAMFILES', 'PROGRAMFILES(X86)', 'LOCALAPPDATA'):
+        for base in ('PROGRAMFILES', 'PROGRAMFILES(X86)', 'LOCALAPPDATA', 'APPDATA'):
             if os.environ.get(base):
-                candidates.append(Path(os.environ[base]) / suffix)
-        path = next((str(plain(path)) for path in candidates if path.is_file()), None)
+                candidates.extend(Path(os.environ[base]) / suffix for suffix in suffixes)
+        candidates.extend(app_paths(executable))
+        path = None
+        for candidate in candidates:
+            # Registry/environment discovery must not probe network shares or
+            # let an unrelated linked or inaccessible candidate break setup.
+            if os.name == 'nt' and not re.fullmatch(r'[A-Za-z]:', candidate.drive):
+                continue
+            try:
+                candidate = plain(candidate)
+                if candidate.is_file():
+                    path = str(candidate)
+                    break
+            except (OSError, ValueError):
+                continue
         supported = bool(registry and os.name == 'nt')
-        instructions = ('打开 ' + url + '，启用开发者模式并加载已解压扩展。' if supported and ident != 'firefox' else
-                        '在 about:debugging 临时加载 manifest.json（重启需重新加载）；长期安装需要浏览器签名。' if supported else
-                        '此浏览器的自动接入尚未验证。')
+        if ident in UNCONFIRMED_CORE_BROWSERS:
+            compatibility = 'requires_modern_core'
+            instructions = '传统360极速浏览器13使用 Chromium 86；此扩展需要 Chromium 120 或更新内核和 Manifest V3。当前无法确认此产品路径的内核兼容性，暂不提供自动接入。'
+        elif supported and ident in EXPERIMENTAL_BROWSERS:
+            compatibility = 'experimental'
+            instructions = ('需要支持 Manifest V3 的 Chromium 120 或更新内核。打开扩展管理页（可尝试 ' + url +
+                            '），启用开发者模式并加载已解压扩展。原生消息适配尚未实机验证，请以实际同步结果为准。')
+        elif supported and ident == 'firefox':
+            compatibility = 'experimental'
+            instructions = '在 about:debugging 临时加载 manifest.json（重启需重新加载）；长期安装需要浏览器签名。'
+        elif supported:
+            compatibility = 'supported'
+            instructions = '打开 ' + url + '，启用开发者模式并加载已解压扩展。'
+        else:
+            compatibility = 'unsupported'
+            instructions = '此浏览器的自动接入尚未验证。'
         rows.append({'id': ident, 'display_name': name, 'installed': path is not None,
-                     'supported': supported, 'executable': path, 'extension_path': None,
+                     'supported': supported, 'compatibility': compatibility, 'executable': path, 'extension_path': None,
                      'install_instructions': instructions})
     return rows
 
@@ -66,9 +121,17 @@ def compiler_path():
                              windows / 'Microsoft.NET/Framework/v4.0.30319/csc.exe') if p.is_file()), None)
 
 
-def extension_payload(folder):
+def extension_payload(folder, *, browser=None):
     files = {name: plain(folder / name).read_bytes() for name in EXTENSION_FILES}
     manifest = json.loads(files['manifest.json'])
+    if browser == 'firefox':
+        # Gecko uses a background script and its own signing ID; all runtime assets stay shared.
+        manifest['background'] = {'scripts': [manifest['background']['service_worker']]}
+        manifest.pop('key')
+        manifest.pop('minimum_chrome_version')
+        manifest['browser_specific_settings'] = {'gecko': {'id': FIREFOX_ID, 'strict_min_version': '140.0',
+            'data_collection_permissions': {'required': ['authenticationInfo', 'browsingActivity']}}}
+        files['manifest.json'] = (json.dumps(manifest, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
     version = manifest['version']
     if not isinstance(version, str) or not re.fullmatch(r'\d+(?:\.\d+){1,3}', version):
         raise ValueError('NATIVE_EXTENSION_VERSION_INVALID')
@@ -86,7 +149,7 @@ def extension_destination(home, browser, version, digest):
 
 
 def prepare_extension(home, browser):
-    version, digest, files = extension_payload(extension_dir(browser))
+    version, digest, files = extension_payload(ROOT / 'extension', browser=browser)
     dest = extension_destination(home, browser, version, digest)
     for name, content in files.items():
         target = plain(dest / name)
@@ -133,8 +196,17 @@ class Registry:
                 self.reg.SetValueEx(handle, None, 0, self.reg.REG_SZ, value)
 
 
+def registry_keys(browser, namespace=HOST_NAMESPACE):
+    return tuple(root + '\\' + namespace + '.' + browser for root in BROWSERS[browser][2])
+
+
 def registry_key(browser, namespace=HOST_NAMESPACE):
-    return BROWSERS[browser][2] + '\\' + namespace + '.' + browser
+    return registry_keys(browser, namespace)[0]
+
+
+def registration_matches(registry, browser, namespace, manifest):
+    values = [registry.get(key) for key in registry_keys(browser, namespace)]
+    return bool(values) and all(entries and all(same_path(entry, str(manifest)) for entry in entries) for entries in values)
 
 
 def config_path(home):
@@ -209,7 +281,7 @@ def prepare_native(home, browsers, *, registry=None, host_namespace=HOST_NAMESPA
     if not re.fullmatch(r'[a-z0-9_]+(?:\.[a-z0-9_]+)+', host_namespace):
         raise ValueError('NATIVE_HOST_NAME_INVALID')
     choices = {row['id']: row for row in detected_browsers()}
-    if not browsers or any(browser not in choices or not choices[browser]['supported'] or not choices[browser]['installed'] for browser in browsers):
+    if not browsers or any(browser not in selectable_browsers() or browser not in choices or not choices[browser]['supported'] or not choices[browser]['installed'] for browser in browsers):
         raise ValueError('NATIVE_BROWSER_SELECTION_REQUIRED: select an installed, supported browser')
     registry = registry or Registry()
     results = []
@@ -219,9 +291,9 @@ def prepare_native(home, browsers, *, registry=None, host_namespace=HOST_NAMESPA
             try:
                 executable = choices[browser]['executable']
                 manifest = manifest_path(home, browser, host_namespace)
-                key = registry_key(browser, host_namespace)
-                existing = registry.get(key)
-                if (existing and (any(not same_path(item, str(manifest)) for item in existing) or not owned_manifest(manifest, browser, host_namespace))) or (manifest.exists() and not owned_manifest(manifest, browser, host_namespace)):
+                keys = registry_keys(browser, host_namespace)
+                existing = [item for key in keys for item in registry.get(key)]
+                if (existing and any(not same_path(item, str(manifest)) for item in existing)) or ((existing or manifest.exists()) and not owned_manifest(manifest, browser, host_namespace)):
                     raise ValueError('NATIVE_REGISTRATION_CONFLICT: existing native host must be inspected')
                 stamp = launcher_stamp(home, browser, host_namespace, executable)
                 launcher = manifest.parent / ('host-' + stamp + '.exe')
@@ -247,10 +319,13 @@ def prepare_native(home, browsers, *, registry=None, host_namespace=HOST_NAMESPA
                 new_manifest = host_manifest(browser, host_namespace, launcher)
                 try:
                     atomic(manifest, new_manifest)
-                    if not existing:
-                        registry.set(key, str(manifest))
-                    verified = registry.get(key)
-                    if not verified or any(not same_path(item, str(manifest)) for item in verified):
+                    for key in keys:
+                        current = registry.get(key)
+                        if any(not same_path(item, str(manifest)) for item in current):
+                            raise ValueError('NATIVE_REGISTRATION_CONFLICT')
+                        if not current:
+                            registry.set(key, str(manifest))
+                    if not registration_matches(registry, browser, host_namespace, manifest):
                         raise ValueError('NATIVE_REGISTRATION_READBACK_FAILED')
                     atomic(config_path(home), new_state)
                 except (ValueError, OSError):
@@ -280,8 +355,7 @@ def ready_registration(home, browser, record, registry, namespace):
                 Path(record['executable']).is_file() and read(manifest, None) == expected and
                 record['launcher_sha256'] == hashlib.sha256(launcher.read_bytes()).hexdigest() and
                 bool(ready_extension(home, browser, record)) and
-                bool(registry.get(registry_key(browser, namespace))) and
-                all(same_path(item, str(manifest)) for item in registry.get(registry_key(browser, namespace))))
+                registration_matches(registry, browser, namespace, manifest))
     except (KeyError, OSError, TypeError, ValueError):
         return False
 
@@ -327,7 +401,7 @@ def onboarding_status(home, *, registry=None, host_namespace=HOST_NAMESPACE):
 
 
 def connection(home, browser, namespace, stamp, caller, request):
-    if browser not in BROWSERS or not BROWSERS[browser][2]:
+    if browser not in selectable_browsers():
         raise ValueError('NATIVE_BROWSER_UNVERIFIED')
     record = config(home)['browsers'].get(browser, {})
     if (not record or not isinstance(stamp, str) or not re.fullmatch(r'[0-9a-f]{64}', stamp) or

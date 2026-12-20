@@ -1,5 +1,30 @@
 {
-  "status": "validated-for-marketplace",
+  "status": "validated-for-marketplace-with-documented-original-scenario-limits",
+  "release_0_2_3": {
+    "version": "0.2.3",
+    "issue": 30,
+    "focused_tests": {
+      "tests": 15,
+      "passed": 15
+    },
+    "full_repository_suite": {
+      "total": 546,
+      "passed": 540,
+      "skipped": 6,
+      "failures": 0,
+      "errors": 0,
+      "duration_seconds": 444.438,
+      "skip_scope": "Environment-dependent fixtures; full local log retained outside the public repository"
+    },
+    "final_installed_runtime_acceptance": {
+      "state": "separate_post_publication_operation",
+      "note": "This package records frozen source acceptance. Native registration, exact installed digest and fresh installed-entry checks are verified separately after publication; existing host processes are not claimed to hot-reload."
+    },
+    "stdio_protocol": "UTF-8 bytes; LF-delimited JSON-RPC, independent of Windows default pipe code page",
+    "package_manual_approval_gates_added": 0,
+    "remaining_decision_ids": [],
+    "note": "Final frozen source suite and actual stdio regression passed. Current Codex host hot reload is not verified."
+  },
   "python_tested": "3.12.10",
   "native_windows_shared": {
     "sessions": 2,
@@ -395,7 +420,10 @@
       "window_launched": false
     },
     "new_host_original_scenario_gui_acceptance": {
-      "cases": ["bridge_absent", "verified_synthetic_bridge_present"],
+      "cases": [
+        "bridge_absent",
+        "verified_synthetic_bridge_present"
+      ],
       "actual_shared_desktop_windows": 2,
       "actual_screenshots": 11,
       "post_repeated_screenshot_probes": 6,

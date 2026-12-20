@@ -34,9 +34,9 @@ class MemoryRegistry:
 
 
 def browser_fixture():
-    return [{'id': browser, 'display_name': name, 'installed': True, 'supported': bool(key),
+    return [{'id': browser, 'display_name': name, 'installed': True, 'supported': browser in native.selectable_browsers(),
              'executable': str(Path(sys.executable).resolve()), 'extension_path': None, 'install_instructions': ''}
-            for browser, (name, _, key, _) in native.BROWSERS.items()]
+            for browser, (name, _, _, _) in native.BROWSERS.items()]
 
 
 def native_frame(value):
@@ -54,9 +54,22 @@ def decode_frame(raw):
 class NativeOnboardingTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='browser-native-')
-        self.addCleanup(self.tmp.cleanup)
+        def cleanup():
+            # An exited .NET image can remain briefly locked by Windows or a
+            # scanner. Retry only this owned fixture; never ignore a failure.
+            deadline = time.monotonic() + 3
+            while True:
+                try:
+                    self.tmp.cleanup()
+                    return
+                except PermissionError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(.05)
+        self.addCleanup(cleanup)
         self.home = Path(self.tmp.name) / 'private'
         self.registry = MemoryRegistry()
+        self.detect_browsers = native.detected_browsers
         patcher = patch.object(native, 'detected_browsers', side_effect=browser_fixture)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -109,6 +122,116 @@ class NativeOnboardingTests(unittest.TestCase):
         self.assertEqual(self.registry.values[key], [r'C:\other\native-host.json'])
         self.assertEqual(self.registry.writes, 0)
 
+    def test_shared_extension_assets_and_family_specific_manifest(self):
+        records = {browser: native.prepare_extension(self.home, browser) for browser in native.selectable_browsers()}
+        chromium = records['chrome']
+        for browser in ['edge', '360se', '360chromex']:
+            self.assertEqual(records[browser], chromium)
+        firefox = records['firefox']
+        firefox_folder = Path(firefox['extension_path'])
+        chromium_folder = Path(chromium['extension_path'])
+        self.assertEqual(set(path.name for path in firefox_folder.iterdir()), set(native.EXTENSION_FILES))
+        for name in native.EXTENSION_FILES[1:]:
+            self.assertEqual((firefox_folder / name).read_bytes(), (chromium_folder / name).read_bytes())
+        ff_manifest = native.read(firefox_folder / 'manifest.json')
+        chrome_manifest = native.read(chromium_folder / 'manifest.json')
+        self.assertEqual(chrome_manifest['background'], {'service_worker': 'background.js'})
+        self.assertEqual(ff_manifest['background'], {'scripts': ['background.js']})
+        self.assertNotIn('key', ff_manifest)
+        self.assertNotIn('minimum_chrome_version', ff_manifest)
+        self.assertEqual(ff_manifest['browser_specific_settings']['gecko']['id'], native.FIREFOX_ID)
+        self.assertEqual(ff_manifest['version'], chrome_manifest['version'])
+        self.assertEqual(ff_manifest['permissions'], chrome_manifest['permissions'])
+        self.assertEqual(ff_manifest['host_permissions'], chrome_manifest['host_permissions'])
+        self.assertNotEqual(chromium['extension_sha256'], firefox['extension_sha256'])
+        self.assertEqual(native.ready_extension(self.home, 'firefox', firefox), str(firefox_folder))
+
+    def test_previous_firefox_extension_snapshot_remains_readable(self):
+        old_folder = Path(self.tmp.name) / 'old-firefox'
+        old_folder.mkdir()
+        _, _, files = native.extension_payload(PLUGIN / 'extension', browser='firefox')
+        manifest = json.loads(files['manifest.json'])
+        manifest['version'] = '0.1.2'
+        files['manifest.json'] = json.dumps(manifest).encode('utf-8')
+        files['background.js'] = b'// synthetic previous release background script'
+        for name, content in files.items():
+            (old_folder / name).write_bytes(content)
+        version, digest, _ = native.extension_payload(old_folder)
+        destination = native.extension_destination(self.home, 'firefox', version, digest)
+        destination.parent.mkdir(parents=True)
+        shutil.copytree(old_folder, destination)
+        record = {'extension_path': str(destination), 'extension_version': version, 'extension_sha256': digest}
+        self.assertEqual(native.ready_extension(self.home, 'firefox', record), str(destination))
+        current = native.prepare_extension(self.home, 'firefox')
+        self.assertNotEqual(current['extension_path'], str(destination))
+        self.assertEqual(native.ready_extension(self.home, 'firefox', record), str(destination))
+
+    def test_360_registration_checks_all_candidate_roots_and_preserves_other_browser_keys(self):
+        keys = native.registry_keys('360se')
+        chrome_key = native.registry_key('chrome')
+        self.registry.values[chrome_key] = [r'C:\other\chrome-native-host.json']
+        self.registry.values[keys[1]] = [r'C:\other\360-native-host.json']
+        result = self.prepare('360se')
+        self.assertEqual(result['results'][0]['error'], 'NATIVE_REGISTRATION_CONFLICT')
+        self.assertNotIn(keys[0], self.registry.values)
+        self.assertEqual(self.registry.writes, 0)
+        del self.registry.values[keys[1]]
+        result = self.prepare('360se')
+        self.assertTrue(result['results'][0]['registered'])
+        self.assertEqual(result['selected_browsers'], ['360se'])
+        self.assertEqual(result['ready_browsers'], ['360se'])
+        self.assertEqual(result['state'], 'awaiting_extension')
+        self.assertEqual(set(self.registry.values), {chrome_key, *keys})
+        self.assertEqual(self.registry.values[chrome_key], [r'C:\other\chrome-native-host.json'])
+        self.assertEqual(self.registry.writes, len(keys))
+        self.assertTrue(self.prepare('360se')['results'][0]['registered'])
+        self.assertEqual(self.registry.writes, len(keys))
+        self.assertEqual(self.compile_count, 1)
+
+    def test_360_interrupted_registration_can_be_retried(self):
+        first, second = native.registry_keys('360chromex')
+        original = self.registry.set
+
+        def fail_second(key, value):
+            if key == second:
+                raise OSError('synthetic registry failure')
+            original(key, value)
+
+        with patch.object(self.registry, 'set', side_effect=fail_second):
+            failed = self.prepare('360chromex')
+        self.assertFalse(failed['results'][0]['registered'])
+        self.assertEqual(failed['selected_browsers'], [])
+        self.assertIn(first, self.registry.values)
+        self.assertNotIn(second, self.registry.values)
+        self.assertTrue(self.prepare('360chromex')['results'][0]['registered'])
+        self.assertEqual(native.onboarding_status(self.home, registry=self.registry)['ready_browsers'], ['360chromex'])
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows browser paths and selection')
+    def test_360_detection_uses_product_executables_and_keeps_uncertain_core_unselectable(self):
+        base = Path(self.tmp.name)
+        paths = {'360se': base / 'Roaming/360se6/Application/360se.exe',
+                 '360chrome': base / 'Local/360Chrome/Chrome/Application/360chrome.exe',
+                 '360chromex': base / 'custom/360ChromeX.exe'}
+        for target in paths.values():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.touch()
+        with patch.object(native, 'detected_browsers', self.detect_browsers), patch.dict(os.environ, {
+                'APPDATA': str(base / 'Roaming'), 'LOCALAPPDATA': str(base / 'Local'),
+                'PROGRAMFILES': str(base), 'PROGRAMFILES(X86)': str(base), 'ISOLATED_BROWSER_EXECUTABLE': ''}), patch.object(
+                native, 'app_paths', side_effect=lambda name: [paths['360chromex']] if name.lower() == '360chromex.exe' else []):
+            rows = {row['id']: row for row in native.detected_browsers()}
+            for browser, target in paths.items():
+                self.assertTrue(rows[browser]['installed'])
+                self.assertEqual(rows[browser]['executable'], str(target.resolve()))
+            for browser in ['360se', '360chromex']:
+                self.assertTrue(rows[browser]['supported'])
+                self.assertEqual(rows[browser]['compatibility'], 'experimental')
+            self.assertFalse(rows['360chrome']['supported'])
+            self.assertEqual(rows['360chrome']['compatibility'], 'requires_modern_core')
+            with self.assertRaisesRegex(ValueError, 'NATIVE_BROWSER_SELECTION_REQUIRED'):
+                self.prepare('360chrome')
+            self.assertEqual(self.registry.writes, 0)
+
     def test_failed_upgrade_restores_previous_manifest_and_record(self):
         self.assertTrue(self.prepare('chrome')['results'][0]['registered'])
         previous = native.config(self.home)
@@ -151,11 +274,16 @@ class NativeOnboardingTests(unittest.TestCase):
         Sources(self.home).save(legacy)
         self.assertEqual(native.onboarding_status(self.home, registry=self.registry)['state'], 'ready')
         with patch.object(native, 'ensure', return_value={'port': 12345}):
-            self.prepare('chrome', 'edge', 'firefox')
+            self.prepare('chrome', 'edge', 'firefox', '360se', '360chromex')
             request = self.request()
             first = self.connect('chrome', request)['pairing']
             self.assertEqual(self.connect('chrome', request)['pairing'], first)
             self.assertNotEqual(self.connect('edge', request)['pairing']['source_id'], first['source_id'])
+            self.assertNotEqual(self.connect('360se', request)['pairing']['source_id'], first['source_id'])
+            self.assertNotEqual(self.connect('360chromex', request)['pairing']['source_id'], first['source_id'])
+            extension = Path(native.config(self.home)['browsers']['360se']['extension_path'])
+            for name in native.EXTENSION_FILES:
+                self.assertNotIn(first['secret'].encode(), (extension / name).read_bytes())
             self.assertNotEqual(self.connect('chrome', self.request())['pairing']['source_id'], first['source_id'])
             self.assertEqual(Sources(self.home).load(first['source_id'])['origin'], request['origin'])
             self.assertEqual(Sources(self.home).load(legacy['id']), legacy)
@@ -166,6 +294,10 @@ class NativeOnboardingTests(unittest.TestCase):
             self.assertEqual(len(Sources(self.home).list()), count)
             with self.assertRaisesRegex(ValueError, 'NATIVE_EXTENSION_UNAUTHORIZED'):
                 self.connect('chrome', request, ['chrome-extension://' + 'a' * 32 + '/'])
+            with self.assertRaisesRegex(ValueError, 'NATIVE_EXTENSION_UNAUTHORIZED'):
+                self.connect('360se', request, ['chrome-extension://' + 'a' * 32 + '/'])
+            with self.assertRaisesRegex(ValueError, 'NATIVE_BROWSER_UNVERIFIED'):
+                native.connection(self.home, 'unknown', native.HOST_NAMESPACE, 'a' * 64, [], request)
             with self.assertRaisesRegex(ValueError, 'NATIVE_REQUEST_EXPIRED'):
                 self.connect('chrome', self.request(stamp=1))
             firefox = self.request(origin='moz-extension://' + str(uuid.uuid4()))
@@ -212,6 +344,24 @@ class NativeOnboardingTests(unittest.TestCase):
         finally:
             daemon.terminate()
             daemon.wait(timeout=8)
+
+    @unittest.skipUnless(os.name == 'nt' and native.compiler_path(), 'Windows .NET Framework csc')
+    def test_real_360_launcher_refuses_a_different_ancestor_even_with_valid_extension_id(self):
+        browser_path = Path(self.tmp.name) / '360se.exe'
+        browser_path.touch()
+        rows = browser_fixture()
+        next(row for row in rows if row['id'] == '360se')['executable'] = str(browser_path.resolve())
+        with patch.object(native, 'detected_browsers', return_value=rows):
+            result = native.prepare_native(self.home, ['360se'], registry=self.registry)
+        self.assertTrue(result['results'][0]['registered'])
+        record = native.config(self.home)['browsers']['360se']
+        request = self.request()
+        denied = subprocess.run([record['launcher'], request['origin'] + '/', '--parent-window=0'],
+                                input=native_frame(request), capture_output=True, timeout=30,
+                                creationflags=subprocess.CREATE_NO_WINDOW)
+        self.assertEqual(decode_frame(denied.stdout), {'ok': False, 'error': 'NATIVE_BROWSER_UNVERIFIED'})
+        self.assertEqual(denied.stderr, b'')
+        self.assertEqual(Sources(self.home).list(), [])
 
     def test_cli_status_is_utf8_and_does_not_create_home(self):
         result = subprocess.run([sys.executable, '-B', str(PLUGIN / 'main.py'), '--home', str(self.home), '--json', 'onboarding-status'],
@@ -270,6 +420,93 @@ const send=type=>new Promise(resolve=>message({type},{id:api.runtime.id},resolve
         result = subprocess.run(['node', '-e', script, str(PLUGIN / 'extension/background.js')], capture_output=True, timeout=10,
                                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
         self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
+
+    @unittest.skipUnless(shutil.which('node'), 'JavaScript API fixture')
+    def test_shared_background_uses_gecko_scheme_and_bounded_chromium_native_discovery(self):
+        script = r'''
+const fs=require('fs'),vm=require('vm'),crypto=require('crypto');
+const source=fs.readFileSync(process.argv[1],'utf8');
+async function run(firefox){
+  const state={},calls=[],filters=[];
+  const origin=firefox?'moz-extension://de5e1caa-1ae0-4b64-8464-ef664beb1234/':'chrome-extension://'+'a'.repeat(32)+'/';
+  let message;
+  const noEvent=()=>({addListener:()=>{}});
+  const api={storage:{local:{get:async keys=>Object.fromEntries((Array.isArray(keys)?keys:[keys]).map(key=>[key,state[key]])),
+    set:async values=>Object.assign(state,values)}},cookies:{getAllCookieStores:async()=>[{id:'firefox-default'}],
+    getAll:async filter=>{filters.push(JSON.parse(JSON.stringify(filter)));return[]},onChanged:noEvent()},
+    alarms:{onAlarm:noEvent(),get:async()=>null,create:()=>{}},action:{onClicked:noEvent()},runtime:{id:'extension-fixture',
+    getURL:()=>origin,onStartup:noEvent(),onInstalled:noEvent(),onMessage:{addListener:f=>message=f},openOptionsPage:()=>{},
+    sendNativeMessage:async(name,request)=>{
+      const product=name.split('.').pop();calls.push(product);
+      if(!firefox){
+        if(product==='edge')throw Error('host not found');
+        if(product!=='360chromex')return {ok:false,error:'NATIVE_BROWSER_UNVERIFIED'};
+      }
+      return {ok:true,protocol:1,pairing:{endpoint:'http://127.0.0.1:12345',source_id:'a'.repeat(32),
+        secret:'synthetic-pairing-value'.repeat(3),store_id:firefox?'firefox-default':''}};
+    }}};
+  const otherApi={runtime:{getURL:()=>origin}};
+  const scope={chrome:firefox?otherApi:api,browser:firefox?api:otherApi,URL,setTimeout,clearTimeout,
+    AbortSignal,crypto:crypto.webcrypto,TextEncoder,btoa,navigator:{userAgent:'Chromium Edg/132'},
+    fetch:async()=>({ok:false,json:async()=>({error:'COOKIE_STORE_INVALID'})})};
+  vm.runInNewContext(source,scope);
+  const result=await new Promise(resolve=>message({type:'sync'},{id:api.runtime.id},resolve));
+  if(!state.pairing?.native||result.code!=='COOKIE_STORE_INVALID'||filters.length!==1)throw Error('incorrect shared API selection');
+  if(firefox){
+    if(calls.join(',')!=='firefox'||filters[0].storeId!=='firefox-default'||filters[0].firstPartyDomain!==null)
+      throw Error('incorrect Gecko native host or cookie filters');
+  }else{
+    if(calls.join(',')!=='edge,chrome,360se,360chromex'||'firstPartyDomain' in filters[0])
+      throw Error('incorrect Chromium native host or cookie filters');
+  }
+  if(JSON.stringify(filters[0].partitionKey)!=='{}')throw Error('partitioned-cookie filter missing');
+}
+(async()=>{await run(false);await run(true)})();
+'''
+        result = subprocess.run(['node', '-e', script, str(PLUGIN / 'extension/background.js')], capture_output=True, timeout=10,
+                                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+        self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
+
+
+class DiscoveryAndProtocolBoundaryTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == 'nt', 'Windows browser discovery boundary')
+    def test_unrelated_invalid_candidate_does_not_probe_unc_or_block_valid_browser(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            good = root / 'custom/chrome.exe'
+            good.parent.mkdir()
+            good.touch()
+            invalid = root / 'linked/chrome.exe'
+            unc = Path(r'\\unreachable.invalid\share\chrome.exe')
+            original_plain = native.plain
+            def checked(path):
+                self.assertNotEqual(path, unc, 'UNC path must be rejected before filesystem inspection')
+                if path == invalid:
+                    raise ValueError('Linked or junction paths are not supported')
+                return original_plain(path)
+            with patch.dict(os.environ, {key: str(root / 'absent') for key in
+                    ('PROGRAMFILES', 'PROGRAMFILES(X86)', 'LOCALAPPDATA', 'APPDATA')}
+                    | {'ISOLATED_BROWSER_EXECUTABLE': ''}), patch.object(native, 'app_paths',
+                    side_effect=lambda executable: [unc, invalid, good] if executable == 'chrome.exe' else []), \
+                    patch.object(native, 'plain', side_effect=checked):
+                rows = {row['id']: row for row in native.detected_browsers()}
+            self.assertEqual(rows['chrome']['executable'], str(good.resolve()))
+            self.assertFalse(rows['edge']['installed'])
+
+    def test_stdio_utf8_lf_is_independent_of_pipe_encoding(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary) / 'uncreated'
+            request = {'jsonrpc': '2.0', 'id': '浏览器初始化😀', 'method': 'initialize', 'params': {}}
+            process = subprocess.run([sys.executable, '-B', str(PLUGIN / 'main.py'), '--home', str(home), '--stdio'],
+                input=(json.dumps(request, ensure_ascii=False) + '\n').encode('utf-8'),
+                capture_output=True, timeout=15, env={**os.environ, 'PYTHONIOENCODING': 'gbk', 'PYTHONUTF8': '0'},
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+            self.assertEqual(process.returncode, 0, process.stderr)
+            self.assertEqual(process.stderr, b'')
+            self.assertTrue(process.stdout.endswith(b'\n'))
+            self.assertNotIn(b'\r\n', process.stdout)
+            self.assertEqual(json.loads(process.stdout.decode('utf-8'))['id'], request['id'])
+            self.assertFalse(home.exists())
 
 
 if __name__ == '__main__':

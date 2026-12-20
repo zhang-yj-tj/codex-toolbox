@@ -18,6 +18,28 @@ from .auth import Sources
 from .owned import ProcessJob
 
 ROOT = Path(__file__).resolve().parents[1]
+RUNTIME_ASSETS = ('main.py', 'worker.cjs', 'addons.cjs', 'media.cjs', 'auth-crypto.cjs',
+                  'browserkit/mpd.py', 'vendor/playwright.json', 'vendor/playwright-core.tgz')
+RELOAD_NOTICE = ('Loaded package runtime files are unavailable. Load the current verified installed plugin in a new Codex session, '
+                 'or use its declared python -B main.py --stdio entry in a separate task-owned MCP process. '
+                 'Close any existing owned sessions through their original MCP while it is still running.')
+
+
+def runtime_assets_status():
+    unavailable = []
+    for relative in RUNTIME_ASSETS:
+        try:
+            with plain(ROOT / relative).open('rb') as stream:
+                if not stream.read(1):
+                    unavailable.append(relative)
+        except (OSError, ValueError):
+            unavailable.append(relative)
+    return {'available': not unavailable, 'unavailable': unavailable}
+
+
+def require_runtime_assets():
+    if not runtime_assets_status()['available']:
+        raise ValueError('BROWSER_RUNTIME_RELOAD_REQUIRED: ' + RELOAD_NOTICE)
 
 
 def browser_path():
@@ -80,6 +102,7 @@ class Driver:
                 if self.process.poll() is not None:
                     raise ValueError('BROWSER_WORKER_EXITED: old sessions expired; no automatic action replay')
                 return
+            require_runtime_assets()
             executable = browser_path()
             node = os.environ.get('ISOLATED_BROWSER_NODE') or shutil.which('node')
             if not node or not executable:
@@ -87,7 +110,12 @@ class Driver:
             major = int(subprocess.check_output([node, '-p', 'process.versions.node.split(".")[0]'], timeout=5, text=True, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0).strip())
             if major < 20:
                 raise ValueError('Node.js >=20 required')
-            dependency = package(self.home)
+            try:
+                dependency = package(self.home)
+            except OSError:
+                require_runtime_assets()
+                raise
+            require_runtime_assets()
             namespace = self.home / 'sessions' / uuid.uuid4().hex
             namespace.mkdir(parents=True)
             atomic(namespace / '.gitignore', b'*\n')
@@ -118,6 +146,8 @@ class Driver:
                     waiter.put({'error': 'BROWSER_TRANSPORT_ENDED: inspect artifacts; no automatic replay'})
 
     def call(self, method, params, timeout=60):
+        if method in {'prepare_session', 'new_session'}:
+            require_runtime_assets()
         self.start()
         if method=='action' and params.get('action')=='fill' and re.search(r'pass|secret|token|otp|auth',params.get('selector',''),re.I) and len(params.get('value',''))>=4:
             with self.lock:
@@ -166,6 +196,14 @@ class Driver:
         return clean(redact(value))
 
     def new(self, *, _deadline=None, **params):
+        if not runtime_assets_status()['available']:
+            # A still-running worker may already have created this session.
+            # Preserve recovery of that receipt without allowing a fresh creation.
+            if self.process:
+                original = self.call('resume_creation', params, timeout=10)
+                if original.get('found'):
+                    return original['session']
+            require_runtime_assets()
         source_id = params.get('source_id')
         if source_id:
             deadline = time.monotonic() + 58

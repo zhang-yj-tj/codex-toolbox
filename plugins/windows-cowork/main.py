@@ -43,8 +43,13 @@ def dispatch(engine,name,args):validate(name,args);return getattr(engine,name)(*
 
 def serve(engine):
  output=threading.Lock()
+ # MCP messages are UTF-8 JSON lines, independent of the Windows pipe code page.
+ source=sys.stdin.buffer;destination=sys.stdout.buffer
  def emit(value):
-  with output:print(json.dumps(value,ensure_ascii=False),flush=True)
+  data=(json.dumps(value,ensure_ascii=False)+'\n').encode('utf-8')
+  with output:
+   destination.write(data)
+   destination.flush()
  def handle(request):
   ident=request.get('id');method=request.get('method')
   if ident is None:return
@@ -63,8 +68,9 @@ def serve(engine):
  # Bound queued requests as well as active workers. No single global current window.
  pending=threading.BoundedSemaphore(16)
  with ThreadPoolExecutor(max_workers=4) as pool:
-  for line in sys.stdin:
+  for raw in source:
    try:
+    line=raw.decode('utf-8')
     if len(line)>1000000:raise ValueError('MCP request too large')
     request=json.loads(line)
     if not isinstance(request,dict) or request.get('jsonrpc')!='2.0' or not isinstance(request.get('method'),str):raise ValueError('Invalid JSON-RPC request')

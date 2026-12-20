@@ -226,11 +226,11 @@
     },
     {
       "id": "isolated-browser",
-      "version": "0.1.6",
+      "version": "0.1.7",
       "title": "我的隔离浏览器",
       "description": "普通网页导航、阅读、填表和截图优先入口；多聊天隔离、选定登录复用、网络调试、视频流及指定扩展脚本。",
       "path": "plugins/isolated-browser",
-      "sha256": "3c2d008a480e640ee6fc8240f947e5de96d98037b7b7e71aea33b7e7cda9b7b2",
+      "sha256": "ce78e1162aecb535ba528fe7682b50f996873ef2e29e247caf2c25167f39b22e",
       "platforms": [
         "windows"
       ],
@@ -238,11 +238,11 @@
     },
     {
       "id": "windows-cowork",
-      "version": "0.2.2",
+      "version": "0.2.3",
       "title": "Windows 共用控制器（实验版）",
       "description": "多聊天窗口租约、后台控件与合作式 Tk 宿主；诊断管理员窗口权限，支持单次标准 UAC 原生操作，保留未知回执与前台保护。",
       "path": "plugins/windows-cowork",
-      "sha256": "0b6b41eb260c9bf992df7fd2bb515ed5ab4fd4d2b6be06e8ad77f4d324395f37",
+      "sha256": "7e54d527aabd53b55328efc09185b45968cd390191931381e562cc708e317a58",
       "platforms": [
         "windows"
       ],

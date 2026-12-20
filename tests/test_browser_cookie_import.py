@@ -2,7 +2,9 @@
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import json
+import io
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -13,7 +15,7 @@ PLUGIN = Path(__file__).resolve().parents[1] / 'plugins/isolated-browser'
 sys.path.insert(0, str(PLUGIN))
 from browserkit.auth import Sources, accept_snapshot, ensure, validate_cookies
 from browserkit.runtime import Driver
-from browserkit.state import lease
+from browserkit.state import atomic, lease, read
 
 
 def row(**changes):
@@ -89,8 +91,86 @@ class CookieSnapshotTests(unittest.TestCase):
                 start.assert_not_called()
                 response.update(version='0.1.6', snapshot_protocol=2)
                 opener.return_value.open.return_value = Response(response)
-                self.assertEqual(ensure(home)['version'], '0.1.6')
+                compatible = ensure(home)
+                self.assertEqual(compatible['version'], '0.1.6')
+                self.assertFalse(compatible['identity_verified'])
                 start.assert_not_called()
+
+    def test_ensure_rechecks_metadata_replaced_during_health(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            path = home / 'auth-runtime.json'
+            old = {'service': 'isolated-browser-auth', 'version': '0.1.6', 'snapshot_protocol': 2,
+                   'port': 15432, 'pid': 1001}
+            new = old | {'pid': 1002}
+            health = {key: old[key] for key in ('service', 'version', 'snapshot_protocol')}
+            atomic(path, old)
+            def replaced_during_probe(*_, **__):
+                atomic(path, new)
+                return io.StringIO(json.dumps(health))
+            with patch('browserkit.auth.urllib.request.build_opener') as opener, patch('browserkit.auth.subprocess.Popen') as start:
+                opener.return_value.open.side_effect = replaced_during_probe
+                result = ensure(home)
+                self.assertEqual(result['pid'], read(path)['pid'])
+                self.assertEqual(result['pid'], 1002)
+                self.assertEqual(opener.return_value.open.call_count, 2)
+                self.assertFalse(result['identity_verified'])
+                start.assert_not_called()
+
+    def test_ensure_rejects_unstable_receiver_and_reused_pid_with_another_instance(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            path = home / 'auth-runtime.json'
+            old = {'service': 'isolated-browser-auth', 'version': '0.1.7', 'snapshot_protocol': 2,
+                   'port': 15432, 'pid': 1001, 'instance': 'a' * 32}
+            new = old | {'instance': 'b' * 32}
+            atomic(path, old)
+            with patch('browserkit.auth.urllib.request.build_opener') as opener, patch('browserkit.auth.subprocess.Popen') as start:
+                opener.return_value.open.side_effect = lambda *_, **__: io.StringIO(json.dumps(new))
+                with self.assertRaisesRegex(ValueError, 'AUTH_RUNTIME_CHANGED'):
+                    ensure(home)
+                self.assertEqual(opener.return_value.open.call_count, 3)
+                self.assertEqual(read(path), old)
+                def replace(*_, **__):
+                    atomic(path, new)
+                    return io.StringIO(json.dumps(new))
+                opener.return_value.open.side_effect = replace
+                result = ensure(home)
+                self.assertEqual(result['instance'], new['instance'])
+                self.assertTrue(result['identity_verified'])
+                start.assert_not_called()
+
+    def test_real_receiver_identity_matches_health_after_same_port_restart(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+            def launch(port):
+                process = subprocess.Popen([sys.executable, '-B', str(PLUGIN / 'main.py'), '--home', str(home),
+                                            '--auth-daemon', '--port', str(port)], stdin=subprocess.DEVNULL,
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags)
+                try:
+                    for _ in range(100):
+                        self.assertIsNone(process.poll(), 'owned receiver exited before ready')
+                        metadata = read(home / 'auth-runtime.json', {})
+                        if metadata.get('pid') == process.pid:
+                            break
+                        time.sleep(.05)
+                    else:
+                        self.fail('owned receiver did not publish its runtime metadata')
+                    result = ensure(home)
+                    self.assertTrue(result['identity_verified'])
+                    self.assertEqual(result['instance'], metadata['instance'])
+                    self.assertEqual(result['pid'], process.pid)
+                    self.assertEqual(result['port'], metadata['port'])
+                    return result
+                finally:
+                    if process.poll() is None:
+                        process.terminate()  # exact Popen handle created above
+                    process.wait(timeout=10)
+            first = launch(0)
+            restarted = launch(first['port'])
+            self.assertEqual(restarted['port'], first['port'])
+            self.assertNotEqual(restarted['instance'], first['instance'])
 
     def test_retry_resumes_original_creation_without_reopening_source(self):
         with tempfile.TemporaryDirectory() as td:

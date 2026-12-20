@@ -73,6 +73,64 @@ if(readCount!==1)throw Error('cookies were read for a non-loopback pairing');con
             self.assertEqual(rows[1]['serverInfo']['version'], expected)
             self.assertFalse(home.exists())
 
+    def test_loaded_mcp_reports_deleted_package_and_verified_entry_recovers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            copied = root / 'copied-package'
+            home = root / 'state'
+            shutil.copytree(PLUGIN, copied, ignore=shutil.ignore_patterns('__pycache__'))
+            flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+            proc = subprocess.Popen([sys.executable, '-B', str(copied / 'main.py'), '--home', str(home), '--stdio'],
+                                    cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    creationflags=flags)
+            index = 0
+            def send(method, params):
+                nonlocal index
+                index += 1
+                proc.stdin.write((json.dumps({'jsonrpc': '2.0', 'id': index, 'method': method, 'params': params}) + '\n').encode())
+                proc.stdin.flush()
+                row = json.loads(proc.stdout.readline())
+                self.assertEqual(row['id'], index)
+                return row['result']
+            def call(name):
+                return send('tools/call', {'name': name, 'arguments': {}})
+            try:
+                send('initialize', {'protocolVersion': '2025-11-25'})
+                before = json.loads(call('health')['content'][0]['text'])
+                self.assertTrue(before['runtime_assets']['available'])
+                self.assertEqual(copied.resolve(), root / 'copied-package')
+                shutil.rmtree(copied)
+                after = json.loads(call('health')['content'][0]['text'])
+                self.assertEqual(after['version'], before['version'])
+                self.assertEqual(after['browser_available'], before['browser_available'])
+                self.assertEqual(after['node_available'], before['node_available'])
+                self.assertEqual(after['state'], 'reload_required')
+                self.assertFalse(after['runtime_assets']['available'])
+                self.assertIn('worker.cjs', after['runtime_assets']['unavailable'])
+                self.assertFalse(after['session_creation_available'])
+                self.assertIn('--stdio', after['recovery'])
+                result = call('prepare_session')
+                self.assertTrue(result['isError'])
+                self.assertTrue(result['content'][0]['text'].startswith('BROWSER_RUNTIME_RELOAD_REQUIRED:'))
+                self.assertFalse(home.exists())
+            finally:
+                proc.stdin.close()
+                try:
+                    proc.wait(timeout=10)
+                finally:
+                    if proc.poll() is None:
+                        proc.terminate();proc.wait(timeout=10)
+                    proc.stdout.close();proc.stderr.close()
+            request = {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call', 'params': {'name': 'health', 'arguments': {}}}
+            initialize = {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-11-25'}}
+            recovered = subprocess.run([sys.executable, '-B', str(PLUGIN / 'main.py'), '--home', str(home), '--stdio'],
+                                       input='\n'.join(map(json.dumps, (initialize, request))) + '\n', text=True, encoding='utf-8',
+                                       capture_output=True, timeout=10, creationflags=flags)
+            self.assertEqual(recovered.returncode, 0)
+            rows = {row['id']: row['result'] for row in map(json.loads, recovered.stdout.splitlines())}
+            self.assertTrue(json.loads(rows[2]['content'][0]['text'])['runtime_assets']['available'])
+            self.assertFalse(home.exists())
+
     def test_snapshot_validation_and_common_secret_redaction(self):
         row = {'name': 'session', 'value': 'synthetic-fixture-secret', 'domain': 'localhost', 'path': '/', 'secure': False}
         self.assertEqual(validate_cookies([row]), [row])
@@ -449,6 +507,92 @@ class IsolatedBrowserTests(unittest.TestCase):
         har = json.loads(Path(capture['har_path']).read_text())
         self.assertEqual(har['log']['version'], '1.2')
         self.assertNotIn('synthetic-form-secret', json.dumps(har))
+
+    def test_application_filechooser_preserves_original_session_and_deduplicates(self):
+        session = self.session()
+        other = self.session()
+        payload = self.base / 'file-picker-fixture.txt'
+        payload.write_text('synthetic upload', encoding='utf-8')
+        html = '''<button id="pick">Choose file</button><button id="none">No picker</button>
+                  <input id="file" type="file" hidden><input id="ordinary" type="file">'''
+        setup = '''(() => {
+          const input=document.querySelector('#file'), connection={ready:true};
+          window.fixture = {session:null,picks:0,cancels:0,changes:0,queue:[],ordinary:0};
+          document.querySelector('#pick').onclick=()=>{fixture.picks++;fixture.session=connection;input.click();};
+          input.oncancel=()=>{fixture.cancels++;fixture.session=null;};
+          input.onchange=()=>{fixture.changes++;const selected=fixture.session;fixture.session=null;
+            if(selected===connection && connection.ready && input.files.length)fixture.queue.push(input.files[0].size);
+            input.value='';};
+          document.querySelector('#ordinary').onchange=()=>fixture.ordinary++;
+        })()'''
+        for current in (session, other):
+            self.call('evaluate', current, request_id='setup-picker', expression='document.body.innerHTML='+json.dumps(html)+';'+setup)
+        def state(current, request_id, **args):
+            return self.call('evaluate', current, request_id=request_id, **args, expression='({picks:fixture.picks,cancels:fixture.cancels,changes:fixture.changes,queue:fixture.queue,files:document.querySelector("#file").files.length,ordinary:fixture.ordinary})')['value']
+        upload = {'action': 'upload', 'selector': '#file', 'files': [str(payload)]}
+        direct = self.call('action', session, request_id='direct', **upload)
+        self.assertEqual(direct['upload']['mode'], 'direct_input')
+        self.assertEqual(state(session, 'direct-state')['queue'], [])
+        self.call('action', session, request_id='split-click', action='click', selector='#pick')
+        self.assertEqual(state(session, 'split-click-state')['cancels'], 1)
+        self.call('action', session, request_id='split-upload', **upload)
+        self.assertEqual(state(session, 'split-state')['queue'], [])
+        args = {**upload, 'trigger_selector': '#pick', 'request_id': 'atomic-upload'}
+        with ThreadPoolExecutor(2) as pool:
+            results = [future.result() for future in [pool.submit(self.call, 'action', session, **args),
+                                                       pool.submit(self.call, 'action', session, **args)]]
+        self.assertTrue(results[0] == results[1], 'duplicate upload did not return the same receipt')
+        self.assertEqual(results[0]['upload']['state'], 'selection_completed')
+        self.assertEqual(results[0]['upload']['queue_state'], 'unverified')
+        self.assertEqual(results[0]['upload']['delivery_state'], 'unverified')
+        selected = state(session, 'atomic-state')
+        self.assertEqual(selected['queue'], [payload.stat().st_size])
+        self.assertEqual(selected['files'], 0)
+        self.assertEqual(selected['picks'], 2)
+        with self.assertRaisesRegex(ValueError, 'FILE_CHOOSER_TARGET_MISMATCH'):
+            self.call('action', session, **{**args, 'request_id': 'wrong-input', 'selector': '#ordinary'})
+        with self.assertRaisesRegex(ValueError, 'FILE_CHOOSER_NOT_OBSERVED'):
+            self.call('action', session, **{**args, 'request_id': 'no-picker', 'trigger_selector': '#none'})
+        self.call('action', session, **{**upload, 'request_id': 'ordinary', 'selector': '#ordinary'})
+        after = state(session, 'final-state')
+        self.assertEqual(after['ordinary'], 1)
+        self.assertEqual(after['queue'], selected['queue'])
+        self.assertEqual(state(other, 'other-state')['queue'], [])
+        # A frame-bound choice selects exactly its own original input.
+        self.call('evaluate', other, request_id='add-frame', expression='''(async()=>{const frame=document.createElement('iframe');
+          frame.name='picker-frame';document.body.append(frame);frame.contentDocument.body.innerHTML='''+json.dumps(html)+''';
+          frame.contentWindow.eval('''+json.dumps(setup)+''');})()''')
+        frames = self.call('snapshot', other, request_id='frames')['frames']
+        frame_id = next(frame['frame_id'] for frame in frames if frame['name'] == 'picker-frame')
+        self.call('action', other, **{**args, 'request_id': 'frame-upload', 'frame_id': frame_id})
+        self.assertEqual(state(other, 'frame-state', frame_id=frame_id)['queue'], [payload.stat().st_size])
+        self.assertEqual(state(other, 'other-main-state')['queue'], [])
+
+    def test_existing_worker_recovers_creation_receipt_and_closes_after_package_removal(self):
+        with tempfile.TemporaryDirectory(dir=self.base) as temp:
+            root = Path(temp).resolve()
+            copied = root / 'copied-package'
+            shutil.copytree(PLUGIN, copied, ignore=shutil.ignore_patterns('__pycache__'))
+            driver = Driver(root / 'state')
+            try:
+                with patch('browserkit.runtime.ROOT', copied):
+                    ticket = driver.call('prepare_session', {})['session_ticket']
+                    args = {'session_ticket': ticket, 'request_id': 'existing', 'headless': True}
+                    first = driver.new(**args)
+                    cap = self.cap(first)
+                    unused = driver.call('prepare_session', {})['session_ticket']
+                    self.assertEqual(copied.resolve(), root / 'copied-package')
+                    shutil.rmtree(copied)
+                    with self.assertRaisesRegex(ValueError, 'BROWSER_RUNTIME_RELOAD_REQUIRED'):
+                        driver.call('prepare_session', {})
+                    with self.assertRaisesRegex(ValueError, 'BROWSER_RUNTIME_RELOAD_REQUIRED'):
+                        driver.new(session_ticket=unused, request_id='fresh', headless=True)
+                    self.assertTrue(self.cap(driver.new(**args)) == cap, 'original creation receipt was not recovered')
+                    self.assertFalse(driver.call('session_status', cap)['closed'])
+                    self.assertTrue(driver.call('close_session', cap)['closed'])
+                    self.assertTrue(driver.call('close_session', cap)['closed'])
+            finally:
+                driver.close()
 
     def test_download_cross_origin_does_not_forward_observed_bearer(self):
         s = self.session();self.navigate(s)

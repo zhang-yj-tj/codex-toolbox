@@ -1,4 +1,10 @@
-# isolated-browser 0.1.6 首次扩展配置与自动接入
+# isolated-browser 0.1.7
+
+登录来源扩展升级至 0.1.3。`extension/` 是唯一 JavaScript/HTML 实现，准备时按浏览器生成适用的 manifest。Chrome、Edge 和现代 360 浏览器共享 Chromium 包（Manifest V3，内核至少 120）。Firefox 使用同一脚本和页面的 Gecko 包（140+）。具体兼容性和安装步骤见下文。
+
+本次修复上传时的原生文件选择器（#25）、已加载 MCP 的运行文件丢失诊断（#29）和登录接收服务身份读回（#31）。上传回执中的 `selection_completed` 只表示浏览器完成文件选择，应用入队和实际送达需独立核实。`health.state=reload_required` 表示当前已加载包的必要运行文件缺失，新建会话不可用。接收服务更换过程中若无法取得一致身份，报告 `AUTH_RUNTIME_CHANGED` 并保留原连接和快照。各项实测范围见 [验证记录](VALIDATION.json)。
+
+# isolated-browser 0.1.6 首次扩展配置与自动接入（历史）
 
 首次安装时，插件在 Codex 对话中列出检测到的常用浏览器，由用户选择一个或多个。准备完成后，插件在对话中给出各浏览器的扩展安装目录。在选定配置中安装登录来源扩展 0.1.2，扩展通过 Native Messaging 自动连接并同步，无需填写配对资料。安装后插件逐个验证来源的 Cookie 导入，分别报告实际连接及导入结果。工具库管理器同时保留原生插件登记状态。
 
@@ -31,11 +37,19 @@ Issue #7：CDP 指标同步到 Playwright 并在截图后恢复；清除还原�
 ## 登录复用
 
 1. 在对话中选择有权接入且已检测到的浏览器，可选择一个或多个。插件仅准备实际选定的浏览器，将各个已准备的持久扩展目录发给用户。
-2. Chrome/Edge 在目标配置中打开 `chrome://extensions` 或 `edge://extensions`，启用开发者模式并选择“加载已解压的扩展”，使用插件在对话中提供的目录。每个需要复用的浏览器配置都分别安装一次。Firefox 可在 `about:debugging` 临时加载其扩展目录的 manifest.json，长期安装须签名。
+2. 在选定配置中打开对应浏览器的扩展管理入口，使用插件返回的 `extension_path` 安装扩展。每个需要复用的浏览器配置分别安装一次。按下表的版本、入口和浏览器权限要求操作。
 3. 安装后扩展自动接入本机接收服务，在 Cookie 变化或定时任务中同步。可在扩展图标打开的状态页查看首次同步及立即同步。扩展连接后无需手动填写端口、密钥或配对 JSON。
 4. 回到对话告知安装完成，插件有限等待所选来源接入，逐个尝试在独立无头会话中导入新 Cookie 并读回实际结果，然后关闭测试会话。成功、部分导入、失败、无 Cookie 或等待扩展接入分别报告。导入通过不能证明目标网站的实际登录成功。
 
-Chrome/Edge 使用同一 Chromium 扩展包，Firefox 是实验性来源，临时加载后重启需重新加载，长期安装需签名发布。Brave 暂未支持自动接入。浏览器自身的扩展安装及权限步骤、网站认证仍需完成。扩展通过浏览器官方 Cookie API 读取其配置中已授权的域，不读取密码库或绕过 App-Bound Encryption、其他 Windows 账号或浏览器权限。其他账号须在各自配置中分别登录和授权。Cookie 以外的设备绑定、SSO、验证码、localStorage/IndexedDB 或通行密钥状态可能影响目标网站登录。
+| 登录来源 | 扩展及安装入口 | 兼容状态 |
+|---|---|---|
+| Chrome (`chrome`) | Chromium 包，`chrome://extensions`，开启开发者模式并加载已解压扩展 | Chromium 120+ / Manifest V3 |
+| Edge (`edge`) | 同一 Chromium 包，`edge://extensions`，开启开发者模式并加载已解压扩展 | Chromium 120+ / Manifest V3 |
+| Firefox (`firefox`) | 生成的 Gecko 包，在 `about:debugging` 临时加载 manifest.json，重启需重新加载，永久安装需签名 | Gecko 140+，原生连接尚无实机验收，实验性 |
+| 360 安全浏览器 (`360se`) / 360 极速浏览器 X (`360chromex`) | 同一 Chromium 包，可尝试 `chrome://extensions`，开启开发者模式并加载已解压扩展 | 仅现代 Chromium 120+ / Manifest V3，原生连接尚无实机验收，实验性 |
+| 传统 360 极速浏览器 (`360chrome`) / Brave | 暂未提供自动接入 | 传统 360 内核兼容性无法确认 |
+
+浏览器自身的扩展安装及权限步骤、网站认证仍需完成。扩展通过浏览器官方 Cookie API 读取其配置中已授权的域，不读取密码库、其他 Windows 账号的资料，也不绕过 App-Bound Encryption 或浏览器权限。其他账号须在各自配置中分别登录和授权。Cookie 以外的设备绑定、SSO、验证码、localStorage/IndexedDB 或通行密钥状态可能影响目标网站登录。
 
 首次自动接入为每份扩展的独立浏览器配置生成随机 UUID，按浏览器和 UUID 重用相同来源，多个配置之间不合并。已有扩展保留的旧配对继续使用。认证快照传输使用 AES-GCM 加密和 HMAC 接收端身份回执，落盘使用 DPAPI。Native Messaging 只向当前授权扩展返回本机连接资料，即使端口被别的程序占用，HTTP 同步也不会发送明文 Cookie 或配对密钥。30 秒周期及 Cookie 变化后自动同步，离线或超时保留上次快照并显示时间，新会话等待新认证快照。扩展状态页可以暂停同步和主动恢复。用户也可在对话中明确要求停用或启用来源，插件用 `set_source_enabled` 处理。暂停及服务端停用状态会持久保存，均不会自动恢复，旧快照保留。
 
@@ -48,6 +62,8 @@ Chrome/Edge 使用同一 Chromium 扩展包，Firefox 是实验性来源，临�
 - 协议发到本会话拥有的浏览器，支持其实际CDP域，如DOM/CSS/Network/Runtime/Debugger/Profiler/Storage等；并非每个浏览器版本或DevTools界面项都已实测。
 - 任意文件类型的授权HTTP(S)下载，包括媒体、exe、zip和安装构件。浏览器原生下载和后台流式下载均保存文件，不执行；跨源不转发原Bearer，可用network_id下载签名URL而不暴露签名。save_response保存已捕获body，不重放POST。
 - 完整敏感抓包以当前Windows用户DPAPI加密JSON保存，普通输出掩码认证字段。DOM/下载等私密产物可能含用户数据，不自动提交Git或上传。
+
+文件上传使用 `action(action="upload", selector, files, request_id, ...)`。普通文件输入可直接设置文件。网站通过独立按钮打开原生选择器时，还应传 `trigger_selector`，同一次调用先等待原生 `filechooser` 再点击按钮，核对选择器属于指定输入及 frame 后设置文件。遇到超时或不确定回执先检查原请求及网页状态。上传成功回执只有 `upload.state=selection_completed`，`queue_state` 与 `delivery_state` 初始为 `unverified`。网站可能在选完后清空 input，因此需要从待发送队列、实际请求和送达回执核实业务进度。
 
 抓的是隔离浏览器的开发者协议信息，不是机器上所有进程的TCP/UDP。最多保留10000条请求、单body默认16MiB、body总缓存256MiB，超限/不可用明确标记；流式下载不按文件扩展名或该body缓存上限截断。CDP事件、WebSocket/SSE有独立日志，事件内存窗口1000条。长流、缓存、服务工作线程和浏览器协议支持可能限制可见信息；可以按需用CDP定位，不能承诺捕获任何环境的所有字节。
 
@@ -83,6 +99,8 @@ python -B main.py --json verify-sources
 前两项只读检查环境和接入状态。第三项示例仅用于已经选定 Chrome、Edge 的配置或修复任务，准备所选浏览器的当前用户 Native Messaging 主机和持久扩展文件，首次也可用 MCP `prepare_browser_connections` 代为准备。更新后根据已保存的浏览器选择执行准备，不自动增加其他浏览器。第四项在扩展安装后由插件自动逐个验证来源，MCP 对应 `verify_sources`，已有当前版本的验证回执可复用。可在需要时指定来源或重新验证。扩展安装和首次权限依浏览器实际流程完成。`selection_required`、`awaiting_extension`、`browser_unavailable` 均表示扩展接入尚未就绪，`state=ready` 表示选定来源完成首次认证同步或已有旧配对来源。独立的 `verification` 报告 Cookie 导入验证状态，两项均就绪才完成首装验收，新会话仍读取实时快照。
 
 Codex通过main.py --stdio调用。先prepare_session，再new_session，后续每个操作带自己的session_id/session_key，写操作使用稳定request_id。超时查原状态，不盲目重发；close_session可优先终止该会话并保留文件。
+
+`health` 同时检查当前包的必要运行文件、Node 和浏览器。`state=reload_required`、`runtime_assets.available=false` 或 `BROWSER_RUNTIME_RELOAD_REQUIRED` 表示旧 MCP 进程引用的包已缺文件。已经运行的原会话可在原进程仍可用时查询、关闭，已成功创建的同一票据和请求也可读回。新建会话使用新聊天加载当前已核验的安装包，或连接该安装包 `mcp.json` 声明的持久 `python -B main.py --stdio` 入口，保有本聊天独立能力。若接收服务回执 `AUTH_RUNTIME_CHANGED`，检查原服务身份和端口后再恢复；旧协议 2 接收服务若只具备稳定的旧元数据，会明确提供 `identity_verified=false`。
 
 固定包和本机Chrome上的合成HTTP/WS测试已覆盖并发进程、登录快照/存储/关闭隔离、相同名称不同票据、来源加密/Origin限制、网络/CDP/DOM/截图、任意文件类型及重复提交/下载。实际个人浏览器扩展安装、真实站点登录迁移、Firefox签名与宿主原生安装仍待首次使用验收；测试不读取真实Cookie或更改本机配置。详细来源和断点见UPSTREAM.json、IMPORT_REVIEW.md。
 

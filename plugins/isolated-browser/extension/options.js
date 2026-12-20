@@ -1,5 +1,6 @@
 'use strict';
-const api=globalThis.browser||globalThis.chrome;
+const isFirefox=(globalThis.browser||globalThis.chrome).runtime.getURL('').startsWith('moz-extension://');
+const api=isFirefox?(globalThis.browser||globalThis.chrome):(globalThis.chrome||globalThis.browser);
 const status=document.getElementById('status'),sync=document.getElementById('sync'),pause=document.getElementById('pause');
 let pending=false;
 function describe(result){

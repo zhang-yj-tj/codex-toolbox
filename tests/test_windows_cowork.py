@@ -1,6 +1,6 @@
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
-import importlib.util,json,os,subprocess,sys,tempfile,unittest
+import importlib.util,json,os,queue,subprocess,sys,tempfile,threading,unittest
 from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -93,7 +93,7 @@ class EngineTests(unittest.TestCase):
  def test_health_and_mcp_discovery_do_not_create_home_or_compile(self):
   with tempfile.TemporaryDirectory() as tmp:
    home=Path(tmp)/'uncreated';messages=[{'jsonrpc':'2.0','id':1,'method':'initialize','params':{'protocolVersion':'2025-11-25'}},{'jsonrpc':'2.0','id':2,'method':'tools/list'},{'jsonrpc':'2.0','id':3,'method':'tools/call','params':{'name':'health','arguments':{}}}]
-   result=subprocess.run([sys.executable,'-B',str(PLUGIN/'main.py'),'--home',str(home),'--stdio'],input='\n'.join(map(json.dumps,messages))+'\n',capture_output=True,text=True,timeout=15)
+   result=subprocess.run([sys.executable,'-B',str(PLUGIN/'main.py'),'--home',str(home),'--stdio'],input=('\n'.join(map(json.dumps,messages))+'\n').encode('utf-8'),capture_output=True,timeout=15,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
    self.assertEqual(result.returncode,0,result.stderr);self.assertFalse(home.exists());responses={r['id']:r for r in map(json.loads,result.stdout.splitlines())}
    self.assertEqual(len(responses[2]['result']['tools']),15)
    names={r['name'] for r in responses[2]['result']['tools']};self.assertTrue({'launch_app','claim_window','control'}<=names)
@@ -101,5 +101,111 @@ class EngineTests(unittest.TestCase):
  @unittest.skipUnless(os.name=='nt','Windows DPAPI')
  def test_real_dpapi_credential_roundtrip(self):
   raw=b'fixture capability and readback';encrypted=protect(raw);self.assertNotIn(raw,encrypted);self.assertEqual(protect(encrypted,True),raw)
+
+
+class McpStdioTests(unittest.TestCase):
+    def test_utf8_messages_and_invalid_bytes_are_framed_independently(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / 'uncreated'
+            env = {**os.environ, 'PYTHONIOENCODING': 'gbk', 'PYTHONUTF8': '0'}
+            ident = '中文请求😀'
+            ping = {'jsonrpc': '2.0', 'id': ident, 'method': 'ping'}
+            following = {'jsonrpc': '2.0', 'id': 2, 'method': 'ping'}
+            fixture_secret = b'private-fixture-marker'
+            payload = (
+                (json.dumps(ping, ensure_ascii=False) + '\n').encode('utf-8')
+                + b'\xff' + fixture_secret + b'\n'
+                + (json.dumps(following) + '\r\n').encode('utf-8')
+            )
+            args = [sys.executable, '-B', str(PLUGIN / 'main.py'), '--home', str(home), '--stdio']
+            result = subprocess.run(
+                args, input=payload, capture_output=True, env=env, timeout=15,
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+            )
+            self.assertEqual(result.returncode, 0)
+            self.assertFalse(bool(result.stderr))
+            self.assertFalse(home.exists())
+            self.assertTrue(result.stdout.endswith(b'\n'))
+            self.assertNotIn(b'\r', result.stdout)
+            self.assertNotIn(fixture_secret, result.stdout)
+            self.assertNotIn(fixture_secret, result.stderr)
+            responses = {r['id']: r for r in map(json.loads, result.stdout.decode('utf-8').splitlines())}
+            self.assertEqual(responses[ident]['result'], {})
+            self.assertEqual(responses[None]['error']['code'], -32700)
+            self.assertEqual(responses[2]['result'], {})
+
+    @unittest.skipUnless(os.name == 'nt', 'Real Windows DPAPI and shared desktop')
+    def test_real_mcp_chinese_session_in_default_and_legacy_codepages(self):
+        for encoding in (None, 'utf-8', 'gbk'):
+            with self.subTest(encoding=encoding), tempfile.TemporaryDirectory() as tmp:
+                env = os.environ.copy()
+                if encoding is not None:
+                    env.update(PYTHONIOENCODING=encoding, PYTHONUTF8='0')
+                args = [sys.executable, '-B', str(PLUGIN / 'main.py'), '--home', tmp, '--stdio']
+                with subprocess.Popen(
+                    args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    env=env, creationflags=subprocess.CREATE_NO_WINDOW,
+                ) as process:
+                    lines = queue.Queue()
+
+                    def read_lines():
+                        for line in process.stdout:
+                            lines.put(line)
+                        lines.put(b'')
+
+                    reader = threading.Thread(target=read_lines, daemon=True)
+                    reader.start()
+                    counter = 0
+
+                    def request(method, params=None, escaped=False):
+                        nonlocal counter
+                        counter += 1
+                        message = {'jsonrpc': '2.0', 'id': counter, 'method': method}
+                        if params is not None:
+                            message['params'] = params
+                        process.stdin.write((json.dumps(message, ensure_ascii=escaped) + '\n').encode('utf-8'))
+                        process.stdin.flush()
+                        raw = lines.get(timeout=15)
+                        self.assertTrue(bool(raw), 'MCP process closed its response stream')
+                        self.assertTrue(raw.endswith(b'\n'))
+                        response = json.loads(raw.decode('utf-8'))
+                        self.assertEqual(response['id'], counter)
+                        return response['result']
+
+                    def call(name, arguments, escaped=False):
+                        result = request('tools/call', {'name': name, 'arguments': arguments}, escaped)
+                        self.assertFalse(result.get('isError', False), f'{name} returned an MCP tool error')
+                        return json.loads(result['content'][0]['text'])
+
+                    try:
+                        initialized = request('initialize', {'protocolVersion': '2025-11-25'})
+                        self.assertEqual(initialized['serverInfo']['name'], 'windows-cowork')
+                        for escaped, label in ((False, '中文设置标签'), (True, '中文设置标签😀')):
+                            ticket = call('prepare_session', {})['session_ticket']
+                            session = call('new_session', {
+                                'session_ticket': ticket,
+                                'request_id': f'encoding-fixture-{escaped}',
+                                'mode': 'shared',
+                                'label': label,
+                            }, escaped)
+                            self.assertEqual(session['label'], label)
+                            cap = {key: session[key] for key in ('session_id', 'session_key')}
+                            status = call('session_status', cap)
+                            self.assertEqual(status['state'], 'open')
+                            self.assertEqual(status['leases'], [])
+                            self.assertEqual(call('close_session', cap), {'closed': True, 'applications_terminated': False})
+                            self.assertEqual(call('session_status', cap)['state'], 'closed')
+                    finally:
+                        process.stdin.close()
+                        try:
+                            process.wait(timeout=15)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait(timeout=5)
+                            self.fail('MCP process did not shut down after stdin EOF')
+                        reader.join(timeout=2)
+                    self.assertEqual(process.returncode, 0)
+                    self.assertFalse(bool(process.stderr.read()))
+
 
 if __name__=='__main__':unittest.main()

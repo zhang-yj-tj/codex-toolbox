@@ -13,6 +13,8 @@ description: Use for Windows desktop-app GUI tasks, including opening apps, insp
 
 当前 MCP 工具未暴露时，先检查实际已安装且启用的插件入口，按[同一插件入口回退](references/installed-entry.md)使用同一实现。未安装/无可用入口时正常用已有能力继续，不自动安装、注册或更新。通用控制仅在具体能力确实不适用、实际失败无法恢复或用户明确选择时考虑；不把“回退”当抢占前台或真实输入的许可。
 
+持久 MCP 连接使用 UTF-8 字节及 LF 分隔消息，支持中文会话名称等非 ASCII 参数。旧版本在 Windows 默认管道码页下发生返回解码错误时，原会话可能已经创建。先核对现有请求或会话状态，保留原回执，避免盲目新建或重复执行。
+
 ## 每个聊天独立使用
 
 1. 首次先 `health`。`prepare_session` → `new_session` 得到本聊天独有的 session_id/key，保留在当前任务上下文；不读其他聊天凭据，不从全局“最近会话”接管。使用持续 stdio MCP，不把独立 CLI 进程生成的 ticket 跨进程创建会话。

@@ -1,5 +1,6 @@
 'use strict';
-const api=globalThis.chrome||globalThis.browser;
+const isFirefox=(globalThis.browser||globalThis.chrome).runtime.getURL('').startsWith('moz-extension://');
+const api=isFirefox?(globalThis.browser||globalThis.chrome):(globalThis.chrome||globalThis.browser);
 let busy=null,timer;
 let migration=Promise.resolve();
 const ALARM='local-login-sync';
@@ -39,10 +40,11 @@ async function current(){
   try{return valid(pairing);}catch{throw Error('PAIRING_INVALID');}
 }
 function browserCandidates(){
+  if(isFirefox)return ['firefox'];
   const agent=globalThis.navigator;
   const edge=agent?.userAgentData?.brands?.some(brand=>brand.brand==='Microsoft Edge')||/\bEdg\//.test(agent?.userAgent||'');
   // A Chromium browser may omit its product brand. Native launchers validate the actual executable path.
-  return edge?['edge','chrome']:['chrome','edge'];
+  return [...(edge?['edge','chrome']:['chrome','edge']),'360se','360chromex'];
 }
 async function connect(force=false){
   await migration;
@@ -93,7 +95,7 @@ async function readCookies(config){
     if(!stores.some(store=>store.id===config.store_id))throw Error('STORE_UNAVAILABLE');
   }
   let cookies;
-  try{cookies=await api.cookies.getAll({...filters,partitionKey:{}});}
+  try{cookies=await api.cookies.getAll({...filters,partitionKey:{},...(isFirefox?{firstPartyDomain:null}:{})});}
   catch{throw Error('COOKIE_READ_FAILED');}
   const stores=new Set(cookies.map(cookie=>cookie.storeId));
   if(stores.size>1||stores.has(undefined)||config.store_id&&stores.size&&!stores.has(config.store_id))throw Error('STORE_MIXED');
