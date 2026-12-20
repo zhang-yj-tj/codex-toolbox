@@ -1,4 +1,4 @@
-"""Double-click setup, or independent local browser MCP; never copy personal profiles."""
+"""Conversation-based browser onboarding and independent local browser MCP."""
 from pathlib import Path
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -15,6 +15,8 @@ from browserkit.state import home_default, plain, redact
 from browserkit.runtime import Driver, browser_path
 from browserkit.auth import Sources, serve
 from browserkit.addons import Artifacts, search
+from browserkit.native import native_host, onboarding_status, prepare_native
+from browserkit.native_verify import verify_sources, verification_status
 
 
 def tools():
@@ -27,9 +29,12 @@ def tools():
     def tool(name, description, props=None, required=None, read=False):
         return {'name': name, 'description': description, 'inputSchema': {'type': 'object', 'properties': props or {}, 'required': required or [], 'additionalProperties': False}, 'annotations': {'readOnlyHint': read, 'idempotentHint': name not in {'prepare_session', 'network', 'devtools_events'}, 'openWorldHint': not read}}
     return [
-        tool('health', 'Preferred owner browser for ordinary website UI: open/read/navigate/forms/click/screenshot, plus debugging and downloads. Prefer reliable service adapters; honor explicit existing-tab requests. Read availability without creating state, reading cookies or starting a browser.', read=True),
-        tool('setup', 'Open local setup for the user to select and pair their browser profile. The official browser extension permission/install gesture is retained; later sync does not ask repeatedly.'),
-        tool('auth_sources', 'List selected source labels, pairing/refresh state, last sync time and cookie counts; never return cookie values or pairing credentials.', read=True),
+        tool('health', 'Preferred owner browser for ordinary website UI: open/read/navigate/forms/click/screenshot, plus debugging and downloads. Prefer reliable service adapters; honor explicit existing-tab requests. Read availability and saved source metadata without accessing live browser cookies, creating state or starting a browser.', read=True),
+        tool('setup', 'Read conversation-based setup options and onboarding status. Ask the user which installed browser(s) they use, then prepare the selected connections and tell them the installed extension directory. No setup window or credentials to copy.', read=True),
+        tool('prepare_browser_connections', 'Prepare native messaging and the persistent extension directory ONLY for the browser(s) explicitly selected by the user. Return actual installation paths and platform instructions. No browser launches or credential output.', {'browsers': {'type': 'array', 'items': {'type': 'string', 'enum': ['chrome', 'edge', 'firefox']}, 'minItems': 1, 'maxItems': 3, 'uniqueItems': True}}, ['browsers']),
+        tool('auth_sources', 'List source labels, pairing/refresh state, last sync time, aggregate cookie counts and saved first-use verification metadata; never return cookie values or pairing credentials.', read=True),
+        tool('set_source_enabled', 'Enable or disable exactly the existing source only upon the user’s explicit instruction. Keeps saved encrypted snapshots and the browser’s extension binding; does not change other sources or websites.', {'source_id': text, 'enabled': boolean}, ['source_id', 'enabled']),
+        tool('verify_sources', 'Sequentially test each synchronized, enabled, non-empty selected source in its own temporary headless browser, using a fresh authenticated snapshot and actual import/readback counts. Close each test session. Defaults to all enabled sources and reuses current-version results; recheck=true retries explicitly. Returns count-only results; no websites are opened.', {'source_ids': {'type': 'array', 'items': text, 'minItems': 1, 'maxItems': 100, 'uniqueItems': True}, 'recheck': boolean}),
         tool('sync_source', 'Wait up to 40 seconds for a new authenticated snapshot from the selected profile. Offline/incomplete sources report an error and retain their previous snapshot. No repeated approval.', {'source_id': text}, ['source_id']),
         tool('prepare_session', 'Allocate an unguessable creation ticket for THIS conversation; no browser or login is opened. Use the returned ticket in new_session. Never reuse another conversation ticket.', read=False),
         tool('new_session', 'Create an independent Chromium PROCESS and context for this conversation. Supply a stable request_id and optionally a paired source_id, which requires a fresh authenticated snapshot; offline or incomplete sources report an error. No source means a clean session. Returns aggregate cookie import counts; no other conversations share tabs/storage.',
@@ -95,11 +100,28 @@ def dispatch(home, driver, name, args):
     if name=='download_url' and bool(args.get('url'))==bool(args.get('network_id')):
         raise ValueError('Select exactly one URL or owned network_id; signed URLs need not enter chat')
     if name == 'health':
-        return {'plugin': 'isolated-browser', 'version': VERSION, 'browser_available': bool(browser_path()), 'node_available': bool(__import__('shutil').which('node') or os.environ.get('ISOLATED_BROWSER_NODE')), 'isolation': 'Independent browser process/context and capability per session; no outside browser attach', 'installed': 'Health is not native registration or actual Codex tool loading'}
+        try:
+            onboarding = onboarding_status(home)
+        except (ValueError, OSError, KeyError, TypeError) as error:
+            code = str(error).split(':', 1)[0]
+            onboarding = {'state': 'status_unavailable', 'error': code if code in {'NATIVE_CONFIGURATION_INVALID', 'DPAPI_UNAVAILABLE'} else 'ONBOARDING_STATUS_UNAVAILABLE'}
+        return {'plugin': 'isolated-browser', 'version': VERSION, 'browser_available': bool(browser_path()), 'node_available': bool(__import__('shutil').which('node') or os.environ.get('ISOLATED_BROWSER_NODE')), 'isolation': 'Independent browser process/context and capability per session; no outside browser attach', 'installed': 'Health is not native registration or actual Codex tool loading', 'onboarding': onboarding}
     if name == 'setup':
-        return {'window_requested': True, 'window_opened': False, 'state': 'interaction_required', 'launch_mode': 'background_tk', 'entry': str(Path(__file__).resolve().with_name('background_ui.py')), 'home': str(Path(home).resolve()), 'notice': 'Use the verified windows-cowork entry. Without it, give the manual setup entry instead of automatically starting raw Tk. Pairing credentials stay in the local window.'}
+        onboarding = onboarding_status(home)
+        return onboarding | {'window_opened': False, 'launch_mode': 'conversation', 'home': str(Path(home).resolve()),
+                             'selection_required': onboarding['state'] == 'selection_required',
+                             'notice': 'Choose one or more installed browsers in this conversation. Prepare those selections and give the user the persistent extension directory and installation instructions. The extension connects automatically after installation. Verify each synchronized source independently.'}
+    if name == 'prepare_browser_connections':
+        return prepare_native(home, args['browsers'])
     if name == 'auth_sources':
-        return {'sources': Sources(home).list()}
+        sources = Sources(home).list()
+        return {'sources': sources, 'verification': verification_status(home, source_rows=sources)}
+    if name == 'set_source_enabled':
+        sources = Sources(home)
+        sources.enable(args['source_id'], args['enabled'])
+        return sources.metadata(sources.load(args['source_id']))
+    if name == 'verify_sources':
+        return verify_sources(home, args.get('source_ids'), recheck=args.get('recheck', False))
     if name=='search_addons':return search(args['source'],args['query'],args.get('limit',10))
     if name=='prepare_addon':return Artifacts(home).prepare(args['kind'],args['source'],args['request_id'])
     if name in ('load_extension','load_userscript'):
@@ -184,39 +206,46 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--home', type=Path, default=home_default())
     parser.add_argument('--stdio', action='store_true')
-    parser.add_argument('--gui', action='store_true')
+    parser.add_argument('--gui', action='store_true', help='Compatibility alias: setup now returns conversation instructions')
+    parser.add_argument('--json', action='store_true', help='Print CLI results as JSON')
     parser.add_argument('--auth-daemon', action='store_true')
     parser.add_argument('--port', type=int, default=0)
-    parser.add_argument('command', nargs='?', choices=['health', 'setup'])
+    parser.add_argument('--native-host', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--native-browser', help=argparse.SUPPRESS)
+    parser.add_argument('--native-namespace', help=argparse.SUPPRESS)
+    parser.add_argument('--native-stamp', help=argparse.SUPPRESS)
+    parser.add_argument('--native-caller', action='append', default=[], help=argparse.SUPPRESS)
+    parser.add_argument('--browser', action='append', default=[], help='Selected installed browser ID (prepare-native)')
+    parser.add_argument('--source-id', action='append', help='Selected source ID (verify-sources, source-enable or source-disable); verification defaults to all sources')
+    parser.add_argument('--recheck', action='store_true', help='Explicitly repeat first-use import verification')
+    parser.add_argument('command', nargs='?', choices=['health', 'setup', 'onboarding-status', 'prepare-native', 'verify-sources', 'source-enable', 'source-disable'])
     args = parser.parse_args()
     if args.stdio:
         return mcp(args.home)
     if args.auth_daemon:
         return serve(args.home, args.port)
+    if args.native_host:
+        return native_host(args.home, args.native_browser, args.native_namespace, args.native_stamp, args.native_caller)
+    if args.command == 'onboarding-status':
+        return print(json.dumps(onboarding_status(args.home), ensure_ascii=False))
+    if args.command == 'prepare-native':
+        return print(json.dumps(prepare_native(args.home, args.browser), ensure_ascii=False))
+    if args.command == 'verify-sources':
+        return print(json.dumps(verify_sources(args.home, args.source_id, recheck=args.recheck), ensure_ascii=False))
+    if args.command in {'source-enable', 'source-disable'}:
+        if not args.source_id or len(args.source_id) != 1:
+            raise ValueError('Select exactly one source-id')
+        result = dispatch(args.home, None, 'set_source_enabled', {'source_id': args.source_id[0], 'enabled': args.command == 'source-enable'})
+        return print(json.dumps(result, ensure_ascii=False))
     if args.command == 'health':
         return print(json.dumps(dispatch(args.home, None, 'health', {}), ensure_ascii=False))
-    if args.command == 'setup' and not args.gui:
-        return print(json.dumps(dispatch(args.home, None, 'setup', {}), ensure_ascii=False))
-    from browserkit.ui import window
-    window(args.home)
+    return print(json.dumps(dispatch(args.home, None, 'setup', {}), ensure_ascii=False))
 
 
 if __name__ == '__main__':
     try:
         main()
     except Exception as error:
-        message = str(redact(str(error))) if isinstance(error, (ValueError, OSError)) else '启动失败：需要 Python 3.11+（含 Tcl/Tk）、Node.js 20+、Chrome/Edge。请检查运行环境。'
-        if len(sys.argv) == 1:
-            try:
-                from tkinter import messagebox
-                messagebox.showerror('隔离浏览器', message)
-            except Exception:
-                print(message, file=sys.stderr)
-                if sys.stdin and sys.stdin.isatty():
-                    try:
-                        input('按 Enter 关闭。')
-                    except EOFError:
-                        pass
-        else:
-            print(json.dumps({'ok': False, 'error': message}, ensure_ascii=False), file=sys.stderr)
+        message = str(redact(str(error))) if isinstance(error, (ValueError, OSError)) else '启动失败：需要 Python 3.11+、Node.js 20+、Chrome/Edge。请检查运行环境。'
+        print(json.dumps({'ok': False, 'error': message}, ensure_ascii=False), file=sys.stderr)
         raise SystemExit(1)

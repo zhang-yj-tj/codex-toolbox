@@ -1,12 +1,13 @@
 {
   "manifest_version": 3,
   "name": "我的隔离浏览器 · 登录来源",
-  "version": "0.1.1",
-  "description": "只把你安装此扩展的指定配置Cookie同步到本机已配对的隔离浏览器；不上传远端。",
+  "version": "0.1.2",
+  "description": "在当前选定浏览器配置安装后自动连接本机隔离浏览器，使用浏览器官方接口加密同步登录快照。",
   "permissions": [
     "cookies",
     "storage",
-    "alarms"
+    "alarms",
+    "nativeMessaging"
   ],
   "host_permissions": [
     "<all_urls>"
@@ -19,7 +20,7 @@
     "open_in_tab": true
   },
   "action": {
-    "default_title": "设置本地登录同步"
+    "default_title": "本地登录同步状态"
   },
   "minimum_chrome_version": "120",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAioM63QqGjt5msCIXWU78KnOU8hFd75+4+ExK2envG+yLH6G64Q1NI8VvGNFpV803shAQanZi6c5SYM1L9lUxFNjqnSMo9xGYuqaT5w6EIjch26JNHN1MyeAkRwFl27pmjfEExnrctWLrXO0N9V6F2lnkMlRQBesES7nWHEGnPV1OBUgPvYK3U7ION4TbkFr/Py81bOREDGmsKsL4EBM0TN+Nublq6NmyxsMfxFKfo+SXFV4BdnDpa7IZeKYJVPUmRiKVtaxCH3ZsByUwQgBuIyvTfbepCb6zSZTNpGLSIJZ3HmLDk9BPBJ+rV+l4GWF8bfCWqcm0XUeDkiM77cnB7QIDAQAB"

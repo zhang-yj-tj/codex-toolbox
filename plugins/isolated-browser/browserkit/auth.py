@@ -58,13 +58,13 @@ class Sources:
     def load(self, ident):
         path = self.path(ident)
         if not path.exists():
-            raise ValueError('Unknown login source; select and pair it in the local setup window')
+            raise ValueError('Unknown login source; use the conversation setup to connect the selected browser profile')
         return json.loads(seal(path.read_bytes(), ident, True))
 
     def save(self, value):
         atomic(self.path(value['id']), seal(json.dumps(value, ensure_ascii=False).encode(), value['id']))
 
-    def create(self, label, request_id=None):
+    def create(self, label, request_id=None, *, native=None):
         if not isinstance(label, str) or not label.strip() or len(label) > 100:
             raise ValueError('Provide a browser/profile label without credentials')
         request_id = request_id or secrets.token_hex(32)
@@ -76,8 +76,12 @@ class Sources:
                 previous = self.load(ident)
                 if previous['label'] != label.strip():
                     raise ValueError('PAIRING_REQUEST_CONFLICT: inspect the original source')
+                if native and previous.get('native_binding') != native:
+                    raise ValueError('PAIRING_REQUEST_CONFLICT: existing source has another binding')
                 return previous
             value = {'id': ident, 'label': label.strip(), 'secret': secrets.token_urlsafe(32), 'origin': None, 'cookies': [], 'synced_at': None, 'pending': True, 'enabled': True}
+            if native:
+                value.update(native_binding=native, origin=native['origin'])
             self.save(value)
             return value
 
@@ -89,7 +93,8 @@ class Sources:
             'state': state, 'cookie_count': len(value['cookies']),
             'received_cookie_count': value.get('received_cookie_count', len(value['cookies'])),
             'skipped_cookie_counts': value.get('skipped_cookie_counts', {}),
-            'store_id': value.get('store_id'), 'revision': value.get('revision', 0)}
+            'store_id': value.get('store_id'), 'revision': value.get('revision', 0),
+            'browser': value.get('native_binding', {}).get('browser')}
 
     def list(self):
         return [self.metadata(self.load(p.stem)) for p in sorted((self.home / 'sources').glob('*.dpapi'))]
@@ -111,7 +116,7 @@ class Sources:
                 raise ValueError('LOGIN_SOURCE_DISABLED: enable the selected source in local setup')
             revision = value.get('revision', 0)
             requested_at = int(time.time() * 1000)
-            if pairing_timeout is not None and value['origin'] is None:
+            if pairing_timeout is not None and value['synced_at'] is None:
                 timeout = min(timeout, pairing_timeout)
             value['pending'] = True
             value['pending_since'] = requested_at
@@ -127,7 +132,7 @@ class Sources:
                 break
             time.sleep(min(.25, max(0, deadline - time.monotonic())))
         if value['synced_at'] is None:
-            raise ValueError('LOGIN_SOURCE_PAIRING_INCOMPLETE: no authenticated snapshot received; install/enable the source extension in the selected Chrome/Edge profile, save its pairing and check extension status')
+            raise ValueError('LOGIN_SOURCE_PAIRING_INCOMPLETE: no authenticated snapshot received; install/enable the source extension in the selected browser profile and check extension status')
         raise ValueError('LOGIN_SOURCE_REFRESH_TIMEOUT: no new authenticated snapshot received; check that the selected browser/profile and its extension are running. The previous snapshot is retained.')
 
     def request_sync(self, ident):

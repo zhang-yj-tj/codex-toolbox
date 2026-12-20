@@ -42,11 +42,11 @@
     },
     {
       "id": "toolbox-manager",
-      "version": "0.3.4",
+      "version": "0.3.5",
       "title": "工具库管理器",
       "description": "查询、安装及更新Codex插件、可选反重力插件，管理AGENTS.md比较合并、显式应用及原文备份，区分原生登记和依赖就绪。",
       "path": "plugins/toolbox-manager",
-      "sha256": "4b249a2f2ad620bb571c69b2342f3e44f055dd9617d336adeca082c5ee74f8e6",
+      "sha256": "80e58648507a98744b9dee55b4a4af28aa075f5553f0915fa9916f6e7e3d0c49",
       "platforms": [
         "windows",
         "linux",
@@ -226,11 +226,11 @@
     },
     {
       "id": "isolated-browser",
-      "version": "0.1.5",
+      "version": "0.1.6",
       "title": "我的隔离浏览器",
       "description": "普通网页导航、阅读、填表和截图优先入口；多聊天隔离、选定登录复用、网络调试、视频流及指定扩展脚本。",
       "path": "plugins/isolated-browser",
-      "sha256": "a418c488c025cad90f8b3428a0cd0f257711504980b7b7a68b4bb4d67847abcc",
+      "sha256": "3c2d008a480e640ee6fc8240f947e5de96d98037b7b7e71aea33b7e7cda9b7b2",
       "platforms": [
         "windows"
       ],

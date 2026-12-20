@@ -11,6 +11,71 @@ from .manager import Manager
 from .storage import default_home
 
 
+def browser_onboarding_text(onboarding):
+    """Show the browser configuration handoff in the current manager window."""
+    state = onboarding["state"]
+    states = {
+        "ready": "浏览器扩展已连接，首次同步完成。",
+        "selection_required": "请在对话中选择一个或多个浏览器并准备扩展。",
+        "awaiting_extension": "已选择浏览器，等待在相应浏览器配置中加载扩展。",
+        "browser_unavailable": "未发现支持的浏览器，请先安装或重新检测。",
+        "native_unverified": "隔离浏览器的原生注册尚未核验。",
+        "native_check_failed": "原生注册检测失败，请重新验证。",
+        "registration_changed": "注册状态发生变化，请重新验证。",
+        "probe_unsupported": "当前版本需要更新才能使用扩展首次配置引导。",
+        "probe_failed": "扩展配置状态暂不可知，请重新验证。",
+    }
+    selected = set(onboarding.get("selected_browsers") or [])
+    heading = states.get(state, "扩展配置尚未完成，请查看验证结果。")
+    verification = onboarding.get("verification")
+    if state == "selection_required" and selected:
+        heading = "已选择的浏览器需要重新准备连接端，请沿用原选择。"
+    elif state == "ready" and verification:
+        heading = {"ready": "浏览器扩展已连接，逐来源 Cookie 导入验证通过。",
+                   "pending": "浏览器扩展已连接，等待逐来源 Cookie 导入验证。",
+                   "empty": "浏览器扩展已连接，暂无 Cookie 可导入。",
+                   "partial": "浏览器扩展已连接，Cookie 导入验证部分完成。",
+                   "failed": "浏览器扩展已连接，部分 Cookie 导入验证失败。"}.get(verification["state"], heading)
+    lines = [heading]
+    if onboarding.get("extension_version"):
+        lines.append(f"扩展版本 {onboarding['extension_version']} · 已连接来源 {onboarding['connected_sources_count']}")
+    detected = onboarding.get("detected_browsers") or []
+    if detected:
+        lines.append("浏览器与选择状态（在对话中可多选）")
+        for browser in detected:
+            label = "已选择" if browser["id"] in selected else "未选择"
+            if not browser["installed"]:
+                label = "未检测到"
+            elif not browser["supported"]:
+                label = "暂不支持自动连接"
+            elif browser["id"] in selected and browser.get("native_ready") is False:
+                label = "已选择，连接端待准备"
+            lines.append(f"  {browser['display_name']} · {label}")
+            if browser["id"] in selected and browser.get("native_ready") and browser.get("extension_path"):
+                lines.append(f"    扩展安装目录 {browser['extension_path']}")
+            if browser["installed"] and browser["supported"] and state != "ready" and browser.get("install_instructions"):
+                lines.append(f"    {browser['install_instructions']}")
+    if state != "ready" and onboarding.get("compiler_available") is False:
+        lines.append("准备本机连接端所需的系统编译工具未检测到，请查看隔离浏览器配置状态。")
+    if state == "selection_required" and onboarding.get("prepare_argv"):
+        lines.append("在 Codex 对话中说明所选浏览器，插件准备完成后会给出各浏览器扩展的安装目录。")
+    if state in {"selection_required", "awaiting_extension"}:
+        lines.append("在目标浏览器配置的扩展管理页完成加载，扩展连接后无需复制手动配对资料。")
+    if verification:
+        verification_labels = {"ready": "逐来源 Cookie 导入验证通过", "pending": "等待逐来源 Cookie 导入验证",
+                               "empty": "已连接的来源暂无 Cookie 可导入", "partial": "已有部分来源完成 Cookie 导入验证",
+                               "failed": "Cookie 导入验证失败，请查看各来源结果"}
+        lines.append(verification_labels.get(verification["state"], "Cookie 导入验证状态待确认"))
+        source_labels = {"verified": "已验证", "empty": "无 Cookie 可导入", "pending": "待验证",
+                         "awaiting_extension": "等待扩展", "partial": "部分导入", "failed": "失败",
+                         "not_tested": "未验证", "disabled": "已停用"}
+        for source in verification.get("sources", []):
+            lines.append(f"  {source.get('label') or source.get('source_id')} · {source_labels.get(source.get('state'), '未知')}")
+        if verification["state"] != "ready" and onboarding.get("verify_sources_argv") and state != "browser_unavailable":
+            lines.append("扩展安装后，请在对话中继续，插件会逐来源验证 Cookie 导入并报告实际结果。")
+    return "\n".join(lines)
+
+
 def launch(repo=None, home=None, platform="codex", resource_repo=None, bridge_home=None, root_factory=None):
     from .antigravity import AntigravityManager, installed_bridge
     optional = installed_bridge(repo, home) is not None
@@ -331,11 +396,18 @@ def launch(repo=None, home=None, platform="codex", resource_repo=None, bridge_ho
                     agents_state.set(result["error"])
                     status.set("AGENTS.md 操作失败，请先重新读取差异。")
             else:
-                write_text(pages[target]["output"], json.dumps(result, ensure_ascii=False, indent=2))
                 readiness = result.get("capture_readiness") or result.get("registration", {}).get("capture_readiness")
+                onboarding = result.get("browser_onboarding") or result.get("registration", {}).get("browser_onboarding")
+                details = json.dumps(result, ensure_ascii=False, indent=2)
+                if ok and onboarding:
+                    guidance = browser_onboarding_text(onboarding)
+                    write_text(pages[target]["output"], guidance + "\n\n" + details)
+                    status.set(guidance.splitlines()[0])
+                else:
+                    write_text(pages[target]["output"], details)
                 if ok and readiness and readiness["ready"] is not True:
                     status.set("抓包尚未就绪，请按结果中的依赖准备或验证步骤处理。")
-                else:
+                elif not onboarding or not ok:
                     status.set("执行结束，请查看结果中的注册状态和服务状态。" if ok else "执行失败，详情见上方。")
             busy = False
             update_controls()

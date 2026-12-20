@@ -1,13 +1,13 @@
 {
-  "version": "0.3.0",
+  "version": "0.3.5",
   "status": "validated-for-marketplace",
   "repository_suite": {
-    "tests": 333,
-    "passed": 331,
-    "skipped": 2,
+    "tests": 529,
+    "passed": 523,
+    "skipped": 6,
     "errors": 0,
     "failures": 0,
-    "duration_seconds": 324.179
+    "duration_seconds": 466.875
   },
   "targeted_optional_extension_tests": {
     "tests": 20,
@@ -37,5 +37,44 @@
   "local_manager_cache_or_registration_updated": false,
   "model_calls": false,
   "new_manual_approval_checkpoints": 0,
-  "unresolved_new_checkpoints": []
+  "unresolved_new_checkpoints": [],
+  "previous_documented_repository_suite": {
+    "version": "0.3.0",
+    "result": {
+      "tests": 333,
+      "passed": 331,
+      "skipped": 2,
+      "errors": 0,
+      "failures": 0,
+      "duration_seconds": 324.179
+    }
+  },
+  "release_0_3_5": {
+    "full_repository_suite": {
+      "total": 529,
+      "passed": 523,
+      "skipped": 6,
+      "failures": 0,
+      "errors": 0,
+      "duration_seconds": 466.875,
+      "skip_reasons": [
+        "Two unprivileged Windows symlink fixtures unavailable (one actual directory-junction guard is covered by the new manager tests)",
+        "One optional visible Chaoxing fixture not enabled",
+        "Two platform-specific guard fixtures skipped on Windows",
+        "One opt-in native Codex integration fixture not enabled; post-publication package registration is verified separately"
+      ]
+    },
+    "targeted_browser_onboarding_tests": 10,
+    "component_identity_cache_digest_and_redirect_checked": true,
+    "component_probe_read_only_outside_mutation_lock": true,
+    "connection_and_import_verification_separate": true,
+    "pending_verification_exit_code": 3,
+    "dedicated_browser_setup_window": false,
+    "fixture_component_status_command_verified": true,
+    "production_native_registration_tested": false,
+    "repository_agents_review": {
+      "AGENTS.md": "No change: existing Windows/private state/validation rules cover this implementation",
+      "docs/templates/AGENTS.md": "Updated conversation selection, persistent paths and automatic per-source verification"
+    }
+  }
 }

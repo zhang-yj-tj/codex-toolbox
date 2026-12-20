@@ -1,10 +1,16 @@
+# isolated-browser 0.1.6 首次扩展配置与自动接入
+
+首次安装时，插件在 Codex 对话中列出检测到的常用浏览器，由用户选择一个或多个。准备完成后，插件在对话中给出各浏览器的扩展安装目录。在选定配置中安装登录来源扩展 0.1.2，扩展通过 Native Messaging 自动连接并同步，无需填写配对资料。安装后插件逐个验证来源的 Cookie 导入，分别报告实际连接及导入结果。工具库管理器同时保留原生插件登记状态。
+
+Windows 本机的 .NET Framework C# 编译器用于准备无控制台的连接程序，无额外下载或编译环境安装步骤。扩展文件按版本和摘要保存在隔离浏览器私有 HOME 内，更新 Codex 插件时可以保留原扩展目录和已授权来源。若本机连接程序仍指向旧插件入口，使用已保存的浏览器选择重新准备即可。
+
 # isolated-browser 0.1.5：Cookie 登录导入
 
 Chrome/Edge 来源扩展 0.1.1 修复了分区Cookie读取、容器范围、后台定时同步状态及首次配对反馈。新建带登录来源的会话等待最多40秒的新认证采样，未联机或待配对直接给明确状态。Playwright 导入保留精确域/路径、会话属性、SameSite及分区标志，返回接收、跳过、过期和浏览器实际导入数量。旧扩展应在浏览器扩展管理中重新加载新版；原有配对保留。接收端使用协议2，若旧端仍运行则报告需重启。
 
-# isolated-browser 0.1.4：自动启动不抢前台
+# isolated-browser 0.1.4：自动启动不抢前台（历史）
 
-自动 setup/login 返回真实交互入口，不把控制台隐藏等同于 GUI 不激活；受控界面显式使用 BackgroundTk。手动入口与原认证保留。
+该版本引入无前台交互入口。0.1.6 起首次配置改为在对话中完成，无独立设置窗口。
 
 # isolated-browser 0.1.3
 
@@ -18,17 +24,22 @@ Issue #7：CDP 指标同步到 Playwright 并在截图后恢复；清除还原�
 
 # 我的隔离浏览器 0.1.1
 
-本地Codex插件：31个MCP功能工具、两份可自动发现的Skill、双击main.py设置窗口。运行前提Python3.11+标准库、Node20+、已有Chrome/Edge；Apache-2.0的固定Playwright-core 1.66.0原包随源码提供，无npm/pip安装步骤、云端服务或第三方收费接口。
+本地Codex插件提供MCP工具和两份可自动发现的Skill。运行前提Python3.11+标准库、Node20+、已有Chrome/Edge；Apache-2.0的固定Playwright-core 1.66.0原包随源码提供，无npm/pip安装步骤、云端服务或第三方收费接口。
 
 每个对话先领取自己的随机创建票据，随后建立独立Chromium进程和上下文；标签页、Cookie、缓存、localStorage和关闭均按会话分离。票据/能力不能在不同对话共享，即使双方用了相同请求名称也不会合并。网站账号在服务端的变更仍可能影响其他使用同一账号的会话，这不是操作系统安全沙箱。
 
 ## 登录复用
 
-首次在本地窗口选择有权使用的浏览器配置，再在目标配置中安装来源扩展并配对；插件不增加手动授权门，后续变化/周期同步及导入不逐次确认。浏览器自身强制的扩展安装/权限步骤及网站认证仍需完成。只用浏览器官方Cookie API，不读密码库，不绕过App-Bound Encryption、其他Windows账号或浏览器权限。其他账号须分别登录并明确授权；原浏览器不会被控制或写回。
+1. 在对话中选择有权接入且已检测到的浏览器，可选择一个或多个。插件仅准备实际选定的浏览器，将各个已准备的持久扩展目录发给用户。
+2. Chrome/Edge 在目标配置中打开 `chrome://extensions` 或 `edge://extensions`，启用开发者模式并选择“加载已解压的扩展”，使用插件在对话中提供的目录。每个需要复用的浏览器配置都分别安装一次。Firefox 可在 `about:debugging` 临时加载其扩展目录的 manifest.json，长期安装须签名。
+3. 安装后扩展自动接入本机接收服务，在 Cookie 变化或定时任务中同步。可在扩展图标打开的状态页查看首次同步及立即同步。扩展连接后无需手动填写端口、密钥或配对 JSON。
+4. 回到对话告知安装完成，插件有限等待所选来源接入，逐个尝试在独立无头会话中导入新 Cookie 并读回实际结果，然后关闭测试会话。成功、部分导入、失败、无 Cookie 或等待扩展接入分别报告。导入通过不能证明目标网站的实际登录成功。
 
-Chrome/Edge扩展位于extension；Firefox包位于extension-firefox，实验性来源，未做真实Firefox验收，长期安装需签名。不能保证任意厂商浏览器均兼容，也不能保证Cookie可迁移每个网站的设备绑定、SSO、验证码、localStorage/IndexedDB或通行密钥状态。
+Chrome/Edge 使用同一 Chromium 扩展包，Firefox 是实验性来源，临时加载后重启需重新加载，长期安装需签名发布。Brave 暂未支持自动接入。浏览器自身的扩展安装及权限步骤、网站认证仍需完成。扩展通过浏览器官方 Cookie API 读取其配置中已授权的域，不读取密码库或绕过 App-Bound Encryption、其他 Windows 账号或浏览器权限。其他账号须在各自配置中分别登录和授权。Cookie 以外的设备绑定、SSO、验证码、localStorage/IndexedDB 或通行密钥状态可能影响目标网站登录。
 
-认证快照传输使用配对AES-GCM加密和接收端身份回执，落盘使用DPAPI；即使端口被别的程序占用，也不发送明文Cookie/配对密钥，密钥不进聊天或仓库。每个来源独立命名/配对，30秒周期及Cookie变化后自动同步，首次未完成配对、离线或超时保留上次快照并显示时间，新会话不自动导入旧快照。停用来源保留旧数据、已运行会话和服务端登录。来源端浏览器已授予的网站访问权限决定可读取哪些域。
+首次自动接入为每份扩展的独立浏览器配置生成随机 UUID，按浏览器和 UUID 重用相同来源，多个配置之间不合并。已有扩展保留的旧配对继续使用。认证快照传输使用 AES-GCM 加密和 HMAC 接收端身份回执，落盘使用 DPAPI。Native Messaging 只向当前授权扩展返回本机连接资料，即使端口被别的程序占用，HTTP 同步也不会发送明文 Cookie 或配对密钥。30 秒周期及 Cookie 变化后自动同步，离线或超时保留上次快照并显示时间，新会话等待新认证快照。扩展状态页可以暂停同步和主动恢复。用户也可在对话中明确要求停用或启用来源，插件用 `set_source_enabled` 处理。暂停及服务端停用状态会持久保存，均不会自动恢复，旧快照保留。
+
+升级后先读取 `onboarding-status` 的 `selected_browsers`，原来已准备的浏览器需要恢复连接端时继续使用原选择。重新准备后，插件在对话中列出需要使用的版本目录和扩展状态。如果扩展目录没有变化，可继续使用原目录，目录变更时通过对应浏览器的扩展管理页加载准备后的新目录。保留旧来源及原配置，浏览器若生成独立扩展实例会建立独立来源。
 
 ## 页面、网络与资源
 
@@ -60,16 +71,25 @@ search_addons返回Chrome官方扩展商店、Greasy Fork的实际候选名称/�
 
 ## 启动与验收
 
-双击main.py或main.py setup打开本地配对窗口，main.py health只检查环境；Codex通过main.py --stdio调用。先prepare_session，再new_session，后续每个操作带自己的session_id/session_key，写操作使用稳定request_id。超时查原状态，不盲目重发；close_session可优先终止该会话并保留文件。
+`main.py --json setup` 与 MCP `setup` 只返回对话式引导、已检测浏览器及接入状态。以下命令在已核验插件包入口执行，默认使用实际插件 HOME，或按需传入 `--home`。
+
+```powershell
+python -B main.py --json health
+python -B main.py --json onboarding-status
+python -B main.py --json prepare-native --browser chrome --browser edge
+python -B main.py --json verify-sources
+```
+
+前两项只读检查环境和接入状态。第三项示例仅用于已经选定 Chrome、Edge 的配置或修复任务，准备所选浏览器的当前用户 Native Messaging 主机和持久扩展文件，首次也可用 MCP `prepare_browser_connections` 代为准备。更新后根据已保存的浏览器选择执行准备，不自动增加其他浏览器。第四项在扩展安装后由插件自动逐个验证来源，MCP 对应 `verify_sources`，已有当前版本的验证回执可复用。可在需要时指定来源或重新验证。扩展安装和首次权限依浏览器实际流程完成。`selection_required`、`awaiting_extension`、`browser_unavailable` 均表示扩展接入尚未就绪，`state=ready` 表示选定来源完成首次认证同步或已有旧配对来源。独立的 `verification` 报告 Cookie 导入验证状态，两项均就绪才完成首装验收，新会话仍读取实时快照。
+
+Codex通过main.py --stdio调用。先prepare_session，再new_session，后续每个操作带自己的session_id/session_key，写操作使用稳定request_id。超时查原状态，不盲目重发；close_session可优先终止该会话并保留文件。
 
 固定包和本机Chrome上的合成HTTP/WS测试已覆盖并发进程、登录快照/存储/关闭隔离、相同名称不同票据、来源加密/Origin限制、网络/CDP/DOM/截图、任意文件类型及重复提交/下载。实际个人浏览器扩展安装、真实站点登录迁移、Firefox签名与宿主原生安装仍待首次使用验收；测试不读取真实Cookie或更改本机配置。详细来源和断点见UPSTREAM.json、IMPORT_REVIEW.md。
 
 同一MCP最多16个活动或正在创建的独立浏览器，达到上限时需关闭自己不再使用的会话，不会自动关闭其他对话。详见[设计与接口](DESIGN.md)。
 
-Chrome与Edge的临时配置测试覆盖实际播放的视频、HLS本地MP4合并、DASH分片、直播窗口、下载去重及清单目标边界。精确测试范围见VALIDATION.json；首次真实扩展配对与目标网站登录仍需在所选配置验收。市场发布与本机安装分别报告，不因入库而自动安装。
+Chrome与Edge的临时配置测试覆盖实际播放的视频、HLS本地MP4合并、DASH分片、直播窗口、下载去重及清单目标边界。本批 Native Messaging 接入的实测范围见VALIDATION.json 和 IMPORT_REVIEW.md。日常个人配置与目标网站登录仍需按所选来源验收。市场发布与本机安装分别报告，直接由官方 Codex 安装时使用本包的 onboarding Skill 完成首装引导。宿主未触发该 Skill，可在首次使用时补做。
 
 ## 自动化静默启动
 
-自动化入口不直接启动普通 Tk 设置窗口。`setup` / `login` 返回 `interaction_required`、`window_opened=false` 和本包 `background_ui.py` 的真实路径；这不是窗口已经打开，也不是新增审批。先复用已保存账号，确需交互才继续。Windows 上核对已安装且启用的 windows-cowork 包根和内容摘要，通过它的本聊天 shared `launch_app` 调用已核对的 Python，参数为 `-B -E <本包/background_ui.py> --cowork-root <已核验控制器包根>`；本包支持 `--home` 时传实际私有状态目录。入口显式使用 `root_factory=BackgroundTk`，首次显示不激活、不置顶并保留任务栏。仅把包名检查当身份提示，不代替调用前的实际安装与摘要核验；不猜缓存路径，不动态搜索加载代码。
-
-没有这个适配器或实际入口不支持时，提供用户可手动运行的原生设置入口及限制，不自动安装控制器、不自动启动裸 Tk，也不先弹出后最小化。密码和配对资料仅在本地字段输入，不能放入聊天或命令参数。官方 OAuth、文件选择与 UAC 等确需本人操作的机制保留；后台进程隐藏控制台不能约束第三方浏览器/应用自身的激活行为。仅检查、发送、查询或恢复失败，不因此打开登录窗口。手动双击的原生界面继续可用。
+首次配置在对话中完成。`setup`、`onboarding-status` 只读，返回实际安装目录、浏览器及验证状态，不创建设置窗口或启动浏览器。编译器及 Native Messaging 连接程序以无窗口方式启动，逐来源 Cookie 导入测试使用独立无头浏览器。浏览器内部的扩展加载和权限操作依其实际行为。配对资料通过扩展与本机连接程序交换，仅在扩展私有存储及本机加密状态中使用，密码和配对资料不放进聊天或命令参数。官方 OAuth、文件选择、UAC 等需要用户处理的机制继续适用。

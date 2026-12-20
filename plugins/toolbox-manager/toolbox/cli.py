@@ -164,10 +164,14 @@ def main(argv=None):
         if args.command == "verify" and capture_readiness:
             failed_check = not result.get("services_healthy", False) or not capture_readiness["native_install_verified"]
         capture_incomplete = capture_readiness is not None and capture_readiness["ready"] is not True
+        browser_onboarding = result.get("browser_onboarding") or result.get("registration", {}).get("browser_onboarding")
+        if args.command == "verify" and browser_onboarding:
+            failed_check = not result.get("services_healthy", False) or not browser_onboarding["native_install_verified"]
+        browser_incomplete = browser_onboarding is not None and browser_onboarding["ready"] is not True
         failed_restart = bool(result.get("restart_failures"))
         unavailable=args.command!="agents" and args.platform=="antigravity" and (result.get('available') is False or result.get('state') in {'unknown','executing','failed','command_succeeded_readback_required'})
         agents_unavailable = args.command == "agents" and args.agents_action == "diff" and not result["ready_for_preview"]
-        code = 3 if pending or failed_check or failed_restart or unavailable or capture_incomplete or agents_unavailable else 0
+        code = 3 if pending or failed_check or failed_restart or unavailable or capture_incomplete or browser_incomplete or agents_unavailable else 0
         print(json.dumps({"ok": code == 0, "result": result}, ensure_ascii=False, indent=2))
         return code
     except (ToolboxError, OSError, ValueError, KeyError, TypeError) as exc:

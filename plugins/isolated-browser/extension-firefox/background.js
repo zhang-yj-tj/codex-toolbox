@@ -1,14 +1,25 @@
 'use strict';
 const api=globalThis.browser||globalThis.chrome;
 let busy=null,timer;
+let migration=Promise.resolve();
 const ALARM='local-login-sync';
+const HOST_NAMESPACE='com.codextoolbox.isolated_browser';
+const NATIVE_PROTOCOL=1;
 const ERRORS={
-  PAIRING_INVALID:'配对资料无效，请使用本机设置窗口提供的资料。',
+  PAIRING_INVALID:'已保存的本地连接异常，请在隔离浏览器的 Codex 对话中检查原登录来源。',
+  NATIVE_UNAVAILABLE:'尚未连接。请先在隔离浏览器的 Codex 对话中选择并准备当前浏览器，扩展随后自动重试。',
+  NATIVE_NOT_PREPARED:'本机接入尚未准备完成，请在隔离浏览器的 Codex 对话中准备当前浏览器。',
+  NATIVE_BROWSER_UNVERIFIED:'本机接入未能验证当前浏览器，请检查选定的浏览器及安装路径。',
+  NATIVE_EXTENSION_UNAUTHORIZED:'本机接入未接受扩展身份，请使用插件提供的扩展目录。',
+  NATIVE_SOURCE_DISABLED:'此登录来源已通过 Codex 对话停用，需在对话中启用后才会同步。',
+  NATIVE_CONNECTION_FAILED:'本机自动连接失败。请检查隔离浏览器接入状态和本地接收服务。',
+  CONNECTION_CHANGED:'原连接身份发生变化。请检查原登录来源，已有连接保留。',
+  SYNC_PAUSED:'当前配置的扩展同步已停用。',
   PAIRING_CHANGED:'配对已变更，等待新来源同步。',
   STORE_UNAVAILABLE:'所选Cookie容器不可用，请检查当前浏览器配置及容器。',
   STORE_MIXED:'浏览器返回多个Cookie容器，未同步。请选择一个独立来源。',
   COOKIE_READ_FAILED:'浏览器Cookie读取失败，请检查本扩展的Cookie与网站访问权限。',
-  RECEIVER_OFFLINE:'无法连接本机接收服务，请打开本机设置检查服务及端口。',
+  RECEIVER_OFFLINE:'无法连接本机接收服务，请在隔离浏览器的 Codex 对话中检查服务及端口。',
   AUTH_OR_SNAPSHOT_FAILED:'接收端未接受快照，请检查配对、来源启用状态及Windows账号。',
   PROOF_FAILED:'接收端配对身份未通过，旧资料保留。',
   RECEIVER_UPGRADE_REQUIRED:'接收服务仍是旧版本，请启动新版接收服务后同步。',
@@ -23,9 +34,47 @@ function valid(config){
   return {...config,endpoint:url.origin,store_id:config.store_id||''};
 }
 async function current(){
-  const {pairing}=await api.storage.local.get('pairing');
-  if(!pairing)return null;
+  const {pairing,paused}=await api.storage.local.get(['pairing','paused']);
+  if(paused||!pairing)return null;
   try{return valid(pairing);}catch{throw Error('PAIRING_INVALID');}
+}
+function browserCandidates(){return ['firefox'];}
+async function connect(force=false){
+  await migration;
+  const {paused,instanceId}=await api.storage.local.get(['paused','instanceId']);
+  if(paused)throw Error('SYNC_PAUSED');
+  const previous=await current();
+  if(previous&&(!previous.native||!force))return previous;
+  if(typeof api.runtime.sendNativeMessage!=='function')throw Error('NATIVE_UNAVAILABLE');
+  let instance=instanceId;
+  if(!instance){
+    instance=crypto.randomUUID();
+    // Save before requesting a source. Every retry and worker restart uses the same instance.
+    await api.storage.local.set({instanceId:instance});
+  }
+  const origin=api.runtime.getURL('').replace(/\/$/,'');
+  let response,lastCode='NATIVE_UNAVAILABLE';
+  for(const product of browserCandidates()){
+    try{
+      response=await api.runtime.sendNativeMessage(HOST_NAMESPACE+'.'+product,
+        {type:'connect',protocol:NATIVE_PROTOCOL,instance_id:instance,origin,issued_at:Date.now()});
+    }catch{continue;}
+    if(response?.ok&&response.protocol===NATIVE_PROTOCOL)break;
+    const code=response?.error;
+    if(code==='NATIVE_BROWSER_UNVERIFIED'){
+      lastCode=code;
+      continue;
+    }
+    throw Error(Object.hasOwn(ERRORS,code)?code:'NATIVE_CONNECTION_FAILED');
+  }
+  if(!response?.ok||response.protocol!==NATIVE_PROTOCOL)throw Error(lastCode);
+  const config=valid({...response.pairing,native:true});
+  // Preserve a prior binding even if an unexpected host/receiver returns another key or source.
+  if(previous&&(previous.source_id!==config.source_id||previous.secret!==config.secret||previous.store_id!==config.store_id))
+    throw Error('CONNECTION_CHANGED');
+  if((await api.storage.local.get('paused')).paused)throw Error('SYNC_PAUSED');
+  await api.storage.local.set({pairing:config});
+  return config;
 }
 function pairingKey(config){return JSON.stringify([config.endpoint,config.source_id,config.secret,config.store_id]);}
 async function isCurrent(config){
@@ -79,35 +128,51 @@ async function perform(config){
     return {synced:false,error:ERRORS[code],code};
   }
 }
-async function sync(){
-  let config;
-  try{config=await current();}catch{return {synced:false,error:ERRORS.PAIRING_INVALID};}
-  if(!config)return {configured:false};
-  const key=pairingKey(config);
-  if(busy){
-    const active=busy,result=await active.promise;
-    if(active.key===key&&await isCurrent(config))return result;
-    return sync();
-  }
-  const entry={key,promise:null};
-  busy=entry;
-  entry.promise=perform(config).finally(()=>{if(busy===entry)busy=null;});
-  return entry.promise;
+async function sync(force=false){
+  if(busy)return busy;
+  const run=async()=>{
+    try{
+      let config=await connect(force);
+      let result=await perform(config);
+      if(config.native&&result.code==='RECEIVER_OFFLINE'&&!force){
+        config=await connect(true);
+        result=await perform(config);
+      }
+      return result;
+    }catch(error){
+      const code=Object.hasOwn(ERRORS,error.message)?error.message:'NATIVE_CONNECTION_FAILED';
+      await api.storage.local.set({lastError:ERRORS[code]});
+      return {synced:false,error:ERRORS[code],code};
+    }
+  };
+  busy=run().finally(()=>{busy=null;});
+  return busy;
 }
 async function ensureAlarm(){
   const existing=await api.alarms.get(ALARM);
   if(!existing)await api.alarms.create(ALARM,{periodInMinutes:.5});
 }
 function schedule(){clearTimeout(timer);timer=setTimeout(sync,1000);}
-function startup(){ensureAlarm().catch(()=>{});sync();}
+function startup(){ensureAlarm().catch(()=>{});sync(true);}
 api.cookies.onChanged.addListener(schedule);
 api.alarms.onAlarm.addListener(a=>{if(a.name===ALARM)sync();});
 api.runtime.onStartup.addListener(startup);
-api.runtime.onInstalled.addListener(startup);
+api.runtime.onInstalled.addListener(details=>{
+  migration=(async()=>{
+    if(details?.reason==='update'){
+      const {pairing,instanceId,paused}=await api.storage.local.get(['pairing','instanceId','paused']);
+      // The previous extension used a forget button that erased pairing without retaining an opt-out flag.
+      if(!pairing&&!instanceId&&typeof paused!=='boolean')await api.storage.local.set({paused:true});
+    }
+  })();
+  migration.then(startup).catch(()=>{});
+});
 api.action.onClicked.addListener(()=>api.runtime.openOptionsPage());
 api.runtime.onMessage.addListener((message,sender,reply)=>{
   if(sender.id!==api.runtime.id)return false;
-  if(message?.type==='sync'){sync().then(reply);return true;}
+  if(message?.type==='sync'){sync(true).then(reply);return true;}
+  if(message?.type==='pause'){api.storage.local.set({paused:true}).then(()=>reply({synced:false,error:ERRORS.SYNC_PAUSED}));return true;}
+  if(message?.type==='resume'){api.storage.local.set({paused:false}).then(()=>sync(true)).then(reply);return true;}
   return false;
 });
 // Chrome may clear MV3 alarms on restart. Check each service-worker activation.

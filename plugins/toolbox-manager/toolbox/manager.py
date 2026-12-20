@@ -185,6 +185,8 @@ class Manager:
                     "next": "Check registration, start required services, verify, and open a new Codex session"}
         if plugin_id == "network-capture" and register:
             self._add_capture_registration_readiness(registration)
+        elif plugin_id == "isolated-browser" and register:
+            self._add_browser_registration_onboarding(registration)
         return result
 
     def _codex(self, arguments):
@@ -316,7 +318,7 @@ class Manager:
             codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser().resolve()
             relative = f"plugins/cache/{MARKET}/{plugin_id}/{prepared['version']}"
             cache = inside(codex_home, relative)
-            if plugin_id == "network-capture":
+            if plugin_id in {"network-capture", "isolated-browser"}:
                 # This cache will be used to execute a component-specific
                 # command. Refuse redirected cache directories even when
                 # their destination remains inside CODEX_HOME.
@@ -388,6 +390,123 @@ class Manager:
             return
         registration["capture_readiness"] = self._capture_readiness(prepared)
 
+    @staticmethod
+    def _browser_onboarding_pending(state, next_action, native_verified=False):
+        return {"state": state, "ready": None, "connection_ready": None, "verification_ready": None,
+                "native_install_verified": native_verified,
+                "detected_browsers": None, "selected_browsers": None, "extension_version": None,
+                "connected_sources_count": None, "manual_install_required": None,
+                "verification": None,
+                "next_action": next_action}
+
+    def _browser_onboarding(self, prepared):
+        """Read the first-install status from the exact native browser cache."""
+        pending = self._browser_onboarding_pending
+        source = prepared.get("marketplace_source", MARKET_SOURCE)
+        try:
+            cache = self._verified_native_install("isolated-browser", prepared, validate_market_source(source))
+        except (ToolboxError, OSError, ValueError, subprocess.TimeoutExpired):
+            return pending("native_check_failed", "Check native Codex registration and run verify again.")
+        if not cache:
+            return pending("native_unverified", "Complete native isolated-browser registration and run verify again.")
+        if tuple(map(int, prepared["version"].split("."))) < (0, 1, 6):
+            return pending("probe_unsupported", "Update isolated-browser to a release supporting extension onboarding.", True)
+        failure = pending("probe_failed", "Read isolated-browser onboarding status again; extension readiness is unknown.", True)
+        try:
+            entry = inside(cache, "main.py")
+            if not entry.is_file():
+                return failure
+            process = subprocess.run([sys.executable, "-B", str(entry), "--json", "onboarding-status"],
+                                     cwd=cache, capture_output=True, text=True, encoding="utf-8", timeout=60,
+                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            if process.returncode:
+                return failure
+            details = json.loads(process.stdout)
+            if not isinstance(details, dict):
+                return failure
+            detected = details.get("detected_browsers")
+            selected = details.get("selected_browsers")
+            count = details.get("connected_sources_count")
+            version = details.get("extension_version")
+            verification = details.get("verification")
+            if (details.get("state") not in {"ready", "selection_required", "awaiting_extension", "browser_unavailable"}
+                    or not isinstance(detected, list)
+                    or not all(isinstance(row, dict) and isinstance(row.get("id"), str)
+                               and isinstance(row.get("display_name"), str)
+                               and type(row.get("installed")) is bool and type(row.get("supported")) is bool
+                               for row in detected)
+                    or not isinstance(selected, list) or not all(isinstance(value, str) for value in selected)
+                    or not isinstance(version, str) or not version
+                    or type(count) is not int or count < 0 or type(details.get("manual_install_required")) is not bool
+                    or not isinstance(verification, dict)
+                    or verification.get("state") not in {"pending", "ready", "partial", "failed", "empty"}
+                    or type(details.get("verification_ready")) is not bool
+                    or verification.get("verification_ready") is not details["verification_ready"]
+                    or details["verification_ready"] is not (verification["state"] == "ready")
+                    or not isinstance(verification.get("sources"), list)
+                    or not all(isinstance(row, dict) and row.get("state") in
+                               {"pending", "awaiting_extension", "empty", "verified", "partial", "failed", "not_tested", "disabled"}
+                               for row in verification["sources"])
+                    or not isinstance(verification.get("counts"), dict)
+                    or not all(type(value) is int and value >= 0 for value in verification["counts"].values())
+                    or (verification["state"] == "ready" and not any(row["state"] == "verified" for row in verification["sources"]))
+                    or (details["state"] == "ready" and (count == 0 or details["manual_install_required"]))):
+                return failure
+        except (ToolboxError, subprocess.TimeoutExpired, OSError, ValueError, TypeError):
+            return failure
+
+        state = details["state"]
+        connection_ready = state == "ready"
+        verification_ready = details["verification_ready"]
+        actions = {
+            "ready": "The extension has synced. Confirm the individual sources' cookie import verification.",
+            "selection_required": "Ask the user to select one or more detected supported browsers in the conversation, or reuse the saved selection for an update.",
+            "awaiting_extension": "Give the user each selected browser's persistent extension path and browser-specific installation steps.",
+            "browser_unavailable": "Install a supported browser or retry browser detection.",
+        }
+        verify_actions = {
+            "pending": "Run the installed component's per-source import verification after extension connection.",
+            "ready": "The eligible sources passed individual cookie import readback. Actual website login still depends on the site.",
+            "partial": "Review the per-source import verification results and recheck the unresolved sources as needed.",
+            "failed": "Review the failed per-source import verification before retrying.",
+            "empty": "The connected source has no cookies to import yet. Recheck after there is a login source to test.",
+        }
+        result = {"state": state, "ready": connection_ready and verification_ready,
+                  "connection_ready": connection_ready, "verification_ready": verification_ready,
+                  "native_install_verified": True,
+                  "detected_browsers": detected, "selected_browsers": selected, "extension_version": version,
+                  "connected_sources_count": count, "manual_install_required": details["manual_install_required"],
+                  "verification": verification,
+                  "next_action": verify_actions[verification["state"]] if connection_ready else actions[state]}
+        if isinstance(details.get("next_action"), str):
+            result["component_next_action"] = details["next_action"]
+        if isinstance(details.get("ready_browsers"), list) and all(isinstance(value, str) for value in details["ready_browsers"]):
+            result["ready_browsers"] = details["ready_browsers"]
+        if type(details.get("compiler_available")) is bool:
+            result["compiler_available"] = details["compiler_available"]
+        if type(details.get("legacy_sources_count")) is int:
+            result["legacy_sources_count"] = details["legacy_sources_count"]
+        # The agent appends explicitly selected browser IDs to the preparation
+        # prefix. A standalone manager operation never opens a browser or
+        # executes either handoff command.
+        result["prepare_argv"] = [sys.executable, "-B", str(entry), "--json", "prepare-native"]
+        result["verify_sources_argv"] = [sys.executable, "-B", str(entry), "--json", "verify-sources"]
+        return result
+
+    def _add_browser_registration_onboarding(self, registration):
+        pending = self._browser_onboarding_pending
+        if registration.get("status") != "registered":
+            registration["browser_onboarding"] = pending(
+                "native_unverified", "Complete native registration and run verify again.")
+            return
+        prepared = self.state()["plugins"].get("isolated-browser")
+        if (not prepared or prepared.get("version") != registration.get("version") or not prepared.get("native_registered")
+                or prepared.get("marketplace_source", MARKET_SOURCE) != registration.get("source")):
+            registration["browser_onboarding"] = pending(
+                "registration_changed", "The registration changed; run verify for the current installed version.")
+            return
+        registration["browser_onboarding"] = self._browser_onboarding(prepared)
+
     def _register(self, plugin_id):
         state = self.state()
         if plugin_id not in state["plugins"]:
@@ -446,13 +565,13 @@ class Manager:
                     or receipt.get("version") != state["plugins"][plugin_id]["version"]
                     or not receipt.get("installedPath")):
                 raise ToolboxError("Codex returned an unexpected plugin install receipt")
-            if plugin_id != "network-capture" and tree_digest(Path(receipt["installedPath"])) != state["plugins"][plugin_id]["source_sha256"]:
+            if plugin_id not in {"network-capture", "isolated-browser"} and tree_digest(Path(receipt["installedPath"])) != state["plugins"][plugin_id]["source_sha256"]:
                 raise ToolboxError("Codex's installed plugin differs from the verified Git package")
             installed = self._codex(["plugin", "list", "--marketplace", MARKET, "--json"])
-            if plugin_id == "network-capture":
+            if plugin_id in {"network-capture", "isolated-browser"}:
                 verified_cache = self._verified_native_install(plugin_id, prepared, source, installed)
                 if not verified_cache or not Path(receipt["installedPath"]).samefile(verified_cache):
-                    raise ToolboxError("Network-capture native cache identity, source, enabled state or digest could not be verified")
+                    raise ToolboxError(f"{plugin_id.capitalize()} native cache identity, source, enabled state or digest could not be verified")
                 receipt["installedPath"] = verified_cache
             else:
                 matches = [x for x in installed.get("installed", []) if x.get("name") == plugin_id
@@ -479,6 +598,8 @@ class Manager:
             result = self._register(plugin_id)
         if plugin_id == "network-capture":
             self._add_capture_registration_readiness(result)
+        elif plugin_id == "isolated-browser":
+            self._add_browser_registration_onboarding(result)
         return result
 
     def service(self, action, service_id):
@@ -522,6 +643,8 @@ class Manager:
                 "codex_session_loaded": "unknown; verify the actual tool in a new Codex session"}
         if plugin_id == "network-capture":
             result["capture_readiness"] = self._capture_readiness(item)
+        elif plugin_id == "isolated-browser":
+            result["browser_onboarding"] = self._browser_onboarding(item)
         return result
 
     def rollback(self, plugin_id, register=False):

@@ -1,6 +1,6 @@
 {
   "status": "validated-for-marketplace",
-  "runtime": "Python 3.11+ stdlib, Node >=20, bundled playwright-core 1.66.0",
+  "runtime": "Python 3.11+ stdlib, Node >=20, bundled playwright-core 1.66.0; Windows built-in .NET Framework csc for optional selected native hosts",
   "previous_release_0_1_0": {
     "full_repository_run": {
       "tests": 279,
@@ -26,7 +26,7 @@
       }
     }
   },
-  "mcp_tools": 31,
+  "mcp_tools": 34,
   "runtime_skills": 2,
   "package_manual_authorization_gates": 0,
   "remaining_decision_ids": [],
@@ -50,7 +50,7 @@
   "limitations": [
     "Built-in userscript runner supports DOM scripts and GM addStyle/log/info; full third-party manager APIs/UI not accepted as tested",
     "Firefox source remains experimental and unsigned",
-    "Native Codex installation and real personal login migration not performed"
+    "Personal daily-profile migration remains unverified; browser installation/permissions and Firefox signing retain their platform requirements. Brave automatic native onboarding is not supported."
   ],
   "paid_third_party_services": false,
   "previous_release_0_1_1": {
@@ -223,5 +223,144 @@
       }
     },
     "frozen_runtime_unchanged_during_acceptance": true
+  },
+  "release_0_1_6": {
+    "full_repository_suite": {
+      "total": 529,
+      "passed": 523,
+      "skipped": 6,
+      "failures": 0,
+      "errors": 0,
+      "duration_seconds": 466.875,
+      "skip_reasons": [
+        "Two unprivileged Windows symlink fixtures unavailable (one actual directory-junction guard is covered by the new manager tests)",
+        "One optional visible Chaoxing fixture not enabled",
+        "Two platform-specific guard fixtures skipped on Windows",
+        "One opt-in native Codex integration fixture not enabled; post-publication package registration is verified separately"
+      ]
+    },
+    "unit_and_protocol": {
+      "native_onboarding": 10,
+      "sequential_source_verification": 6,
+      "manager_onboarding": 10,
+      "cookie_import_regression": 5,
+      "existing_browser_protocol": 9
+    },
+    "final_runtime_real_acceptance": {
+      "browser": "Chrome 158.0.8127.108",
+      "method": "Real MV3 extension, native messaging launcher, DPAPI source and isolated Chromium import; temporary profiles and synthetic cookies only",
+      "results": {
+        "registered_test_host": true,
+        "persistent_extension_outside_runtime": true,
+        "launcher_pe_gui_subsystem": true,
+        "browser_version": "158.0.8127.108",
+        "ordinary_web_native_unavailable": true,
+        "automatic_registration_two_distinct_profiles": true,
+        "synthetic_snapshots_separate": true,
+        "sequential_verification": {
+          "unknown_failure": true,
+          "awaiting_extension": true,
+          "two_real_sources_verified": true,
+          "fresh_revisions": true,
+          "overall_state": "partial"
+        },
+        "worker_restart_no_duplicate": true,
+        "isolated_browser_import_separate": true,
+        "disabled_not_reconfigured": true,
+        "receiver_restart_recovery": {
+          "resumed_with_fresh_snapshot": true,
+          "failure_code": null,
+          "old_snapshot_retained": true
+        },
+        "offline_when_host_unavailable": {
+          "reported_failure": true,
+          "code": "NATIVE_UNAVAILABLE",
+          "old_snapshot_retained": true,
+          "source_count_unchanged": true
+        }
+      },
+      "runtime_hashes_matched_final_source": true,
+      "random_test_registry_keys_removed": true,
+      "foreground_sampling": {
+        "foreground_changes": 0,
+        "samples": 1488
+      },
+      "process_window_sampling": {
+        "samples": 888,
+        "host_processes_observed": 12,
+        "descendant_processes_observed": 52,
+        "observed_visible_window_owners": 0
+      },
+      "sampling_limit": "Sampling found no visible owned windows or foreground changes; it cannot prove the absence of every brief window."
+    },
+    "earlier_native_acceptance": {
+      "chrome": {
+        "registered_test_host": true,
+        "persistent_extension_outside_runtime": true,
+        "launcher_pe_gui_subsystem": true,
+        "browser_version": "158.0.8127.108",
+        "ordinary_web_native_unavailable": true,
+        "automatic_registration_two_distinct_profiles": true,
+        "synthetic_snapshots_separate": true,
+        "worker_restart_no_duplicate": true,
+        "isolated_browser_import_separate": true,
+        "disabled_not_reconfigured": true,
+        "receiver_restart_recovery": {
+          "resumed_with_fresh_snapshot": true,
+          "failure_code": null,
+          "old_snapshot_retained": true
+        },
+        "offline_when_host_unavailable": {
+          "reported_failure": true,
+          "code": "NATIVE_UNAVAILABLE",
+          "old_snapshot_retained": true,
+          "source_count_unchanged": true
+        }
+      },
+      "edge": {
+        "registered_test_host": true,
+        "persistent_extension_outside_runtime": true,
+        "launcher_pe_gui_subsystem": true,
+        "browser_version": "159.0.4402.72",
+        "ordinary_web_native_unavailable": true,
+        "automatic_registration_two_distinct_profiles": true,
+        "synthetic_snapshots_separate": true,
+        "worker_restart_no_duplicate": true,
+        "isolated_browser_import_separate": true,
+        "disabled_not_reconfigured": true,
+        "receiver_restart_recovery": {
+          "resumed_with_fresh_snapshot": true,
+          "failure_code": null,
+          "old_snapshot_retained": true
+        },
+        "offline_when_host_unavailable": {
+          "reported_failure": true,
+          "code": "NATIVE_UNAVAILABLE",
+          "old_snapshot_retained": true,
+          "source_count_unchanged": true
+        }
+      },
+      "source_unchanged_during_run": true,
+      "random_test_registry_keys_removed": true,
+      "limit": "Completed before the final conversation-only setup and per-source verifier changes. Edge was not rerun through the whole final package."
+    },
+    "onboarding": {
+      "dedicated_settings_ui": false,
+      "selection": "One or multiple user-selected installed browsers in conversation",
+      "manual_pairing_json": false,
+      "native_protocol": 1,
+      "snapshot_protocol": 2,
+      "source_extension_version": "0.1.2",
+      "persistent_public_extension_copy": true,
+      "status_queries_launch_or_write": false,
+      "actual_import_verification_separate_from_connection": true
+    },
+    "actual_personal_profile_migration_verified": false,
+    "production_native_host_registration_in_test": false,
+    "repository_agents_review": {
+      "AGENTS.md": "No change: existing Windows/private state/validation rules cover this implementation",
+      "docs/templates/AGENTS.md": "Updated conversation selection, persistent paths and automatic per-source verification"
+    },
+    "note": "Full suite ran on frozen runtime. Later changes only finalize these evidence documents, review text and catalog content locks; native installation is a separate post-publication operation."
   }
 }

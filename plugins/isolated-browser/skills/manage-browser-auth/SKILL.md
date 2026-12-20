@@ -1,26 +1,37 @@
 ---
 name: manage-browser-auth
-description: Set up the isolated browser and let the user pair a browser profile they are authorized to use, manage login source metadata and encrypted cookie snapshots, and diagnose browser/Node readiness without extracting other users' credentials.
+description: Guide the user in conversation to select browsers on first installation, give the actual extension paths, verify each authorized cookie source after automatic connection, and manage source status and browser/Node readiness.
 ---
 
 # 选择和管理登录来源
 
-安装引导运行插件根main.py setup，或MCP setup取得非激活的本地设置入口，不直接打开普通 Tk。ENTRY是本文件相对../../main.py。双击main.py也可打开。需要Python3.11+（含Tk）、Node20+及已有Chrome/Edge；Playwright固定原包随插件提供，校验后解包，不执行npm/pip安装器。本包只在Windows提供DPAPI登录模板；发布或开发不代表已安装，禁止为测试操作真实个人配置。
+安装引导入口为插件根 `main.py`（本文件相对路径 `../../main.py`）。所有本机引导都在对话中完成。需要 Python3.11+、Node20+及已有 Chrome/Edge 作为独立浏览环境，登录来源自动接入使用 Windows DPAPI 和本机 .NET Framework C# 编译工具。Playwright固定原包随插件提供，校验后解包，无需npm/pip安装。发布或开发不代表已安装，禁止为测试操作真实个人配置。
 
-首次在有权使用的目标浏览器配置中安装extension目录的扩展，在本地窗口给来源命名、创建配对资料，再粘贴到该配置的扩展设置页并保存同步。已有扩展请在该浏览器的扩展管理中重新加载新版0.1.1，保留原配对资料。插件不增加手动授权门，不逐次审批复制或导入。Chrome/Edge扩展管理的强制安装/权限手势仍由平台要求；网站自身认证照常。其他Windows用户需在其登录的浏览器中分别明确授权，不借管理员权限绕过其加密。Firefox来源包在extension-firefox中，实验版，长期使用需签名发布；不关闭签名或安全策略来安装。
+## 首次安装与更新
 
-配对密钥只显示在本地窗口并存入扩展私有存储；传输采用配对AES-GCM加密及HMAC接收端回执，不把密钥当HTTP凭据发送；快照由接收端当前Windows账号DPAPI加密。Cookie通过浏览器官方API读取，只同步所选配置/容器至127.0.0.1；没有公网服务、遥测或第三方收费接口。不让用户在聊天中粘贴密码、Cookie或配对资料。
+1. 首次安装后读取已核验插件的 `health`、MCP `setup`、`main.py --json onboarding-status` 或工具库管理器返回的 `browser_onboarding`。核对 `state`、`detected_browsers`、`selected_browsers`、扩展版本、已连接来源数及 `verification`。原生登记、本会话工具加载、扩展连接和实际导入验证分别核对。本插件 manifest 声明了此 onboarding Skill，若 Codex 宿主没有执行，在首次使用时补做。
+2. 尚未选择时，在对话中列出实际检测到、已安装且支持的常用浏览器，询问用户需要哪一个或多个。已明确选择的浏览器直接沿用。调用 `prepare_browser_connections(browsers)` 或在已核验插件包内运行 `python -B main.py --json prepare-native --browser chrome --browser edge` 这样的参数组合，仅传入用户实际选择的 ID。更新或修复按已保存 `selected_browsers` 重新准备新安装入口，已有来源和原选择继续使用，无需重新挑选或自动加入未选浏览器。逐条核对 `results`，编译器、未知注册冲突或检测失败按实际情况报告；单独查询和 verify 不触发准备操作。
+3. 在对话中列出每个已准备浏览器返回的实际 `extension_path`（绝对路径）和安装步骤。Chrome 用 `chrome://extensions`，Edge 用 `edge://extensions`，开启开发者模式并通过“加载已解压的扩展”选择该目录。Firefox（实验性）用 `about:debugging` 临时加载对应目录的 manifest.json，浏览器重启后需要重新加载。Firefox 长期安装要求签名发布，Brave 暂未支持自动接入。用户在自己的目标浏览器配置完成安装，浏览器权限及安装手势按平台实际要求处理。禁止强制安装、修改策略、Preferences 或绕过签名。
+4. 扩展自动获得本机连接资料、登记独立来源并提交第一次认证快照，无需填写端口、密钥或复制配对 JSON。用户告知安装完成后，检查各选定浏览器的接入状态和 `auth_sources`，可对尚未出现的来源短时有限重查。调用 `verify_sources` MCP 或 `python -B main.py --json verify-sources`，插件逐个获取来源新认证快照、导入独立无头浏览器上下文、读回实际 Cookie 计数并关闭对应测试会话。已有当前版本验证回执自动复用。无需逐项请用户配置或批准导入验证。逐浏览器和逐来源报告通过、部分导入、失败、无 Cookie、等待接入等实际情况，不混用不同来源的 Cookie，不声称 Cookie 计数证明站点登录成功。若来源尚未接入或没有 Cookie，直接报告当前待处理状态。最后再读取 `onboarding-status` 或工具库管理器 verify 核对 `verification`。连接 `state=ready` 只表示已有首次认证同步，整体首装要同时完成独立的 Cookie 导入验证。
 
-首次选定后自动变化/周期同步。auth_sources 列出来源名称、首次配对/刷新状态、数量、跳过原因、启用状态和最后同步时间；列表为空表示尚未建立来源。在目标配置保存后检查扩展显示及首次同步时间。不同配置/容器分别配对；需要非默认容器时，在初次配对JSON的 store_id 填写扩展列出的实际ID。同一来源绑定一个容器选择，Cookie可见域由浏览器赋予扩展的实际权限决定。
+准备命令在当前用户下只注册选定浏览器的 Native Messaging 主机和持久扩展目录，使用本机 `.NET Framework csc.exe` 编译，无额外下载。扩展文件按版本和摘要保存在隔离浏览器私有 HOME，使用实际 `extension_path`。旧 Codex 插件缓存清除时扩展目录仍保留，必要时对状态里原来的浏览器选择重新准备，使启动器绑定当前已安装入口。升级时查看扩展目录是否变化，按浏览器支持的方式加载新目录，保留已有来源。自定义 HOME 仅传入插件实际使用的本地路径。
 
-后续 sync_source 和带 source_id 的新会话等待扩展的新认证快照，最长40秒，可在已配对的原浏览器扩展页查看状态或立即同步。超时、停用、尚未完成配对都会明确报告；原快照保留供诊断，创建会话不自动使用旧登录。AUTH_SERVICE_UPGRADE_REQUIRED 表示现有接收端协议较旧或不兼容；先核实对应本地服务，再重启为新版，保留原固定端口及配对资料。扩展设置页展示已保存/已同步、上次时间、接收及跳过数量与错误类别。窗口可停用来源，旧数据及已运行的独立会话保留；扩展忘记配对也不删除旧快照。
+更新会替换旧缓存时，也要交接仍引用旧目录的接收服务。先核对保存的接收实例、实际启动脚本和参数、同一 Windows 用户及进程启动时间，再在已授权更新中停止这个已核验实例；保留来源、配置和固定端口，新版本安装核验后通过其接收入口恢复。不能仅凭旧 `/health` 的协议兼容就认定其运行文件仍存在，也不能只依据 PID 文件停进程。不能核实身份时报告技术限制，保留数据，不操作其他聊天或用户进程。
 
-仅在用户明确要求安装这个Codex插件或扩展时实施真实安装；普通制作/上架不安装本机副本。缺Node/浏览器时报告准确前提，不自动下载执行任意程序。凭据/DPAPI、网络及端口故障不当作密码失效，不清旧文件。首次宿主未执行onboarding时使用前补做，不把manifest声明当作已观察到弹窗。
+## 已接入来源与同步
+
+同一扩展实例使用持久保存的随机 UUID，按浏览器和 UUID 登记及复用独立来源。多个浏览器配置分别安装扩展，各自的来源不能合并。旧版扩展中已有的配对保留并继续同步。来源端只通过浏览器官方 Cookie API 读取所选配置和容器，容器混合或发生变化时报告，Cookie可见域由浏览器实际授权决定。其他 Windows 用户须在其登录的浏览器分别明确授权，不借管理员权限绕过其加密或浏览器权限。
+
+Native Messaging 协议1只负责受授权扩展的本机连接，扩展将配对资料存入私有存储。HTTP 快照协议2沿用 AES-GCM 加密和 HMAC 接收端回执，落盘由当前 Windows 账号 DPAPI 加密。配对密钥不放 HTTP 凭据，快照仅发送至127.0.0.1。不得将密码、Cookie 或配对资料粘贴进聊天、命令参数或源码。
+
+扩展按 Cookie 变化和30秒周期进行同步。`auth_sources` 列出来源名称、首次配对或刷新状态、数量、跳过原因、启用状态及最后同步时间。后续 `sync_source` 和带 `source_id` 的新会话等待新认证快照，最长40秒，已配对的来源同步无需逐次审批。超时、停用或尚未接入明确报错，旧快照保留供诊断，创建会话不使用旧登录。扩展状态页显示实际同步时间、接收及跳过数量、错误，并提供立即同步、暂停和主动恢复。用户明确要求启停某来源时调用 `set_source_enabled(source_id, enabled)`，CLI 对应 `source-enable --source-id ID` 或 `source-disable --source-id ID`，原数据和现有独立会话保留。扩展暂停在重启及定时任务中保持，服务端停用也不会被连接动作自动解除。
+
+再次请求导入验收时可运行 `verify_sources` 指定来源 ID，或 CLI `verify-sources --source-id ID`。首次批次达到截止时，对回执中尚未实际测试的来源继续下一有限批次，避免遗漏用户已安装的来源；若返回忙，先读取已有验证状态，避免重复测试。已失败的测试按其实际原因报告，需要明确复验时传 `recheck=true` 或 `--recheck`。工具返回来源状态与实际导入计数，不包含 Cookie 值。
+
+`AUTH_SERVICE_UPGRADE_REQUIRED` 表示已有接收端协议不兼容，先核实对应本地服务，再重启为新版，保留原固定端口及配对。仅在用户已授权安装、更新、修复本插件或配置登录来源时执行准备及浏览器扩展安装流程。普通制作或上架不得操作本机插件。缺 Node、浏览器或本机编译器时报告实际前提，不自动下载执行任意程序。凭据、DPAPI、网络、端口等问题按真实错误诊断，保留原有数据。浏览器配置的选择属于业务输入，无额外总审批条件。
 
 浏览操作见[独立浏览器接口](../browse-isolated/SKILL.md)。已有登录不重问；实际网站仍可能因为Cookie以外状态、到期或设备策略要求重新认证，不能承诺所有浏览器和网站无条件通用。
 
-## 自动化静默启动
+## 静默启动
 
-自动化入口不直接启动普通 Tk 设置窗口。`setup` / `login` 返回 `interaction_required`、`window_opened=false` 和本包 `background_ui.py` 的真实路径；这不是窗口已经打开，也不是新增审批。先复用已保存账号，确需交互才继续。Windows 上核对已安装且启用的 windows-cowork 包根和内容摘要，通过它的本聊天 shared `launch_app` 调用已核对的 Python，参数为 `-B -E <本包/background_ui.py> --cowork-root <已核验控制器包根>`；本包支持 `--home` 时传实际私有状态目录。入口显式使用 `root_factory=BackgroundTk`，首次显示不激活、不置顶并保留任务栏。仅把包名检查当身份提示，不代替调用前的实际安装与摘要核验；不猜缓存路径，不动态搜索加载代码。
-
-没有这个适配器或实际入口不支持时，提供用户可手动运行的原生设置入口及限制，不自动安装控制器、不自动启动裸 Tk，也不先弹出后最小化。密码和配对资料仅在本地字段输入，不能放入聊天或命令参数。官方 OAuth、文件选择与 UAC 等确需本人操作的机制保留；后台进程隐藏控制台不能约束第三方浏览器/应用自身的激活行为。仅检查、发送、查询或恢复失败，不因此打开登录窗口。手动双击的原生界面继续可用。
+`setup` 为只读对话引导，返回 `launch_mode=conversation` 和 `window_opened=false`。引导通过当前对话完成，无独立前端设置窗口。编译器、原生连接程序使用无控制台后台入口；导入测试使用插件拥有的无头浏览器。官方 OAuth、文件选择、UAC 及浏览器的扩展权限交互依实际机制完成。第三方浏览器内部激活行为按真实结果判断，只读检查不触发安装窗口或任何导入测试。

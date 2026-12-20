@@ -29,13 +29,15 @@ class QuietOwnedUITests(unittest.TestCase):
             self.assertEqual(result['state'], 'interaction_required')
             self.assertTrue(Path(result['entry']).is_file())
 
-    def test_isolated_setup_returns_actual_cooperative_entry_without_process(self):
+    def test_isolated_setup_returns_conversation_instructions_without_process(self):
         module = entry('isolated-browser')
         with tempfile.TemporaryDirectory() as tmp, patch('subprocess.Popen', side_effect=AssertionError('No raw Tk launch')):
             result = module.dispatch(Path(tmp), None, 'setup', {})
             self.assertFalse(result['window_opened'])
-            self.assertEqual(result['launch_mode'], 'background_tk')
-            self.assertTrue(Path(result['entry']).is_file())
+            self.assertEqual(result['launch_mode'], 'conversation')
+            self.assertIn('detected_browsers', result)
+            self.assertIn('verification', result)
+            self.assertNotIn('entry', result)
 
     def test_git_login_does_not_record_an_unopened_window_as_open(self):
         entry('git-publisher')

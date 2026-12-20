@@ -165,15 +165,25 @@ class Driver:
             return item
         return clean(redact(value))
 
-    def new(self, **params):
+    def new(self, *, _deadline=None, **params):
         source_id = params.get('source_id')
         if source_id:
             deadline = time.monotonic() + 58
-            original = self.call('resume_creation', params)
+            if _deadline is None:
+                original = self.call('resume_creation', params)
+            else:
+                deadline = min(deadline, _deadline)
+                original = self.call('resume_creation', params, timeout=min(10, max(.1, deadline - time.monotonic())))
             if original.get('found'):
                 return original['session']
             sources = Sources(self.home)
-            source = sources.refresh(source_id, pairing_timeout=5)
+            if _deadline is None:
+                source = sources.refresh(source_id, pairing_timeout=5)
+            else:
+                wait = min(40, deadline - time.monotonic() - 10)
+                if wait <= 0:
+                    raise ValueError('SESSION_CREATE_DEADLINE')
+                source = sources.refresh(source_id, timeout=wait, pairing_timeout=5)
             params['cookies'] = source['cookies']
             params['cookie_revision'] = source['synced_at']
             params['cookie_snapshot'] = {

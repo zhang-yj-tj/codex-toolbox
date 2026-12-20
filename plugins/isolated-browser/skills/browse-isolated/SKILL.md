@@ -7,7 +7,7 @@ description: "Use for ordinary website UI tasks too: open, read, navigate, fill 
 
 普通网页打开、阅读、导航、填表、点击、截图也主动优先使用本插件，不只用于抓包和登录复用；可靠的业务专用插件能完成时先用专用接口。用户明确指定已有 Chrome 标签页/浏览器、具体所需能力不支持，或实际入口失败且无法合理恢复时才选择相应替代；不要仅因通用 Chrome/Computer Use 入口更方便就跳过。不对同一目的冗余调用多个浏览器。用途和任务范围仍由用户决定。
 
-先 health。公开页面直接 prepare_session → new_session，不提供 source_id 即全新登录状态，无需先配对或要求登录。首次确实需要复用登录时才用 manage-browser-auth 选择来源；已经配对的来源同步和导入无需逐次批准，不去解密个人浏览器数据库或扫描其他 Windows 用户。当前 MCP 未暴露但插件已安装且启用时先按实际安装入口使用同一实现的 stdio MCP；不猜缓存、不自动安装/注册/更新，无法使用才正常回退。
+先 `health` 并读取其中的 `onboarding` 状态。首次安装后尚未执行引导时，按 [manage-browser-auth](../manage-browser-auth/SKILL.md) 在对话中告知接入状态、选择一个或多个浏览器，准备用户选定的浏览器并给出实际持久扩展目录。用户安装后扩展自动登记来源，无需手工填写连接资料，插件自动逐来源验证新 Cookie 导入并报告结果。若当前只是访问公开页面，可直接 prepare_session → new_session，不提供 source_id 即全新登录状态，无需等待扩展或登录。需要复用登录时用 `auth_sources` 选择已授权来源，未接入时继续对话中的安装引导，已接入来源同步和导入无需逐次批准。不要解密个人浏览器数据库或扫描其他 Windows 用户。当前 MCP 未暴露但插件已安装且启用时，先按实际安装入口使用同一实现的 stdio MCP，不猜缓存、不自动安装/注册/更新，无法使用才正常回退。
 
 ## 每个对话自己的会话
 
@@ -39,7 +39,7 @@ export_capture输出脱敏JSON/HAR；需要准确敏感协议数据时raw=true�
 
 ## 登录与故障
 
-来源是已授权配置的Cookie快照。带 source_id 的新会话在创建前启动/检查本机接收端，并等待所选扩展提交的新认证快照。扩展通常在Cookie变化后或30秒周期运行；已配对来源最多等待40秒，首次待配对时新建会话很快给出配置提示。未接入、停用或刷新超时会明确报错，保留已有快照。同一票据和request_id重试已创建的会话直接返回原结果。
+来源是已授权配置的Cookie快照。不同浏览器配置中的扩展分别完成自动接入并独立登记，既有旧配对继续使用。`onboarding.state=ready` 表示有首次认证同步的来源，另一个 `verification` 字段报告逐来源导入验收。安装后 `verify_sources` 让每一个待验来源独立完成新快照导入和浏览器记录读回，退出对应无头测试会话，并报告已验证、部分导入、失败、空或待接入。真实站点登录仍需当前任务中的实际访问结果。带 source_id 的新会话在创建前启动或检查本机接收端，等待所选扩展提交的新认证快照。扩展通常在Cookie变化后或30秒周期同步，已接入来源最多等待40秒，首次待认证快照时很快给出配置提示。未接入、停用或刷新超时会明确报错，旧快照保留。扩展暂停后需在对应配置的扩展状态页主动恢复，服务端停用后按用户明确要求用 `set_source_enabled` 启用。同一票据和request_id重试已创建的会话直接返回原结果。
 
 检查 new_session / session_status 的 cookie_snapshot_time 与 cookie_import。received_count、imported_count、snapshot_skipped_counts、expired_count、duplicate_count、browser_rejected_count 与 browser_adjusted_count 描述实际导入结果，partial 或 no_cookies_imported 需如实报告。Cookie为空仍可能是来源当前状态，网站也可能要求 localStorage/IndexedDB、设备绑定、验证码或SSO等额外认证。导入后两会话本地状态不互相写回，但共用网站账号的服务端操作可能互相影响。
 

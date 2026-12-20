@@ -67,7 +67,7 @@ if(readCount!==1)throw Error('cookies were read for a non-loopback pairing');con
             result = subprocess.run([sys.executable, '-B', str(PLUGIN / 'main.py'), '--home', str(home), '--stdio'], input='\n'.join(json.dumps(m) for m in messages) + '\n', capture_output=True, text=True, timeout=10, encoding='utf-8')
             self.assertEqual(result.returncode, 0, result.stderr)
             rows = {r['id']: r['result'] for r in map(json.loads, result.stdout.splitlines())}
-            self.assertEqual(len(rows[2]['tools']), 31)
+            self.assertEqual(len(rows[2]['tools']), 34)
             expected = json.loads((PLUGIN / 'plugin.json').read_text(encoding='utf-8'))['version']
             self.assertEqual(json.loads(rows[3]['content'][0]['text'])['version'], expected)
             self.assertEqual(rows[1]['serverInfo']['version'], expected)
@@ -147,14 +147,17 @@ if(readCount!==1)throw Error('cookies were read for a non-loopback pairing');con
         with self.assertRaisesRegex(ValueError,'STORE_ID_MISMATCH'):crx(package,'a'*32 if ident!='a'*32 else 'b'*32)
         with self.assertRaisesRegex(ValueError,'SIGNATURE_INVALID'):crx(package[:-1]+bytes([package[-1]^1]))
 
-    @unittest.skipUnless(os.name == 'nt', 'Windows native Tk setup')
-    def test_double_click_setup_builds_without_profile_or_service(self):
-        from browserkit.ui import window
-        sys.path.insert(0, str(ROOT / 'plugins/windows-cowork'))
-        from cowork.tk_host import BackgroundTk
+    def test_setup_cli_and_legacy_gui_flag_are_conversation_only(self):
         with tempfile.TemporaryDirectory() as tmp:
-            window(Path(tmp) / 'state', smoke=True, root_factory=BackgroundTk)
-            self.assertFalse((Path(tmp) / 'state/auth-runtime.json').exists())
+            home = Path(tmp) / 'state'
+            for command in (['setup'], ['--gui'], []):
+                result = subprocess.run([sys.executable, '-B', str(PLUGIN / 'main.py'), '--home', str(home), *command],
+                                        capture_output=True, timeout=10, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+                self.assertEqual(result.returncode, 0)
+                setup = json.loads(result.stdout.decode('utf-8'))
+                self.assertEqual(setup['launch_mode'], 'conversation')
+                self.assertFalse(setup['window_opened'])
+                self.assertFalse(home.exists())
 
 
 @unittest.skipUnless(os.name == 'nt' and browser_path() and shutil.which('node'), 'Windows current-user DPAPI and existing Chromium/Node required')
