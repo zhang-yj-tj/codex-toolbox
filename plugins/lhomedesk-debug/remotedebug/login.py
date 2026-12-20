@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import http.client
 import http.cookiejar
 import ipaddress
 import json
@@ -37,10 +38,24 @@ LOGIN_ERRORS = {'SSO_LOGIN_CANCELLED', 'SSO_LOGIN_FAILED', 'SSO_LOGIN_TIMEOUT', 
 def _origin(url):
     parsed = urlsplit(activation.validate_activation_url(url))
     host = parsed.hostname
+    if _is_ip(host):
+        host = str(ipaddress.ip_address(host))
     authority = '[' + host + ']' if ':' in host else host
     if parsed.port not in (None, 443):
         authority += ':' + str(parsed.port)
     return 'https://' + authority
+
+
+def public_login_url(config, override=None):
+    settings = activation.activation_settings(config)
+    url = override if override is not None else settings.get('public_activation_url')
+    if url is None:
+        raise activation.ActivationError('ACTIVATION_PAIR_REQUIRED')
+    url = activation.validate_activation_url(url)
+    lan_url = settings.get('lan_activation_url', activation.DEFAULT_LAN_ACTIVATION_URL)
+    if _origin(url) in {_origin(lan_url), _origin(activation.DEFAULT_LAN_ACTIVATION_URL)}:
+        raise activation.ActivationError('INVALID_PUBLIC_ACTIVATION_URL')
+    return url
 
 
 def _path_matches(cookie_path, request_path):
@@ -160,20 +175,25 @@ def _fetch_with_cookies(url, maximum, rows):
     jar = _jar(rows, url)
     opener = urllib.request.build_opener(
         urllib.request.ProxyHandler({}), activation._NoRedirect(),
-        urllib.request.HTTPSHandler(context=ssl.create_default_context()),
+        activation._ActivationHTTPSHandler(context=ssl.create_default_context()),
         urllib.request.HTTPCookieProcessor(jar),
     )
     request = urllib.request.Request(url, method='GET', headers={'Accept': '*/*', 'Cache-Control': 'no-store'})
     try:
-        with opener.open(request, timeout=10) as response:
-            result = response.status, response.headers.get('Content-Type', ''), response.read(maximum + 1)
+        response = opener.open(request, timeout=10)
     except urllib.error.HTTPError as response:
         try:
             result = response.code, '', b''
         finally:
             response.close()
-    except (OSError, ValueError):
-        raise activation.ActivationError('ACTIVATION_UNAVAILABLE') from None
+    except (OSError, ValueError, http.client.HTTPException) as error:
+        raise activation.network_activation_error(error) from None
+    else:
+        try:
+            with response:
+                result = response.status, response.headers.get('Content-Type', ''), response.read(maximum + 1)
+        except (OSError, ValueError, http.client.HTTPException):
+            raise activation.ActivationError('ACTIVATION_UNAVAILABLE') from None
     return result, _jar_cookies(jar, url)
 
 
@@ -222,7 +242,7 @@ def _save_auth(path, origin, rows):
 
 
 class AuthenticatedFetcher:
-    """Use the explicit user's own SSO session only for its exact HTTPS origin."""
+    """Use SSO only on the public route and for its exact HTTPS origin."""
 
     def __init__(self, home):
         self.path = Path(home) / AUTH_FILE
@@ -230,7 +250,12 @@ class AuthenticatedFetcher:
         self._protected = None
         self._rows = None
 
-    def __call__(self, url, maximum):
+    def __call__(self, url, maximum, *, role):
+        url = activation.validate_activation_url(url)
+        if role == 'lan':
+            return activation._fetch(url, maximum)
+        if role != 'public':
+            raise activation.ActivationError('INVALID_ACTIVATION_ROUTE')
         origin = _origin(url)
         with self._lock:
             protected, saved = _read_auth(self.path)
@@ -316,7 +341,7 @@ def _run_helper(home, url, config):
 
 def run_login(home, url, config):
     """Only the local CLI's explicitly requested --login path invokes this."""
-    url = activation.validate_activation_url(url)
+    url = public_login_url(config, url)
     origin = _origin(url)
     if os.name != 'nt':
         raise activation.ActivationError('DPAPI_UNAVAILABLE')

@@ -140,24 +140,25 @@ def _unique_object(pairs):
 
 
 def _validate_config(config):
-    from .activation import ActivationError, validate_activation_url
+    from .activation import ActivationError, activation_settings
 
-    if not isinstance(config, dict) or not set(config).issubset({'activation_url', 'browser_path', 'node_path'}):
+    address_keys = {'activation_url', 'lan_activation_url', 'public_activation_url'}
+    if not isinstance(config, dict) or not set(config).issubset(address_keys | {'browser_path', 'node_path'}):
         raise StateError('INVALID_PRIVATE_CONFIG')
     result = {}
     for key, value in config.items():
         if not isinstance(value, str) or not value or len(value) > 4096:
             raise StateError('INVALID_PRIVATE_CONFIG')
-        if key == 'activation_url':
-            try:
-                result[key] = validate_activation_url(value)
-            except ActivationError:
-                raise StateError('INVALID_PRIVATE_CONFIG') from None
-        else:
+        if key not in address_keys:
             path = plain_path(value)
             if path.exists() and not path.is_file():
                 raise StateError('INVALID_PRIVATE_CONFIG')
             result[key] = str(path)
+    if address_keys.intersection(config):
+        try:
+            result.update(activation_settings(config))
+        except ActivationError:
+            raise StateError('INVALID_PRIVATE_CONFIG') from None
     return result
 
 

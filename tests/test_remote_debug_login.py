@@ -4,6 +4,8 @@ import base64
 import json
 import os
 import shutil
+import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -92,7 +94,7 @@ class LoginTests(unittest.TestCase):
     def test_fetcher_without_state_uses_existing_activation_fetcher(self):
         with patch.object(activation, '_fetch', return_value=(303, '', b'')) as plain_fetch, \
                 patch.object(login, '_fetch_with_cookies') as cookie_fetch:
-            self.assertEqual(login.AuthenticatedFetcher(self.home)(URL, 4096), (303, '', b''))
+            self.assertEqual(login.AuthenticatedFetcher(self.home)(URL, 4096, role='public'), (303, '', b''))
         plain_fetch.assert_called_once_with(URL, 4096)
         cookie_fetch.assert_not_called()
 
@@ -103,17 +105,17 @@ class LoginTests(unittest.TestCase):
                 patch.object(login, '_fetch_with_cookies', return_value=(response, [])) as cookie_fetch:
             self.save([cookie(), cookie('parent', domain='.example.test')])
             fetcher = login.AuthenticatedFetcher(self.home)
-            self.assertEqual(fetcher(URL, 4096), response)
+            self.assertEqual(fetcher(URL, 4096, role='public'), response)
             self.assertEqual({row['domain'] for row in cookie_fetch.call_args.args[2]}, {HOST, '.example.test'})
             self.assertTrue(all(row['value'] == SYNTHETIC_SECRET for row in cookie_fetch.call_args.args[2]))
             for url in (OTHER, 'https://' + HOST + ':444/api/activation'):
-                self.assertEqual(fetcher(url, 4096), (303, '', b''))
+                self.assertEqual(fetcher(url, 4096, role='public'), (303, '', b''))
             self.assertEqual(cookie_fetch.call_count, 1)
             self.assertEqual(plain_fetch.call_count, 2)
             with self.assertRaises(activation.ActivationError):
-                fetcher('http://' + HOST + '/api/activation', 4096)
+                fetcher('http://' + HOST + '/api/activation', 4096, role='public')
             self.save([cookie(value='second_synthetic_cookie')])
-            fetcher(URL, 4096)
+            fetcher(URL, 4096, role='public')
             self.assertEqual(cookie_fetch.call_args.args[2][0]['value'], 'second_synthetic_cookie')
 
     def test_same_origin_cookie_rotation_preserved_in_running_fetcher(self):
@@ -123,8 +125,8 @@ class LoginTests(unittest.TestCase):
             rotated = login._cookies([cookie(value='rotated_synthetic')], URL)
             fetcher = login.AuthenticatedFetcher(self.home)
             with patch.object(login, '_fetch_with_cookies', return_value=(response, rotated)) as fetch:
-                fetcher(URL, 4096)
-                fetcher(URL, 4096)
+                fetcher(URL, 4096, role='public')
+                fetcher(URL, 4096, role='public')
                 self.assertEqual(fetch.call_args.args[2], rotated)
 
     def test_corrupt_private_state_does_not_send_or_expose_cookie(self):
@@ -132,7 +134,7 @@ class LoginTests(unittest.TestCase):
         with patch.object(state, 'seal', side_effect=fake_seal), \
                 patch.object(activation, '_fetch') as plain_fetch, patch.object(login, '_fetch_with_cookies') as cookie_fetch:
             with self.assertRaises(activation.ActivationError) as caught:
-                login.AuthenticatedFetcher(self.home)(URL, 4096)
+                login.AuthenticatedFetcher(self.home)(URL, 4096, role='public')
             self.assertEqual(caught.exception.code, 'SSO_LOGIN_REQUIRED')
             plain_fetch.assert_not_called()
             cookie_fetch.assert_not_called()
@@ -157,6 +159,64 @@ class LoginTests(unittest.TestCase):
             result, _ = login._fetch_with_cookies(URL, 4096, [cookie()])
         self.assertEqual(result, (303, '', b''))
         self.assertEqual(received, [(URL, 'session=' + SYNTHETIC_SECRET)])
+
+    def test_lan_never_reads_or_uses_auth_state_and_keeps_public_rotation(self):
+        response = (200, 'application/json', b'synthetic')
+        with patch.object(state, 'seal', side_effect=fake_seal):
+            self.save([cookie(), cookie('parent', domain='.example.test')])
+            rotated = login._cookies([cookie(value='rotated_synthetic')], URL)
+            fetcher = login.AuthenticatedFetcher(self.home)
+            with patch.object(login, '_fetch_with_cookies', return_value=(response, rotated)) as authenticated, \
+                    patch.object(activation, '_fetch', return_value=response) as plain:
+                fetcher(URL, 4096, role='public')
+                with patch.object(login, '_read_auth', side_effect=AssertionError('LAN must not open auth state')) as read:
+                    for lan_url in ('https://lan.example.test/api/activation', URL,
+                                    'https://ACTIVATION.EXAMPLE.TEST:443/api/activation'):
+                        self.assertEqual(fetcher(lan_url, 4096, role='lan'), response)
+                    read.assert_not_called()
+                self.assertEqual(plain.call_count, 3)
+                self.assertEqual(authenticated.call_count, 1)
+                fetcher(URL, 4096, role='public')
+                self.assertEqual(authenticated.call_args.args[2], rotated)
+
+    def test_public_expired_state_requires_manual_login_and_does_not_use_lan_cookie(self):
+        with patch.object(state, 'seal', side_effect=fake_seal):
+            expired = login._cookies([cookie()], URL)
+            expired[0]['expires'] = int(time.time()) - 60
+            login._save_auth(self.path, ORIGIN, expired)
+            fetcher = login.AuthenticatedFetcher(self.home)
+            with patch.object(activation, '_fetch', side_effect=activation.ActivationError('ACTIVATION_UNREACHABLE')) as plain, \
+                    patch.object(login, '_fetch_with_cookies', return_value=((303, '', b''), [])) as public, \
+                    patch.object(login, '_run_helper') as helper:
+                manager = activation.ActivationManager(fetcher=fetcher, config={
+                    'lan_activation_url': OTHER, 'public_activation_url': URL})
+                with self.assertRaisesRegex(activation.ActivationError, '^SSO_LOGIN_REQUIRED$') as caught:
+                    manager.get()
+                self.assertEqual(caught.exception.route, 'public')
+                plain.assert_called_once_with(OTHER, 4096)
+                public.assert_called_once_with(URL, 4096, [])
+                helper.assert_not_called()
+
+    def test_public_origin_login_selection_rejects_ipv6_aliases_and_known_lan(self):
+        config = {'lan_activation_url': 'https://[0:0:0:0:0:0:0:1]/api/activation', 'public_activation_url': URL}
+        self.assertEqual(login.public_login_url(config), URL)
+        for endpoint in ('https://[::1]:443/api/activation', activation.DEFAULT_LAN_ACTIVATION_URL):
+            with self.assertRaisesRegex(activation.ActivationError, '^INVALID_PUBLIC_ACTIVATION_URL$'):
+                login.public_login_url(config, endpoint)
+
+    def test_cookie_fetch_preserves_tcp_reachability_and_tls_errors(self):
+        fixtures = ((urllib.error.URLError(socket.gaierror('synthetic DNS')), 'ACTIVATION_UNREACHABLE'),
+                    (activation.ActivationError('ACTIVATION_UNREACHABLE'), 'ACTIVATION_UNREACHABLE'),
+                    (urllib.error.URLError(ssl.SSLCertVerificationError('synthetic cert')), 'TLS_VERIFY_FAILED'),
+                    (TimeoutError('synthetic post-connect timeout'), 'ACTIVATION_UNAVAILABLE'))
+        for failure, code in fixtures:
+            class Opener:
+                def open(self, request, timeout):
+                    raise failure
+
+            with patch.object(urllib.request, 'build_opener', return_value=Opener()):
+                with self.assertRaisesRegex(activation.ActivationError, '^' + code + '$'):
+                    login._fetch_with_cookies(URL, 4096, [cookie()])
 
     @unittest.skipUnless(os.name == 'nt', 'Explicit login is Windows DPAPI-backed')
     def test_cli_validates_both_activation_responses_before_private_save(self):

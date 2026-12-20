@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "lhomedesk-debug",
-  "version": "0.1.0",
-  "description": "Activation-gated LHomeDesk remote debugging with SSH, read-only screen assistance and conversation-scoped human approval.",
+  "version": "0.1.1",
+  "description": "LAN-first activation with public SSO fallback for LHomeDesk SSH and read-only screen debugging with conversation-scoped human approval.",
   "author": {"name": "zhang-yj"},
   "repository": "https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox",
   "license": "MIT",
@@ -12,7 +12,7 @@
       "onboardingSkill": "./skills/setup-remote-debug/SKILL.md",
       "interface": {
         "displayName": "LHomeDesk 远程调试（实验版）",
-        "shortDescription": "激活后连接指定设备，优先 SSH 调试，可用只读画面辅助；空闲三小时重新审批",
+        "shortDescription": "内网优先、公网 SSO 备用的 SSH 与只读画面调试；连接审批和三小时空闲断开",
         "developerName": "zhang-yj",
         "category": "Developer Tools",
         "capabilities": ["Read", "Write"]

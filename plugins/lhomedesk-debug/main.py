@@ -12,10 +12,10 @@ import time
 import uuid
 
 from remotedebug import VERSION
-from remotedebug.activation import ActivationManager, Bridge
+from remotedebug.activation import ActivationManager, Bridge, activation_settings
 from remotedebug.approval import ApprovalManager, thread_id_from_metadata
 from remotedebug.runtime import BrowserWorker, locate_browser
-from remotedebug.login import AuthenticatedFetcher, run_login
+from remotedebug.login import AuthenticatedFetcher, public_login_url, run_login
 from remotedebug.state import PrivateConfig, default_home
 
 
@@ -37,7 +37,8 @@ def tools():
                             'idempotentHint': name == 'disconnect'}}
     return [
         item('health', 'Read static prerequisites and safe activation state. Does not activate, launch a browser or connect.', read=True),
-        item('activate', 'Activate with the user-chosen HTTPS /api/activation. No credential arguments. Preserve valid configuration on failure.', {'url': text}, ['url']),
+        item('activate', 'Activate using the configured or default LAN/public HTTPS /api/activation pair. Try the LAN first and use public SSO if the LAN is unreachable. Supply both lan_url and public_url to change the pair. The legacy url is accepted only for the built-in addresses. Preserve valid configuration on failure.',
+             {'lan_url': text, 'public_url': text, 'url': text}),
         item('list_devices', 'List devices through the verified local full client after activation. Listing is not approval to connect.', read=True),
         item('connect', 'Obtain actual host-user approval for this conversation and target, then connect SSH (default) or read-only watch. Same active binding reuses approval; three hours without real conversation messages revokes it.',
              {'target': {'type': 'string', 'pattern': '^[0-9]{9}$'}, 'mode': {'type': 'string', 'enum': ['ssh', 'watch']}, 'request_id': text}, ['target', 'request_id']),
@@ -59,6 +60,7 @@ class Engine:
         self.worker = worker or BrowserWorker(self.home, self.config)
         self.connections, self.requests = {}, {}
         self.lock = threading.RLock()
+        self.binding_lock = threading.RLock()
         self.worker.on_failure = self._worker_failed
         self.stopped = threading.Event()
         self.monitor = threading.Thread(target=self._monitor, daemon=True)
@@ -123,24 +125,24 @@ class Engine:
                     self._close(ident)
 
     def _prepared(self):
-        try:
+        with self.binding_lock:
             config = self.activation.get()
-        except Exception as error:
-            if error_code(error) not in ('ACTIVATION_REQUIRED', 'ACTIVATION_NOT_CONFIGURED') or not self.config.get('activation_url'):
-                raise
-            self.activation.activate(self.config['activation_url'])
-            config = self.activation.get()
+            service, identity = self._validate_binding(config)
+            self._retire_obsolete(service, identity)
+            return service, identity, config
+
+    def _validate_binding(self, config):
         bridge = self.bridge.validate(config['signal_url'], passwordless=config['passwordless_remote_control'])
         service = hashlib.sha256(config['signal_url'].encode()).hexdigest()
-        identity = bridge['controller_identity']
+        return service, bridge['controller_identity']
+
+    def _retire_obsolete(self, service, identity):
         with self.lock:
-            obsolete = [ident for ident, row in self.connections.items() if not row['closed'] and
-                        (row['grant'].activation_identity != service or row['grant'].local_identity != identity)]
-        for ident in obsolete:
-            with self.lock:
-                self.approvals.revoke(self.connections[ident]['grant'])
+            obsolete = [(ident, row['grant']) for ident, row in self.connections.items() if
+                        row['grant'].activation_identity != service or row['grant'].local_identity != identity]
+        for ident, grant in obsolete:
+            self.approvals.revoke(grant)
             self._close(ident)
-        return service, identity
 
     def _owned(self, params, ident, *, check=True):
         thread = thread_id_from_metadata(params)
@@ -159,32 +161,42 @@ class Engine:
 
     def dispatch(self, params, approve, cancelled=None):
         cancelled = cancelled or threading.Event()
-        name, args = params.get('name'), params.get('arguments') or {}
+        name, args = params.get('name'), params.get('arguments', {})
+        if args is None:
+            args = {}
         expected = next((row['inputSchema'] for row in tools() if row['name'] == name), None)
         if expected is None or not isinstance(args, dict) or set(args) - set(expected['properties']) or any(k not in args for k in expected['required']):
             raise DebugError('INVALID_ARGUMENTS')
         self.sweep()
         if name == 'health':
-            return {'plugin': 'lhomedesk-debug', 'version': VERSION, 'activation': self.activation.status(),
-                'activation_configured': bool(self.config.get('activation_url')),
+            status = self.activation.status()
+            return {'plugin': 'lhomedesk-debug', 'version': VERSION, 'activation': status,
+                'activation_configured': status['configured'],
                 'browser_available': bool(locate_browser(self.config)), 'idle_seconds': 10800,
                 'modes': ['ssh', 'watch'], 'connection_approval': 'host_user_elicitation',
                 'activity_source': 'verified_exact_codex_thread_events', 'window_opened': False}
         if name == 'activate':
-            candidate = self.activation.stage(args['url'])
-            saved = self.config | {'activation_url': args['url']}
-            self.config_store.save(saved)
-            value = self.activation.adopt(candidate)
-            self.config.update(saved)
-            self.approvals.revoke_all()
-            with self.lock:
-                previous = list(self.connections)
-            for ident in previous:
-                self._close(ident)
+            if any(not isinstance(value, str) for value in args.values()):
+                raise DebugError('INVALID_ARGUMENTS')
+            candidate = self.activation.stage(**args)
+            with self.binding_lock:
+                service, identity = self._validate_binding(candidate.snapshot())
+                saved = {key: value for key, value in self.config.items() if key != 'activation_url'}
+                saved.update(candidate.settings())
+                self.config_store.save(saved)
+                try:
+                    value = self.activation.adopt(candidate)
+                except Exception:
+                    # A short-lived response can expire during the private write.
+                    # Keep the previous configuration if adoption cannot commit it.
+                    self.config_store.save(self.config)
+                    raise
+                self.config.pop('activation_url', None)
+                self.config.update(saved)
+                self._retire_obsolete(service, identity)
             return value
         if name == 'list_devices':
-            service, identity = self._prepared()
-            config = self.activation.get()
+            service, identity, config = self._prepared()
             return self.worker.call('devices', {'expected_signal': config['signal_url'],
                 'expected_controller': identity, 'expected_passwordless': config['passwordless_remote_control']}, timeout=40)
         if name == 'connect':
@@ -192,14 +204,16 @@ class Engine:
             target, mode, request = args['target'], args.get('mode', 'ssh'), args['request_id']
             if not isinstance(target, str) or not re.fullmatch(r'[0-9]{9}', target) or mode not in ('ssh', 'watch') or not isinstance(request, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', request):
                 raise DebugError('INVALID_ARGUMENTS')
-            service, identity = self._prepared()
+            service, identity, _ = self._prepared()
             grant = self.approvals.ensure(thread, identity, target, service, {'ssh', 'watch'}, approve)
             self.sweep()
             if cancelled.is_set():
                 self.approvals.revoke(grant)
                 self.sweep()
                 raise DebugError('REQUEST_CANCELLED')
-            if self._prepared() != (service, identity) or not self.approvals.valid(grant):
+            checked_service, checked_identity, config = self._prepared()
+            if (checked_service, checked_identity) != (service, identity) or not self.approvals.valid(grant):
+                self.approvals.revoke(grant)
                 raise DebugError('CONNECTION_APPROVAL_REQUIRED')
             key = (thread, request)
             with self.lock:
@@ -217,11 +231,10 @@ class Engine:
             if existing:
                 return self.worker.call('status', {'session': existing}, timeout=5)
             try:
-                config = self.activation.get()
                 value = self.worker.call('connect', {'session': ident, 'target': target, 'mode': mode,
                     'expected_signal': config['signal_url'], 'expected_controller': identity,
                     'expected_passwordless': config['passwordless_remote_control']}, timeout=40)
-                if cancelled.is_set() or self.connections[ident]['closed'] or not self.approvals.valid(grant) or self._prepared() != (service, identity):
+                if cancelled.is_set() or self.connections[ident]['closed'] or not self.approvals.valid(grant) or self._prepared()[:2] != (service, identity):
                     self.approvals.revoke(grant)
                     # A close-before-connect races with browser startup; close is
                     # repeated intentionally and the worker retires this token.
@@ -324,7 +337,18 @@ class Stdio:
                     content = [{'type': 'text', 'text': json.dumps(value, ensure_ascii=False)}]
                 result = {'content': content}
             except Exception as error:
-                result = {'isError': True, 'content': [{'type': 'text', 'text': error_code(error)}]}
+                code = error_code(error)
+                content = [{'type': 'text', 'text': code}]
+                public_url = getattr(error, 'public_url', None)
+                if code == 'SSO_LOGIN_REQUIRED' and getattr(error, 'route', None) == 'public' and public_url:
+                    # The attempted pair may not have been adopted yet. Give the
+                    # user the exact failed public endpoint for manual login.
+                    content.append({'type': 'text', 'text': json.dumps({
+                        'activation_route': 'public', 'window_opened': False,
+                        'manual_login': [sys.executable, '-B', str(Path(__file__).resolve()),
+                                         '--home', str(self.engine.home), '--login', '--activation-url', public_url],
+                    }, ensure_ascii=False)})
+                result = {'isError': True, 'content': content}
             self.send({'jsonrpc': '2.0', 'id': ident, 'result': result})
             self.cancelled.pop(ident, None)
 
@@ -388,16 +412,25 @@ def main():
     parser.add_argument('--stdio', action='store_true')
     parser.add_argument('--health', action='store_true')
     parser.add_argument('--login', action='store_true', help='User-initiated visible SSO login; never invoked by MCP')
-    parser.add_argument('--activation-url', help='Trusted HTTPS activation address for manual login')
+    parser.add_argument('--activation-url', help='Single-run public HTTPS activation address for manual login')
+    parser.add_argument('--lan-url', help='LAN HTTPS activation address for manual login with an explicit pair')
+    parser.add_argument('--public-url', help='Public HTTPS activation address for manual login')
     args = parser.parse_args()
     if args.login:
-        if args.stdio or not args.activation_url:
+        if args.stdio or (args.activation_url is not None and (args.lan_url is not None or args.public_url is not None)):
             raise DebugError('INVALID_ARGUMENTS')
         store = PrivateConfig(args.home / 'private-config.dpapi')
         config = store.load()
-        value = run_login(args.home, args.activation_url, config)
-        config['activation_url'] = args.activation_url
-        store.save(config)
+        if args.lan_url is not None:
+            if args.public_url is None:
+                raise DebugError('ACTIVATION_PAIR_REQUIRED')
+            pair = activation_settings(config, lan_url=args.lan_url, public_url=args.public_url)
+            config = {key: item for key, item in config.items() if key != 'activation_url'} | pair
+            value = run_login(args.home, public_login_url(config), config)
+            store.save(config)
+        else:
+            endpoint = args.public_url if args.public_url is not None else args.activation_url
+            value = run_login(args.home, public_login_url(config, endpoint), config)
         sys.stdout.buffer.write((json.dumps({'authenticated': value['authenticated']}) + '\n').encode('utf-8'))
         return
     engine = Engine(args.home)

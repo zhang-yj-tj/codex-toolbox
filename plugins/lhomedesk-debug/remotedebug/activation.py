@@ -3,10 +3,13 @@
 import base64
 import binascii
 import copy
+import errno
 import hashlib
+import http.client
 import ipaddress
 import json
 import re
+import socket
 import ssl
 import threading
 import time
@@ -16,6 +19,8 @@ from urllib.parse import urlsplit
 
 
 ACTIVATION_PATH = '/api/activation'
+DEFAULT_LAN_ACTIVATION_URL = 'https://desk.lhome.zhangyjfile.top' + ACTIVATION_PATH
+DEFAULT_PUBLIC_ACTIVATION_URL = 'https://desk.home.zhangyjfile.top:8088' + ACTIVATION_PATH
 MAX_RESPONSE = 4096
 # Public, pinned Ed25519 release verification key from LHomeDesk activation v1.
 RELEASE_PUBLIC_KEY = '9826dce746be0ff4ec452f138f705107145b0de4a8775a19f4b96af7a2b3ad73'
@@ -91,7 +96,63 @@ def validate_activation_url(url):
 
 
 def _same_origin(left, right):
-    return (left.hostname, left.port or 443) == (right.hostname, right.port or 443)
+    def host(url):
+        try:
+            return ipaddress.ip_address(url.hostname)
+        except ValueError:
+            return url.hostname
+
+    return (host(left), left.port or 443) == (host(right), right.port or 443)
+
+
+def _default_settings():
+    return {'lan_activation_url': DEFAULT_LAN_ACTIVATION_URL,
+            'public_activation_url': DEFAULT_PUBLIC_ACTIVATION_URL}
+
+
+def _known_default(url):
+    origin = urlsplit(validate_activation_url(url))
+    return any(_same_origin(origin, urlsplit(default)) for default in _default_settings().values())
+
+
+def _checked_pair(lan_url, public_url):
+    lan = urlsplit(validate_activation_url(lan_url))
+    public = urlsplit(validate_activation_url(public_url))
+    if (_same_origin(lan, public) or _same_origin(lan, urlsplit(DEFAULT_PUBLIC_ACTIVATION_URL)) or
+            _same_origin(public, urlsplit(DEFAULT_LAN_ACTIVATION_URL))):
+        raise ActivationError('INVALID_ACTIVATION_PAIR')
+    return {'lan_activation_url': lan_url, 'public_activation_url': public_url}
+
+
+def activation_settings(config=None, *, lan_url=None, public_url=None, url=None):
+    """Resolve defaults, an explicit pair, or a legacy configuration needing a pair."""
+    if url is not None:
+        if lan_url is not None or public_url is not None:
+            raise ActivationError('INVALID_ACTIVATION_PAIR')
+        if not _known_default(url):
+            raise ActivationError('ACTIVATION_PAIR_REQUIRED')
+        return _default_settings()
+    if lan_url is not None and public_url is not None:
+        return _checked_pair(lan_url, public_url)
+    if lan_url is not None or public_url is not None:
+        single_url = lan_url if lan_url is not None else public_url
+        validate_activation_url(single_url)
+        raise ActivationError('ACTIVATION_PAIR_REQUIRED')
+
+    config = {} if config is None else config
+    if not isinstance(config, dict):
+        raise ActivationError('INVALID_ACTIVATION_PAIR')
+    paired = {'lan_activation_url', 'public_activation_url'}.intersection(config)
+    if paired:
+        if 'activation_url' in config or len(paired) != 2:
+            raise ActivationError('ACTIVATION_PAIR_REQUIRED')
+        return _checked_pair(config['lan_activation_url'], config['public_activation_url'])
+    if 'activation_url' in config:
+        legacy = validate_activation_url(config['activation_url'])
+        if _known_default(legacy):
+            return _default_settings()
+        return {'activation_url': legacy}
+    return _default_settings()
 
 
 def _ice_url(value):
@@ -182,19 +243,66 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _fetch(url, maximum):
+def network_activation_error(error, *, connecting=False):
+    """Sanitize transport errors, allowing failover only for reachability failures."""
+    if isinstance(error, ActivationError):
+        return error
+    if isinstance(error, urllib.error.URLError) and isinstance(error.reason, BaseException):
+        error = error.reason
+    if isinstance(error, (ssl.SSLCertVerificationError, ssl.CertificateError)):
+        return ActivationError('TLS_VERIFY_FAILED')
+    if isinstance(error, ssl.SSLError):
+        return ActivationError('ACTIVATION_TLS_FAILED')
+    unreachable_errno = {errno.ECONNREFUSED, errno.ENETUNREACH, errno.EHOSTUNREACH,
+                         10061, 10051, 10065}
+    if isinstance(error, (socket.gaierror, ConnectionRefusedError)):
+        return ActivationError('ACTIVATION_UNREACHABLE')
+    if isinstance(error, OSError):
+        codes = {error.errno, getattr(error, 'winerror', None)}
+        if codes.intersection(unreachable_errno):
+            return ActivationError('ACTIVATION_UNREACHABLE')
+        if connecting and (isinstance(error, TimeoutError) or codes.intersection({errno.ETIMEDOUT, 10060})):
+            return ActivationError('ACTIVATION_UNREACHABLE')
+    return ActivationError('ACTIVATION_UNAVAILABLE')
+
+
+class _ActivationHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = self._connect_tcp
+
+    @staticmethod
+    def _connect_tcp(*args, **kwargs):
+        # socket.create_connection covers DNS and TCP establishment only.
+        # A timeout during TLS, request transmission or body reads is different.
+        try:
+            return socket.create_connection(*args, **kwargs)
+        except OSError as error:
+            raise network_activation_error(error, connecting=True) from None
+
+
+class _ActivationHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_ActivationHTTPSConnection, req, context=self._context)
+
+
+def _fetch(url, maximum, *, role=None):
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect(),
-                                         urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+                                         _ActivationHTTPSHandler(context=ssl.create_default_context()))
     request = urllib.request.Request(url, method='GET', headers={'Accept': '*/*', 'Cache-Control': 'no-store'})
     try:
-        with opener.open(request, timeout=10) as response:
-            return response.status, response.headers.get('Content-Type', ''), response.read(maximum + 1)
+        response = opener.open(request, timeout=10)
     except urllib.error.HTTPError as response:
         try:
             return response.code, '', b''
         finally:
             response.close()
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException) as error:
+        raise network_activation_error(error) from None
+    try:
+        with response:
+            return response.status, response.headers.get('Content-Type', ''), response.read(maximum + 1)
+    except (OSError, ValueError, http.client.HTTPException):
         raise ActivationError('ACTIVATION_UNAVAILABLE') from None
 
 
@@ -203,22 +311,27 @@ class ActivationManager:
         self._fetcher = fetcher or _fetch
         self._clock = clock or time.time
         self._cache = None
-        self._url = None
+        self._active_endpoint = None
+        self._refresh_error = None
+        self._refresh_error_endpoint = None
         self._retry_after = 0
         self._lock = threading.RLock()
-        if config is not None:
-            stored = config.load() if hasattr(config, 'load') else config
-            if stored.get('activation_url'):
-                self._url = validate_activation_url(stored['activation_url'])
+        stored = config.load() if hasattr(config, 'load') else config
+        self._settings = activation_settings(stored)
 
-    def _request(self, url):
+    def _request(self, url, role):
         try:
-            status, content_type, body = self._fetcher(url, MAX_RESPONSE)
+            status, content_type, body = self._fetcher(url, MAX_RESPONSE, role=role)
         except ActivationError:
             raise
-        except Exception:
-            raise ActivationError('ACTIVATION_UNAVAILABLE') from None
-        if status in (301, 302, 303, 307, 308, 401, 403):
+        except urllib.error.HTTPError as response:
+            try:
+                status, content_type, body = response.code, '', b''
+            finally:
+                response.close()
+        except Exception as error:
+            raise network_activation_error(error) from None
+        if role == 'public' and status in (301, 302, 303, 307, 308, 401, 403):
             raise ActivationError('SSO_LOGIN_REQUIRED')
         if status != 200:
             raise ActivationError('ACTIVATION_UNAVAILABLE')
@@ -226,60 +339,103 @@ class ActivationManager:
             raise ActivationError('INVALID_ACTIVATION_CONTENT_TYPE')
         return parse_activation(body, self._clock())
 
-    def activate(self, url):
+    def _request_pair(self, settings):
+        if 'activation_url' in settings:
+            raise ActivationError('ACTIVATION_PAIR_REQUIRED')
+        try:
+            return self._request(settings['lan_activation_url'], 'lan'), 'lan'
+        except ActivationError as error:
+            error.route = 'lan'
+            if error.code != 'ACTIVATION_UNREACHABLE':
+                raise
+        try:
+            return self._request(settings['public_activation_url'], 'public'), 'public'
+        except ActivationError as error:
+            error.route = 'public'
+            if error.code == 'SSO_LOGIN_REQUIRED':
+                error.public_url = settings['public_activation_url']
+            raise
+
+    def _set_cache(self, value, endpoint):
+        self._cache = value
+        self._active_endpoint = endpoint
+        self._refresh_error = self._refresh_error_endpoint = None
+        self._retry_after = 0
+
+    def _discard_expired(self):
+        if self._cache is not None and self._clock() >= self._cache['expires_at']:
+            self._cache = self._active_endpoint = None
+
+    def settings(self):
+        """Return URL configuration for internal persistence or the explicit login flow."""
         with self._lock:
-            url = validate_activation_url(url)
-            value = self._request(url)
-            self._url, self._cache = url, value
-            self._retry_after = 0
+            return dict(self._settings)
+
+    def activate(self, lan_url=None, public_url=None, *, url=None):
+        with self._lock:
+            settings = activation_settings(self._settings, lan_url=lan_url, public_url=public_url, url=url)
+            value, endpoint = self._request_pair(settings)
+            self._settings = settings
+            self._set_cache(value, endpoint)
             return self.status()
 
-    def stage(self, url):
+    def stage(self, lan_url=None, public_url=None, *, url=None):
         """Validate a new choice without replacing this instance's valid state."""
-        candidate = ActivationManager(fetcher=self._fetcher, clock=self._clock)
-        candidate.activate(url)
+        candidate = ActivationManager(fetcher=self._fetcher, clock=self._clock, config=self.settings())
+        candidate.activate(lan_url, public_url, url=url)
         return candidate
+
+    def snapshot(self):
+        """Read the current validated response without triggering a refresh."""
+        with self._lock:
+            self._discard_expired()
+            if self._cache is None:
+                raise ActivationError('INVALID_ACTIVATION')
+            return copy.deepcopy(self._cache)
 
     def adopt(self, candidate):
         """Commit a staged choice after the private configuration was saved."""
         with candidate._lock:
-            value, url = copy.deepcopy(candidate._cache), candidate._url
+            value = copy.deepcopy(candidate._cache)
+            settings, endpoint = dict(candidate._settings), candidate._active_endpoint
         with self._lock:
-            self._cache, self._url, self._retry_after = value, url, 0
+            if value is None or self._clock() >= value['expires_at']:
+                raise ActivationError('INVALID_ACTIVATION')
+            self._settings = settings
+            self._set_cache(value, endpoint)
             return self.status()
 
     def get(self):
         """Get the current response for internal transport setup, never tool results."""
         with self._lock:
             now = self._clock()
-            if self._cache is not None and now >= self._cache['expires_at']:
-                self._cache = None
-            if self._cache is None:
-                if self._url is None:
-                    raise ActivationError('ACTIVATION_REQUIRED')
-                self._cache = self._request(self._url)
-                self._retry_after = 0
-            elif now >= max(self._retry_after, self._cache['issued_at'] + self._cache['refresh_after_seconds']):
+            self._discard_expired()
+            if (self._cache is None or
+                    now >= max(self._retry_after, self._cache['issued_at'] + self._cache['refresh_after_seconds'])):
                 try:
-                    self._cache = self._request(self._url)
-                    self._retry_after = 0
-                except ActivationError:
-                    if self._clock() >= self._cache['expires_at']:
-                        self._cache = None
+                    self._set_cache(*self._request_pair(self._settings))
+                except ActivationError as error:
+                    self._refresh_error = error.code
+                    self._refresh_error_endpoint = getattr(error, 'route', None)
+                    self._discard_expired()
+                    if self._cache is None:
                         raise
                     self._retry_after = self._clock() + 30
             return copy.deepcopy(self._cache)
 
     def status(self):
         with self._lock:
-            if self._cache is not None and self._clock() >= self._cache['expires_at']:
-                self._cache = None
-            if self._cache is None:
-                return {'activated': False}
-            return {'activated': True, 'issued_at': self._cache['issued_at'],
-                    'expires_at': self._cache['expires_at'],
-                    'refresh_after_seconds': self._cache['refresh_after_seconds'],
-                    'passwordless_remote_control': self._cache['passwordless_remote_control']}
+            self._discard_expired()
+            summary = {'activated': self._cache is not None,
+                       'configured': 'activation_url' not in self._settings,
+                       'active_endpoint': self._active_endpoint,
+                       'refresh_error': self._refresh_error,
+                       'refresh_error_endpoint': self._refresh_error_endpoint}
+            if self._cache is not None:
+                summary.update({key: self._cache[key] for key in ('issued_at', 'expires_at',
+                                                                'refresh_after_seconds',
+                                                                'passwordless_remote_control')})
+            return summary
 
 
 class Bridge:

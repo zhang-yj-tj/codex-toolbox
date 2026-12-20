@@ -1,88 +1,157 @@
 {
   "status": "validated-for-experimental-marketplace",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "full_repository_suite": {
-    "total": 630,
-    "passed": 624,
+    "total": 651,
+    "passed": 645,
     "skipped": 6,
     "failures": 0,
     "errors": 0,
-    "duration_seconds": 551.11,
-    "scope": "Clean full invocation on the frozen final package after regenerating its catalog lock, with current-user synthetic DPAPI explicitly enabled."
-  },
-  "real_activation_protocol_read_only": {
-    "passed": true,
-    "credentials_logged_or_saved": false,
-    "remote_device_connection_attempted": false
-  },
-  "real_installed_lhomedesk_bridge_binding_read_only": {
-    "passed": true,
-    "controller_identity_not_disclosed": true
-  },
-  "real_windows_owned_runtime": {
-    "headless_browser_ready": true,
-    "windows_job_attached": true,
-    "owned_worker_retired": true,
-    "clean_generation_restart": true,
-    "owned_shutdown_confirmed": true,
-    "remote_device_connected": false,
-    "inherited_inspector_variables_overridden": true
-  },
-  "real_current_chat_activity_metadata": {
-    "verified": true,
-    "qualifying_message_events": 1036,
-    "incremental_second_poll_events": 0,
-    "message_content_saved_or_published": false
-  },
-  "real_fixture_browser": {
-    "tests": 6,
-    "passed": 6,
-    "browser": "System Chrome with Chromium sandbox enabled",
-    "scope": "Task-owned local HTTP/WebSocket fixture, canvas MediaStream video and synthetic terminal data",
-    "real_remote_device_connected": false
-  },
-  "actual_public_sso_login_verified": false,
-  "actual_host_elicitation_verified": false,
-  "actual_remote_device_ssh_verified": false,
-  "actual_remote_device_webrtc_verified": false,
-  "native_plugin_installed": false,
-  "active_codex_plugin_loading_verified": false,
-  "implicit_skill_invocation": true,
-  "approval_mechanisms": [
-    "host_user_connection_approval"
-  ],
-  "approval_idle_seconds": 10800,
-  "inactivity_action": "disconnect_only_plugin_owned_ssh_and_watch",
-  "unresolved_decision_ids": [],
-  "private_deployment_material_bundled": false,
-  "limits": [
-    "Activation configuration is not a perpetual license or a device approval.",
-    "Interactive PTY receipt is not command completion.",
-    "Terminal output and screenshots may contain private business data and are not guaranteed redacted.",
-    "Private local Codex activity formats and host metadata support must be verified on each compatible host."
-  ],
-  "pre_release_validation_correction": {
-    "initial_run": "The catalog lock was stale after final debug-environment hardening; the repository metadata also did not match the existing marketplace convention. Consistency and metadata tests failed. No publication occurred.",
-    "correction": "Corrected the repository metadata, regenerated the lock and reran the entire repository suite on unchanged final package files.",
-    "initial_failure_is_not_reported_as_passed": true
+    "duration_seconds": 492.187,
+    "scope": "Complete new invocation on frozen 0.1.1 source and matching catalog; current-user synthetic DPAPI explicitly enabled."
   },
   "final_frozen_plugin_suite": {
     "exit_code": 0,
-    "total": 67,
+    "total": 88,
     "failures": 0,
     "errors": 0,
     "skipped": 0,
-    "duration_seconds": 12.344,
-    "passed": 67,
-    "frozen_package_files_verified": 24,
-    "scope": "Entire new plugin including activation transactions, genuine host-response simulation, exact activity metadata fixtures, SSO cookie isolation, real Windows DPAPI and sandboxed headless-browser protocol fixtures."
+    "duration_seconds": 12.297,
+    "passed": 88,
+    "frozen_package_files_verified": 24
   },
-  "three_hour_inactivity_validation": {
-    "method": "Deterministic synthetic wall/monotonic clocks and genuine-message event fixtures at, before and after the three-hour boundary",
-    "late_messages_do_not_restore_old_grants": true,
-    "other_thread_and_transport_heartbeat_do_not_renew": true,
-    "multiple_target_grants_independent": true,
-    "scope": "No live three-hour remote-device session was created."
+  "dual_endpoint_policy": {
+    "default_addresses_explicitly_requested_for_public_package": true,
+    "priority": [
+      "lan",
+      "public"
+    ],
+    "fallback_only_on_classified_network_unreachable": true,
+    "tls_http_protocol_and_binding_errors_do_not_trigger_fallback": true,
+    "lan_requests_read_or_send_sso_cookies": false,
+    "public_sso_exact_https_origin_bound": true,
+    "valid_cached_config_distinguished_from_latest_refresh": true,
+    "unknown_custom_legacy_endpoint_not_replaced_by_default_sites": true,
+    "same_service_route_switch_does_not_renew_idle_or_repeat_device_approval": true
+  },
+  "real_lan_and_public_read_only_probe": {
+    "state": "passed",
+    "actual_default_lan_activation": true,
+    "lan_request_order": [
+      "lan"
+    ],
+    "local_bridge_binding_matched": true,
+    "lan_failure_for_fallback_probe": "synthetically injected classified network-unreachable error; no host network disabled",
+    "actual_public_anonymous_response": "SSO_LOGIN_REQUIRED",
+    "fallback_request_order": [
+      "lan",
+      "public"
+    ],
+    "public_interactive_login_performed": false,
+    "cookies_or_ice_credentials_logged": false,
+    "private_config_written": false,
+    "remote_device_connection_attempted": false
+  },
+  "actual_public_interactive_sso_verified": false,
+  "actual_remote_device_connection_attempted": false,
+  "native_plugin_installed": false,
+  "active_host_mcp_loading_verified": false,
+  "retained_connection_approval_idle_seconds": 10800,
+  "new_package_approval_mechanisms": 0,
+  "unresolved_decision_ids": [],
+  "private_credentials_bundled": false,
+  "repository_agents_review": {
+    "AGENTS.md": "No change: existing source review, private-state, validation and all-configured-platform release rules apply.",
+    "docs/templates/AGENTS.md": "Updated generic LAN-first/public-SSO activation and cookie-isolation behavior; no personal endpoint values in this template."
+  },
+  "release_0_1_0": {
+    "record_state": "historical",
+    "status": "validated-for-experimental-marketplace",
+    "version": "0.1.0",
+    "full_repository_suite": {
+      "total": 630,
+      "passed": 624,
+      "skipped": 6,
+      "failures": 0,
+      "errors": 0,
+      "duration_seconds": 551.11,
+      "scope": "Clean full invocation on the frozen final package after regenerating its catalog lock, with current-user synthetic DPAPI explicitly enabled."
+    },
+    "real_activation_protocol_read_only": {
+      "passed": true,
+      "credentials_logged_or_saved": false,
+      "remote_device_connection_attempted": false
+    },
+    "real_installed_lhomedesk_bridge_binding_read_only": {
+      "passed": true,
+      "controller_identity_not_disclosed": true
+    },
+    "real_windows_owned_runtime": {
+      "headless_browser_ready": true,
+      "windows_job_attached": true,
+      "owned_worker_retired": true,
+      "clean_generation_restart": true,
+      "owned_shutdown_confirmed": true,
+      "remote_device_connected": false,
+      "inherited_inspector_variables_overridden": true
+    },
+    "real_current_chat_activity_metadata": {
+      "verified": true,
+      "qualifying_message_events": 1036,
+      "incremental_second_poll_events": 0,
+      "message_content_saved_or_published": false
+    },
+    "real_fixture_browser": {
+      "tests": 6,
+      "passed": 6,
+      "browser": "System Chrome with Chromium sandbox enabled",
+      "scope": "Task-owned local HTTP/WebSocket fixture, canvas MediaStream video and synthetic terminal data",
+      "real_remote_device_connected": false
+    },
+    "actual_public_sso_login_verified": false,
+    "actual_host_elicitation_verified": false,
+    "actual_remote_device_ssh_verified": false,
+    "actual_remote_device_webrtc_verified": false,
+    "native_plugin_installed": false,
+    "active_codex_plugin_loading_verified": false,
+    "implicit_skill_invocation": true,
+    "approval_mechanisms": [
+      "host_user_connection_approval"
+    ],
+    "approval_idle_seconds": 10800,
+    "inactivity_action": "disconnect_only_plugin_owned_ssh_and_watch",
+    "unresolved_decision_ids": [],
+    "private_deployment_material_bundled": false,
+    "limits": [
+      "Activation configuration is not a perpetual license or a device approval.",
+      "Interactive PTY receipt is not command completion.",
+      "Terminal output and screenshots may contain private business data and are not guaranteed redacted.",
+      "Private local Codex activity formats and host metadata support must be verified on each compatible host."
+    ],
+    "pre_release_validation_correction": {
+      "initial_run": "The catalog lock was stale after final debug-environment hardening; the repository metadata also did not match the existing marketplace convention. Consistency and metadata tests failed. No publication occurred.",
+      "correction": "Corrected the repository metadata, regenerated the lock and reran the entire repository suite on unchanged final package files.",
+      "initial_failure_is_not_reported_as_passed": true
+    },
+    "final_frozen_plugin_suite": {
+      "exit_code": 0,
+      "total": 67,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "duration_seconds": 12.344,
+      "passed": 67,
+      "frozen_package_files_verified": 24,
+      "scope": "Entire new plugin including activation transactions, genuine host-response simulation, exact activity metadata fixtures, SSO cookie isolation, real Windows DPAPI and sandboxed headless-browser protocol fixtures."
+    },
+    "three_hour_inactivity_validation": {
+      "method": "Deterministic synthetic wall/monotonic clocks and genuine-message event fixtures at, before and after the three-hour boundary",
+      "late_messages_do_not_restore_old_grants": true,
+      "other_thread_and_transport_heartbeat_do_not_renew": true,
+      "multiple_target_grants_independent": true,
+      "scope": "No live three-hour remote-device session was created."
+    },
+    "publication": "separate_verified_existing_repositories_operation"
   },
   "publication": "separate_verified_existing_repositories_operation"
 }

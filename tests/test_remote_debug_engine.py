@@ -22,7 +22,8 @@ sys.path.insert(0, str(PLUGIN))
 spec = importlib.util.spec_from_file_location('lhomedesk_debug_test_entry', PLUGIN / 'main.py')
 entry = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(entry)
-from remotedebug.activation import ActivationError, ActivationManager
+from remotedebug.activation import (ActivationError, ActivationManager, DEFAULT_LAN_ACTIVATION_URL,
+                                    DEFAULT_PUBLIC_ACTIVATION_URL)
 from remotedebug.approval import ApprovalError, ApprovalManager, IDLE_SECONDS
 from remotedebug.activity import ActivityEvent, ActivityError
 from remotedebug.state import StateError
@@ -46,7 +47,7 @@ class FakeActivation:
         return {'signal_url': self.signal, 'passwordless_remote_control': True}
 
     def status(self):
-        return {'activated': self.error is None}
+        return {'activated': self.error is None, 'configured': True}
 
 
 class FakeBridge:
@@ -203,9 +204,21 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(denied.exception.code, 'APPROVAL_DENIED')
         self.assertEqual(len(self.worker.operations('connect')), 1)
 
+    def test_worker_setup_reuses_verified_activation_without_an_extra_refresh(self):
+        with patch.object(self.activation, 'get', wraps=self.activation.get) as fetch:
+            self.call('list_devices')
+            self.assertEqual(fetch.call_count, 1)
+            fetch.reset_mock()
+            self.connect()
+            self.assertEqual(fetch.call_count, 3)
+        self.assertEqual(self.worker.operations('devices')[0]['expected_signal'], SIGNAL)
+        self.assertEqual(self.worker.operations('connect')[0]['expected_signal'], SIGNAL)
+
     def test_failed_private_activation_save_preserves_cache_config_and_existing_grant(self):
         next_site = 'https://second.example.test/'
         next_url = next_site + 'api/activation'
+        original_public = 'https://public.example.test/api/activation'
+        next_public = 'https://public.second.example.test/api/activation'
         original_value = activation_fixture()
         now = original_value['issued_at'] + 1
         next_value = activation_fixture(now)
@@ -214,7 +227,8 @@ class EngineTests(unittest.TestCase):
         next_value['updates']['full_url'] = next_site + 'update/full'
         next_value['updates']['lite_url'] = next_site + 'update/lite'
 
-        def fetch(url, maximum):
+        def fetch(url, maximum, *, role):
+            self.assertEqual(role, 'lan')
             values = {ACTIVATION_URL: original_value, next_url: next_value}
             return 200, 'application/json', encoded(values[url])
 
@@ -224,17 +238,29 @@ class EngineTests(unittest.TestCase):
             return data[8:][::-1] if decrypt else b'fixture:' + data[::-1]
 
         manager = ActivationManager(fetcher=fetch, clock=lambda: now)
-        manager.activate(ACTIVATION_URL)
+        manager.activate(ACTIVATION_URL, original_public)
         self.engine.activation = manager
-        original_config = {'activation_url': ACTIVATION_URL, 'node_path': str(self.engine.home / 'node.exe')}
+        original_config = {'lan_activation_url': ACTIVATION_URL, 'public_activation_url': original_public,
+                           'node_path': str(self.engine.home / 'node.exe')}
+        next_config = original_config | {'lan_activation_url': next_url, 'public_activation_url': next_public}
+        next_args = {'lan_url': next_url, 'public_url': next_public}
         self.engine.config.update(original_config)
         with patch('remotedebug.state.dpapi', side_effect=fixture_protection):
             self.engine.config_store.save(original_config)
         session = self.connect()
         grant = self.engine.connections[session]['grant']
+        self.bridge.error = 'BRIDGE_SIGNAL_MISMATCH'
+        with patch('remotedebug.state.dpapi', side_effect=fixture_protection):
+            with self.assertRaisesRegex(ActivationError, '^BRIDGE_SIGNAL_MISMATCH$'):
+                self.call('activate', next_args)
+            self.assertEqual(self.engine.config_store.load(), original_config)
+        self.bridge.error = None
+        self.assertEqual(manager.get(), original_value)
+        self.assertEqual(self.engine.config, original_config)
+        self.assertTrue(self.approvals.valid(grant))
         with patch('remotedebug.state.dpapi', side_effect=StateError('DPAPI_UNAVAILABLE')):
             with self.assertRaisesRegex(StateError, '^DPAPI_UNAVAILABLE$'):
-                self.call('activate', {'url': next_url})
+                self.call('activate', next_args)
         self.assertEqual(manager.get(), original_value)
         self.assertEqual(self.engine.config, original_config)
         self.assertFalse(self.worker.operations('close'))
@@ -242,13 +268,109 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(self.call('connection_status', {'session': session})['state'], 'connected')
         with patch('remotedebug.state.dpapi', side_effect=fixture_protection):
             self.assertEqual(self.engine.config_store.load(), original_config)
-            result = self.call('activate', {'url': next_url})
-            self.assertEqual(self.engine.config_store.load(), original_config | {'activation_url': next_url})
+            with patch.object(manager, 'adopt', side_effect=ActivationError('INVALID_ACTIVATION')):
+                with self.assertRaisesRegex(ActivationError, '^INVALID_ACTIVATION$'):
+                    self.call('activate', next_args)
+                self.assertEqual(self.engine.config_store.load(), original_config)
+                self.assertEqual(self.engine.config, original_config)
+                self.assertTrue(self.approvals.valid(grant))
+            result = self.call('activate', next_args)
+            self.assertEqual(self.engine.config_store.load(), next_config)
         self.assertTrue(result['activated'])
         self.assertEqual(manager.get(), next_value)
-        self.assertEqual(self.engine.config, original_config | {'activation_url': next_url})
+        self.assertEqual(self.engine.config, next_config)
         self.assertFalse(self.approvals.valid(grant))
         self.assertEqual(self.worker.operations('close'), [{'session': session}])
+
+    def test_activate_defaults_and_known_legacy_save_pair_without_network_from_health(self):
+        value = activation_fixture()
+        pair = {'lan_activation_url': DEFAULT_LAN_ACTIVATION_URL, 'public_activation_url': DEFAULT_PUBLIC_ACTIVATION_URL}
+        for previous in ({}, {'activation_url': DEFAULT_PUBLIC_ACTIVATION_URL}):
+            self.engine.config.clear()
+            self.engine.config.update(previous)
+            with patch('remotedebug.activation._fetch', return_value=(200, 'application/json', encoded(value))) as fetch, \
+                    patch.object(self.engine.config_store, 'save') as save, patch.object(entry, 'run_login') as login:
+                self.engine.activation = ActivationManager(fetcher=entry.AuthenticatedFetcher(self.engine.home),
+                                                           config=previous, clock=lambda: value['issued_at'])
+                health = self.call('health')
+                self.assertFalse(health['activation']['activated'])
+                self.assertFalse(health['window_opened'])
+                fetch.assert_not_called()
+                save.assert_not_called()
+                self.assertTrue(self.call('activate')['activated'])
+                fetch.assert_called_once_with(DEFAULT_LAN_ACTIVATION_URL, 4096)
+                save.assert_called_once_with(pair)
+                self.assertEqual(self.engine.config, pair)
+                login.assert_not_called()
+
+    def test_unresolved_custom_legacy_never_falls_back_to_single_url_or_owner_defaults(self):
+        legacy = {'activation_url': ACTIVATION_URL}
+        self.engine.config.update(legacy)
+        with patch.object(entry, 'run_login') as login, \
+                patch.object(self.engine.config_store, 'save') as save, \
+                patch('remotedebug.activation._fetch') as fetch:
+            self.engine.activation = ActivationManager(config=legacy)
+            for name, args in (('connect', {'target': TARGET, 'request_id': 'x'}), ('activate', {}),
+                               ('activate', {'url': ACTIVATION_URL})):
+                with self.assertRaisesRegex(ActivationError, '^ACTIVATION_PAIR_REQUIRED$'):
+                    self.call(name, args)
+            self.assertTrue(self.engine.config == legacy)
+            fetch.assert_not_called()
+            save.assert_not_called()
+            login.assert_not_called()
+            self.assertFalse(self.worker.calls)
+
+    def test_public_sso_required_does_not_launch_window_or_save_config(self):
+        def fetch(url, maximum, *, role):
+            if role == 'lan':
+                raise ActivationError('ACTIVATION_UNREACHABLE')
+            return 303, '', b''
+
+        self.engine.activation = ActivationManager(fetcher=fetch)
+        with patch.object(entry, 'run_login') as login, patch.object(self.engine.config_store, 'save') as save:
+            with self.assertRaisesRegex(ActivationError, '^SSO_LOGIN_REQUIRED$') as result:
+                self.call('activate')
+            self.assertEqual(result.exception.route, 'public')
+            self.assertEqual(result.exception.public_url, DEFAULT_PUBLIC_ACTIVATION_URL)
+            login.assert_not_called()
+            save.assert_not_called()
+            self.assertEqual(self.engine.config, {})
+            self.assertFalse(self.bridge.calls)
+            self.assertFalse(self.worker.calls)
+
+    def test_reactivation_route_change_preserves_same_binding_grants_and_idle_deadline(self):
+        data = activation_fixture()
+        lan_available = True
+
+        def fetch(url, maximum, *, role):
+            if role == 'lan' and not lan_available:
+                raise ActivationError('ACTIVATION_UNREACHABLE')
+            return 200, 'application/json', encoded(data)
+
+        manager = ActivationManager(fetcher=fetch, clock=lambda: data['issued_at'])
+        manager.activate()
+        self.engine.activation = manager
+        first, second = self.connect(), self.connect(thread=OTHER)
+        first_grant = self.engine.connections[first]['grant']
+        other_grant = self.engine.connections[second]['grant']
+        self.source.advance(IDLE_SECONDS - 10)
+        lan_available = False
+        with patch.object(self.engine.config_store, 'save'):
+            self.assertEqual(self.call('activate')['active_endpoint'], 'public')
+        health = self.call('health')
+        self.assertEqual(health['activation']['active_endpoint'], 'public')
+        self.assertNotIn(DEFAULT_PUBLIC_ACTIVATION_URL, repr(health))
+        self.assertNotIn('ice', health['activation'])
+        self.assertTrue(self.approvals.valid(first_grant))
+        self.assertTrue(self.approvals.valid(other_grant))
+        self.assertEqual(self.connect(), first)
+        self.assertEqual(len(self.prompts), 2)
+        self.assertFalse(self.worker.operations('close'))
+        self.source.advance(10)
+        self.engine.sweep()
+        self.assertFalse(self.approvals.valid(first_grant))
+        self.assertFalse(self.approvals.valid(other_grant))
+        self.assertEqual({row['session'] for row in self.worker.operations('close')}, {first, second})
 
     def test_connect_idempotence_and_request_conflict(self):
         original = self.connect()
@@ -330,6 +452,58 @@ class EngineTests(unittest.TestCase):
         session = self.worker.operations('connect')[0]['session']
         self.assertEqual(self.worker.operations('close'), [{'session': session}, {'session': session}])
         self.assertEqual(len(self.prompts), 1)
+
+
+class LoginCliTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='debug-login-cli-')
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name)
+        self.saves = []
+
+    def invoke(self, config, flags, *, login_error=None):
+        argv = [str(PLUGIN / 'main.py'), '--home', str(self.home), '--login', *flags]
+        store = SimpleNamespace(load=lambda: config.copy(), save=self.saves.append)
+        self.output = io.BytesIO()
+        with patch.object(entry.sys, 'argv', argv), patch.object(entry.sys, 'stdout', SimpleNamespace(buffer=self.output)), \
+                patch.object(entry, 'PrivateConfig', return_value=store), \
+                patch.object(entry, 'run_login', return_value={'authenticated': True}, side_effect=login_error) as run:
+            self.run = run
+            entry.main()
+
+    def test_login_selects_only_public_endpoint_and_preserves_pair_or_legacy_config(self):
+        custom = {'lan_activation_url': ACTIVATION_URL, 'public_activation_url': 'https://custom.example.test/api/activation'}
+        for config, flags, expected in (({}, [], DEFAULT_PUBLIC_ACTIVATION_URL),
+                (custom, [], custom['public_activation_url']),
+                ({'activation_url': DEFAULT_LAN_ACTIVATION_URL}, [], DEFAULT_PUBLIC_ACTIVATION_URL),
+                (custom, ['--activation-url', DEFAULT_PUBLIC_ACTIVATION_URL], DEFAULT_PUBLIC_ACTIVATION_URL),
+                ({'activation_url': ACTIVATION_URL}, ['--public-url', custom['public_activation_url']], custom['public_activation_url'])):
+            self.invoke(config, flags)
+            self.run.assert_called_once_with(self.home, expected, config)
+            self.assertEqual(json.loads(self.output.getvalue()), {'authenticated': True})
+        self.assertEqual(self.saves, [])
+
+    def test_explicit_pair_login_persists_pair_only_after_success(self):
+        config = {'activation_url': ACTIVATION_URL, 'node_path': str(self.home / 'node.exe')}
+        lan, public = 'https://lan.example.test/api/activation', 'https://public.example.test/api/activation'
+        flags = ['--lan-url', lan, '--public-url', public]
+        expected = {'lan_activation_url': lan, 'public_activation_url': public, 'node_path': config['node_path']}
+        with self.assertRaisesRegex(ActivationError, '^SSO_LOGIN_CANCELLED$'):
+            self.invoke(config, flags, login_error=ActivationError('SSO_LOGIN_CANCELLED'))
+        self.assertEqual(self.saves, [])
+        self.invoke(config, flags)
+        self.run.assert_called_once_with(self.home, public, expected)
+        self.assertEqual(self.saves, [expected])
+
+    def test_login_rejects_lan_origin_or_unresolved_pair_without_opening_helper(self):
+        custom = {'lan_activation_url': ACTIVATION_URL, 'public_activation_url': 'https://custom.example.test/api/activation'}
+        for config, flags, code in (({'activation_url': ACTIVATION_URL}, [], 'ACTIVATION_PAIR_REQUIRED'),
+                ({}, ['--lan-url', DEFAULT_LAN_ACTIVATION_URL], 'ACTIVATION_PAIR_REQUIRED'),
+                (custom, ['--activation-url', 'https://ACTIVATION.EXAMPLE.TEST:443/api/activation'], 'INVALID_PUBLIC_ACTIVATION_URL')):
+            with self.assertRaisesRegex((ActivationError, entry.DebugError), '^' + code + '$'):
+                self.invoke(config, flags)
+            self.run.assert_not_called()
+        self.assertEqual(self.saves, [])
 
 
 class QueueInput:
@@ -452,6 +626,24 @@ class StdioTests(unittest.TestCase):
         self.assertTrue(result['result']['isError'])
         self.assertEqual(result['result']['content'][0]['text'], 'HOST_ELICITATION_REQUIRED')
         self.assertFalse(self.engine.approvals)
+
+    def test_sso_required_returns_route_and_manual_entry_without_automatic_login(self):
+        self.initialize()
+        error = ActivationError('SSO_LOGIN_REQUIRED')
+        error.route = 'public'
+        error.public_url = 'https://custom.example.test/api/activation'
+        self.engine.home = Path('D:/fixture-home')
+        with patch.object(self.engine, 'dispatch', side_effect=error), patch.object(entry, 'run_login') as login:
+            self.req(2, 'tools/call', {'name': 'activate'})
+            response = self.recv()['result']
+            login.assert_not_called()
+        self.assertTrue(response['isError'])
+        self.assertEqual(response['content'][0]['text'], 'SSO_LOGIN_REQUIRED')
+        details = json.loads(response['content'][1]['text'])
+        self.assertEqual(details['activation_route'], 'public')
+        self.assertFalse(details['window_opened'])
+        self.assertEqual(details['manual_login'], [sys.executable, '-B', str(PLUGIN / 'main.py'), '--home',
+                                                  str(self.engine.home), '--login', '--activation-url', error.public_url])
 
     def test_busy_queue_returns_error_without_killing_stdio(self):
         self.initialize()
