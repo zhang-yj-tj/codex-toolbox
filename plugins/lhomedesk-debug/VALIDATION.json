@@ -1,68 +1,147 @@
 {
   "status": "validated-for-experimental-marketplace",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "full_repository_suite": {
-    "total": 651,
-    "passed": 645,
+    "total": 670,
+    "passed": 664,
     "skipped": 6,
     "failures": 0,
     "errors": 0,
-    "duration_seconds": 492.187,
-    "scope": "Complete new invocation on frozen 0.1.1 source and matching catalog; current-user synthetic DPAPI explicitly enabled."
+    "duration_seconds": 545.062,
+    "scope": "Frozen runtime and test code, original Windows user; synthetic DPAPI and owned headless browser fixtures. Environmental skips retained."
   },
-  "final_frozen_plugin_suite": {
-    "exit_code": 0,
-    "total": 88,
+  "end_policy": {
+    "after_session": "restore",
+    "allow_sleep": true,
+    "lock_after_field_present": false,
+    "explicit_user_control_dialog_choice_preserved": true,
+    "scope": "Only the plugin-owned SSH and read-only watch connections. The signaling server applies full-control display and power policies only to controlling guests; viewers cannot restore another controller's state.",
+    "watch_receipt": [
+      "sent_unconfirmed",
+      "unverified"
+    ],
+    "watch_receipt_is_remote_ack": false,
+    "watch_control_capabilities_expanded": false,
+    "same_policy_on_idle_expiration_and_failure": true
+  },
+  "focused_engine_suite": {
+    "total": 28,
+    "passed": 28,
+    "skipped": 0,
+    "exit_code": 0
+  },
+  "focused_plugin_suite": {
+    "total": 93,
+    "passed": 93,
+    "skipped": 0,
     "failures": 0,
     "errors": 0,
+    "exit_code": 0,
+    "duration_seconds": 20.562,
+    "scope": "Complete remote-debug suite with current-user synthetic DPAPI enabled, before adding the isolated actual connect-timeout regression case."
+  },
+  "additional_actual_timeout_regression": {
+    "total": 1,
+    "passed": 1,
     "skipped": 0,
-    "duration_seconds": 12.297,
-    "passed": 88,
-    "frozen_package_files_verified": 24
+    "exit_code": 0,
+    "duration_seconds": 31.376,
+    "scope": "Actual 30-second connection timeout in the local Chromium fixture, one neutral leave observed and one join; no real device."
   },
-  "dual_endpoint_policy": {
-    "default_addresses_explicitly_requested_for_public_package": true,
-    "priority": [
-      "lan",
-      "public"
-    ],
-    "fallback_only_on_classified_network_unreachable": true,
-    "tls_http_protocol_and_binding_errors_do_not_trigger_fallback": true,
-    "lan_requests_read_or_send_sso_cookies": false,
-    "public_sso_exact_https_origin_bound": true,
-    "valid_cached_config_distinguished_from_latest_refresh": true,
-    "unknown_custom_legacy_endpoint_not_replaced_by_default_sites": true,
-    "same_service_route_switch_does_not_renew_idle_or_repeat_device_approval": true
+  "focused_browser_before_additional_timeout_case": {
+    "total": 10,
+    "passed": 10,
+    "skipped": 0,
+    "exit_code": 0,
+    "duration_seconds": 19.034,
+    "scope": "Actual sandboxed headless system Chromium using only local synthetic HTTP/WebSocket and canvas video in original Windows user."
   },
-  "real_lan_and_public_read_only_probe": {
-    "state": "passed",
-    "actual_default_lan_activation": true,
-    "lan_request_order": [
-      "lan"
-    ],
-    "local_bridge_binding_matched": true,
-    "lan_failure_for_fallback_probe": "synthetically injected classified network-unreachable error; no host network disabled",
-    "actual_public_anonymous_response": "SSO_LOGIN_REQUIRED",
-    "fallback_request_order": [
-      "lan",
-      "public"
-    ],
-    "public_interactive_login_performed": false,
-    "cookies_or_ice_credentials_logged": false,
-    "private_config_written": false,
-    "remote_device_connection_attempted": false
+  "sandbox_environment_initial_attempt": {
+    "result": "failed",
+    "evidence": "Chromium disconnected on the first actual browser context in the restricted execution environment; existing directory/SSH tests also failed. Repeated the same browser suite under the original Windows user via host execution review, retaining Chromium sandboxing. That suite passed."
   },
-  "actual_public_interactive_sso_verified": false,
   "actual_remote_device_connection_attempted": false,
+  "actual_remote_display_power_or_lock_state_verified": false,
+  "actual_host_elicitation_verified": false,
   "native_plugin_installed": false,
   "active_host_mcp_loading_verified": false,
+  "implicit_skill_invocation": true,
   "retained_connection_approval_idle_seconds": 10800,
   "new_package_approval_mechanisms": 0,
   "unresolved_decision_ids": [],
   "private_credentials_bundled": false,
   "repository_agents_review": {
-    "AGENTS.md": "No change: existing source review, private-state, validation and all-configured-platform release rules apply.",
-    "docs/templates/AGENTS.md": "Updated generic LAN-first/public-SSO activation and cookie-isolation behavior; no personal endpoint values in this template."
+    "AGENTS.md": "No change; existing development rules apply.",
+    "docs/templates/AGENTS.md": "Updated generic neutral end policy, explicit user choice, connection ownership, read-only scope and host review constraints."
+  },
+  "release_0_1_1": {
+    "record_state": "historical",
+    "status": "validated-for-experimental-marketplace",
+    "version": "0.1.1",
+    "full_repository_suite": {
+      "total": 651,
+      "passed": 645,
+      "skipped": 6,
+      "failures": 0,
+      "errors": 0,
+      "duration_seconds": 492.187,
+      "scope": "Complete new invocation on frozen 0.1.1 source and matching catalog; current-user synthetic DPAPI explicitly enabled."
+    },
+    "final_frozen_plugin_suite": {
+      "exit_code": 0,
+      "total": 88,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "duration_seconds": 12.297,
+      "passed": 88,
+      "frozen_package_files_verified": 24
+    },
+    "dual_endpoint_policy": {
+      "default_addresses_explicitly_requested_for_public_package": true,
+      "priority": [
+        "lan",
+        "public"
+      ],
+      "fallback_only_on_classified_network_unreachable": true,
+      "tls_http_protocol_and_binding_errors_do_not_trigger_fallback": true,
+      "lan_requests_read_or_send_sso_cookies": false,
+      "public_sso_exact_https_origin_bound": true,
+      "valid_cached_config_distinguished_from_latest_refresh": true,
+      "unknown_custom_legacy_endpoint_not_replaced_by_default_sites": true,
+      "same_service_route_switch_does_not_renew_idle_or_repeat_device_approval": true
+    },
+    "real_lan_and_public_read_only_probe": {
+      "state": "passed",
+      "actual_default_lan_activation": true,
+      "lan_request_order": [
+        "lan"
+      ],
+      "local_bridge_binding_matched": true,
+      "lan_failure_for_fallback_probe": "synthetically injected classified network-unreachable error; no host network disabled",
+      "actual_public_anonymous_response": "SSO_LOGIN_REQUIRED",
+      "fallback_request_order": [
+        "lan",
+        "public"
+      ],
+      "public_interactive_login_performed": false,
+      "cookies_or_ice_credentials_logged": false,
+      "private_config_written": false,
+      "remote_device_connection_attempted": false
+    },
+    "actual_public_interactive_sso_verified": false,
+    "actual_remote_device_connection_attempted": false,
+    "native_plugin_installed": false,
+    "active_host_mcp_loading_verified": false,
+    "retained_connection_approval_idle_seconds": 10800,
+    "new_package_approval_mechanisms": 0,
+    "unresolved_decision_ids": [],
+    "private_credentials_bundled": false,
+    "repository_agents_review": {
+      "AGENTS.md": "No change: existing source review, private-state, validation and all-configured-platform release rules apply.",
+      "docs/templates/AGENTS.md": "Updated generic LAN-first/public-SSO activation and cookie-isolation behavior; no personal endpoint values in this template."
+    },
+    "publication": "separate_verified_existing_repositories_operation"
   },
   "release_0_1_0": {
     "record_state": "historical",
@@ -153,5 +232,11 @@
     },
     "publication": "separate_verified_existing_repositories_operation"
   },
-  "publication": "separate_verified_existing_repositories_operation"
+  "publication": "separate_verified_existing_repositories_operation",
+  "frozen_runtime_hashes_verified": true,
+  "publication_fixture_cleanup": {
+    "change": "Synthetic viewer ID fixture uses a viewerId variable instead of a generic account-like user assignment; transmitted protocol values are unchanged.",
+    "sensitive_scan_rules_relaxed": false,
+    "final_full_suite_after_all_references_updated": true
+  }
 }

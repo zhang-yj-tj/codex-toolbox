@@ -61,10 +61,10 @@ function checkConfig(raw, args) {
     config.signalingUrl === args.expected_signal && config.passwordless === args.expected_passwordless, 'SERVICE_BINDING_CHANGED');
   return config.localDeviceId;
 }
-async function verifyService(args) {
+async function verifyService(args, timeout = 5000) {
   validateBinding(args);
   try {
-    const response = await fetch(`${ORIGIN}/web/lhome-config.js`, { redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(5000) });
+    const response = await fetch(`${ORIGIN}/web/lhome-config.js`, { redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(timeout) });
     requireCondition(response.ok && /^text\/javascript\b/.test(response.headers.get('content-type') || ''), 'SERVICE_BINDING_CHANGED');
     const chunks = [];
     let size = 0;
@@ -131,6 +131,9 @@ function publicState(session) {
   const result = { session: session.token, target: session.target, mode: session.mode, state: session.state };
   if (session.error) result.error = session.error;
   if (session.dimensions) Object.assign(result, session.dimensions);
+  if (session.mode === 'watch' && ['closed', 'failed'].includes(session.state)) {
+    result.watch_leave = session.watchLeaveSent ? 'sent_unconfirmed' : 'unverified';
+  }
   return result;
 }
 function lookup(token) {
@@ -150,7 +153,10 @@ async function releasePage(session) {
   if (session.monitor) clearInterval(session.monitor);
   if (session.opening) await session.opening.catch(() => {});
   if (!session.context) return;
-  if (!session.release) session.release = session.context.close().catch(() => {});
+  if (!session.release) session.release = (async () => {
+    if (session.mode === 'watch') await closeWatch(session);
+    await session.context.close().catch(() => {});
+  })();
   await session.release;
 }
 async function failSession(session, code) {
@@ -224,6 +230,7 @@ async function bindJoinGuard(page, target, controllerId, binding, onFailure) {
   await page.exposeBinding('__lhomeDebugGuardFailure', (_source, code) => onFailure(code));
   await page.addInitScript(({ target, controllerId, signal }) => {
     const send = WebSocket.prototype.send;
+    const joinedSockets = new WeakSet();
     let joined = 0;
     const block = code => {
       void globalThis.__lhomeDebugGuardFailure?.(code);
@@ -236,12 +243,24 @@ async function bindJoinGuard(page, target, controllerId, binding, onFailure) {
         if (command?.type === 'join_transmission') {
           const approved = target !== null && command.view_only === true &&
             command.transmission_id === `${target}@` && !command.takeover_token &&
+            command.user_id === `C-${controllerId}` && this.url === new URL(signal).href &&
             window.LHomeDeskDevices?.localDeviceId === controllerId &&
             window.CROSSDESK_CONFIG?.localDeviceId === controllerId &&
             window.CROSSDESK_CONFIG?.signalingUrl === signal && window.CROSSDESK_CONFIG?.passwordless === true;
           if (!approved) block('UNAPPROVED_JOIN');
-          if (joined >= 3 || globalThis.__lhomeDebugHasFrame) block('WATCH_RETRY_DENIED');
+          if (joined >= 3 || globalThis.__lhomeDebugHasFrame || globalThis.__lhomeDebugClosing) block('WATCH_RETRY_DENIED');
           joined++;
+          joinedSockets.add(this);
+        }
+        if (command?.type === 'user_leave_transmission') {
+          // Only the same watch's own signaling socket may leave. The official
+          // UI omits after_session during pre-frame route retries; for a viewer
+          // restore is equally neutral and cannot affect a controller's policy.
+          if (!joinedSockets.has(this) || command.transmission_id !== target ||
+              command.user_id !== `C-${controllerId}` || Object.hasOwn(command, 'lock_after') ||
+              (Object.hasOwn(command, 'after_session') && command.after_session !== 'restore')) block('UNAPPROVED_ACTION');
+          joinedSockets.delete(this);
+          if (!Object.hasOwn(command, 'after_session')) data = JSON.stringify({ ...command, after_session: 'restore' });
         }
         if (['device_action', 'device_policy', 'controller_disconnect_incoming'].includes(command?.type) ||
             (command?.type === 'lhome_ext_open' && command.protocol !== 'route-probe-v1')) block('UNAPPROVED_ACTION');
@@ -402,6 +421,7 @@ function watchState(target) {
 async function connectWatch(session) {
   const { page } = session;
   const url = `${ORIGIN}/web/?remote-window=1&target=${session.target}&mode=watch`;
+  session.watchURL = url;
   await bindJoinGuard(page, session.target, session.controllerId, session.binding, code => {
     const reason = ['WATCH_RETRY_DENIED', 'UNAPPROVED_ACTION'].includes(code) ? code : 'UNAPPROVED_JOIN';
     void failSession(session, reason);
@@ -410,6 +430,17 @@ async function connectWatch(session) {
   monitorPage(session, url);
   page.on('websocket', socket => {
     if (new URL(socket.url()).pathname === '/clipboard-bridge') return;
+    if (socket.url() === new URL(session.binding.expected_signal).href) {
+      socket.on('framesent', ({ payload }) => {
+        if (!session.watchClosing || typeof payload !== 'string') return;
+        try {
+          const command = JSON.parse(payload);
+          if (command.type === 'user_leave_transmission' && command.transmission_id === session.target &&
+              command.user_id === `C-${session.controllerId}` && command.after_session === 'restore' &&
+              !Object.hasOwn(command, 'lock_after')) session.watchLeaveSent = true;
+        } catch { /* unrelated frame */ }
+      });
+    }
     // The official signaling socket is essential to this session. A failure
     // must retire the session rather than allow its retry loop to rejoin.
     socket.on('close', () => { void failSession(session, 'WATCH_DISCONNECTED'); });
@@ -433,6 +464,32 @@ async function connectWatch(session) {
     } catch { await failSession(session, 'WATCH_DISCONNECTED'); }
     finally { monitoring = false; }
   }, 500);
+}
+
+async function closeWatch(session) {
+  session.watchClosing = true;
+  const { page, target, controllerId, binding, watchURL } = session;
+  if (!watchURL || !page || page.isClosed() || page.url() !== watchURL) return;
+  try {
+    await deadline(page.evaluate(watchURL => {
+      if (location.href === watchURL) globalThis.__lhomeDebugClosing = true;
+    }, watchURL), 500, 'CLOSE_TIMEOUT');
+    await verifyService(binding, 1000);
+    await deadline(page.evaluate(({ target, controllerId, signal, watchURL }) => {
+      if (location.href !== watchURL) return;
+      const session = window.CrossDeskSession;
+      const config = window.CROSSDESK_CONFIG;
+      if (document.body?.dataset.sessionMode !== 'watch' ||
+          document.getElementById('transmission-id')?.value !== target ||
+          session?.deviceId?.() !== target || session?.hasSession?.() !== true ||
+          window.LHomeDeskDevices?.localDeviceId !== controllerId ||
+          config?.localDeviceId !== controllerId || config?.signalingUrl !== signal || config?.passwordless !== true ||
+          typeof window.disconnect !== 'function') return;
+      // This is the same explicit neutral leave used by the official web UI.
+      // Do not read or alter a controller's persisted preferences or device policy.
+      return window.disconnect(false, { after: 'restore', lockRequest: '', closeChild: false });
+    }, { target, controllerId, signal: binding.expected_signal, watchURL }), 1000, 'CLOSE_TIMEOUT');
+  } catch { /* Local transport teardown still proceeds; no remote ACK is available. */ }
 }
 
 async function connect(args) {
@@ -555,7 +612,10 @@ async function close(args) {
   } else if (!retired.has(token)) {
     retire(token);
   }
-  return { session: token, state: 'closed' };
+  const result = { session: token, state: 'closed' };
+  const receipt = retired.get(token)?.watch_leave;
+  if (receipt) result.watch_leave = receipt;
+  return result;
 }
 
 async function shutdown() {

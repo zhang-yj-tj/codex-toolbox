@@ -46,7 +46,7 @@ def tools():
         item('read_ssh', 'Read bounded terminal output from this conversation connection; does not renew approval. Output may contain private remote data; do not expose credentials or publish it.', {'session': text, 'offset': {'type': 'integer', 'minimum': 0}, 'limit': {'type': 'integer', 'minimum': 4, 'maximum': 65536}}, ['session'], True),
         item('capture_screen', 'Capture an actual live frame from an approved read-only watch connection. No keyboard, mouse, clipboard or transfer.', {'session': text}, ['session'], True),
         item('connection_status', 'Read this conversation connection state and enforce inactivity expiration.', {'session': text}, ['session'], True),
-        item('disconnect', 'Close only the specified connection owned by this conversation. Repeated close is safe; no new approval.', {'session': text}, ['session'])]
+        item('disconnect', 'Close only this conversation-owned connection. Default end policy: restore display, allow sleep, and do not lock; read-only watch sends a neutral leave for its own session without changing host display or power. watch_leave is sent_unconfirmed or unverified, never a remote state ACK. SSH closes only its terminal. Repeated close is safe; no new approval.', {'session': text}, ['session'])]
 
 
 class Engine:
@@ -77,11 +77,15 @@ class Engine:
     def _close(self, ident):
         with self.lock:
             row = self.connections.get(ident)
-            if row is None or row['closed']:
+            if row is None:
                 return {'session': ident, 'state': 'closed'}
+            if row['closed']:
+                return row.get('close_result', self._closed_result(ident, row))
             row['closed'] = True
         try:
-            return self.worker.call('close', {'session': ident}, timeout=5)
+            result = self.worker.call('close', {'session': ident}, timeout=5)
+            if row['mode'] == 'watch' and 'watch_leave' not in result:
+                result['watch_leave'] = 'unverified'
         except Exception:
             # A failed close must not leave other leases able to keep this worker alive.
             self.worker.close()
@@ -89,7 +93,17 @@ class Engine:
             with self.lock:
                 for current in self.connections.values():
                     current['closed'] = True
-            return {'session': ident, 'state': 'closed', 'worker_stopped': True}
+            result = {**self._closed_result(ident, row), 'worker_stopped': True}
+        with self.lock:
+            row['close_result'] = result
+        return result
+
+    @staticmethod
+    def _closed_result(ident, row):
+        result = {'session': ident, 'state': 'closed'}
+        if row['mode'] == 'watch':
+            result['watch_leave'] = 'unverified'
+        return result
 
     def sweep(self):
         revoked = self.approvals.sweep()

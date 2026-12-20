@@ -40,14 +40,35 @@ WATCH = '''<!doctype html><html><body data-session-mode="watch">
 const target = new URLSearchParams(location.search).get('target');
 const select = document.getElementById('transmission-id');
 select.add(new Option(target,target)); select.value=target;
-window.CrossDeskSession={hasSession:()=>true};
+let active = true, internalTarget = target;
+window.CrossDeskSession={hasSession:()=>active,deviceId:()=>internalTarget};
 window.LHomeDeskDevices={localDeviceId:'111111111'};
 const ws = new WebSocket(location.origin.replace('http:', 'ws:') + '/signal');
+const viewerId = 'C-111111111';
+const leave = {type:'user_leave_transmission',transmission_id:target,user_id:viewerId};
+window.LHomeDeskPreferences={get:()=> 'lock',set:()=>ws.send(JSON.stringify({type:'fixture_preference_changed'}))};
+if(target!=='600000003') window.disconnect=(preserve, options)=>{
+ ws.send(JSON.stringify({type:'fixture_disconnect_called',preserve,options}));
+ if(target==='600000004') throw new Error('fixture close failure');
+ if(target==='600000014') {
+   ws.send(JSON.stringify({type:'fixture_dialog',accepted:window.confirm('Unrelated confirmation')}));
+   return;
+ }
+ const command={...leave,after_session:options.after};
+ if(options.lockRequest) command.lock_after=options.lockRequest;
+ if(target==='600000005') command.after_session='keep_awake_black';
+ if(target==='600000006') command.lock_after='0123456789abcdef0123456789abcdef';
+ if(target==='600000007') command.transmission_id='333333333';
+ if(target==='600000008') command.user_id='C-000000000';
+ ws.send(JSON.stringify(command)); active=false;
+};
 ws.onopen=()=>{
- const command={type:'join_transmission',transmission_id:target+'@',view_only:target!=='777777777'};
+ const command={type:'join_transmission',transmission_id:target+'@',view_only:target!=='777777777',user_id:viewerId};
  ws.send(JSON.stringify(command));
- if(target==='333333333') ws.send(JSON.stringify(command)); // legitimate initial route fallback
- if(target==='555555555') return; // pending/never receives a frame
+ if(target==='333333333') { // legitimate initial route fallback omits after_session
+   ws.send(JSON.stringify(leave));ws.send(JSON.stringify(command));
+ }
+ if(target==='555555555'||target==='600000015') return; // pending/never receives a frame
  const canvas = document.createElement('canvas'); canvas.width=320; canvas.height=240;
  const context=canvas.getContext('2d'), video=document.getElementById('video');
  let frame=0;
@@ -55,6 +76,13 @@ ws.onopen=()=>{
   context.fillStyle='white';context.font='24px serif';context.fillText(target+' '+frame++,30,100);};
  draw();setInterval(draw,50);video.srcObject=canvas.captureStream(20);video.play();
  if(target==='444444444') setTimeout(()=>ws.send(JSON.stringify(command)),1500);
+ if(['600000009','600000010','600000011','600000012'].includes(target)) setTimeout(()=>{
+   if(target==='600000009') internalTarget='333333333';
+   if(target==='600000010') document.body.dataset.sessionMode='control';
+   if(target==='600000011') window.LHomeDeskDevices.localDeviceId='000000000';
+   if(target==='600000012') video.srcObject.getVideoTracks()[0].stop();
+   ws.send(JSON.stringify({type:'fixture_mutation'}));
+ },1300);
 };
 </script></body></html>'''
 
@@ -386,11 +414,14 @@ class WorkerFixture(unittest.TestCase):
         png = base64.b64decode(screenshot['data'])
         self.assertEqual(png[:8], b'\x89PNG\r\n\x1a\n')
         self.assertEqual(struct.unpack('!II', png[16:24]), (320,240))
-        joins = [e['command'] for e in self.server.events if e.get('path')=='/signal' and e.get('target')=='333333333' and 'command' in e]
+        joins = [e['command'] for e in self.server.events if e.get('path')=='/signal' and e.get('target')=='333333333' and e.get('command',{}).get('type')=='join_transmission']
         self.assertEqual(len(joins), 2)
         self.assertTrue(all(command['view_only'] for command in joins))
         self.assertEqual(self.rpc('write',session='watch',text='bad',request_id='bad')['error'], 'INVALID_MODE')
-        self.assertEqual(self.result('close',session='watch')['state'], 'closed')
+        self.assertEqual(self.result('close',session='watch'), {'session':'watch','state':'closed','watch_leave':'sent_unconfirmed'})
+        self.server.wait_for(lambda e:e.get('target')=='333333333' and e.get('closed'))
+        leaves = [e['command'] for e in self.server.events if e.get('target')=='333333333' and e.get('command',{}).get('type')=='user_leave_transmission']
+        self.assertEqual(leaves, [self.neutral_leave('333333333')] * 2)
         self.addCleanup(self.rpc, 'close', session='unsafe-watch')
         blocked = self.rpc('connect', session='unsafe-watch', target='777777777', mode='watch')
         self.assertEqual(blocked['error'], 'UNAPPROVED_JOIN')
@@ -399,7 +430,7 @@ class WorkerFixture(unittest.TestCase):
         pending = self.send('connect', session='no-frame', target='555555555', mode='watch')
         self.server.wait_for(lambda e:e.get('target')=='555555555' and 'command' in e)
         self.assertEqual(self.rpc('screenshot',session='no-frame')['error'], 'SESSION_NOT_CONNECTED')
-        self.assertEqual(self.result('close',session='no-frame')['state'], 'closed')
+        self.assertEqual(self.result('close',session='no-frame')['watch_leave'], 'sent_unconfirmed')
         self.assertEqual(self.receive(pending)['error'], 'SESSION_CLOSED')
 
     def test_watch_refuses_rejoin_after_real_frame(self):
@@ -409,7 +440,83 @@ class WorkerFixture(unittest.TestCase):
         status = self.result('status',session='watch-retry')
         self.assertEqual(status['state'], 'failed')
         self.assertEqual(status['error'], 'WATCH_RETRY_DENIED')
-        self.assertEqual(sum(event.get('target')=='444444444' and 'command' in event for event in self.server.events), 1)
+        self.assertEqual(sum(event.get('target')=='444444444' and event.get('command',{}).get('type')=='join_transmission' for event in self.server.events), 1)
+        self.assertEqual(status['watch_leave'], 'sent_unconfirmed')
+
+    @staticmethod
+    def neutral_leave(target):
+        return {'type':'user_leave_transmission','transmission_id':target,'user_id':'C-111111111','after_session':'restore'}
+
+    def watch_events(self, target, command_type):
+        return [e['command'] for e in self.server.events if e.get('target')==target and e.get('command',{}).get('type')==command_type]
+
+    def test_watch_neutral_close_is_owned_and_idempotent(self):
+        for target in ('600000001','600000002'):
+            self.addCleanup(self.rpc, 'close', session=target)
+            self.result('connect', session=target, target=target, mode='watch')
+        result = self.result('close', session='600000001')
+        self.assertEqual(result['watch_leave'], 'sent_unconfirmed')
+        self.assertEqual(self.result('close', session='600000001'), result)
+        self.server.wait_for(lambda e:e.get('target')=='600000001' and e.get('closed'))
+        self.assertEqual(self.watch_events('600000001','user_leave_transmission'), [self.neutral_leave('600000001')])
+        self.assertEqual(self.watch_events('600000001','fixture_disconnect_called'), [
+            {'type':'fixture_disconnect_called','preserve':False,'options':{'after':'restore','lockRequest':'','closeChild':False}}])
+        self.assertEqual(self.watch_events('600000001','fixture_preference_changed'), [])
+        self.assertEqual(self.result('status',session='600000002')['state'], 'connected')
+        self.assertEqual(self.watch_events('600000002','user_leave_transmission'), [])
+        self.assertEqual(self.result('close', session='600000002')['watch_leave'], 'sent_unconfirmed')
+
+    def test_watch_missing_throwing_or_unsafe_leave_closes_without_confirmation(self):
+        for target in ('600000003','600000004','600000005','600000006','600000007','600000008','600000014'):
+            with self.subTest(target=target):
+                self.addCleanup(self.rpc,'close',session=target)
+                self.result('connect', session=target, target=target, mode='watch')
+                result = self.result('close', session=target)
+                self.assertEqual(result['watch_leave'], 'unverified')
+                self.server.wait_for(lambda e:e.get('target')==target and e.get('closed'))
+                self.assertEqual(self.watch_events(target,'user_leave_transmission'), [])
+        self.assertEqual(self.watch_events('600000014','fixture_dialog'), [{'type':'fixture_dialog','accepted':False}])
+
+    def test_watch_mode_target_controller_and_live_bridge_changes_skip_explicit_leave(self):
+        for target in ('600000009','600000010','600000011'):
+            with self.subTest(target=target):
+                self.addCleanup(self.rpc,'close',session=target)
+                self.result('connect', session=target, target=target, mode='watch')
+                self.server.wait_for(lambda e:e.get('target')==target and e.get('command',{}).get('type')=='fixture_mutation')
+                self.assertEqual(self.result('close',session=target)['watch_leave'], 'unverified')
+                self.server.wait_for(lambda e:e.get('target')==target and e.get('closed'))
+                self.assertEqual(self.watch_events(target,'fixture_disconnect_called'), [])
+                self.assertEqual(self.watch_events(target,'user_leave_transmission'), [])
+        target = '600000013'
+        self.addCleanup(self.rpc,'close',session=target)
+        self.result('connect',session=target,target=target,mode='watch')
+        self.server.config_responses_before_change=0
+        try:
+            self.assertEqual(self.result('close',session=target)['watch_leave'], 'unverified')
+        finally:
+            self.server.config_responses_before_change=None
+        self.server.wait_for(lambda e:e.get('target')==target and e.get('closed'))
+        self.assertEqual(self.watch_events(target,'fixture_disconnect_called'), [])
+
+    def test_watch_live_frame_loss_retires_without_another_join(self):
+        target = '600000012'
+        self.addCleanup(self.rpc,'close',session=target)
+        self.result('connect',session=target,target=target,mode='watch')
+        self.server.wait_for(lambda e:e.get('target')==target and e.get('closed'))
+        status = self.result('status',session=target)
+        self.assertEqual((status['state'],status['error'],status['watch_leave']), ('failed','WATCH_DISCONNECTED','sent_unconfirmed'))
+        self.assertEqual(self.watch_events(target,'user_leave_transmission'), [self.neutral_leave(target)])
+        self.assertEqual(len(self.watch_events(target,'join_transmission')), 1)
+
+    def test_watch_connect_timeout_uses_same_neutral_leave(self):
+        target = '600000015'
+        self.addCleanup(self.rpc,'close',session=target)
+        self.assertEqual(self.rpc('connect', session=target, target=target, mode='watch')['error'], 'CONNECT_TIMEOUT')
+        self.server.wait_for(lambda e:e.get('target')==target and e.get('closed'))
+        status = self.result('status', session=target)
+        self.assertEqual((status['state'],status['watch_leave']), ('failed','sent_unconfirmed'))
+        self.assertEqual(self.watch_events(target,'user_leave_transmission'), [self.neutral_leave(target)])
+        self.assertEqual(len(self.watch_events(target,'join_transmission')), 1)
 
 
 if __name__ == '__main__':

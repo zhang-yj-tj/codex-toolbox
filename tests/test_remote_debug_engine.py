@@ -68,6 +68,8 @@ class FakeWorker:
         self.calls = []
         self.connect_hook = None
         self.write_error = None
+        self.close_error = None
+        self.watch_leave = None
         self.on_failure = None
         self.closed = False
 
@@ -79,6 +81,11 @@ class FakeWorker:
             raise runtime.RuntimeErrorCode(self.write_error)
         if operation == 'devices':
             return {'devices': [{'id': TARGET, 'name': '测试设备'}]}
+        if operation == 'close':
+            if self.close_error:
+                raise runtime.RuntimeErrorCode(self.close_error)
+            if self.watch_leave:
+                return {'session': args['session'], 'state': 'closed', 'watch_leave': self.watch_leave}
         return {'session': args['session'], 'state': 'closed' if operation == 'close' else 'connected'}
 
     def close(self):
@@ -399,7 +406,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(self.worker.operations('write'), [{'session': ssh, 'text': '命令\r', 'request_id': 'once'}])
 
     def test_inactivity_closes_only_expired_owned_connections(self):
-        first = self.connect()
+        first = self.connect(mode='watch')
         alive = self.connect(thread=OTHER)
         self.source.advance(IDLE_SECONDS - 1)
         self.source.message(OTHER)
@@ -407,6 +414,7 @@ class EngineTests(unittest.TestCase):
         self.source.advance(1)
         self.engine.sweep()
         self.assertEqual(self.worker.operations('close'), [{'session': first}])
+        self.assertEqual(self.call('disconnect', {'session': first})['watch_leave'], 'unverified')
         with self.assertRaisesRegex(entry.DebugError, '^CONNECTION_APPROVAL_REQUIRED$'):
             self.call('connection_status', {'session': first})
         self.assertEqual(self.call('connection_status', {'session': alive}, OTHER)['state'], 'connected')
@@ -414,6 +422,23 @@ class EngineTests(unittest.TestCase):
         self.engine.sweep()
         self.assertEqual(self.worker.operations('close'), [{'session': first}, {'session': alive}])
         self.assertFalse(self.worker.closed)
+
+    def test_watch_close_receipt_does_not_claim_remote_restore_or_allow_other_policy(self):
+        session = self.connect(mode='watch')
+        with self.assertRaisesRegex(entry.DebugError, '^INVALID_ARGUMENTS$'):
+            self.call('disconnect', {'session': session, 'after_session':'lock'})
+        self.assertFalse(self.worker.operations('close'))
+        self.worker.watch_leave = 'sent_unconfirmed'
+        result = self.call('disconnect', {'session': session})
+        self.assertEqual(result, {'session':session,'state':'closed','watch_leave':'sent_unconfirmed'})
+        self.assertEqual(self.call('disconnect', {'session': session}), result)
+        self.assertEqual(self.worker.operations('close'), [{'session':session}])
+        second = self.connect('second', mode='watch')
+        self.worker.close_error = 'BROWSER_OPERATION_UNKNOWN'
+        result = self.call('disconnect', {'session': second})
+        self.assertEqual(result, {'session':second,'state':'closed','watch_leave':'unverified','worker_stopped':True})
+        self.assertEqual(self.call('disconnect', {'session': second}), result)
+        self.assertTrue(self.worker.closed)
 
     def test_identity_change_and_worker_failure_revoke_live_grants(self):
         session = self.connect()

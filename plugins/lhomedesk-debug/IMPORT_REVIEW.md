@@ -1,3 +1,37 @@
+# LHomeDesk 远程调试 0.1.2 结束策略审查
+
+最终冻结运行代码的完整回归 670 项：664 通过、6 环境条件跳过、0 失败/错误。仅在测试后补充验证文档，运行代码与测试摘要保持；随后重新锁定并校验实际暂存 Git 归档。真实远端状态、原生宿主加载和本机安装仍按下文边界单列。
+
+
+本次按所有者明确决定统一缺省结束策略：恢复画面、允许休眠、不锁屏。只处理插件自己的 SSH 与只读观看连接；其他完整控制会话和用户明确选择的非缺省策略沿用原有客户端行为。
+
+## 改动及最终检查范围
+
+检查 LHomeDesk 2.4.62 实际协议源码：`web/web_client.js` 的 `sendLeaveRequest`、`disconnect`、`CrossDeskSession.disconnect` 和 `closeRemotePage`，`web/session_controls.js` 的观看模式确认选项隐藏，`web/lhome-policy.js` 和 `web/lhome-preferences.js` 的完整控制会话结束选项；`gateway/controller_lifecycle.go` 的先前连接失效处理，`signal-server/src/signal_negotiation.cpp` 的鉴权、观看者退出与 `lock_after` 条件，`signal-server/src/device_agent.cpp` 的控制者计数及 `FinishDisplaySession`，`standard-client/display_windows.go` 的显示及防休眠执行。完整控制会话的中性协议为 `after_session: restore`、不发送 `lock_after`；只有已授权的完整控制者可改变结束后的显示或防休眠/锁定状态。只读观看者不拥有这些状态，关闭观看不干预其他控制者或已有挂起保持。
+
+沿最终 manifest、MCP stdio、两份运行 Skill、`main.py` 的 `disconnect`/过期/异常分支及 `worker.cjs` 的 `connectWatch`、`bindJoinGuard`、`closeWatch`、`releasePage` 和 `shutdown` 追踪：在仍能核对自有观看页面、信令、主控及目标的情况下，经官方 `window.disconnect` 调用固定中性参数并关闭自身传输。仅允许同一已加入观看的信令 socket 发送自己的中性离开，内部初期重试的省略结束参数归一为 `restore`；禁止带 `lock_after`、改变目标/主控或选择其他结束策略。没有新增远端设备控制、系统电源、键鼠、剪贴板、文件或其他会话接口；既有 SSH 仅关闭自己的终端。异常或接口缺失仍清理自己的传输，作为本地出站帧观察的 `watch_leave` 不声称远端状态变更已确认。不新增弹窗自动确认，仍拒绝未知弹窗。激活、登录、活动检测、原有连接审批及依赖流程沿用 0.1.1；未更换第三方固定包。
+
+## 最终人工断点与决定
+
+| ID | 最终位置与处理 | 明确依据 |
+|---|---|---|
+| LHD-CONNECT-01 | `main.py:307` 的 `Stdio.approve`、`remotedebug/approval.py:157` 的 `ApprovalManager.ensure`，保留当前真实用户连接批准及会话、主控、服务、目标绑定。 | 所有者此前要求连接审批和短期复用；本次仅改变缺省结束策略。 |
+| LHD-IDLE-01 | `remotedebug/approval.py:18,251`、`main.py:108,115` 的 `Engine.sweep` 和 watchdog，保留三小时无真实用户消息或正常助手回复撤销批准、关闭本插件 SSH/watch 的重触发条件；结束使用同一中性策略。 | 所有者此前要求三小时过期并断开，本次明确指定缺省结束策略。 |
+| LHD-PLATFORM-AUTH-01 | 公网 SSO/MFA（`remotedebug/login.py:342`）、原生主机身份核验（`worker.cjs:356`）、宿主强制审批保持外部机制；`worker.cjs:122` 的 `ownedPage` 仍拒绝未知网页弹窗，正常断开不得绕过宿主强制确认。 | 所有者既有外部机制决定及本次结束策略授权。 |
+| LHD-ENDPOINT-01 | `remotedebug/activation.py:127`，双入口默认内网优先，真实不可达才回退；自定义地址对是必要输入，无新增确认。 | 所有者此前明确的双入口及公网 SSO 要求。 |
+| LHD-END-01 | `worker.cjs:229,469,598` 的自有观看中性离开及 `main.py:77` 幂等关闭；既有停止无重复批准，原生完整控制框的缺省选择与用户显式选择遵循正常授权流程。 | 所有者本次明确决定缺省为恢复画面、允许休眠、不锁屏，且该缺省授权不改变现有宿主机制或扩张只读观看权限。 |
+
+包内连接审批仍为原 1 类，原三小时重触发条件保留，新增及删除人工审批机制均为 0，待决 ID 为空。两份运行 Skill 仍允许隐式调用。真实主机锁屏、完整控制、改变显示/电源策略没有加入插件能力；发布不安装本机、不连接真实设备。
+
+## AGENTS.md 同步审查
+
+- 仓库根 AGENTS.md 无需修改：既有隐私、实际源码审查、静默启动、本地配置保护和多平台验证发布要求适用。
+- `docs/templates/AGENTS.md` 已同步 LHomeDesk 条目的缺省结束策略、显式选择优先、自有连接和状态范围、只读观看/SSH 正常结束和宿主强制确认约束；没有写入个人配置，不应用到用户现有本机全局指令。
+
+## 验证
+
+专项使用自有本地 HTTP/WebSocket 和浏览器 fixture、Engine 合成审批与时钟。原 Windows 用户下完整专项 93 项通过，额外真实 30 秒观看连接超时回归 1 项通过，合计 94 项通过、0 跳过。首次普通沙箱 Chromium 执行发生浏览器断开，原用户重跑保留 Chromium 自身沙箱并验证通过，详情见 `VALIDATION.json`。未使用真实设备、个人 Cookie 或现有远控窗口。真实远端状态应用、实际宿主强制确认界面均未由本包本次测试证实。全仓回归与发布读回另行执行。
+
 # LHomeDesk 远程调试 0.1.1 双入口激活审查
 
 本次按所有者明确要求，将现有内外网激活地址同时放入公开插件：默认优先内网，只有内网真正不可达才使用公网并完成 SSO。地址本身作为公开入口配置，不包含密码、Cookie、Token、TURN 根密钥或设备私钥。源码默认值和 README 公开这两个已明确指定的地址，私有登录数据仍留在本机 DPAPI。
