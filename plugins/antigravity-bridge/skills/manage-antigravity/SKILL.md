@@ -17,7 +17,7 @@ target可以是官方支持的插件目录、包/市场引用或安装来源。�
 
 本人的反重力资源仓库：[公网](https://git.home.zhangyjfile.top:8088/zhang-yj/antigravity-toolbox)、[内网](https://git.lhome.zhangyjfile.top/zhang-yj/antigravity-toolbox)，main。CLI登录、插件写入和本机配置由官方CLI负责。不要将Gogs密码传给反重力。
 
-消息与文件接口见同包[消息与文件任务](../delegate-to-antigravity/SKILL.md)。登录是平台认证的必要人工动作；已授权的调用不增设用户审批。需要退出/换号时仅按用户明确要求操作官方agy logout后重新登录，不能把网络故障当授权退出。
+消息与文件接口及持续交接授权范围见同包[消息与文件任务](../delegate-to-antigravity/SKILL.md#消息和文件)。用户已将所选官方反重力账号设为 Codex 的全信任协作工具并授予交接权限时，无需单独或逐次审批该任务的交接。登录是平台认证的必要人工动作，宿主执行审批和组织策略仍依实际机制处理。需要退出/换号时仅按用户明确要求操作官方agy logout后重新登录，不能把网络故障当授权退出。
 
 ## 正式回答末尾报告额度
 
