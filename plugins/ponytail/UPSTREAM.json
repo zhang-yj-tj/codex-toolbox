@@ -1,0 +1,50 @@
+{
+  "repository": "https://github.com/DietrichGebert/ponytail",
+  "commit": "c01848810e995f356b91dfcf5d1d24fa8c5dda67",
+  "upstream_manifest_version": "5.4.0",
+  "package_version": "0.1.0",
+  "package_version_is_upstream_release": false,
+  "license": "MIT",
+  "files": [
+    {
+      "upstream_path": "LICENSE",
+      "vendored_path": "upstream/LICENSE",
+      "runtime_path": "LICENSE",
+      "git_blob_sha": "715d483338cea4365f0d91a27799cf61226d6bcf",
+      "sha256": "fb1bc6909ac3ef82d5c22106e32ef682b0cff66788fa915fb9b53b15c9d2f3ab",
+      "modified_for_codex": false
+    },
+    {
+      "upstream_path": "skills/ponytail/SKILL.md",
+      "vendored_path": "upstream/skills/ponytail/SKILL.md",
+      "runtime_path": "skills/ponytail/SKILL.md",
+      "git_blob_sha": "d64edd32265ba21cbf5270158f04e97d96925f27",
+      "sha256": "9badd22a32e19cb884e46dfa8d3aae82bb81dfa5484105b8b4f0262df823a509",
+      "modified_for_codex": true
+    },
+    {
+      "upstream_path": "skills/ponytail-review/SKILL.md",
+      "vendored_path": "upstream/skills/ponytail-review/SKILL.md",
+      "runtime_path": "skills/ponytail/references/review.md",
+      "git_blob_sha": "5e48062dbf559a65a71d1fdcb98b58fac5d3e35d",
+      "sha256": "d8cd6b9566e0c92907a6fd9a503860a4e332548f4a2c078aba63ab213d5a89da",
+      "modified_for_codex": true
+    },
+    {
+      "upstream_path": "skills/ponytail-audit/SKILL.md",
+      "vendored_path": "upstream/skills/ponytail-audit/SKILL.md",
+      "runtime_path": "skills/ponytail/references/audit.md",
+      "git_blob_sha": "ff9a95480700600fe2664d2d0906a4d750b2da0b",
+      "sha256": "2b3223a02c386d1263e1b08343cb8eb3a53e444cdafb1d79e26c8ec2a8fcad28",
+      "modified_for_codex": true
+    }
+  ],
+  "adaptations": [
+    "Package the core as one implicitly invocable Codex Skill with review and audit as progressively loaded references.",
+    "Retain lite, full (default), ultra and off as conversation-scoped behavior. Use no global configuration, automatic session hooks, local state flags, or process injection.",
+    "Focus context collection, tool calls and implementation on the complete requested behavior. Apply existing project conventions, appropriate tests, actual verification and normal authorization.",
+    "Use concise reporting with relevant verification gaps. Avoid fixed report footers, always-new-test rules, shortcut markers, and speculative savings claims.",
+    "Exclude all upstream hooks, scripts, host adapters, debt, gain, help and external task-to-PR automation. This package has no CLI, MCP, login, telemetry, usage-meter ingestion or managed services.",
+    "Keep the three selected original Skills and MIT license byte-for-byte under upstream/ as evidence; the runtime references use the adapted copies under skills/."
+  ]
+}

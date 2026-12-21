@@ -109,6 +109,20 @@
       "services": []
     },
     {
+      "id": "ponytail",
+      "version": "0.1.0",
+      "title": "Ponytail · 节省额度",
+      "description": "复用已有实现、减少过度设计和重复工具请求；核心自动选择，代码审查与审计按需读取，不含Hooks、统计或PR循环。",
+      "path": "plugins/ponytail",
+      "sha256": "23826bc5bc6913a1343c861fb587f66599a5b5125aa92ebbc93b21b1792aab68",
+      "platforms": [
+        "windows",
+        "linux",
+        "darwin"
+      ],
+      "services": []
+    },
+    {
       "id": "watermarks-remover",
       "version": "0.2.3",
       "title": "Watermarks Remover · 来源标记清理",

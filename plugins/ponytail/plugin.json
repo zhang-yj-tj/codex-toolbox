@@ -1,0 +1,26 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "ponytail",
+  "version": "0.1.0",
+  "description": "Codex adaptation of Ponytail: reduce coding and review overhead through the smallest complete implementation, focused context and proportionate verification.",
+  "author": {
+    "name": "Dietrich Gebert",
+    "url": "https://github.com/DietrichGebert"
+  },
+  "homepage": "https://github.com/DietrichGebert/ponytail",
+  "repository": "https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox",
+  "license": "MIT",
+  "keywords": ["coding", "context", "token-efficiency", "yagni", "code-review"],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Ponytail · 节省额度",
+        "shortDescription": "精简代码与上下文，减少无效工具调用并完成必要验证",
+        "developerName": "zhang-yj-tj · upstream Dietrich Gebert",
+        "category": "Developer Tools",
+        "capabilities": ["Read"],
+        "defaultPrompt": ["用 $ponytail:ponytail 的默认模式完成这项开发任务，采用最小可行改动并验证。"]
+      }
+    }
+  }
+}

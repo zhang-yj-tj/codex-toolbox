@@ -1,0 +1,5 @@
+interface:
+  display_name: "Ponytail"
+  short_description: "Reduce coding overhead with focused reads and lean fixes"
+policy:
+  allow_implicit_invocation: true
