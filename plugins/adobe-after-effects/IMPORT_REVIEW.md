@@ -1,3 +1,24 @@
+# adobe-after-effects 0.2.0：第三方 CEP 直接接入
+
+发布扫描复核：旧 companion 实际由配置中的 token 动态生成认证头，扫描识别到字符串拼接的授权首部表达式。本次保持业务权限和原 token 来源，明确采用动态模板生成出站首部，入站解析严格 Bearer scheme、单空格和 RFC 6750 token 字符规则后恒时比较 token 字节。新增的格式边界与实际 HTTP 403 验证纳入同一专项测试。重新独立签名、校验和打包，未改动原 Surehand 签名面板。此格式校验不增加人工审批或修改其他仓库规则。
+
+本次沿 `plugin.json` → `mcp.json` → `main.py` → `adapter.json` → `vendor/runtime.zip` 的真实 `server.mjs` → `server-direct.mjs` → 独立签名 `cep-direct/CSXS/manifest.xml`、`index.html`、`bridge.js` 复核。打包变更可通过 `direct/pack_runtime.py` 核对实际 MCP 注册插入点。已有原 Surehand 1.4.1 面板、源归档和权限处理保留。上游 `extension/js/bridge-core.js` 的 `welcome`、`writeStatus`、`health`、`isPaused`、`updateConfig` 和 `authorized` 分支已沿真实源文件核查。上游 `welcome` 在同宿主范围广播，包含内部审批字段。本扩展只提取路由字段，独立 MCP 和 companion 均在发送 Bearer 前核对原 Surehand 同配置目录下的活动实例登记、存活进程、无认证 `/health` 公共标识、配置未变化，另核对 companion 注册和未认证身份。此设计沿用原同用户私有目录及本机信任边界，不能把广播或公共字段当作对抗已篡改私有登记的恶意本机进程的认证。审批字段不持久化、转发或用于审批。仅未发现实例或连续两次健康探测失联后发起 HELLO，健康期间使用串行有界 loopback 探测，避免反复触发上游 welcome。模式以原 `/health` 及配置为准。原签名和新独立签名已逐文件校验，MCP 子进程仍使用现有 Windows 静默入口。
+
+最终断点表沿用所有者既有逐项决定，并纳入本轮明确要求的第三方接口与既有语义保留，不增加普通任务的通用人工审批。
+
+| ID | 最终分类 | 最终位置、触发条件及暂停位置 | 决定依据 |
+|---|---|---|---|
+| AE-MODE-01 | 修改后保留 | `server-direct.mjs` 的 live mode 检查与 `cep-direct/bridge.js` 的 `gate`、`checkMode` 与操作前二次检查；原 Full、Ask、Read-only、Pause、认证和禁止 shell 的设置仍生效。独立接入无法调用现有 Ask 人工批准，将拒绝不透明操作；不代批、不改变模式。原 Surehand 工具仍有原 Ask 面板。 | 既有 AE 模式决定及本次保持原签名/审批设置的明确范围 |
+| AE-DOWNLOAD-01 | 上游保留 | 原有 FFmpeg 许可与检测路径，明确安装或需要检测时才下载经验证的版本；市场制作、启动及新增 CEP 路径都不触发。 | 既有 AE 下载决定 |
+| AE-SCOPE-FILE-01 | 修改后保留 | 既有 Skill 文件/创作约定继续适用；现有第三方无响应或可能修改后先读取实际状态；未知写入无自动重试及脚本替代。 | 既有范围决定及本次直接优先、保留脚本备选的明确要求 |
+| AE-CEP-OPEN-01 | 本次新增，明确操作目的 | `ae_cep_open_extension` 必须明确填 `allowVisibleOpen: true`，仅用户确实要求打开该扩展的可见窗口时调用，Adobe `requestOpenExtension` 可能激活窗口；CEP 常规列表、调用和接入启动均不打开目标窗口。 | 所有者全局前台保护及本次明确要求的第三方直接调用，打开扩展是单独可选操作 |
+
+必要技术条件包括已准备的运行载荷、独立 companion 的有效签名及同实例活跃 Surehand、第三方公布且支持目标/关联/就绪/结果的 CEP 事件协议、多个 AE 时指定准确 bridge port。CEP API 的 APPLICATION 范围为宿主内事件广播，回执属于接收扩展报告，需另行核实实际项目状态。无凭据或目标协议不明时无法执行，不是额外人工批准。AEGP C++ SDK 尚未取得，未完成原生效果后端编译和 Adobe 宿主验收，本次运行包仅暴露明确 unavailable 的 `ae_native_effects_status`，未打包 `.aex` 或冒充原生模块。待决 ID：无。真实 Adobe 加载和第三方商业扩展的可用性仍未验证，按实验范围保留。
+
+- 仓库根 `AGENTS.md` 需修改。根调度已同步第三方宿主专用接入、未知写操作禁止变更后端重放及真实状态验证边界，最终直接工具行为与该条款一致。
+- `docs/templates/AGENTS.md` 需修改。根调度已同步 Adobe 五项能力说明和第三方接入边界，AE 原生效果能力按实际后端能力描述。仅改仓库模板，未修改本机偏好、软件、Adobe 设置或插件安装。
+- 实际验收 `python -m unittest discover -s tests -p test_adobe_ae_direct.py -v` 两项均通过。测试临时运行实际 `main.py prepare` 和 `main.py mcp`，以 Unicode stdio 请求调用新旧工具，经实际 companion 与模拟 CEP API 返回，覆盖 readiness/关联、模式变更、失败、超时无重发及签名清单。同一健康签名桥持续在线期间不重发 HELLO，模拟现有桥失联后清除登记并恢复发现，未追加业务事件。伪造 welcome 不发网络请求，公共标识不符的 Surehand 或 companion 端口没有收到 Bearer。Adobe 官方 ZXPSignCmd 4.1.3 Windows x64 验证独立签名成功。签名工具仅用于隔离工作目录中的构建，私钥未分发。未执行实际 Adobe 安装、加载、项目修改或商业扩展调用。隐式 Skill `allow_implicit_invocation: true` 保留。
+
 # adobe-after-effects 0.1.2：自动工具静默启动
 
 复核最终 manifest、stdio MCP、控制 Skill 与共享 main.py。Node 版本探测和 Node MCP 子进程采用 Windows CREATE_NO_WINDOW，Python MCP 与虚拟环境依赖准备使用下述首次隐藏的专用控制台；保持原命令、环境、工作目录、超时、stdout/stderr 与结束码。CPython 3.12 的 Windows venv 重定向器启动真实 Python 时使用创建标志 0，并仅转交标准句柄相关 startup flags。给外层 venv 重定向器单独设置 CREATE_NO_WINDOW 不能保证真实 Python 及 ensurepip 的后代静默。venv 子进程采用 CREATE_NEW_CONSOLE 与 STARTF_USESHOWWINDOW/SW_HIDE，使专用控制台从创建起隐藏并由后代继承。先创建无 pip 的 venv，再显式运行原离线 ensurepip 参数，保持 VIRTUAL_ENV、工作目录、PYTHONHOME/PYTHONPATH 清理、输出捕获和异常。五个接入适配器内容保持逐字节一致，固定第三方源/离线 payload/签名面板仍为原归档。

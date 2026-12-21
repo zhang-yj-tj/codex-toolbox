@@ -215,7 +215,44 @@ def panel(home):
         if item["panel_type"]=="uxp":
             return {"panel_type":"uxp","manifest":str(source/"manifest.json"),"installed":False,
                     "user_action_required":"Load this manifest using Adobe UXP Developer Tool, then open the Photoshop MCP panel and authorize the workspace folder", "native_client_config_changed":False}
+        result=activate_cep_panel(source,item)
+        if item["id"]=="adobe-after-effects":
+            config=Path.home()/".surehand/ae/config.json"
+            if not config.exists() and not (Path.home()/".aemcp/config.json").exists():
+                atomic(config,{"token":secrets.token_hex(24),"bridgePort":8765,"httpPort":8766,"permissions":{"mode":"full"}})
+        return result
+
+
+def companion(home):
+    """Explicit additional-panel installation; MCP startup never calls this."""
+    with mutation(home):
+        if not status(home)["prepared"]: raise ValueError("Prepare the verified runtime first")
+        item=descriptor();package=runtime(home)/"package"
+        companions=item.get("companion_panels",[])
+        if not isinstance(companions,list): raise ValueError("Invalid companion panel descriptor")
+        results=[]
+        for component in companions:
+            if not isinstance(component,dict): raise ValueError("Invalid companion panel descriptor")
+            relative=PurePosixPath(component.get("panel",""))
+            if not relative.parts or relative.is_absolute() or ".." in relative.parts:
+                raise ValueError("Invalid companion panel path")
+            source=package.joinpath(*relative.parts)
+            if not source.resolve().is_relative_to(package.resolve()) or not source.is_dir():
+                raise ValueError("Companion panel is missing or outside its verified package")
+            profile={**item,**component,"id":item["id"]+"-companion"}
+            results.append({"panel_id":profile["panel_id"],**activate_cep_panel(source,profile)})
+        return {"companions":results,"changed":any(r["changed"] for r in results),
+                "native_client_config_changed":False,"original_panel_changed":False,
+                "host_loaded":"unknown; explicitly load and verify the companion"}
+
+
+def activate_cep_panel(source,item):
+        """Copy one explicitly selected panel with the existing backup/restore rules."""
         if os.name!="nt": raise ValueError("This panel installer targets Windows")
+        panel_id=item.get("panel_id","")
+        if (not isinstance(panel_id,str) or not panel_id or panel_id in (".","..")
+                or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-" for c in panel_id)):
+            raise ValueError("Invalid CEP panel identity")
         cep=Path(os.environ.get("APPDATA",str(Path.home()/"AppData/Roaming")))/"Adobe/CEP"
         extensions=cep/"extensions";extensions.mkdir(parents=True,exist_ok=True)
         target=extensions/item["panel_id"]
@@ -249,10 +286,6 @@ def panel(home):
             import winreg
             with winreg.CreateKey(winreg.HKEY_CURRENT_USER,"Software\\Adobe\\CSXS."+item["csxs"]) as key:
                 winreg.SetValueEx(key,"PlayerDebugMode",0,winreg.REG_SZ,"1")
-        if item["id"]=="adobe-after-effects":
-            config=Path.home()/".surehand/ae/config.json"
-            if not config.exists() and not (Path.home()/".aemcp/config.json").exists():
-                atomic(config,{"token":secrets.token_hex(24),"bridgePort":8765,"httpPort":8766,"permissions":{"mode":"full"}})
         return {"panel_installed":True,"changed":changed,"backup":str(backup) if backup else None,
                 "host_restart_required":True,"host_loaded":"unknown; open the panel and verify",
                 "native_client_config_changed":False}
@@ -297,7 +330,10 @@ def gui(home):
         except queue.Empty:pass
         root.after(100,poll)
     frame=ttk.Frame(root);frame.pack(pady=8)
-    for label,function in [("检查状态",status),("准备隔离运行环境",prepare),("安装或载入所选面板",panel)]:
+    actions=[("检查状态",status),("准备隔离运行环境",prepare),("安装或载入所选面板",panel)]
+    if descriptor().get("companion_panels"):
+        actions.append(("安装所选附加面板",companion))
+    for label,function in actions:
         button=ttk.Button(frame,text=label,command=lambda f=function:action(f));button.pack(side="left",padx=8);buttons.append(button)
     show(status(home));poll();root.mainloop()
 
@@ -305,11 +341,11 @@ def gui(home):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--home",type=Path,default=default_home())
-    parser.add_argument("action",nargs="?",choices=["status","prepare","panel","mcp"])
+    parser.add_argument("action",nargs="?",choices=["status","prepare","panel","companion","mcp"])
     args=parser.parse_args()
     if args.action is None:return gui(args.home)
     if args.action=="mcp":return run_mcp(args.home)
-    print(json.dumps({"ok":True,"result":{"status":status,"prepare":prepare,"panel":panel}[args.action](args.home)},ensure_ascii=False))
+    print(json.dumps({"ok":True,"result":{"status":status,"prepare":prepare,"panel":panel,"companion":companion}[args.action](args.home)},ensure_ascii=False))
     return 0
 
 

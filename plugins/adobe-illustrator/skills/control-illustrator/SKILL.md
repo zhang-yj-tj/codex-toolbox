@@ -21,4 +21,9 @@ CEP panel 命令只安装当前面板、保留旧目录备份和 AI connection.j
 - overwrite=fail/version/replace 按实际授权选择，不默认 replace。证据检查的 caller 判断由模型核验，不额外要求人工点一次批准；不能伪造视觉证据。
 - 优先类型化路径/对象工具，必要脚本遵守 ExtendScript/ES3。读文档/选择及截图，修改后读回。连接配置保留，默认回环 WebSocket 8081；此包 --embedded 随 stdio 管理生命周期，不启动共享后台服务。
 
+
+## 第三方插件直接调用
+
+先用 `illustrator_plugin_list` 查询同宿主 CEP 扩展与登记的厂商协议。仅调用已核实厂商支持并按插件 README 配置的 operation。用 `illustrator_plugin_invoke` 提交 JSON payload 与稳定唯一的 jobId，按具体厂商文档绑定文档、确认用户授权的业务对象和动作；`acknowledged` 表示收到并核对厂商回执，仍须独立读回业务状态。APPLICATION 广播可能被其他扩展观察，禁止传递凭据或敏感素材。仅明确要求显示时调用 `illustrator_plugin_show`；纯 UI 且无协议的扩展按 unsupported 报告。未知、超时先用原 jobId 查询 `illustrator_job_status` 并核对实际状态，禁止自动切脚本、换 ID 重试或重复开面板。明确授权的已登记原生 .aip selector 可独立用 `illustrator_plugin_send_script_message` 脚本兜底，仍沿用已有文档绑定、文件保护及执行权限。
+
 遵从用户任务范围。超时先只读核对已有结果和目标，不盲目重放修改；遇到无法判断的部分汇报。此实验接入未通过真实 Adobe 版本验收；详情见插件根 IMPORT_REVIEW.md，原包 vendor/source.zip 仅为证据归档，不是可加载 Skill。

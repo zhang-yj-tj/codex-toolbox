@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "adobe-photoshop",
-  "version": "0.1.2",
-  "description": "图层、选区、蒙版、滤镜、图像处理及保存导出；UXP 面板实验接入",
+  "version": "0.2.0",
+  "description": "图层、滤镜与导出，新增UXP插件公开命令直调及调用回执，保留动作兜底。",
   "author": {
     "name": "zhang-yj"
   },
@@ -15,7 +15,7 @@
       "onboardingSkill": "./skills/control-photoshop/SKILL.md",
       "interface": {
         "displayName": "Photoshop · 图像与图层控制（实验版）",
-        "shortDescription": "图层、选区、蒙版、滤镜、图像处理及保存导出；UXP 面板实验接入",
+        "shortDescription": "图层、滤镜与导出，新增UXP插件公开命令直调及调用回执，保留动作兜底。",
         "developerName": "zhang-yj · drmedia/photoshop-mcp",
         "category": "Developer Tools",
         "capabilities": [

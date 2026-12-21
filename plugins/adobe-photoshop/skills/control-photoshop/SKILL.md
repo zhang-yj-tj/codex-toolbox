@@ -21,4 +21,9 @@ CEP panel 命令只安装当前面板、保留旧目录备份和 AI connection.j
 - PS-PERM-01：默认 read/edit/external/destructive 全开。只执行用户授权任务；删除、覆盖、丢弃未保存内容的具体对象和操作已明确授权就执行，否则列影响并等待确认。扩展处理器默认不载入，不因 external 权限自动下载/上传。先检查连接、文档和选区，执行后读回。
 - PS 默认固定 8774（位于面板自动扫描范围），避开 AE 常用 8765/8766；端口冲突如实报告，不杀其他进程。
 
+
+## 第三方插件直接调用
+
+优先用 `photoshop.uxp_plugin.list` 核对同宿主插件启用状态和实际公开的 command ID，按目标厂商文档确认接口及 JSON 参数。用 `photoshop.uxp_plugin.invoke` 派发，提供稳定唯一的 `requestId`。命令只针对已授权任务，第三方可能保存、覆盖或删除时沿 PS-PERM-01。派发返回 `dispatched` 仅证实 IPC Promise 返回，仍需独立读回业务状态。未知结果先查 `photoshop.uxp_plugin.status` 与目标状态，不自动跑脚本或 Action，也不换 ID 重试。面板重载会丢失 IPC 回执；无法核实时如实报告。只有用户明确要求显示目标面板才用 `photoshop.uxp_plugin.show` 的 `show: true`。目标仅有 UI、无公开 command 时按现有授权检查备用 Action，`photoshop.action.run` 只执行面板实际允许列表中的项。第三方插件自身弹窗或宿主批准由目标实现和平台处理，禁止用假回执宣称完成。
+
 遵从用户任务范围。超时先只读核对已有结果和目标，不盲目重放修改；遇到无法判断的部分汇报。此实验接入未通过真实 Adobe 版本验收；详情见插件根 IMPORT_REVIEW.md，原包 vendor/source.zip 仅为证据归档，不是可加载 Skill。

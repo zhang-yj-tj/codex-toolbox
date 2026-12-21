@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "adobe-illustrator",
-  "version": "0.1.2",
-  "description": "矢量路径、对象、文字、画板、颜色和导出；CEP 面板实验接入",
+  "version": "0.2.0",
+  "description": "矢量与画板编辑、导出，CEP扩展直接通信及原生插件脚本消息兜底。",
   "author": {
     "name": "zhang-yj"
   },
@@ -15,7 +15,7 @@
       "onboardingSkill": "./skills/control-illustrator/SKILL.md",
       "interface": {
         "displayName": "Illustrator · 矢量与画板控制（实验版）",
-        "shortDescription": "矢量路径、对象、文字、画板、颜色和导出；CEP 面板实验接入",
+        "shortDescription": "矢量与画板编辑、导出，CEP扩展直接通信及原生插件脚本消息兜底。",
         "developerName": "zhang-yj · jinkeda/Illustrator_MCP",
         "category": "Developer Tools",
         "capabilities": [

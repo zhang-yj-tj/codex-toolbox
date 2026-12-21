@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "adobe-animate",
-  "version": "0.1.2",
-  "description": "文档、时间轴、帧、矢量绘图、元件和导出；CEP/JSFL 实验接入",
+  "version": "0.2.0",
+  "description": "时间轴、绘图与导出，CEP扩展协议直连及旧SWF、厂商JSFL兜底。",
   "author": {
     "name": "zhang-yj"
   },
@@ -15,7 +15,7 @@
       "onboardingSkill": "./skills/control-animate/SKILL.md",
       "interface": {
         "displayName": "Animate · 时间轴与绘图控制（实验版）",
-        "shortDescription": "文档、时间轴、帧、矢量绘图、元件和导出；CEP/JSFL 实验接入",
+        "shortDescription": "时间轴、绘图与导出，CEP扩展协议直连及旧SWF、厂商JSFL兜底。",
         "developerName": "zhang-yj · vanhock/adobe-animate-mcp",
         "category": "Developer Tools",
         "capabilities": [

@@ -1,0 +1,609 @@
+--- a/cep-extension/src/main.tsx
++++ b/cep-extension/src/main.tsx
+@@ -1,6 +1,7 @@
+ import { createRoot } from "react-dom/client";
+ import App from "./App.tsx";
+ import { PanelSessionContext } from './hooks/useMCP';
++import { CepPlugins } from './session/CepPlugins';
+ import { PanelSession } from './session/PanelSession';
+ import type { HostEvaluator } from './session/PanelSession';
+ import { ConnectionController } from './connection/ConnectionController';
+@@ -16,6 +17,7 @@
+ // The page owns this instance, independently of React remounts or StrictMode.
+ const session = new PanelSession({
+     endpointConfig: loadEndpointConfig(window),
++    plugins: window.__adobe_cep__ ? new CepPlugins(window.__adobe_cep__, window) : undefined,
+     host: window.__adobe_cep__ ? new window.CSInterface() : null,
+     clock: {
+         now: () => Date.now(), monotonicNow: () => performance.now(),
+--- /dev/null
++++ b/cep-extension/src/session/CepPlugins.ts
+@@ -0,0 +1,99 @@
++/** Illustrator's CEP application-event API. The wire messages are vendor-specific registrations. */
++export const CEP_PLUGIN_CAPABILITY = 'illustrator-cep-plugin-v1';
++const ID = /^[A-Za-z0-9_.:-]{1,200}$/;
++const LIMIT = 32768;
++interface CepNative {
++    getHostEnvironment(): string;
++    getExtensionId(): string;
++    getExtensions(ids?: string): string;
++    requestOpenExtension(id: string, params: string): void;
++    addEventListener(type: string, listener: (event: any) => void): void;
++    removeEventListener(type: string, listener: (event: any) => void): void;
++    dispatchEvent(event: any): void;
++}
++type PluginResult = {status: 'dispatched' | 'acknowledged' | 'failed' | 'unsupported' | 'unknown' | 'listed';
++    [key: string]: any};
++type Clock = {setTimeout(fn: () => void, ms: number): number; clearTimeout(id: number): void};
++
++export class CepPlugins {
++    constructor(private readonly native: CepNative, private readonly clock: Clock) {}
++    available(): boolean {
++        try {
++            return JSON.parse(this.native.getHostEnvironment()).appId === 'ILST' &&
++                ['getExtensions','getExtensionId','requestOpenExtension','addEventListener','removeEventListener','dispatchEvent']
++                    .every(method => typeof (this.native as any)[method] === 'function');
++        } catch (_) { return false; }
++    }
++    async call(request: any, requestId: string): Promise<PluginResult> {
++        const unsupported = (detail: string): PluginResult => ({status:'unsupported',detail});
++        if (!this.available()) return unsupported('Illustrator CEP plugin API unavailable.');
++        const ownId = this.native.getExtensionId();
++        let extensions: string[];
++        try {
++            const all = JSON.parse(this.native.getExtensions());
++            if (!Array.isArray(all)) return unsupported('Invalid CEP extension inventory.');
++            extensions = all.map(x => x?.id).filter(x => typeof x === 'string' && ID.test(x) && x !== ownId);
++        } catch (_) { return unsupported('Cannot inspect CEP extension inventory.'); }
++        if (request.action === 'list') return {status:'listed', extensions};
++        const target = request.extensionId;
++        if (typeof target !== 'string' || !extensions.includes(target)) return unsupported('Target CEP extension is unavailable.');
++        if (request.action === 'show') {
++            if (request.show !== true) return unsupported('Explicit panel display required.');
++            try {
++                this.native.requestOpenExtension(target, '');
++                return {status:'dispatched', extensionId:target, businessVerified:false};
++            } catch (_) { return {status:'unknown', detail:'CEP panel display request outcome unknown.'}; }
++        }
++        if (request.action !== 'event' || !ID.test(request.requestEvent) || !ID.test(request.responseEvent) ||
++            request.requestEvent === request.responseEvent || !ID.test(requestId) ||
++            !Number.isInteger(request.timeoutMs) || request.timeoutMs < 100 || request.timeoutMs > 60000) {
++            return unsupported('Unsupported or invalid configured vendor event protocol.');
++        }
++        const data = JSON.stringify({requestId, fromExtensionId:ownId, extensionId:target, payload:request.payload});
++        if (data.length > LIMIT) return unsupported('CEP event payload too large.');
++        // APPLICATION is a broadcast. extensionId is the sender, not a private target address.
++        return await new Promise<PluginResult>(resolve => {
++            let settled = false;
++            let listening = false;
++            let timer: number | undefined;
++            const finish = (outcome: PluginResult) => {
++                if (settled) return;
++                settled = true;
++                if (timer !== undefined) this.clock.clearTimeout(timer);
++                if (listening) {
++                    try { this.native.removeEventListener(request.responseEvent, listener); } catch (_) {}
++                }
++                resolve(outcome);
++            };
++            const listener = (event: any) => {
++                try {
++                    if (event.type !== request.responseEvent || event.appId !== 'ILST' ||
++                        event.extensionId !== target || typeof event.data !== 'string' ||
++                        event.data.length > LIMIT) return;
++                    const reply = JSON.parse(event.data);
++                    if (reply.requestId !== requestId || reply.extensionId !== target || typeof reply.ok !== 'boolean') return;
++                    if (reply.ok && Object.prototype.hasOwnProperty.call(reply,'result')) {
++                        finish({status:'acknowledged', extensionId:target, result:reply.result});
++                    } else if (!reply.ok && typeof reply.error === 'string') {
++                        finish({status:'failed', extensionId:target, detail:reply.error.slice(0,500)});
++                    }
++                } catch (_) { /* unrelated or malformed event, keep waiting for a valid receipt */ }
++            };
++            try {
++                this.native.addEventListener(request.responseEvent, listener);
++                listening = true;
++            } catch (_) {
++                finish(unsupported('CEP response listener could not be registered.'));
++                return;
++            }
++            timer = this.clock.setTimeout(() => finish({status:'unknown', extensionId:target,
++                detail:'Vendor reply timed out. Check actual target state; do not replay.'}),request.timeoutMs);
++            try {
++                this.native.dispatchEvent({type:request.requestEvent, scope:'APPLICATION', appId:'ILST',
++                    extensionId:ownId, data});
++            } catch (_) {
++                finish({status:'unknown', extensionId:target,detail:'CEP dispatch outcome unknown.'});
++            }
++        });
++    }
++}
+--- a/cep-extension/src/session/PanelSession.ts
++++ b/cep-extension/src/session/PanelSession.ts
+@@ -4,6 +4,7 @@
+ import { fileHandoffProblem } from '../transport/fileHandoff';
+ import { validateInbound } from '../transport/inbound';
+ import { ControlStatus, CONTROL_CAPABILITY, CONTROL_RESPONSE, EXECUTION_CAPABILITY } from './ControlStatus';
++import { CepPlugins, CEP_PLUGIN_CAPABILITY } from './CepPlugins';
+ import { ActivityLog, LogEntry } from './ActivityLog';
+ 
+ export type { LogEntry } from './ActivityLog';
+@@ -33,6 +34,7 @@
+     error?: string;
+     payloadError?: string;
+     duration: number;
++    execution?: 'unknown';
+     requestToken?: string;
+     jobId?: string;
+     connectionGeneration?: number;
+@@ -50,6 +52,7 @@
+ export interface PanelSessionOptions {
+     endpointConfig: EndpointConfig;
+     host: HostEvaluator | null;
++    plugins?: CepPlugins;
+     clock: SessionClock;
+     createTransport(options: Omit<ConnectionOptions, 'createSocket'>): SessionTransport;
+     logger?: (message: string, type: LogEntry['type']) => void;
+@@ -153,7 +156,8 @@
+     private heartbeat = () => JSON.stringify({type:TRANSPORT.frames.heartbeat,
+         busy:this.isExecuting || this.completions.size > 0, activeRequestId:this.activeRequestId,
+         uptimeMs:this.options.clock.now() - this.connectedAt, panelSession:this.controlStatus.panelSession,
+-        capabilities:[TRANSPORT.fileHandoff.capability, CONTROL_CAPABILITY, EXECUTION_CAPABILITY]});
++        capabilities:[TRANSPORT.fileHandoff.capability, CONTROL_CAPABILITY, EXECUTION_CAPABILITY,
++            ...(this.options.plugins?.available() ? [CEP_PLUGIN_CAPABILITY] : [])]});
+     executeScript = (script: string) => {
+         if (this.disposed || this.isExecuting || this.completions.size) return;
+         if (this.host) {
+@@ -199,6 +203,54 @@
+                 this.controlStatus.acknowledge(data.requestToken);
+                 this.controller?.send(this.heartbeat());
+                 this.publish();
++                return;
++            }
++
++            // Dedicated CEP plugin request: never reaches evalScript.
++            if (kind === 'plugin') {
++                if (this.isExecuting || this.completions.size) {
++                    this.controller.send(JSON.stringify({id:data.id, requestToken:data.requestToken,
++                        jobId:data.jobId, connectionGeneration:data.connectionGeneration,
++                        evaluationEvidence:data.executionEvidenceVersion === 1 ? {
++                            version:1, panelSession:this.controlStatus.panelSession, kind:'refused',
++                            originalCallback:false, outstandingTransport:[],
++                        } : undefined,
++                        type:TRANSPORT.frames.complete, error:'BUSY: Another request still executing'}));
++                    return;
++                }
++                this.isExecuting = true;
++                this.activeRequestId = data.id;
++                this.activeCommand = 'CEP plugin ' + data.cepPlugin.action;
++                const evaluation = this.controlStatus.begin(data);
++                const row = this.activity.add({kind:'command',state:'running',type:'info',message:this.activeCommand});
++                const start = this.options.clock.monotonicNow();
++                this.publish();
++                const complete = (result: any) => {
++                    this.controlStatus.originalEnded(evaluation);
++                    const duration = Math.round(this.options.clock.monotonicNow() - start);
++                    this.isExecuting = false;
++                    this.activeRequestId = null;
++                    const response: CompleteResponse = {id:data.id, type:TRANSPORT.frames.complete,
++                        command:'cep_plugin', duration, result};
++                    if (result.status === 'unknown') response.execution = 'unknown';
++                    if (['failed','unsupported','unknown'].includes(result.status)) response.error = result.detail || result.status;
++                    if (data.executionEvidenceVersion === 1) {
++                        response.evaluationEvidence = this.controlStatus.evidence(evaluation);
++                        response.evaluationRevision = 0;
++                    }
++                    this.controlStatus.retained(evaluation);
++                    this.sendCompletion(data, response);
++                    this.controller.send(this.heartbeat());
++                    this.activity.revise(row, {state:response.error ? 'failed' : 'ok',
++                        type:response.error ? 'error' : 'success',durationMs:duration});
++                    this.publish();
++                };
++                if (!this.options.plugins) {
++                    complete({status:'unsupported',detail:'Illustrator CEP plugin API unavailable.'});
++                } else {
++                    this.options.plugins.call(data.cepPlugin,data.requestToken).then(complete,
++                        () => complete({status:'unknown',detail:'CEP plugin outcome unknown.'}));
++                }
+                 return;
+             }
+ 
+--- a/cep-extension/src/transport/inbound.ts
++++ b/cep-extension/src/transport/inbound.ts
+@@ -3,7 +3,7 @@
+ import { CONTROL_REQUEST } from '../session/ControlStatus';
+ 
+ /** Reject malformed frames before they can change admission or reach the host. */
+-export function validateInbound(value: any): 'ack' | 'request' | 'control' {
++export function validateInbound(value: any): 'ack' | 'request' | 'control' | 'plugin' {
+     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid frame');
+     if (value.type === CONTROL_REQUEST) {
+         if (!identity(value.controlToken) || Object.keys(value).length !== 2) throw new Error('invalid control request');
+@@ -15,6 +15,17 @@
+             throw new Error('invalid evidence ACK revision');
+         }
+         return 'ack';
++    }
++    if (value.cepPlugin != null) {
++        const req = value.cepPlugin;
++        if (value.type != null || value.script != null || value.transport != null || value.streaming != null ||
++            !Number.isSafeInteger(value.id) || value.id < 1 ||
++            !identity(value.requestToken) || !identity(value.jobId) ||
++            !Number.isSafeInteger(value.connectionGeneration) || value.executionEvidenceVersion !== 1 ||
++            typeof req !== 'object' || Array.isArray(req) || !['list','show','event'].includes(req.action)) {
++            throw new Error('invalid CEP plugin request');
++        }
++        return 'plugin';
+     }
+     if (value.type != null || !Number.isSafeInteger(value.id) || value.id < 1 ||
+         typeof value.script !== 'string' || !value.script) throw new Error('invalid host request');
+--- a/illustrator_mcp/websocket_bridge.py
++++ b/illustrator_mcp/websocket_bridge.py
+@@ -100,6 +100,7 @@
+         self._panel_active_request: Optional[int] = None
+         #: Q5 file handoff negotiated with the panel: the only route for results.
+         #: The job policy refuses to dispatch while it is not negotiated.
++        self._plugin_capable = False
+         self._file_capable = False
+         self.handoff = HandoffStore.for_port(self.port)
+         self._payload_session = uuid.uuid4().hex
+@@ -164,6 +165,7 @@
+ 
+         # Age the last observation, but never turn loss of contact into idle.
+         self._last_heartbeat = 0.0
++        self._plugin_capable = False
+         self._file_capable = False
+         # The panel that connects next may belong to another Illustrator process (it was
+         # restarted, or another version was opened). Forget the host session learned from the
+@@ -230,7 +232,8 @@
+                             FileReceiver({"fileName": handoff_file_name(token)}, self.handoff.results).discard()
+                 handoff_receiver = None
+                 if (msg_type == FRAME_COMPLETE and pending
+-                        and pending.request_token == data.get("requestToken")):
++                        and pending.request_token == data.get("requestToken")
++                        and pending.payload != "cep-plugin-v1"):
+                     # Q5: the result is in the request's file, never in the frame.
+                     handoff_receiver = pending.payload
+                     try:
+@@ -249,6 +252,14 @@
+                                                   "requestToken": data.get("requestToken")}
+                                                  if handoff_receiver is None else handoff_receiver.expected))
+                         data.pop("result", None)
++                if (msg_type == FRAME_COMPLETE and pending and pending.payload == "cep-plugin-v1"
++                        and pending.request_token == data.get("requestToken")):
++                    result = data.get("result")
++                    if ("fileHandoff" in data or
++                            (not data.get("error") and (not isinstance(result, dict) or result.get("status")
++                                not in {"listed", "dispatched", "acknowledged", "failed", "unsupported", "unknown"}))):
++                        data.pop("result",None)
++                        data.update(error="Invalid CEP plugin receipt; outcome unknown", execution="unknown")
+                 if msg_type == FRAME_PROGRESS and pending and pending.progress_queue is not None:
+                     if pending.request_token == data.get("requestToken"):
+                         try:
+@@ -494,6 +505,7 @@
+     def _handle_heartbeat(self, data: dict) -> None:
+         """Update panel health tracking from a heartbeat message."""
+         self._last_heartbeat = time.time()
++        self._plugin_capable = 'illustrator-cep-plugin-v1' in (data.get('capabilities') or [])
+         self._file_capable = FILE_CAPABILITY in (data.get("capabilities") or [])
+         self.control_status.supported = CONTROL_CAPABILITY in (data.get("capabilities") or [])
+         self._panel_session = data.get("panelSession")
+@@ -618,6 +630,13 @@
+ 
+         The job policy dispatches only to a panel that negotiated file handoff.
+         """
++        if command and command.command_type == "cep_plugin":
++            pending = self.registry.get_pending(request_id)
++            if pending is not None:
++                pending.payload = "cep-plugin-v1"
++            return json.dumps({"id": request_id, "requestToken": request_token, "jobId": job_id,
++                "connectionGeneration": generation, "executionEvidenceVersion": 1,
++                "cepPlugin": command.params})
+         from illustrator_mcp.libraries import inject_libraries
+         message_data: Dict[str, Any] = {"id": request_id, "script": script,
+                                        "requestToken": request_token,
+--- a/illustrator_mcp/execution/host_dispatch.py
++++ b/illustrator_mcp/execution/host_dispatch.py
+@@ -108,6 +108,11 @@
+             # Results arrive only by file handoff (Q5); paging was removed before 4.1.0.
+             # A panel that does not advertise it is refused here, before anything is sent.
+             return create_panel_outdated_error()
++
++        if command and command.command_type == "cep_plugin" and not (
++                getattr(bridge, "_plugin_capable", False) and getattr(bridge, "_execution_capable", False)):
++            return {"error": "Illustrator CEP plugin protocol unsupported by this connected panel.",
++                    "execution": "failed", "dispatched": False}
+ 
+         from illustrator_mcp.execution import get_coordinator
+         from illustrator_mcp.execution.coordinator import HostUnresolvedError
+--- a/illustrator_mcp/host/cep.py
++++ b/illustrator_mcp/host/cep.py
+@@ -67,6 +67,11 @@
+             bridge.loop)
+         return await asyncio.wrap_future(future)
+ 
++    async def call_cep_plugin(self, request: dict, *, timeout: float):
++        # A separate wire envelope; the script field is discarded before serialization.
++        return await self.evaluate("", timeout=timeout,
++            command=CommandMetadata("cep_plugin", params=request))
++
+     async def capture(self, script: str, *, timeout: float,
+                       command: Optional[CommandMetadata] = None) -> ExecutionResponse:
+         # CEP has no capture call of its own: the script exports the region.
+@@ -99,6 +104,7 @@
+         return {"fileHandoff": bool(getattr(bridge, "_file_capable", False)),
+                 "executionEvidence": bool(getattr(bridge, "_execution_capable", False)),
+                 "controlStatus": getattr(bridge, "control_status", None) is not None,
++                "cepPlugin": bool(getattr(bridge, "_plugin_capable", False)),
+                 "transport": "cep-websocket"}
+ 
+     def result_quarantine(self) -> Optional[Dict[str, Any]]:
+--- a/illustrator_mcp/tools/__init__.py
++++ b/illustrator_mcp/tools/__init__.py
+@@ -43,6 +43,10 @@
+     "illustrator_path_boolean",
+     "illustrator_path_import_svg",
+     "illustrator_connection_status",
++    "illustrator_plugin_list",
++    "illustrator_plugin_invoke",
++    "illustrator_plugin_show",
++    "illustrator_plugin_send_script_message",
+ }
+ 
+ 
+@@ -69,10 +73,10 @@
+ 
+     # Connection diagnostics — importable and callable with
+     # Illustrator closed, which is the case it reports on.
+-    from illustrator_mcp.tools import connection
++    from illustrator_mcp.tools import connection, plugin_interfaces
+ 
+     return [execute, documents, context, query, import_svg,
+-            task_execution, observe, connection]
++            task_execution, observe, connection, plugin_interfaces]
+ 
+ 
+ def register_tools(mcp):
+--- /dev/null
++++ b/illustrator_mcp/tools/plugin_interfaces.py
+@@ -0,0 +1,239 @@
++"""Explicit vendor protocols for Illustrator CEP plugins and fixed native-message fallback."""
++import json
++import os
++from pathlib import Path
++from typing import Annotated, Any, Literal
++
++from jsonschema import Draft7Validator
++from jsonschema.exceptions import SchemaError
++from illustrator_mcp.schemas.jobs import JOB_ID_PATTERN
++from pydantic import BaseModel, ConfigDict, Field, ValidationError
++
++from illustrator_mcp.execution.logical_job import run_logical_job_outcome
++from illustrator_mcp.host.gateway import current_gateway
++from illustrator_mcp.operations import operation, outcome_tool
++from illustrator_mcp.results import CanonicalResult, ExecutionStatus, ToolError, ToolOutcome, Verification, VerificationStatus
++from illustrator_mcp.tools.base import MutationInputBase
++
++ID = Annotated[str, Field(pattern=r"^[A-Za-z0-9_.:-]{1,200}$")]
++_CONFIG_ENV = "ILLUSTRATOR_MCP_PLUGIN_INTERFACES"
++_LIMIT = 32768
++_READ = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
++_CHANGE = {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True}
++
++
++class _Strict(BaseModel):
++    model_config = ConfigDict(extra="forbid")
++
++
++class EventAdapter(_Strict):
++    kind: Literal["cep_event"]
++    extensionId: ID
++    operation: ID
++    requestEvent: ID
++    responseEvent: ID
++    documentation: str = Field(pattern=r"^https?://", max_length=2048)
++    inputSchema: dict[str, Any]
++    resultSchema: dict[str, Any]
++
++
++class NativeAdapter(_Strict):
++    kind: Literal["native_message"]
++    operation: ID
++    pluginName: str = Field(min_length=1, max_length=255)
++    selector: str = Field(min_length=1, max_length=255)
++    documentation: str = Field(pattern=r"^https?://", max_length=2048)
++    inputSchema: dict[str, Any]
++
++
++class Registry(_Strict):
++    adapters: list[Annotated[EventAdapter | NativeAdapter, Field(discriminator="kind")]]
++
++
++def _validate_schema(schema):
++    def check(value):
++        if isinstance(value, dict):
++            if any(key in value for key in ["$ref", "$dynamicRef", "$recursiveRef"]):
++                raise ValueError("Vendor protocol schemas must be self-contained (no references).")
++            for child in value.values():
++                check(child)
++        elif isinstance(value, list):
++            for child in value:
++                check(child)
++    check(schema)
++    Draft7Validator.check_schema(schema)
++
++
++def load_registry():
++    """Read the owner's explicitly configured adapter registry, never create or enroll one."""
++    path = Path(os.getenv(_CONFIG_ENV) or (Path.home() / ".illustrator-mcp" / "plugin-interfaces.json"))
++    try:
++        with path.open("rb") as stream:
++            encoded = stream.read(131073)
++    except FileNotFoundError:
++        return []  # No vendor protocols declared by default.
++    if len(encoded) > 131072:
++        raise ValueError("Illustrator plugin adapter configuration is too large.")
++    registry = Registry.model_validate_json(encoded)
++    keys = set()
++    for adapter in registry.adapters:
++        key = (adapter.kind, adapter.operation)
++        if key in keys:
++            raise ValueError("Duplicate Illustrator plugin adapter operation.")
++        keys.add(key)
++        _validate_schema(adapter.inputSchema)
++        if isinstance(adapter, EventAdapter):
++            if adapter.requestEvent == adapter.responseEvent:
++                raise ValueError("Request and reply events must differ.")
++            _validate_schema(adapter.resultSchema)
++    return registry.adapters
++
++
++def _validate_payload(adapter, data):
++    encoded = json.dumps(data, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
++    if len(encoded) > _LIMIT:
++        raise ValueError("Plugin payload too large.")
++    if not Draft7Validator(adapter.inputSchema).is_valid(data):
++        raise ValueError("Payload does not match the registered vendor schema.")
++
++
++def _outcome(name, status, data=None, message=None, *, adapter=None):
++    execution = ExecutionStatus.UNKNOWN if status == "unknown" else (
++        ExecutionStatus.FAILED if status in {"failed", "unsupported"} else ExecutionStatus.SUCCEEDED)
++    body = {"transport": "cep-event", "status": status, "businessVerified": False}
++    if isinstance(data, dict):
++        body.update(data)
++    if adapter:
++        body["operation"] = adapter.operation
++    return ToolOutcome(result=CanonicalResult(tool=name, execution=execution, data=body,
++        error=ToolError(code=status.upper(), message=message or status) if execution.is_error() else None,
++        verification=Verification(status=VerificationStatus.UNAVAILABLE,
++            scope="vendor_plugin", detail="Read back the documented vendor operation or Illustrator state; an IPC receipt is not independent verification.")))
++
++
++async def _cep(name, request, timeout=10.0):
++    call = getattr(current_gateway(), "call_cep_plugin", None)
++    if call is None:
++        return _outcome(name, "unsupported", message="This Illustrator host gateway lacks the CEP plugin API.")
++    raw = await call(request, timeout=timeout)
++    reply = raw.get("result")
++    if raw.get("execution") == "unknown":
++        return _outcome(name, "unknown", message="CEP request outcome unknown; inspect target state before any further action.")
++    if not isinstance(reply, dict):
++        return _outcome(name, "unsupported" if raw.get("dispatched") is False else "failed",
++                        message=raw.get("error", "Missing CEP plugin reply."))
++    status = reply.get("status", "unknown")
++    if status not in {"listed", "dispatched", "acknowledged", "failed", "unsupported", "unknown"}:
++        status = "unknown"
++    return _outcome(name, status, reply, raw.get("error") or reply.get("detail"))
++
++
++class _CepInput(_Strict):
++    model_config = ConfigDict(extra="forbid", populate_by_name=True)
++    job_id: str | None = Field(default=None, alias="jobId", pattern=JOB_ID_PATTERN)
++    detail: Literal["compact", "full"] = "compact"
++
++
++class ListInput(_CepInput):
++    read_only: Literal[True] = True
++
++
++class _CepMutation(_CepInput):
++    job_id: str = Field(alias="jobId", pattern=JOB_ID_PATTERN)
++
++
++class ShowInput(_CepMutation):
++    extensionId: ID
++    show: Literal[True]
++
++
++class InvokeInput(_CepMutation):
++    operation: ID
++    payload: Any
++    timeout: float = Field(default=15.0, ge=0.1, le=60)
++
++
++class NativeInput(MutationInputBase):
++    model_config = ConfigDict(extra="forbid", populate_by_name=True)
++    job_id: str = Field(alias="jobId", pattern=JOB_ID_PATTERN)
++    operation: ID
++    input: str = Field(max_length=_LIMIT)
++
++
++def _adapter(kind, operation):
++    return next((a for a in load_registry() if a.kind == kind and a.operation == operation), None)
++
++
++@operation("illustrator_plugin_list", annotations=_READ)
++@outcome_tool
++async def illustrator_plugin_list(params: ListInput) -> ToolOutcome:
++    """List CEP extensions known to Illustrator and explicitly configured vendor adapters. Enumeration alone does not establish a callable protocol."""
++    name = "illustrator_plugin_list"
++    try:
++        adapters = [a.model_dump(mode="json") for a in load_registry()]
++    except (ValueError, OSError, ValidationError, SchemaError) as exc:
++        return _outcome(name, "failed", message=f"Invalid plugin interface configuration: {type(exc).__name__}")
++    async def body(job):
++        result = await _cep(name, {"action":"list"})
++        result.result.data["adapters"] = adapters
++        return result
++    return await run_logical_job_outcome(name, params, body)
++
++
++@operation("illustrator_plugin_show", annotations=_CHANGE)
++@outcome_tool
++async def illustrator_plugin_show(params: ShowInput) -> ToolOutcome:
++    """Request visible display of an enumerated CEP extension only when the user explicitly requested panel display. Does not verify visibility."""
++    name = "illustrator_plugin_show"
++    return await run_logical_job_outcome(name, params,
++        lambda job: _cep(name, {"action":"show","show":True,"extensionId":params.extensionId}))
++
++
++@operation("illustrator_plugin_invoke", annotations=_CHANGE)
++@outcome_tool
++async def illustrator_plugin_invoke(params: InvokeInput) -> ToolOutcome:
++    """Invoke a registered vendor CEP event protocol. Use a jobId for each mutation. APPLICATION events are visible to other extensions; never send credentials or sensitive material. No automatic panel opening or replay."""
++    name = "illustrator_plugin_invoke"
++    try:
++        adapter = _adapter("cep_event", params.operation)
++        if adapter is None:
++            return _outcome(name, "unsupported", message="No documented CEP protocol registered for this operation.")
++        _validate_payload(adapter, params.payload)
++    except (ValueError, OSError, ValidationError, SchemaError):
++        return _outcome(name, "failed", message="Invalid vendor configuration or input schema.")
++    async def body(job):
++        result = await _cep(name, {"action":"event","extensionId":adapter.extensionId,
++            "requestEvent":adapter.requestEvent,"responseEvent":adapter.responseEvent,
++            "payload":params.payload,"timeoutMs":round(params.timeout*1000)}, timeout=params.timeout+5)
++        data = result.result.data
++        if data.get("status") == "acknowledged" and not Draft7Validator(adapter.resultSchema).is_valid(data.get("result")):
++            return _outcome(name,"unknown",message="Correlated vendor reply violates its declared schema; business outcome unknown.",adapter=adapter)
++        data["operation"] = params.operation
++        return result
++    return await run_logical_job_outcome(name, params, body)
++
++
++@operation("illustrator_plugin_send_script_message", annotations=_CHANGE)
++@outcome_tool
++async def illustrator_plugin_send_script_message(params: NativeInput) -> ToolOutcome:
++    """Explicit script fallback for a registered native Illustrator .aip message interface. Uses a fixed app.sendScriptMessage call through the existing guarded ExtendScript tool. Never used as replay after CEP timeout."""
++    name = "illustrator_plugin_send_script_message"
++    try:
++        adapter = _adapter("native_message", params.operation)
++        if adapter is None:
++            return _outcome(name, "unsupported", message="No documented native message selector registered for this operation.")
++        _validate_payload(adapter, params.input)
++    except (ValueError, OSError, ValidationError, SchemaError):
++        return _outcome(name,"failed",message="Invalid native plugin configuration or input schema.")
++    from illustrator_mcp.tools.execute import ExecuteScriptInput
++    from illustrator_mcp.operations import get
++    guarded = ExecuteScriptInput(script="app.sendScriptMessage(__PARAMS__.pluginName, __PARAMS__.selector, __PARAMS__.input);",
++        params={"pluginName":adapter.pluginName,"selector":adapter.selector,"input":params.input},
++        jobId=params.job_id, expected_document_token=params.expected_document_token,detail=params.detail,
++        auto_assign_ids="off", return_preview=False)
++    result = await get("illustrator_execute_script").fn(guarded)
++    result = result.model_copy(deep=True)
++    result.result.tool = name
++    result.result.data = {"transport":"extendscript_sendScriptMessage", "operation":params.operation,
++        "businessVerified":False,"hostResponse":result.result.data}
++    return result

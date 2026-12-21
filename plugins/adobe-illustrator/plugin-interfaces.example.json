@@ -1,0 +1,32 @@
+{
+  "adapters": [
+    {
+      "kind": "cep_event",
+      "operation": "example.inspect",
+      "extensionId": "com.example.responder",
+      "requestEvent": "com.example.responder.inspect.request",
+      "responseEvent": "com.example.responder.inspect.response",
+      "documentation": "https://example.invalid/vendor-protocol",
+      "inputSchema": {
+        "type": "object",
+        "properties": {"documentKey": {"type": "string"}},
+        "required": ["documentKey"],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {"count": {"type": "integer", "minimum": 0}},
+        "required": ["count"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "kind": "native_message",
+      "operation": "example.native",
+      "pluginName": "Example Native Plugin",
+      "selector": "inspect",
+      "documentation": "https://example.invalid/vendor-native-interface",
+      "inputSchema": {"type": "string", "maxLength": 256}
+    }
+  ]
+}

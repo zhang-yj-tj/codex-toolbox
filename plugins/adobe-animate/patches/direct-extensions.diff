@@ -1,0 +1,380 @@
+--- /dev/null
++++ b/src/bridge/directProtocol.ts
+@@ -0,0 +1,86 @@
++import { createHash, randomUUID } from "node:crypto";
++import * as fs from "node:fs";
++import * as path from "node:path";
++import { getBridgeQueueDir } from "./paths.js";
++
++export const directId = /^[a-zA-Z0-9_-]{1,80}$/;
++const MAX_BYTES = 256 * 1024;
++const DIRECT_VERSION = 1;
++
++function readJson(file: string): any {
++  try {
++    if (fs.statSync(file).size > MAX_BYTES) return null;
++    return JSON.parse(fs.readFileSync(file, "utf8"));
++  } catch { return null; }
++}
++
++function storeOnce(file: string, obj: unknown): boolean {
++  const text = JSON.stringify(obj);
++  if (Buffer.byteLength(text) > MAX_BYTES) throw new Error("CEP request exceeds 256 KiB");
++  const tmp = file + "." + randomUUID() + ".tmp";
++  fs.writeFileSync(tmp, text, { encoding: "utf8", flag: "wx" });
++  try {
++    // A hard link publishes the complete immutable file without replacing an existing request.
++    fs.linkSync(tmp, file);
++    return true;
++  } catch (error) {
++    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
++    return false;
++  } finally { fs.unlinkSync(tmp); }
++}
++
++function receipt(id: string, obj: any) {
++  return obj?.v === DIRECT_VERSION && obj.request_id === id &&
++    ["completed", "failed", "unknown"].includes(obj.status) ? obj : null;
++}
++function directPath(id: string, kind: string): string {
++  if (!directId.test(id)) throw new Error("Invalid CEP request id");
++  return path.join(getBridgeQueueDir(), "cep-" + kind + "-" + id + ".json");
++}
++
++export function getDirectStatus() {
++  const state = readJson(path.join(getBridgeQueueDir(), "cep-direct-state.json"));
++  return {
++    transport: "CEP panel file queue, independent of JSFL",
++    available: state?.v === DIRECT_VERSION && state.atomicClaim === true && Math.abs(Date.now() - state.timestamp) < 15000,
++    state,
++    eventScope: "APPLICATION broadcast (never a private channel)",
++  };
++}
++
++export function getDirectResult(requestId: string) {
++  const response = receipt(requestId, readJson(directPath(requestId, "response")));
++  if (response) return response;
++  const request = readJson(directPath(requestId, "request")) ?? readJson(directPath(requestId, "claim"));
++  if (!request) return { request_id: requestId, status: "not_found" };
++  return { request_id: requestId, status: "unknown", outcome: "unknown", recoveryRequired: true,
++    message: "No final receipt. Inspect actual host/third-party state. This request ID is not dispatched again." };
++}
++
++export async function directRequest(command: string, args: Record<string, unknown>, opts: {request_id?: string; timeout_ms?: number} = {}) {
++  const id = opts.request_id ?? randomUUID();
++  const timeout = opts.timeout_ms ?? 15000;
++  const file = directPath(id, "request");
++  const identity = createHash("sha256").update(JSON.stringify({ command, args })).digest("hex");
++  const existing = readJson(file) ?? readJson(directPath(id, "claim"));
++  if (existing) {
++    if (existing.identity !== identity) return { request_id: id, status: "failed", outcome: "not_applied", message: "request_id belongs to a different call" };
++    // Duplicate caller reads the prior receipt; an unknown write must never be replayed.
++    return getDirectResult(id);
++  }
++  if (!getDirectStatus().available) return { request_id: id, status: "failed", outcome: "not_applied", message: "Open/update Adobe Animate MCP Bridge; no live CEP-direct heartbeat." };
++  const now = Date.now();
++  const created = storeOnce(file, { v: DIRECT_VERSION, request_id: id, command, args, identity, expires_at: now + timeout });
++  if (!created) {
++    const prior = readJson(file) ?? readJson(directPath(id, "claim"));
++    if (prior?.identity !== identity) return { request_id: id, status: "failed", outcome: "not_applied", message: "request_id belongs to a different call" };
++    return getDirectResult(id);
++  }
++  const end = now + timeout + 800;
++  while (Date.now() < end) {
++    const response = receipt(id, readJson(directPath(id, "response")));
++    if (response) return response;
++    await new Promise(resolve => setTimeout(resolve, 100));
++  }
++  return getDirectResult(id);
++}
+--- /dev/null
++++ b/src/tools/directTools.ts
+@@ -0,0 +1,62 @@
++import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
++import { z } from "zod";
++import { directId, directRequest, getDirectResult, getDirectStatus } from "../bridge/directProtocol.js";
++import { jsonText } from "./toolUtils.js";
++
++const extensionId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/);
++const eventType = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/);
++const field = z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/);
++const scalar = z.union([z.string().max(8192), z.number().finite(), z.boolean(), z.null()]);
++const options = {
++  request_id: z.string().regex(directId).optional(),
++  timeout_ms: z.number().int().min(1000).max(120000).optional(),
++};
++const protocol = z.object({
++  extension_id: extensionId,
++  protocol_name: field,
++  request_event: eventType,
++  response_event: eventType,
++  request_id_field: field,
++  response_id_field: field,
++  action_field: field,
++  args_field: field,
++  success_field: field,
++  actions: z.array(z.object({name: field, writes: z.boolean()})).min(1).max(100),
++});
++type Protocol = z.infer<typeof protocol>;
++
++export function registerDirectTools(server: McpServer): void {
++  // Registration resolves contracts from vendor documentation for this MCP session, never guesses event types.
++  const registry = new Map<string, Protocol>();
++  const key = (extension: string, name: string) => extension + "/" + name;
++  const dispatch = async (command: string, args: Record<string, any>) => {
++    const { request_id, timeout_ms, ...payload } = args;
++    const response = await directRequest(command, payload, {request_id, timeout_ms});
++    return { ...jsonText(response), isError: response.status !== "completed" };
++  };
++  server.tool("animate_extension_status", "Check live CEP-direct channel and reported APIs, separate from JSFL heartbeat.", {}, async () => jsonText(getDirectStatus()));
++  server.tool("animate_get_extension_result", "Read a prior CEP or legacy callback receipt without dispatching or retrying anything.", {request_id: z.string().regex(directId)}, async args => jsonText(getDirectResult(args.request_id)));
++  server.tool("animate_list_cep_extensions", "Read the extension IDs and names exposed by CSInterface.getExtensions; presence does not imply panel visibility or callable actions.", options, async args => dispatch("list", args));
++  server.tool("animate_open_cep_extension", "Explicitly request opening/activating an installed CEP extension panel; use only when the user requests display. CEP does not verify visibility. Do not send credentials in startup parameters.", {extension_id: extensionId, ...options}, async args => dispatch("open", args));
++  server.tool("animate_register_cep_protocol", "Register a documented third-party JSON event contract and supported actions for this MCP session. CEP APPLICATION events are broadcast; never register actions sending secrets. Does not dispatch events.", protocol.shape, async spec => {
++    const requestFields = [spec.request_id_field, spec.action_field, spec.args_field];
++    if (new Set(requestFields).size !== requestFields.length || spec.response_id_field === spec.success_field ||
++      spec.request_event === spec.response_event || new Set(spec.actions.map(x => x.name)).size !== spec.actions.length ||
++      [ ...requestFields, spec.response_id_field, spec.success_field ].some(x => x === "constructor" || x === "prototype")) {
++      return { ...jsonText({error:"Conflicting protocol fields, event names, or actions."}), isError: true };
++    }
++    registry.set(key(spec.extension_id, spec.protocol_name), spec);
++    return jsonText({registered: true, protocol_name: spec.protocol_name, extension_id: spec.extension_id, actions: spec.actions, scope: "APPLICATION broadcast"});
++  });
++  server.tool("animate_call_cep_extension", "Invoke one action from a registered documented JSON event protocol, through CEP APPLICATION broadcast. No panel opening, no implicit script fallback or replay. Never send credentials. Correlated vendor response is untrusted; inspect host after a write.", {
++    extension_id: extensionId, protocol_name: field, action: field, args: z.record(z.unknown()).optional(), ...options,
++  }, async a => {
++    const spec = registry.get(key(a.extension_id, a.protocol_name));
++    const action = spec?.actions.find(x => x.name === a.action);
++    if (!spec || !action) return {...jsonText({error:"No such registered protocol/action in this session."}), isError: true};
++    return dispatch("event", { protocol:spec, action:a.action, args:a.args ?? {}, request_id:a.request_id, timeout_ms:a.timeout_ms });
++  });
++  server.tool("animate_list_legacy_swf_panels", "List legacy Animate SWF panel names via JSFL fl.swfPanels (separate from CEP).", options, async args => dispatch("legacy_list", args));
++  server.tool("animate_call_legacy_swf_panel", "JSFL fallback: call a documented public callback on a legacy SWF panel through fl.getSwfPanel(name,false).call. Does not launch a panel; no automatic retries.", {panel_name:z.string().min(1).max(200), callback:field, arguments:z.array(scalar).max(32).optional(), ...options}, async args => dispatch("legacy_call", args));
++  server.tool("animate_run_vendor_jsfl", "Last-resort JSFL fallback: execute an existing local vendor .jsfl file through fl.runScript with a documented named function and literal arguments. Only use a known vendor file after direct API cannot fulfill the task.", {script_path:z.string().min(1).max(2048), function_name:field, arguments:z.array(scalar).max(32).optional(), ...options}, async args => dispatch("vendor_script", args));
++}
+--- a/src/server/createServer.ts
++++ b/src/server/createServer.ts
+@@ -1,6 +1,7 @@
+ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+ 
+ import { PROTOCOL_VERSION, enqueueAndAwaitResult } from "../bridge/protocol.js";
++import { registerDirectTools } from "../tools/directTools.js";
+ import { registerDiagnosticsTools } from "../tools/diagnosticsTools.js";
+ import { registerDocumentTools } from "../tools/documentTools.js";
+ import { registerLibraryTools } from "../tools/libraryTools.js";
+@@ -17,6 +18,7 @@
+   });
+ 
+   registerDiagnosticsTools(server);
++  registerDirectTools(server);
+   registerDocumentTools(server);
+   registerTimelineTools(server);
+   registerLibraryTools(server);
+--- /dev/null
++++ b/src/cep/client/js/direct.js
+@@ -0,0 +1,182 @@
++/* CEP-native channel. Its file prefix is deliberately invisible to JSFL's command-* poller. */
++(function (root, factory) {
++  var api = factory();
++  if (typeof module !== "undefined" && module.exports) module.exports = api;
++  root.AnimateDirect = api;
++}(typeof globalThis !== "undefined" ? globalThis : this, function () {
++  "use strict";
++  var ID = /^[a-zA-Z0-9_-]{1,80}$/;
++  var FIELD = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
++  var EVENT = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
++  var MAX = 256 * 1024;
++  function result(status, outcome, message, data) {
++    return {status: status, outcome: outcome, message: message, untrusted: data,
++      recoveryRequired: outcome === "unknown"};
++  }
++  function refused(message) { return result("failed", "not_applied", message); }
++  function unknown(message) { return result("unknown", "unknown", message); }
++  function verified(data) { return result("completed", "not_applied", "", data); }
++  function accepted(data) { return result("completed", "committed_unverified", "API/vendor receipt only; inspect Animate.", data); }
++  function literal(value) {
++    if (value !== null && ["string", "number", "boolean"].indexOf(typeof value) < 0) throw Error("Arguments must be literals");
++    return JSON.stringify(value).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
++  }
++  function checkedField(name) { return typeof name === "string" && FIELD.test(name) && name !== "prototype" && name !== "constructor"; }
++  function extensions(cs) {
++    var values = cs.getExtensions([]);
++    if (!Array.isArray(values)) throw Error("Malformed CEP extension listing");
++    return values.filter(function (ext) { return ext && typeof ext.id === "string"; })
++      .map(function (ext) { return {id:ext.id, name:ext.name, windowType:ext.windowType, isActive:ext.isActive}; });
++  }
++  function installed(cs, id) { return extensions(cs).some(function (ext) {return ext.id === id;}); }
++  function runEvent(cs, CSEvent, req, done) {
++    var args = req.args, p = args.protocol;
++    if (!p || !EVENT.test(p.extension_id) || !EVENT.test(p.request_event) || !EVENT.test(p.response_event) ||
++      p.request_event === p.response_event ||
++      ![p.request_id_field,p.response_id_field,p.action_field,p.args_field,p.success_field].every(checkedField) ||
++      p.request_id_field === p.action_field || p.request_id_field === p.args_field || p.action_field === p.args_field ||
++      p.response_id_field === p.success_field || !Array.isArray(p.actions) || !installed(cs,p.extension_id)) {
++      return done(refused("The registered protocol or installed CEP extension is invalid."));
++    }
++    var spec = p.actions.filter(function (a) {return a && a.name === args.action;})[0];
++    if (!spec || typeof spec.writes !== "boolean") return done(refused("Action is missing from the registered contract."));
++    var sent = false, ended = false, timer;
++    function finish(r) {
++      if (ended) return;
++      ended = true;
++      clearTimeout(timer);
++      try { cs.removeEventListener(p.response_event, onResponse); } catch (_e) {}
++      done(r);
++    }
++    function onResponse(event) {
++      if (!event || (event.extensionId && event.extensionId !== p.extension_id)) return;
++      var data;
++      try { data = typeof event.data === "string" ? JSON.parse(event.data) : event.data; } catch (_e) { return; }
++      if (!data || typeof data !== "object" || data[p.response_id_field] !== req.request_id) return;
++      if (typeof data[p.success_field] !== "boolean") {
++        return finish(spec.writes ? unknown("Malformed correlated vendor response; write outcome unknown.") : refused("Malformed correlated vendor response."));
++      }
++      // This is an untrusted broadcast receipt; matching IDs cannot authenticate a vendor.
++      if (!data[p.success_field]) return finish(spec.writes ? unknown("Vendor reported failure; partial writes may have occurred.") : result("failed","not_applied","Vendor reported failure.",data));
++      return finish(spec.writes ? accepted(data) : verified(data));
++    }
++    try {
++      cs.addEventListener(p.response_event, onResponse);
++      timer = setTimeout(function () {
++        finish(spec.writes ? unknown("No correlated vendor response; inspect Animate before another action.") : refused("No correlated vendor response."));
++      }, Math.max(1, req.expires_at - Date.now()));
++      var sender = typeof cs.getExtensionID === "function" ? cs.getExtensionID() : "com.adobe.animatemcp.bridge.panel";
++      var e = new CSEvent(p.request_event, "APPLICATION", cs.getApplicationID(), sender);
++      var body = {};
++      body[p.request_id_field] = req.request_id;
++      body[p.action_field] = args.action;
++      body[p.args_field] = args.args;
++      e.data = JSON.stringify(body);
++      sent = true;
++      cs.dispatchEvent(e);
++    } catch (error) {
++      finish(sent && spec.writes ? unknown("CEP dispatch failed; write outcome unknown.") : refused("CEP event dispatch unsupported or failed."));
++    }
++  }
++  function runHost(cs, req, fs, uriFromPath, done) {
++    var args = req.args;
++    var code, mutation = req.command !== "legacy_list";
++    var literals = (args.arguments || []).map(literal);
++    var prefix = 'var __v; try {';
++    var suffix = 'return "ANIMATE_MCP_OK:"+String(__v); } catch(__e){return "ANIMATE_MCP_ERR:"+String(__e);}';
++    if (req.command === "legacy_list") {
++      code = 'var __p=fl.swfPanels;if(!__p)return "ANIMATE_MCP_REFUSED:SWF panels unsupported";var __names=[];for(var __i=0;__i<__p.length;__i++){__names.push(encodeURIComponent(String(__p[__i].name)));} __v=__names.join("|");';
++    } else if (req.command === "legacy_call") {
++      if (!checkedField(args.callback) || typeof args.panel_name !== "string") return done(refused("Invalid SWF callback."));
++      code = 'if(typeof fl.getSwfPanel!=="function")return "ANIMATE_MCP_REFUSED:SWF panels unsupported";var __p=fl.getSwfPanel(' + literal(args.panel_name) +
++        ',false);if(!__p)return "ANIMATE_MCP_REFUSED:SWF panel unavailable";__v=__p.call(' + [literal(args.callback)].concat(literals).join(",") + ');';
++    } else {
++      var file = args.script_path;
++      if (typeof file !== "string" || !/^([A-Za-z]:[\\/]|\/[^/])/.test(file) || !/\.jsfl$/i.test(file) ||
++        !checkedField(args.function_name) || !fs.stat || fs.stat(file).err !== 0) return done(refused("Vendor JSFL requires an existing absolute local .jsfl path and named function."));
++      code = '__v=fl.runScript(' + [literal(uriFromPath(file)), literal(args.function_name)].concat(literals).join(",") + ');';
++    }
++    var finished = false;
++    function finish(r) { if (finished) return; finished = true; clearTimeout(timer); done(r); }
++    var timer = setTimeout(function () { finish(mutation ? unknown("JSFL result missing; inspect Animate.") : refused("JSFL result timeout.")); }, Math.max(1, req.expires_at - Date.now()));
++    try {
++      cs.evalScript("(function(){" + prefix + code + suffix + "})()", function (reply) {
++        if (typeof reply !== "string") return finish(mutation ? unknown("Malformed JSFL receipt.") : refused("Malformed JSFL receipt."));
++        if (reply.indexOf("ANIMATE_MCP_REFUSED:") === 0) return finish(refused(reply.slice("ANIMATE_MCP_REFUSED:".length)));
++        if (reply.indexOf("ANIMATE_MCP_OK:") !== 0) return finish(mutation ? unknown("JSFL may have run; no successful receipt.") : refused("JSFL failed."));
++        var value = reply.slice("ANIMATE_MCP_OK:".length);
++        if (!mutation) {
++          try { return finish(verified(value ? value.split("|").map(decodeURIComponent) : [])); }
++          catch (e) { return finish(refused("Malformed SWF panel list.")); }
++        }
++        return finish(accepted({result:value}));
++      });
++    } catch (error) { finish(mutation ? unknown("JSFL dispatch failed; inspect Animate.") : refused("JSFL dispatch failed.")); }
++  }
++  function run(cs, CSEvent, req, fs, uriFromPath, done) {
++    if (req.expires_at <= Date.now()) return done(refused("Request expired before dispatch."));
++    try {
++      if (req.command === "list") return done(verified(extensions(cs)));
++      if (req.command === "open") {
++        if (!installed(cs, req.args.extension_id)) return done(refused("CEP extension not present in getExtensions."));
++        try { cs.requestOpenExtension(req.args.extension_id,""); }
++        catch (error) { return done(unknown("CEP panel open call failed; visibility unknown.")); }
++        return done(accepted({extension_id:req.args.extension_id, requested:true, verified:false}));
++      }
++      if (req.command === "event") return runEvent(cs,CSEvent,req,done);
++      if (["legacy_list","legacy_call","vendor_script"].indexOf(req.command) >= 0) return runHost(cs,req,fs,uriFromPath,done);
++      return done(refused("Unknown direct request."));
++    } catch (error) { done(refused("Unsupported CEP/JSFL API or invalid request.")); }
++  }
++  function start(cs, CSEvent, fs, queue, uriFromPath) {
++    var separator = queue.indexOf("\\") >= 0 ? "\\" : "/";
++    function file(name) { return queue + separator + name; }
++    function read(name) {
++      var raw = fs.readFile(file(name));
++      if (!raw || raw.err !== 0 || typeof raw.data !== "string" || raw.data.length > MAX) return null;
++      try { return JSON.parse(raw.data); } catch (error) { return null; }
++    }
++    function write(name, obj) {
++      var raw = JSON.stringify(obj);
++      if (raw.length > MAX/2) raw = JSON.stringify({v:1,request_id:obj.request_id,status:obj.status,outcome:obj.outcome,recoveryRequired:obj.recoveryRequired,message:"Result size limit; untrusted payload omitted."});
++      var r = fs.writeFile(file(name),raw);
++      return r && r.err === 0;
++    }
++    var busy = false, lastBeat = 0;
++    function poll() {
++      try {
++        if (Date.now() - lastBeat >= 2000) {
++          lastBeat = Date.now();
++          write("cep-direct-state.json",{ v:1,timestamp:lastBeat, getExtensions:typeof cs.getExtensions==="function", openExtension:typeof cs.requestOpenExtension==="function", eventDispatch:typeof cs.dispatchEvent==="function", legacyJSFL:typeof cs.evalScript==="function", atomicClaim:typeof fs.rename==="function" });
++        }
++        if (busy || typeof fs.rename !== "function") return;
++        var listing = fs.readdir(queue);
++        if (!listing || listing.err !== 0 || !Array.isArray(listing.data)) return;
++        var names = listing.data;
++        for (var i=0;i<names.length;i++) {
++          var match = /^cep-request-([a-zA-Z0-9_-]{1,80})\.json$/.exec(names[i]);
++          if (!match) continue;
++          var id = match[1], claim = "cep-claim-"+id+".json", response = "cep-response-"+id+".json";
++          if (names.indexOf(response) >= 0 || names.indexOf(claim) >= 0) continue;
++          var req = read(names[i]);
++          if (!req || req.v !== 1 || req.request_id !== id || !ID.test(id) || !req.args || typeof req.expires_at !== "number") continue;
++          // Durable claim before dispatch: a panel restart must not replay even an unknown write.
++          // Moving the complete request removes the source atomically for concurrent CEP instances.
++          var claimed = fs.rename(file(names[i]),file(claim));
++          if (!claimed || claimed.err !== 0) continue;
++          busy = true;
++          (function (request, destination) {
++            run(cs,CSEvent,request,fs,uriFromPath,function (r) {
++              try { r.v=1; r.request_id=request.request_id; write(destination,r); }
++              finally { busy=false; }
++            });
++          }(req,response));
++          break;
++        }
++      } catch (error) { busy = false; }
++    }
++    poll();
++    return setInterval(poll,300);
++  }
++  return {start:start,run:run};
++}));
+--- a/src/cep/client/js/main.js
++++ b/src/cep/client/js/main.js
+@@ -435,6 +435,10 @@
+     var ctxJson = panelContextJson(bridgeUri, extRoot, bridgePlatform, bridgeQueueRootPlatform);
+     bridgePlatformPathCache = bridgePlatform;
+ 
++    if (window.AnimateDirect && window.cep && window.cep.fs) {
++      window.AnimateDirect.start(cs, CSEvent, window.cep.fs, bridgeQueueRootPlatform, platformPathToFileUri);
++    }
++
+     renderTaskBoard();
+     setInterval(renderTaskBoard, TASK_REFRESH_MS);
+ 
+--- a/src/cep/client/index.html
++++ b/src/cep/client/index.html
+@@ -202,6 +202,7 @@
+     </div>
+ 
+     <script src="./js/CSInterface.js"></script>
++    <script src="./js/direct.js"></script>
+     <script src="./js/main.js"></script>
+   </body>
+ </html>

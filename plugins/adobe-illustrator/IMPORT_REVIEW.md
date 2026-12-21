@@ -1,3 +1,18 @@
+# adobe-illustrator 0.2.0：第三方 CEP 直接事件与原生脚本兜底
+
+本次按所有者明确要求接入 Illustrator 第三方 CEP 厂商事件；保留现有 JSX 工具及明确的 .aip app.sendScriptMessage 脚本兜底。本次只改市场源码和运行载荷，未执行 Adobe 安装、真实第三方插件业务操作或用户本机设置。vendor/source.zip、上游 commit 与 MIT 许可不变。实际补丁见 patches/vendor-direct.diff；运行 wheel 的源模块、RECORD、外部 requirements.lock 哈希、面板 dist 和 adapter/UPSTREAM 摘要已同步。
+
+最终入口复核：plugin.json / mcp.json → main.py → adapter.json → vendor/runtime.zip 的 wheel illustrator_mcp.server → tools/__init__.py → plugin_interfaces.py 注册 → host/cep.py → 既有 BridgeJobPolicy → websocket_bridge.py 的独立 cepPlugin 请求与关联回执 → cep-extension/src/transport/inbound.ts → PanelSession.ts 独立分支（在 evalScript 之前）→ CepPlugins.ts → CEP getExtensions/requestOpenExtension/application event/response listener。现有面板忙/请求 ACK/未知作业状态及 guard 逻辑继续使用。旧面板缺 capability 时在发送前拒绝；常规 JSX 请求的文件交接协议不变。Native 固定参数经既有 illustrator_execute_script 的 guard、文档绑定与文件保护执行。没有自动重放或从超时自动切脚本。第三方事件只按已登记厂商协议执行，默认登记为空，示例配置不自动生效。广播消息禁止凭据和敏感内容，用户业务结果须厂商回执与实际读回核实。
+
+| ID | 最终分类 | 最终条件及触发位置 | 所有者决定依据 |
+|---|---|---|---|
+| AI-FILE-01 | 修改后保留 | 原明确保存/覆写与未授权覆盖/丢失保护；原 PDF/SVG 保存前提，原生脚本兜底走现有保护；CEP 事件的目标文档须按厂商接口明确及读回 | 原 AI 文件逐项决定，本次要求保留脚本兜底 |
+| AI-CEP-01 | 新增技术输入，外部事实 | tools/plugin_interfaces.py 只读取实际厂商接口登记 JSON；输入、结果 schema 与明确操作映射，未登记 UI-only 接口返回 unsupported。面板 show=true 只为明确可见请求，CEP 宿主可用性与厂商权限由宿主及目标决定 | 本次明确要求直接调用、分别设计；已有任务授权覆盖相应命令，未知协议属于必要输入而非追加人工审批 |
+
+没有新增独立人工审批等待，原 1 类人工授权边界不变；未决 ID 为空。所有运行 Skill 允许隐式调用。原闭源 Illustrator 宿主与第三方业务效果需实际环境验证的边界仍保留。两份 AGENTS 复核：仓库根 AGENTS.md 需修改并已由同次变更更新 host-specific/no replay/验收边界。docs/templates/AGENTS.md 需修改，已同步 Adobe 五款及第三方接口授权规则；仓库模板不自动应用本机。
+
+验证：已有 TS 编译器和 Vite 工具链隔离编译、Python 模块编译通过；实际 wheel 注册器和模拟 vendor 调用、输入不符、未知结果、原 jobId 重复保护通过；实际打包 panel JS 在 Node VM 合成 CEP Native/WebSocket 夹具上检查 discovery、show、有效及错误回执、超时未知、无 JSX 派发，保留旧脚本分支。该 VM 运行发布版会话和连接代码，跳过最终 React DOM 渲染；独立无头 GUI 夹具因本机浏览器 DevTools 调试目录机制拒绝启动，未做真实面板视觉验证。根独立临时 HOME 离线 prepare、重复 prepare、真实 stdio initialize/tools/list 共 17 项（新增四项）通过。真实 Illustrator/厂商 .aip/CEP 插件以及业务效果未验收。
+
 # adobe-illustrator 0.1.2：自动工具静默启动
 
 复核最终 manifest、stdio MCP、控制 Skill 与共享 main.py。Node 版本探测和 Node MCP 子进程采用 Windows CREATE_NO_WINDOW，Python MCP 与虚拟环境依赖准备使用下述首次隐藏的专用控制台；保持原命令、环境、工作目录、超时、stdout/stderr 与结束码。CPython 3.12 的 Windows venv 重定向器启动真实 Python 时使用创建标志 0，并仅转交标准句柄相关 startup flags。给外层 venv 重定向器单独设置 CREATE_NO_WINDOW 不能保证真实 Python 及 ensurepip 的后代静默。venv 子进程采用 CREATE_NEW_CONSOLE 与 STARTF_USESHOWWINDOW/SW_HIDE，使专用控制台从创建起隐藏并由后代继承。先创建无 pip 的 venv，再显式运行原离线 ensurepip 参数，保持 VIRTUAL_ENV、工作目录、PYTHONHOME/PYTHONPATH 清理、输出捕获和异常。五个接入适配器内容保持逐字节一致，固定第三方源/离线 payload/签名面板仍为原归档。

@@ -135,6 +135,49 @@ class AdobeAdapterTests(unittest.TestCase):
         self.assertFalse(self.roaming.exists())
         self.registry.CreateKey.assert_not_called()
 
+    def add_companion_fixture(self):
+        archive=self.root/"vendor/runtime.zip"
+        with zipfile.ZipFile(archive,"a") as stream:
+            stream.writestr("cep-direct/index.html","isolated companion")
+        self.item.update(id="adobe-after-effects",csxs=None,
+                         payload_sha256=hashlib.sha256(archive.read_bytes()).hexdigest(),
+                         companion_panels=[{"panel":"cep-direct","panel_id":"fixture-ae-direct","csxs":None}])
+
+    def test_explicit_companion_preserves_primary_panel_ask_configuration_and_debug_policy(self):
+        self.add_companion_fixture();adapter.prepare(self.home)
+        primary=self.roaming/"Adobe/CEP/extensions/fixture-panel";primary.mkdir(parents=True)
+        (primary/"index.html").write_text("signed primary unchanged")
+        config=self.base/"profile/.surehand/ae/config.json";config.parent.mkdir(parents=True)
+        original='{"permissions":{"mode":"ask"},"paused":true}'
+        config.write_text(original)
+        result=adapter.companion(self.home)
+        self.assertTrue(result["changed"])
+        self.assertFalse(result["original_panel_changed"])
+        self.assertEqual((primary/"index.html").read_text(),"signed primary unchanged")
+        self.assertEqual(config.read_text(),original)
+        self.assertEqual((self.roaming/"Adobe/CEP/extensions/fixture-ae-direct/index.html").read_text(),"isolated companion")
+        self.assertFalse(adapter.companion(self.home)["changed"])
+        self.registry.CreateKey.assert_not_called()
+
+    def test_companion_path_and_identity_cannot_escape_verified_package_or_cep_root(self):
+        self.add_companion_fixture();adapter.prepare(self.home)
+        self.item["companion_panels"][0]["panel"]="../outside"
+        with self.assertRaisesRegex(ValueError,"path"):
+            adapter.companion(self.home)
+        self.item["companion_panels"][0]["panel"]="cep-direct"
+        self.item["companion_panels"][0]["panel_id"]="../outside"
+        with self.assertRaisesRegex(ValueError,"identity"):
+            adapter.companion(self.home)
+        self.assertFalse(self.roaming.exists())
+
+    def test_mcp_start_does_not_install_declared_companion(self):
+        self.add_companion_fixture()
+        with patch.object(adapter,"prepare") as prepare,patch.object(adapter,"panel") as panel,patch.object(adapter,"companion") as companion:
+            with self.assertRaisesRegex(ValueError,"not prepared"):
+                adapter.run_mcp(self.home)
+            prepare.assert_not_called();panel.assert_not_called();companion.assert_not_called()
+        self.assertFalse(self.roaming.exists())
+
 
 class AdobePackageTests(unittest.TestCase):
     def test_ae_panel_matches_signature_file_digests_and_loadable_version(self):

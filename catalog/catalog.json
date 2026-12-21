@@ -30,11 +30,11 @@
     },
     {
       "id": "git-publisher",
-      "version": "0.3.1",
+      "version": "0.3.2",
       "title": "我的 Git 发布器",
       "description": "独立GitHub/Gogs发布与仓库查重，Issue、PR、分支与Release；维护项目默认关闭独立CI自动触发，保留手动校验。",
       "path": "plugins/git-publisher",
-      "sha256": "9b8ad5eb1eaa72ce31fd1d668ba48fa6f0e5ffd72d196ed0d6bde9db94ae33ca",
+      "sha256": "36a7eb8d7bdc8a314079c39dcd4afb76c142ee5ef09647f9f5cbe40b468f36c4",
       "platforms": [
         "windows"
       ],
@@ -154,11 +154,11 @@
     },
     {
       "id": "adobe-photoshop",
-      "version": "0.1.2",
+      "version": "0.2.0",
       "title": "Photoshop · 图像与图层控制（实验版）",
-      "description": "图层、选区、蒙版、滤镜、图像处理及保存导出；UXP 面板实验接入",
+      "description": "图层、滤镜与导出，新增UXP插件公开命令直调及调用回执，保留动作兜底。",
       "path": "plugins/adobe-photoshop",
-      "sha256": "d41fa6d63a54d26aa40fade28210dfd29ee7cb7b18ef1aeef9046b5a85a18ba8",
+      "sha256": "c1d585fdc43c2003e782c8be69c1d048eb03cb9b4b44f48a53d955fb8915154d",
       "platforms": [
         "windows"
       ],
@@ -166,11 +166,11 @@
     },
     {
       "id": "adobe-after-effects",
-      "version": "0.1.2",
+      "version": "0.2.0",
       "title": "After Effects · 合成与动画控制（实验版）",
-      "description": "合成、图层、关键帧、表达式、预检与渲染；Surehand CEP 面板实验接入",
+      "description": "合成、动画与渲染，独立签名CEP扩展直连，保留原Surehand权限和脚本工具。",
       "path": "plugins/adobe-after-effects",
-      "sha256": "65fd5ba972765ddf4885d6ab81df4e5db90daec430ec701cc356903c328888cf",
+      "sha256": "9935b94c5a6f445c31b8cbdc4239e9c4e3e877669e1caf6c57d6803e10f27937",
       "platforms": [
         "windows"
       ],
@@ -178,11 +178,11 @@
     },
     {
       "id": "adobe-animate",
-      "version": "0.1.2",
+      "version": "0.2.0",
       "title": "Animate · 时间轴与绘图控制（实验版）",
-      "description": "文档、时间轴、帧、矢量绘图、元件和导出；CEP/JSFL 实验接入",
+      "description": "时间轴、绘图与导出，CEP扩展协议直连及旧SWF、厂商JSFL兜底。",
       "path": "plugins/adobe-animate",
-      "sha256": "e082fa768a25b158f01cad4cadda0d2e6760f7428fbbe26c2ee26dd9753fb222",
+      "sha256": "8388a9085c9f2cb2e28c4566afd84e18685e4086324bbe680d443617c9821778",
       "platforms": [
         "windows"
       ],
@@ -190,11 +190,11 @@
     },
     {
       "id": "adobe-illustrator",
-      "version": "0.1.2",
+      "version": "0.2.0",
       "title": "Illustrator · 矢量与画板控制（实验版）",
-      "description": "矢量路径、对象、文字、画板、颜色和导出；CEP 面板实验接入",
+      "description": "矢量与画板编辑、导出，CEP扩展直接通信及原生插件脚本消息兜底。",
       "path": "plugins/adobe-illustrator",
-      "sha256": "87b82a752e09696e90c8e4785b2f5b0a18717d9f777db91e2390f19ad1fb22a9",
+      "sha256": "adb25ba55c38d73343825d5a397552ed4424c65ae354bc7ddb7146365e53771d",
       "platforms": [
         "windows"
       ],
@@ -202,11 +202,11 @@
     },
     {
       "id": "adobe-premiere",
-      "version": "0.1.2",
+      "version": "0.2.0",
       "title": "Premiere Pro · 剪辑与导出控制（实验版）",
-      "description": "项目、素材、序列、轨道、字幕、剪辑计划和导出；CEP 面板实验接入",
+      "description": "剪辑、字幕与导出，支持CEP扩展发现和动作调用，保留预览及未知写入保护。",
       "path": "plugins/adobe-premiere",
-      "sha256": "3543f847a453c0328381fe25b266c7acce8a656d2bf4a6261f0c91286ba77659",
+      "sha256": "9d1e80a71b87832196b11106facf6199f3defb3a9409f1eab9bac8219bc03deb",
       "platforms": [
         "windows"
       ],

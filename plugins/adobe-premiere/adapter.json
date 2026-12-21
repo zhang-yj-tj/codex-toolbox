@@ -1,7 +1,7 @@
 {
   "id": "adobe-premiere",
   "display_name": "Premiere Pro · 剪辑与导出控制",
-  "payload_sha256": "1efcd3ec15d268e0194c7ec34b2239416f246ab8a1be39d190817776605fcb17",
+  "payload_sha256": "d440d089ed4c3838af23034fdedf03a5954cc8e3a181003c6c861a3bf20109e0",
   "kind": "node",
   "upstream_version": "1.33.0",
   "commit": "7ebfd7f8e2b934d08ee34597ac662c6eea2f3a34",
@@ -11,6 +11,7 @@
   "panel_id": "com.mcp.premiere.bridge",
   "csxs": "11",
   "environment": {
-    "PREMIERE_BRIDGE_MODE": "cep"
+    "PREMIERE_BRIDGE_MODE": "cep",
+    "PREMIERE_MCP_EXTENSION_ACTIONS": "1"
   }
 }

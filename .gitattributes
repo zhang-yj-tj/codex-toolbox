@@ -1,3 +1,6 @@
 * text=auto eol=lf
 *.zip binary
 *.tgz binary
+# Unified diff context lines intentionally contain a single space.
+*.patch -whitespace
+*.diff -whitespace

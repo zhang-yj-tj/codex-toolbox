@@ -1,7 +1,7 @@
 {
   "id": "adobe-illustrator",
   "display_name": "Illustrator · 矢量与画板控制",
-  "payload_sha256": "391886f69567da5168050aca55d5fe30748f6c8e29a626166ced45999f4c12d9",
+  "payload_sha256": "607109c4588f80f49f16c57dbc2ec295a488b1fd1820877b31a2cefb70553c36",
   "kind": "python",
   "upstream_version": "4.1.0",
   "commit": "152f21a430c2001fd16330fd9ffa6b1a98b8f27f",

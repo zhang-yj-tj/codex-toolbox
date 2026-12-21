@@ -1,3 +1,20 @@
+# adobe-animate 0.2.0：第三方插件调用
+
+根据本次所有者明确要求，Animate 新增独立 CEP 原生扩展接口，原 JSFL 文档、时间轴与绘图继续使用原入口。CEP 面板调用 CSInterface.getExtensions、requestOpenExtension、APPLICATION CSEvent 的监听和发送；请求使用 cep-request-* 文件，经 fs.rename 原子认领为 cep-claim-* 后只执行一次，结果写入 cep-response-*。不被原 JSFL command-* 轮询消费，两个心跳各自保留。公开 SWF 回调和厂商本地 JSFL 命名函数用作独立后备。
+
+实际运行包保留 Node/CEP 适配源码和编译产物，具体变更在 patches/direct-extensions.diff；上游 source.zip、固定来源及许可证保留。最终复核路径：plugin.json → mcp.json → main.py → adapter.json → build/index.js → src/server/createServer.ts → src/bridge/directProtocol.ts / src/tools/directTools.ts → panel/client/index.html → js/direct.js / main.js → CEP API 或 JSFL fallback。原类型化 JSFL 路由保留。
+
+| ID | 最终分类 | 最终条件 | 决定依据 |
+|---|---|---|---|
+| AN-DATA-01 | 保留并适用于新入口 | 明确具体删除、覆盖或丢弃未保存内容后执行；未知范围按原数据保护条款处理 | 用户持续数据保护指令和既有决定 |
+| AN-DIRECT-01 | 新增技术及任务范围说明 | 厂商已公开且核实的协议、回调或命名函数；CEP 广播无私密路由，明确显示才打开，未知结果不重放 | 本次按 Animate 自身插件机制直接调用优先并保留脚本后备的明确任务 |
+
+AN-DIRECT-01 属必要接口资料和技术条件，未增加人工等待断点。最终仍有原 AN-DATA-01 一类条件，未决 ID 无；未新增总审批。厂商许可、Adobe 面板加载、账号与外部平台必要批准按实际机制保留。运行 Skill 的 allow_implicit_invocation=true。
+
+- 根 AGENTS.md 需修改，本次根变更已同步宿主专属接口、验证和未知写入不重放。
+- docs/templates/AGENTS.md 需修改，本次根变更同步第三方接口优先和脚本后备；仅市场内模板，未应用本机。
+- 对实际运行 ZIP 中 Node stdio 与模拟 CEP/SWF/JSFL 端点验证中文、显式打开、协议登记、成功/失败/异常回执、无回应、重复 ID、读回及脚本后备。真实厂商协议和 Animate 版本联调仍待验收；本次没有安装或运行真实 Adobe 面板，也未调用外部厂商业务。
+
 # adobe-animate 0.1.2：自动工具静默启动
 
 复核最终 manifest、stdio MCP、控制 Skill 与共享 main.py。Node 版本探测和 Node MCP 子进程采用 Windows CREATE_NO_WINDOW，Python MCP 与虚拟环境依赖准备使用下述首次隐藏的专用控制台；保持原命令、环境、工作目录、超时、stdout/stderr 与结束码。CPython 3.12 的 Windows venv 重定向器启动真实 Python 时使用创建标志 0，并仅转交标准句柄相关 startup flags。给外层 venv 重定向器单独设置 CREATE_NO_WINDOW 不能保证真实 Python 及 ensurepip 的后代静默。venv 子进程采用 CREATE_NEW_CONSOLE 与 STARTF_USESHOWWINDOW/SW_HIDE，使专用控制台从创建起隐藏并由后代继承。先创建无 pip 的 venv，再显式运行原离线 ensurepip 参数，保持 VIRTUAL_ENV、工作目录、PYTHONHOME/PYTHONPATH 清理、输出捕获和异常。五个接入适配器内容保持逐字节一致，固定第三方源/离线 payload/签名面板仍为原归档。

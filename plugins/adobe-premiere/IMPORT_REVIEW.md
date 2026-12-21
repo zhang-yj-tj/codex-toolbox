@@ -1,3 +1,24 @@
+# adobe-premiere 0.2.0：第三方插件调用
+
+根据本次所有者明确要求直接调用各 Adobe 第三方插件，市场运行入口设置 PREMIERE_MCP_EXTENSION_ACTIONS=1，实际本地 stdio 注册 list_extension_actions 和 call_extension_action。HTTP gate 与 unsafe-script 保留关闭，复用 list_extensions/open_extension 与 CEP Chroma v1 厂商动作协议。默认 inspect/edit/export/filesystem 权限保留；未增加远程入口或自动配置 UXP。明确显示时才发 open_extension，移除 read no-ack 隐式开窗与二次发送，保留写入无回执 unknown、原 grace/恢复机制。新增版本配对检查：实际运行 CEP 面板须通过动作清单返回 connector_action_protocol version 2、single_dispatch 与 no_auto_open；缺失即拒发。新版 MCP 只派发新版面板支持的 call_extension_action_once，防止更新 Node 后仍沿用旧面板的隐式开窗及二次发送。私有桥目录存储 request_id 的哈希和动作指纹、结果状态，重复 ID 不发广播、不记录原始参数。原 vendor/source.zip、许可证和固定上游归档不变；适配源码、编译 dist 和 patches/direct-extensions.diff 随包。
+
+最终复核入口：plugin.json、mcp.json、main.py、adapter.json、dist/index.js → src/index.ts 设 local stdio → src/server.ts 注册和 authority guard → src/tools/workspace.ts 与 src/security/capabilities.ts → src/bridge/file-bridge.ts → cep-plugin/main.js/panel-commands.cjs/extension-actions.cjs → APPLICATION CSEvent。HTTP transport=http，扩展动作 gate 关闭。既有 scripts、plan/checkpoint、文件、上传、恢复守卫保持。get_capabilities 将四个 CEP 面板工具标明后端及验收边界。未声称任意私有插件动作或 Premiere UXP 25.6+ 已支持。
+
+| ID | 最终分类 | 最终条件 | 决定依据 |
+|---|---|---|---|
+| PR-PLAN-01 | 保留 | 现有原生工作流 preview/plan_token 精确绑定并读回 | 既有所有者明确决定 |
+| PR-FILE-METADATA-01 | 保留 | 已授权的整理/导出范围直接执行，未定覆盖和超范围先确认 | 既有所有者明确决定 |
+| PR-CROSSAPP-01 | 保留 | 送 AE/MOGRT/排队/导入沿原真实预览与范围 | 既有所有者明确决定 |
+| PR-DESTRUCTIVE-01 | 保留并适用于扩展动作 | 已明确具体破坏性操作就执行，缺实际授权按原规则 | 既有所有者明确决定 |
+| PR-UPLOAD-01 | 保留并适用于扩展动作 | 只有明确指定文件及外部服务的授权才直接上传，其他外传按原规则 | 既有所有者明确决定 |
+| PR-DIRECT-01 | 上游技术 gate 修改 | 本市场本地 stdio 注册厂商声明 action，HTTP 和默认 unsafe-script 关闭，不隐式激活面板，不重复广播；实际面板回传新协议能力才派发 | 所有者本次明确要求 Premiere 原生厂商接口优先、脚本后备 |
+
+PR-DIRECT-01 是经授权的能力暴露及技术防重复条件，未增加人工断点。原 5 类授权/平台条件保留；Chroma 回调遵循实际 action schema，既有其他 API 的技术预览令牌保留。待决 ID 无，运行 Skill 仍 allow_implicit_invocation:true。真实厂商许可、文件权限和 Adobe/Codex/OS 外部机制保持。
+
+- 根 AGENTS.md 需修改并由本次根变更同步各宿主专属接口、未知写入不重放及真实验证边界。
+- docs/templates/AGENTS.md 需修改并由本次根变更同步第三方插件调用及脚本后备；未应用本机。
+- 对最终 ZIP 实际 Node stdio、CEP 模块、临时 HOME、模拟 Chroma JSON 声明和事件回应验证工具注册、权限 gate、schema、响应和重复 ID；另从保留的真实上游 source.zip 载入旧 CEP 模块验证缺能力时新 MCP 拒绝动作、未派发业务及开窗。沙箱中的 Windows 临时路径祖先原 ACL 不符合上游桥保护规则，业务夹具仅模拟该隔离目录的 Windows ACL 检查结果，不修改生产桥守卫。未安装 Adobe 面板或修改个人 CEP 环境，未实测 Premiere 或真实厂商项目，需要实机联调。
+
 # adobe-premiere 0.1.2：自动工具静默启动
 
 复核最终 manifest、stdio MCP、控制 Skill 与共享 main.py。Node 版本探测和 Node MCP 子进程采用 Windows CREATE_NO_WINDOW，Python MCP 与虚拟环境依赖准备使用下述首次隐藏的专用控制台；保持原命令、环境、工作目录、超时、stdout/stderr 与结束码。CPython 3.12 的 Windows venv 重定向器启动真实 Python 时使用创建标志 0，并仅转交标准句柄相关 startup flags。给外层 venv 重定向器单独设置 CREATE_NO_WINDOW 不能保证真实 Python 及 ensurepip 的后代静默。venv 子进程采用 CREATE_NEW_CONSOLE 与 STARTF_USESHOWWINDOW/SW_HIDE，使专用控制台从创建起隐藏并由后代继承。先创建无 pip 的 venv，再显式运行原离线 ensurepip 参数，保持 VIRTUAL_ENV、工作目录、PYTHONHOME/PYTHONPATH 清理、输出捕获和异常。五个接入适配器内容保持逐字节一致，固定第三方源/离线 payload/签名面板仍为原归档。

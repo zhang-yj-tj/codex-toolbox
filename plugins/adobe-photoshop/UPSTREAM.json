@@ -4,8 +4,11 @@
   "commit": "c9e4ed0ee98e02536c221a57b1f4967788cddecd",
   "archive_sha256": "aaa977f24cd54f75b45c61b4272857504af29e3887bdad8d7a266a2235082e10",
   "license": "MIT",
-  "runtime_sha256": "ea1948835073664ce51c15951c0d03dc46d15f7abe62210a8472c92022ebd6c7",
+  "runtime_sha256": "1ba3ecef691bae6e738353372958461f2601f0043476dfcc5ca1499a4bdf3efd",
   "upstream_version": "0.1.0",
-  "runtime_files": 5123,
-  "runtime_unpacked_bytes": 25181538
+  "runtime_files": 5141,
+  "runtime_unpacked_bytes": 25258124,
+  "local_patches": [
+    "patches/vendor-direct.diff"
+  ]
 }

@@ -1,3 +1,19 @@
+# adobe-photoshop 0.2.0：第三方 UXP 直接调用
+
+本次按所有者明确要求接入同 Photoshop 宿主第三方插件的直接能力，保留既有 Action 兜底。本次只改市场源码和运行载荷，未执行用户环境安装、开发者工具加载、业务调用及本机配置。源归档 SHA256 和上游 commit 不变，运行副本的源文件与编译文件及 manifest 已更新，差异见 patches/vendor-direct.diff，UPSTREAM.json 与 adapter.json 指向新运行包。
+
+最终入口复核：plugin.json / mcp.json → 包 main.py → adapter.json → vendor/runtime.zip 的 packages/mcp-server/bin/photoshop-mcp.js → photoshop-tools/src/tools/plugin-ipc.ts、commands/plugin-ipc.ts 及各注册 index → Panel 的 src/index.ts dispatcher → dom/plugin-ipc.ts → UXP pluginManager.plugins/invokeCommand/showPanel。未走自有 executeAsModal 锁及允许列表 Action 执行器来派发其他 UXP 插件。实际 Action 选择器、allowed-action 执行守卫和默认不启用外部处理器代码、配置仍保留。读取第三方 manifest commandId/panelId，验证目标启用和运行时 API，显式输入显示开关；给请求按 ID 绑定同一参数并保留面板内回执，失败/超时未知，Promise 仅派发回执，业务未独立验证。按 Photoshop 2022 UXP Plugin 参考复核，invokeCommand 返回 Promise<void>，showPanel 可以同步返回拒绝文本；运行实现对此返回 unknown，保留原请求回执并拒绝自动重发。外部插件行为和闭源宿主仍属原实验审查边界。
+
+| ID | 最终分类 | 最终条件及触发位置 | 所有者决定依据 |
+|---|---|---|---|
+| PS-FOLDER-01 | 上游保留，外部手势 | 原 dom/workspace.ts 及面板首次目录选择/开发者工具载入 | 以前明确接受强制平台手势；本次保留脚本兜底 |
+| PS-PERM-01 | 修改后保留 | 原四类权限与动作允许列表。新增 IPC 调用和显式展示标记 destructive 权限；用户已授权的具体业务执行，未授权覆盖/删除/丢弃按原约定。只读 list/status | 原权限逐项决定与本次明确要求五款分别接入 |
+| PS-IPC-01 | 新增外部事实，保留 | manifest v5 requiredPermissions.ipc.enablePluginCommunication=true；为原目录 picker 声明 localFileSystem=request，显式 loopback ws 网络权限；后续 Adobe 安装/载入可能要求平台许可。本次无安装 | 本次明确授权 UXP 直接接口方案及既有明确安装时可接受必要标准许可；实际平台强制授权仍保留 |
+
+没有新增独立人工审批等待。show=true 是必要的显式显示请求参数，不触发第二次审批；请求 ID 是机器生成的幂等键。未决 ID 为空。运行 Skill allow_implicit_invocation 仍为 true。Adobe 闭源 IPC 和目标插件实际副作用由使用时的文档和实际读回核对。两份 AGENTS 复核：仓库根 AGENTS.md 需修改，已由同次变更更新 host-specific 接口、未知结果禁止重放与实际验收边界。docs/templates/AGENTS.md 需修改，已同步 Adobe 五款能力和第三方接口授权的全局模板规则；不应用用户本机。
+
+验证：复用离线现有 TypeScript 工具链编译通过，实际发布 payload 的 UXP JS 在合成 Adobe 模块上演练 list、调用、显式 show、无入口/禁用/无 API、错误、超时、showPanel 同步文本拒绝及同 ID 不重发、并发相同 ID、回执及不同参数拒绝；生产注册器存在新增四工具。根独立临时 HOME 离线 prepare、repeat prepare unchanged、真实 stdio initialize/tools/list 共 180 项（新增四项）通过。未实际运行 Photoshop、第三方插件或业务编辑。Manifest v5 在真实 Adobe 载入和宿主行为仍待验证。
+
 # adobe-photoshop 0.1.2：自动工具静默启动
 
 复核最终 manifest、stdio MCP、控制 Skill 与共享 main.py。Node 版本探测和 Node MCP 子进程采用 Windows CREATE_NO_WINDOW，Python MCP 与虚拟环境依赖准备使用下述首次隐藏的专用控制台；保持原命令、环境、工作目录、超时、stdout/stderr 与结束码。CPython 3.12 的 Windows venv 重定向器启动真实 Python 时使用创建标志 0，并仅转交标准句柄相关 startup flags。给外层 venv 重定向器单独设置 CREATE_NO_WINDOW 不能保证真实 Python 及 ensurepip 的后代静默。venv 子进程采用 CREATE_NEW_CONSOLE 与 STARTF_USESHOWWINDOW/SW_HIDE，使专用控制台从创建起隐藏并由后代继承。先创建无 pip 的 venv，再显式运行原离线 ensurepip 参数，保持 VIRTUAL_ENV、工作目录、PYTHONHOME/PYTHONPATH 清理、输出捕获和异常。五个接入适配器内容保持逐字节一致，固定第三方源/离线 payload/签名面板仍为原归档。

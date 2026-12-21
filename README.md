@@ -221,4 +221,6 @@ plugin-importer 0.2.0 新增自动选择 Skill `report-plugin-problem`：市场�
 
 ## Adobe 面板接入（实验版）
 
-新增 Photoshop、After Effects、Animate、Illustrator、Premiere Pro 五个独立插件，各版本0.1.0，中文显示名与功能简介、自动选择Skill。使用UXP/CEP面板，离线校验准备，明确安装时才安装所选面板。来源、授权规则及真实验收边界见[Adobe接入验证](docs/adobe-validation.md)。发布到市场不等于本机安装或宿主验收。
+Photoshop、After Effects、Animate、Illustrator、Premiere Pro 五个独立插件更新至 0.2.0，保留中文显示名、功能简介和自动选择 Skill。第三方扩展分别采用 PS 的 UXP 命令、AE 的独立 CEP 通信面板、Animate 的 CEP/旧 SWF 接入、Illustrator 的 CEP 消息与原生插件脚本消息兜底、PR 的已有扩展动作协议，不建立统一控制协议。保留各自的脚本兜底；没有公开协议的面板不被标为可调用，未知写入结果不跨通道重放。
+
+离线校验准备，明确安装时才安装所选面板；AE 的附加面板使用独立显式 `companion` 入口，原 Surehand 面板和既有权限模式保留。AE 的纯原生 AEGP 效果后端未随本版提供，效果操作仍可使用原有脚本工具。来源、授权规则及实际验收边界见 [Adobe 接入验证](docs/adobe-validation.md) 与 [第三方扩展接入验证](docs/adobe-direct-validation.md)。市场更新不自动安装插件、修改 Adobe 配置或应用本机全局规则。

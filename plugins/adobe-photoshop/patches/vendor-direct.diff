@@ -1,0 +1,411 @@
+--- a/photoshop-uxp/manifest.json
++++ b/photoshop-uxp/manifest.json
+@@ -1,31 +1,45 @@
+ {
+-  "manifestVersion": 4,
++  "manifestVersion": 5,
+   "id": "com.drmedia.photoshopmcp",
+   "name": "Photoshop MCP",
+   "version": "0.1.0",
+   "main": "dist/index.js",
+-  "host": [
+-    {
+-      "app": "PS",
+-      "minVersion": "25.0.0"
+-    }
+-  ],
++  "host": {
++    "app": "PS",
++    "minVersion": "25.0.0"
++  },
+   "icons": [
+     {
+       "width": 23,
+       "height": 23,
+       "path": "icons/icon-dark.png",
+-      "scale": [1, 2],
+-      "theme": ["darkest", "dark"],
+-      "species": ["generic"]
++      "scale": [
++        1,
++        2
++      ],
++      "theme": [
++        "darkest",
++        "dark"
++      ],
++      "species": [
++        "generic"
++      ]
+     },
+     {
+       "width": 23,
+       "height": 23,
+       "path": "icons/icon-light.png",
+-      "scale": [1, 2],
+-      "theme": ["lightest", "light"],
+-      "species": ["generic"]
++      "scale": [
++        1,
++        2
++      ],
++      "theme": [
++        "lightest",
++        "light"
++      ],
++      "species": [
++        "generic"
++      ]
+     }
+   ],
+   "entrypoints": [
+@@ -52,24 +66,47 @@
+           "width": 23,
+           "height": 23,
+           "path": "icons/icon-dark.png",
+-          "scale": [1, 2],
+-          "theme": ["darkest", "dark"],
+-          "species": ["generic"]
++          "scale": [
++            1,
++            2
++          ],
++          "theme": [
++            "darkest",
++            "dark"
++          ],
++          "species": [
++            "generic"
++          ]
+         },
+         {
+           "width": 23,
+           "height": 23,
+           "path": "icons/icon-light.png",
+-          "scale": [1, 2],
+-          "theme": ["lightest", "light"],
+-          "species": ["generic"]
++          "scale": [
++            1,
++            2
++          ],
++          "theme": [
++            "lightest",
++            "light"
++          ],
++          "species": [
++            "generic"
++          ]
+         }
+       ]
+     }
+   ],
+   "requiredPermissions": {
+     "network": {
+-      "domains": ["localhost", "127.0.0.1"]
++      "domains": [
++        "ws://localhost",
++        "ws://127.0.0.1"
++      ]
++    },
++    "localFileSystem": "request",
++    "ipc": {
++      "enablePluginCommunication": true
+     }
+   }
+ }
+--- a/photoshop-uxp/src/index.ts
++++ b/photoshop-uxp/src/index.ts
+@@ -109,6 +109,7 @@
+ import { fontList, textCreate, textSet } from "./dom/text.js";
+ import { actionList } from "./dom/action.js";
+ import { actionPlay } from "./dom/action-play.js";
++import { uxpPlugins, uxpDispatch, uxpStatus } from "./dom/plugin-ipc.js";
+ import { actionAllowlist } from "./dom/action-allowlist.js";
+ import { extensionRegistry } from "./dom/extension-registry.js";
+ import { openActionPicker } from "./panel/action-picker.js";
+@@ -284,6 +285,10 @@
+   // 허용 목록 조회. 선택 자체는 Command 가 아니다 — 패널 모달에서만 할 수 있고
+   // 서버는 사용자를 대신해 고를 수 없다. (작업 폴더 승인과 같은 자리)
+   dispatcher.register("ACTION_ALLOWLIST", async () => actionAllowlist());
++  dispatcher.register("UXP_PLUGIN_STATUS", uxpStatus);
++  dispatcher.register("UXP_PLUGIN_LIST", uxpPlugins);
++  dispatcher.register("UXP_PLUGIN_INVOKE", async p => uxpDispatch(p, "command"));
++  dispatcher.register("UXP_PLUGIN_SHOW", async p => uxpDispatch(p, "panel"));
+   dispatcher.register("EXTENSION_REGISTRY", async () => extensionRegistry());
+   dispatcher.register("ACTION_PLAY", async (p) =>
+     actionPlay(p as Parameters<typeof actionPlay>[0]),
+--- /dev/null
++++ b/photoshop-uxp/src/dom/plugin-ipc.ts
+@@ -0,0 +1,150 @@
++import * as uxp from "uxp";
++import { DispatchError } from "../dispatcher/dispatcher.js";
++
++const SELF = "com.drmedia.photoshopmcp";
++const ID = /^[A-Za-z0-9_.:-]{1,200}$/;
++const DISPATCH_TIMEOUT_MS = 10000;
++
++interface Plugin {
++  id: string;
++  enabled: boolean;
++  manifest?: unknown;
++  invokeCommand?: (id: string, ...args: unknown[]) => Promise<void>;
++  showPanel?: (id: string) => Promise<void> | string;
++}
++
++function record(value: unknown): Record<string, unknown> {
++  return value !== null && typeof value === "object" && !Array.isArray(value)
++    ? value as Record<string, unknown> : {};
++}
++
++function pluginList(): Plugin[] {
++  const manager = (uxp as unknown as { pluginManager?: { plugins?: Iterable<Plugin> } }).pluginManager;
++  if (!manager || !manager.plugins) {
++    throw new DispatchError("COMMAND_NOT_SUPPORTED", "UXP pluginManager is unavailable in this Photoshop version.");
++  }
++  return Array.from(manager.plugins).filter(p => p && typeof p.id === "string" && p.id !== SELF);
++}
++
++function entryIds(plugin: Plugin, kind: "commands" | "panels"): string[] {
++  const manifest = record(plugin.manifest);
++  const entries = manifest[kind];
++  const values = Array.isArray(entries) || (entries != null && typeof (entries as {length?: unknown}).length === "number")
++    ? Array.from(entries as ArrayLike<unknown>) : [];
++  const listed = values.map(e => typeof e === "string" ? e :
++    record(e)[kind === "commands" ? "commandId" : "panelId"] ?? record(e).id);
++  const declared = Array.isArray(manifest.entrypoints)
++    ? manifest.entrypoints.filter(e => record(e).type === (kind === "commands" ? "command" : "panel"))
++        .map(e => record(e).id)
++    : [];
++  return [...new Set([...listed, ...declared].filter((id): id is string =>
++    typeof id === "string" && ID.test(id)))];
++}
++
++export async function uxpPlugins(payload: Record<string, unknown>) {
++  if (payload.pluginId !== undefined && (typeof payload.pluginId !== "string" || !ID.test(payload.pluginId))) {
++    throw new DispatchError("INVALID_PARAMETER", "Invalid plugin ID.");
++  }
++  return { transport: "uxp-ipc", plugins: pluginList()
++    .filter(p => payload.pluginId === undefined || p.id === payload.pluginId)
++    .map(p => ({ pluginId: p.id, enabled: p.enabled === true,
++      commands: entryIds(p, "commands"), panels: entryIds(p, "panels"),
++      canInvoke: typeof p.invokeCommand === "function", canShow: typeof p.showPanel === "function" })) };
++}
++
++function validPayload(value: unknown, depth = 0): boolean {
++  if (depth > 16) return false;
++  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
++  if (typeof value === "number") return Number.isFinite(value);
++  if (Array.isArray(value)) return value.every(v => validPayload(v, depth + 1));
++  return typeof value === "object" && Object.entries(value).every(([key, v]) =>
++    key !== "__proto__" && key !== "constructor" && key !== "prototype" && validPayload(v, depth + 1));
++}
++
++type DispatchReceipt = {transport: "uxp-ipc"; pluginId: string; entrypointId: string;
++  requestId: string; kind: "command" | "panel"; status: "pending" | "dispatched" | "unknown";
++  businessVerified: false; detail?: string};
++const receipts = new Map<string, {signature: string; receipt: DispatchReceipt; promise: Promise<DispatchReceipt>}>();
++
++function canonical(value: unknown): unknown {
++  if (Array.isArray(value)) return value.map(canonical);
++  if (value !== null && typeof value === "object") {
++    return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))
++      .map(([key, v]) => [key, canonical(v)]));
++  }
++  return value;
++}
++
++export async function uxpStatus(payload: Record<string, unknown>) {
++  if (typeof payload.requestId !== "string" || !ID.test(payload.requestId)) {
++    throw new DispatchError("INVALID_PARAMETER", "Invalid request ID.");
++  }
++  return {transport: "uxp-ipc", requestId: payload.requestId,
++    receipt: receipts.get(payload.requestId)?.receipt ?? null};
++}
++
++export async function uxpDispatch(payload: Record<string, unknown>, kind: "command" | "panel",
++  timeoutMs = DISPATCH_TIMEOUT_MS) {
++  const {pluginId, entrypointId, data, requestId} = payload;
++  if (typeof pluginId !== "string" || !ID.test(pluginId) || pluginId === SELF ||
++      typeof entrypointId !== "string" || !ID.test(entrypointId) ||
++      typeof requestId !== "string" || !ID.test(requestId) ||
++      (kind === "panel" && (data !== undefined || payload.show !== true)) ||
++      (kind === "command" && data !== undefined && (!validPayload(data) || JSON.stringify(data).length > 32768))) {
++    throw new DispatchError("INVALID_PARAMETER", "Invalid plugin, entrypoint, payload or explicit panel display flag.");
++  }
++  const signature = JSON.stringify(canonical({pluginId, entrypointId, data, kind}));
++  const prior = receipts.get(requestId);
++  if (prior) {
++    if (prior.signature !== signature) throw new DispatchError("INVALID_PARAMETER", "Request ID already bound to a different invocation.");
++    return prior.promise;
++  }
++  const target = pluginList().find(p => p.id === pluginId);
++  if (!target?.enabled) throw new DispatchError("COMMAND_NOT_SUPPORTED", "Target plugin is missing or disabled.");
++  if (!entryIds(target, kind === "command" ? "commands" : "panels").includes(entrypointId)) {
++    throw new DispatchError("COMMAND_NOT_SUPPORTED", "Target entrypoint is not declared in its manifest.");
++  }
++  if (kind === "command" ? typeof target.invokeCommand !== "function" : typeof target.showPanel !== "function") {
++    throw new DispatchError("COMMAND_NOT_SUPPORTED", "Requested UXP IPC method is unavailable.");
++  }
++  // Do not hold this plugin's executeAsModal lock while dispatching to a different plugin.
++  // A dispatch attempt is never retried, including when the Promise rejects or times out.
++  const identity = { transport: "uxp-ipc" as const, pluginId, entrypointId, requestId, kind, businessVerified: false as const };
++  const provisional: DispatchReceipt = {...identity, status: "pending"};
++  const operation = async (): Promise<DispatchReceipt> => {
++    let timer: ReturnType<typeof setTimeout> | undefined;
++    try {
++      const dispatch = kind === "command"
++        ? (data === undefined ? target.invokeCommand!(entrypointId) : target.invokeCommand!(entrypointId, data))
++        : target.showPanel!(entrypointId);
++      // Photoshop documents showPanel as Promise<void> | string. A synchronous
++      // rejection string is an error, not a successfully resolved Promise.
++      if (typeof dispatch === "string") {
++        return { ...identity, status: "unknown",
++          detail: "UXP returned a rejection message. Inspect the target before any further action." };
++      }
++      if (!dispatch || typeof dispatch.then !== "function") {
++        return { ...identity, status: "unknown", detail: "UXP returned an unexpected dispatch response." };
++      }
++      const reply = await Promise.race([dispatch, new Promise<never>((_, reject) => {
++        timer = setTimeout(() => reject(new Error("timeout")), timeoutMs);
++      })]);
++      if (reply !== undefined) {
++        return { ...identity, status: "unknown", detail: "UXP returned an unexpected dispatch response." };
++      }
++      return { ...identity, status: "dispatched" };
++    } catch (_) {
++      return { ...identity, status: "unknown",
++        detail: "IPC dispatch rejected or did not respond. Inspect the target's documented state before any further action." };
++    } finally {
++      if (timer !== undefined) clearTimeout(timer);
++    }
++  };
++  const promise = Promise.resolve().then(operation).then(result => {
++    const entry = receipts.get(requestId);
++    if (entry) entry.receipt = result;
++    return result;
++  });
++  receipts.set(requestId, {signature, receipt: provisional, promise});
++  return promise;
++}
+--- a/packages/photoshop-tools/src/commands/index.ts
++++ b/packages/photoshop-tools/src/commands/index.ts
+@@ -1,3 +1,4 @@
++import { UXP_PLUGIN_LIST, UXP_PLUGIN_INVOKE, UXP_PLUGIN_SHOW, UxpListSchema, UxpInvokeSchema, UxpShowSchema, UXP_PLUGIN_STATUS, UxpStatusSchema, uxpStatusCommand, uxpListCommand, uxpInvokeCommand, uxpShowCommand } from "./plugin-ipc.js";
+ import type { CommandRegistry } from "@photoshop-mcp/command-engine";
+ import {
+   ADJUSTMENT_BRIGHTNESS_CONTRAST,
+@@ -633,6 +634,7 @@
+  * 대부분은 `read` 아니면 `edit` 다 — 레이어 편집이 전부 비파괴이기 때문이다.
+  * 파일을 쓰는 것이 `external` 이고, 작업을 없애는 것이 `destructive` 다.
+  */
++export * from "./plugin-ipc.js";
+ export function registerPhotoshopCommands(registry: CommandRegistry): void {
+   // Phase 1 — 조회
+   registry.register(PING, pingCommand, { permission: "read" });
+@@ -1003,6 +1005,10 @@
+     permission: "edit",
+     schema: DodgeBurnParamsSchema,
+   });
++  registry.register(UXP_PLUGIN_STATUS, uxpStatusCommand, {permission:"read",schema:UxpStatusSchema});
++  registry.register(UXP_PLUGIN_LIST, uxpListCommand, {permission:"read", schema:UxpListSchema});
++  registry.register(UXP_PLUGIN_INVOKE, uxpInvokeCommand, {permission:"destructive", schema:UxpInvokeSchema});
++  registry.register(UXP_PLUGIN_SHOW, uxpShowCommand, {permission:"destructive", schema:UxpShowSchema});
+   registry.register(ACTION_LIST, actionListCommand, {
+     // 액션 목록을 읽을 뿐 실행하지 않는다.
+     permission: "read",
+--- /dev/null
++++ b/packages/photoshop-tools/src/commands/plugin-ipc.ts
+@@ -0,0 +1,32 @@
++import type { CommandHandler } from "@photoshop-mcp/command-engine";
++import { z } from "zod";
++
++const id = z.string().regex(/^[A-Za-z0-9_.:-]{1,200}$/);
++export const UXP_PLUGIN_LIST = "UXP_PLUGIN_LIST";
++export const UXP_PLUGIN_INVOKE = "UXP_PLUGIN_INVOKE";
++export const UXP_PLUGIN_SHOW = "UXP_PLUGIN_SHOW";
++export const UXP_PLUGIN_STATUS = "UXP_PLUGIN_STATUS";
++export const UxpListSchema = z.object({pluginId: id.optional()}).strict();
++// JSON only. Responder-specific input format must follow its published interface.
++const primitive = z.union([z.string(), z.number().finite(), z.boolean(), z.null()]);
++type JsonValue = string | number | boolean | null | JsonValue[] | {[key: string]: JsonValue};
++const json: z.ZodType<JsonValue> = z.lazy(() => z.union([primitive, z.array(json), z.record(z.string(), json)]));
++export const UxpInvokeSchema = z.object({pluginId: id, entrypointId: id, requestId:id, data: json.optional()}).strict();
++export const UxpShowSchema = z.object({pluginId: id, entrypointId: id, requestId:id, show: z.literal(true)}).strict();
++export const UxpStatusSchema = z.object({requestId:id}).strict();
++export const UxpListResult = z.object({transport: z.literal("uxp-ipc"), plugins: z.array(z.object({
++  pluginId: z.string(), enabled: z.boolean(), commands: z.array(z.string()), panels: z.array(z.string()),
++  canInvoke: z.boolean(), canShow: z.boolean(),
++}))});
++export const UxpDispatchResult = z.object({transport: z.literal("uxp-ipc"),
++  pluginId: id, entrypointId: id, requestId:id, kind: z.enum(["command", "panel"]), status: z.enum(["pending", "dispatched", "unknown"]),
++  businessVerified: z.literal(false), detail: z.string().optional()});
++export const UxpStatusResult = z.object({transport:z.literal("uxp-ipc"),requestId:id, receipt:UxpDispatchResult.nullable()});
++export const uxpStatusCommand: CommandHandler<z.infer<typeof UxpStatusSchema>, z.infer<typeof UxpStatusResult>> =
++  async (command,context) => UxpStatusResult.parse(await context.bridge.executeCommand(command));
++export const uxpListCommand: CommandHandler<z.infer<typeof UxpListSchema>, z.infer<typeof UxpListResult>> =
++  async (command, context) => UxpListResult.parse(await context.bridge.executeCommand(command));
++export const uxpInvokeCommand: CommandHandler<z.infer<typeof UxpInvokeSchema>, z.infer<typeof UxpDispatchResult>> =
++  async (command, context) => UxpDispatchResult.parse(await context.bridge.executeCommand(command));
++export const uxpShowCommand: CommandHandler<z.infer<typeof UxpShowSchema>, z.infer<typeof UxpDispatchResult>> =
++  async (command, context) => UxpDispatchResult.parse(await context.bridge.executeCommand(command));
+--- a/packages/photoshop-tools/src/tools/index.ts
++++ b/packages/photoshop-tools/src/tools/index.ts
+@@ -70,6 +70,7 @@
+ import { createDodgeBurnDabTool } from "./dodge-burn.js";
+ import { createMaskDabTool, createPaintDabTool } from "./paint.js";
+ import { createFontListTool, createTextCreateTool, createTextSetTool } from "./text.js";
++import { createUxpPluginListTool, createUxpPluginInvokeTool, createUxpPluginShowTool, createUxpPluginStatusTool } from "./plugin-ipc.js";
+ import { createActionDeclaredTool, createActionListTool, createActionRunTool } from "./action.js";
+ import { createLayerReorderTool } from "./layer-reorder.js";
+ import { createMeasureTiltTool } from "./measure-tilt.js";
+@@ -240,6 +241,7 @@
+ export * from "./dodge-burn.js";
+ export * from "./paint.js";
+ export * from "./text.js";
++export * from "./plugin-ipc.js";
+ export * from "./action.js";
+ export * from "./document-statistics.js";
+ export * from "./document-analyze.js";
+@@ -273,6 +275,10 @@
+ /** Photoshop Core Tool 을 레지스트리에 등록한다. (ROADMAP §5.6, §7.1) */
+ export function registerPhotoshopTools(registry: ToolRegistry, engine: CommandEngine): void {
+   // Phase 1 — 조회
++  registry.register(createUxpPluginStatusTool(engine));
++  registry.register(createUxpPluginListTool(engine));
++  registry.register(createUxpPluginInvokeTool(engine));
++  registry.register(createUxpPluginShowTool(engine));
+   registry.register(createPingTool(engine));
+   registry.register(createHostGetTool(engine));
+   registry.register(createMetadataGetTool(engine));
+--- /dev/null
++++ b/packages/photoshop-tools/src/tools/plugin-ipc.ts
+@@ -0,0 +1,28 @@
++import type { CommandEngine } from "@photoshop-mcp/command-engine";
++import type { ToolDefinition } from "@photoshop-mcp/photoshop-bridge";
++import { z } from "zod";
++import { UXP_PLUGIN_LIST, UXP_PLUGIN_INVOKE, UXP_PLUGIN_SHOW, UXP_PLUGIN_STATUS,
++  UxpListSchema, UxpInvokeSchema, UxpShowSchema, UxpListResult, UxpDispatchResult, UxpStatusSchema, UxpStatusResult } from "../commands/plugin-ipc.js";
++
++export function createUxpPluginStatusTool(engine: CommandEngine): ToolDefinition<z.infer<typeof UxpStatusSchema>, z.infer<typeof UxpStatusResult>> {
++  return {name:"photoshop.uxp_plugin.status", permission:"read", inputSchema:UxpStatusSchema,
++    description:"Read a request's IPC receipt by its stable caller requestId for this panel lifetime. Missing receipt cannot establish whether the operation ran.",
++    handler:(params,context) => engine.execute({type:UXP_PLUGIN_STATUS,params},{requestId:context.requestId})};
++}
++export function createUxpPluginListTool(engine: CommandEngine): ToolDefinition<z.infer<typeof UxpListSchema>, z.infer<typeof UxpListResult>> {
++  return {name: "photoshop.uxp_plugin.list", permission: "read", inputSchema: UxpListSchema,
++    description: "Discover installed UXP responder plugins and their declared command/panel IDs in this Photoshop host. Does not open or invoke anything.",
++    handler: (params, context) => engine.execute({type: UXP_PLUGIN_LIST, params}, {requestId: context.requestId})};
++}
++
++export function createUxpPluginInvokeTool(engine: CommandEngine): ToolDefinition<z.infer<typeof UxpInvokeSchema>, z.infer<typeof UxpDispatchResult>> {
++  return {name: "photoshop.uxp_plugin.invoke", permission: "destructive", inputSchema: UxpInvokeSchema,
++    description: "Invoke a documented responder command in the same Photoshop via native UXP IPC. Supply a stable unique requestId, its exact plugin and entrypoint IDs and optional JSON data matching the vendor's published interface. Command-only, no automatic panel opening. Requires task authorization for the command's effects. Returned dispatched means the IPC Promise resolved, not that the business operation succeeded. Unknown/timeouts must be read back, never replayed or automatically lowered to scripts.",
++    handler: (params, context) => engine.execute({type: UXP_PLUGIN_INVOKE, params}, {requestId: context.requestId})};
++}
++
++export function createUxpPluginShowTool(engine: CommandEngine): ToolDefinition<z.infer<typeof UxpShowSchema>, z.infer<typeof UxpDispatchResult>> {
++  return {name: "photoshop.uxp_plugin.show", permission: "destructive", inputSchema: UxpShowSchema,
++    description: "Explicitly show a declared UXP panel only when the user requests visible panel display. Does not execute a command or verify any business action.",
++    handler: (params, context) => engine.execute({type: UXP_PLUGIN_SHOW, params}, {requestId: context.requestId})};
++}

@@ -1,3 +1,15 @@
+# git-publisher 0.3.2：已审阅 Adobe 归档摘要同步
+
+本次五款 Adobe 运行载荷已逐包检查固定来源、保留的上游原件、适配源码差异、真实载荷工具注册及协议夹具，并经独立审查。将其最终运行 ZIP 的确切 SHA-256 同步到 `publisher/market-archives.json`，同步 manifest 与运行版本号。未更改任何扫描器模式、敏感内容/路径限制、归档检查、公开历史基线、凭据使用、平台范围或 CI 策略。新适配补丁使用既有策略支持的 `.diff` 格式，合成测试凭据明确以 `test-` 标记，未增加隐瞒真实秘密的例外。
+
+已复核 `main.py`、MCP、运行 Skill、`marketplace.publish` → `market_review.audit` → 精确归档清单及原认证调用；本次不安装、不刷新本机缓存，也不修改账号配置。旧驻留 MCP 的归档清单不会因市场源码变化自动刷新，发布可经导入器校验后的同实现源码 CLI 完成；这不等同于更新本机插件或使用浏览器上传。
+
+既有 `GIT-PLATFORMS-01/GIT-CREATE-01` 首次清单及建仓条件保留，其他身份、脱敏、镜像、手动 CI、问题状态和明确协作范围条件均无变更。新增人工审批 0、删除 0、待决 ID：无。实际 Skill 的自动选择配置不变。
+
+- 仓库根 `AGENTS.md`：无需为摘要登记额外修改；已对照本批的宿主接口与实际验证条款，发布器原多平台及严格检查规则保持。
+- `docs/templates/AGENTS.md`：无需为发布器新增能力说明；本批只同步 Adobe 能力说明，Git 发布器的身份、平台、Issue 和 CI 约定保持，模板未应用本机。
+- 归档摘要仅表示本次审阅的精确字节，不代替来源认证、许可证或真实 Adobe 宿主验收。SDK、私钥、登录会话和运行日志不随包分发。
+
 # git-publisher 0.3.1：静默 Git 子进程和交互登录入口
 
 复核 manifest、MCP、运行 Skill 及引用、main.py → engine/marketplace/forge/remote.git 和 UI 登录路径。Windows Git 操作显式使用 `CREATE_NO_WINDOW`，包括准备、检查、公开读取、推送及同步的共用 Git 调用。协议保留参数、二进制 stdin/stdout、临时环境、超时及错误处理。原 GitHub CLI 凭据探测也已使用静默创建标志。Windows 自动登录入口不再自动创建裸 Tk，实际缺少凭据时提供 `interaction_required` 及受支持交互入口；已核验的 cowork 后台宿主可构造 `root_factory`。用户主动启动登录时按既有登录流程继续。第三方程序内部启动窗口的行为需另行验证。

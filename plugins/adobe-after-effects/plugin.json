@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "adobe-after-effects",
-  "version": "0.1.2",
-  "description": "合成、图层、关键帧、表达式、预检与渲染；Surehand CEP 面板实验接入",
+  "version": "0.2.0",
+  "description": "合成、动画与渲染，独立签名CEP扩展直连，保留原Surehand权限和脚本工具。",
   "author": {
     "name": "zhang-yj"
   },
@@ -15,7 +15,7 @@
       "onboardingSkill": "./skills/control-after-effects/SKILL.md",
       "interface": {
         "displayName": "After Effects · 合成与动画控制（实验版）",
-        "shortDescription": "合成、图层、关键帧、表达式、预检与渲染；Surehand CEP 面板实验接入",
+        "shortDescription": "合成、动画与渲染，独立签名CEP扩展直连，保留原Surehand权限和脚本工具。",
         "developerName": "zhang-yj · ConformLabs/surehand-mcp",
         "category": "Developer Tools",
         "capabilities": [

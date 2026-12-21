@@ -1,7 +1,7 @@
 """Local synthetic HTTP/Chromium fixtures; never access real profiles or accounts."""
 from pathlib import Path
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import base64
 import hashlib
@@ -26,7 +26,7 @@ PLUGIN = ROOT / 'plugins/isolated-browser'
 sys.path.insert(0, str(PLUGIN))
 from browserkit.runtime import Driver, browser_path, package, ffmpeg_path
 from browserkit.mpd import plan as mpd_plan
-from browserkit.auth import Sources, validate_cookies
+from browserkit.auth import Sources, SYNC_TIMEOUT, validate_cookies
 from browserkit.state import seal, redact
 from browserkit.owned import process_alive
 from browserkit.addons import Artifacts, Cards, script_info, search, crx, unzip
@@ -36,7 +36,106 @@ import zipfile
 import struct
 
 
+def answer_source_refresh(future, load_source, sync_source, initial_revision):
+    """Wait for the synthetic source to receive and answer its refresh request."""
+    deadline = time.monotonic() + SYNC_TIMEOUT
+    while True:
+        if future.done():
+            session = future.result()
+            revision = (session.get('cookie_import') or {}).get('snapshot_revision')
+            if type(revision) is not int or revision <= initial_revision:
+                raise AssertionError('Second source completed without a fresh snapshot revision')
+            raise AssertionError('Second source completed before the fixture answered its refresh request')
+        source = load_source()
+        if future.done():
+            continue
+        if source['pending']:
+            receipt = sync_source()
+            if receipt['pending'] or receipt['revision'] <= max(initial_revision, source['revision']):
+                raise AssertionError('Second source did not accept a fresh snapshot revision')
+            return receipt['revision']
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            if future.done():
+                continue
+            raise AssertionError('Second source did not request a fresh snapshot')
+        time.sleep(min(.05, remaining))
+
+
 class IsolatedProtocolTests(unittest.TestCase):
+    def test_source_refresh_fixture_waits_for_delayed_request(self):
+        elapsed = 0.0
+        sync_times = []
+        future = Future()
+
+        def advance(seconds):
+            nonlocal elapsed
+            elapsed += seconds
+
+        def load_source():
+            return {'pending': elapsed >= 9, 'revision': 1}
+
+        def sync_source():
+            sync_times.append(elapsed)
+            return {'pending': False, 'revision': 2}
+
+        with patch(__name__ + '.time') as clock:
+            clock.monotonic.side_effect = lambda: elapsed
+            clock.sleep.side_effect = advance
+            revision = answer_source_refresh(future, load_source, sync_source, 1)
+
+        self.assertEqual(revision, 2)
+        self.assertEqual(len(sync_times), 1)
+        self.assertGreaterEqual(sync_times[0], 9)
+        self.assertLess(sync_times[0], SYNC_TIMEOUT)
+
+    def test_source_refresh_fixture_preserves_early_failure(self):
+        for fail_during_read in (False, True):
+            with self.subTest(fail_during_read=fail_during_read):
+                future = Future()
+                failure = RuntimeError('synthetic driver failure')
+                unexpected = lambda: self.fail('Completed future must not trigger a snapshot read or sync')
+
+                def load_source():
+                    future.set_exception(failure)
+                    return {'pending': True, 'revision': 1}
+
+                if not fail_during_read:
+                    future.set_exception(failure)
+                    load_source = unexpected
+                with self.assertRaises(RuntimeError) as raised:
+                    answer_source_refresh(future, load_source, unexpected, 1)
+                self.assertIs(raised.exception, failure)
+
+    def test_source_refresh_fixture_rejects_early_completion(self):
+        unexpected = lambda: self.fail('Completed future must not trigger a snapshot read or sync')
+        for revision, message in ((1, 'without a fresh snapshot revision'),
+                                  (2, 'before the fixture answered')):
+            with self.subTest(revision=revision):
+                future = Future()
+                future.set_result({'cookie_import': {'snapshot_revision': revision}})
+                with self.assertRaisesRegex(AssertionError, message):
+                    answer_source_refresh(future, unexpected, unexpected, 1)
+
+    def test_source_refresh_fixture_rejects_unaccepted_or_stale_sync(self):
+        for receipt in ({'pending': True, 'revision': 3},
+                        {'pending': False, 'revision': 2}):
+            with self.subTest(receipt=receipt):
+                future = Future()
+                load_source = lambda: {'pending': True, 'revision': 2}
+                with self.assertRaisesRegex(AssertionError, 'did not accept a fresh snapshot revision'):
+                    answer_source_refresh(future, load_source, lambda: receipt, 1)
+
+    def test_source_refresh_fixture_fails_when_request_never_arrives(self):
+        future = Future()
+        load_source = lambda: {'pending': False, 'revision': 1}
+        unexpected = lambda: self.fail('Snapshot sync requires a pending request')
+        with patch(__name__ + '.time') as clock:
+            clock.monotonic.side_effect = (0, SYNC_TIMEOUT)
+            with self.assertRaisesRegex(AssertionError, 'did not request a fresh snapshot'):
+                answer_source_refresh(future, load_source, unexpected, 1)
+            clock.sleep.assert_not_called()
+
     def test_extension_only_reads_its_selected_store_and_posts_loopback(self):
         if not shutil.which('node'):
             self.skipTest('Node required for extension API fixture')
@@ -453,21 +552,17 @@ class IsolatedBrowserTests(unittest.TestCase):
             assert_owned_cookies(first, first_rows, 'first-source')
             second_source = Sources(self.home).create('Synthetic separate Chrome profile')
             second_snapshot = {'cookies': second_rows}
-            self.sync(second_snapshot, source=second_source)
+            initial = self.sync(second_snapshot, source=second_source)
             ticket = self.driver.call('prepare_session', {})['session_ticket']
             with ThreadPoolExecutor(1) as pool:
                 pending = pool.submit(self.driver.new, session_ticket=ticket, request_id='second-source-create',
                                       source_id=second_source['id'], headless=True)
-                deadline = time.monotonic() + 8
-                while time.monotonic() < deadline and not pending.done():
-                    if Sources(self.home).load(second_source['id'])['pending']:
-                        self.sync(second_snapshot, source=second_source)
-                        break
-                    time.sleep(.05)
-                else:
-                    self.fail('Second source did not request a fresh snapshot')
+                fresh_revision = answer_source_refresh(
+                    pending, lambda: Sources(self.home).load(second_source['id']),
+                    lambda: self.sync(second_snapshot, source=second_source), initial['revision'])
                 second = pending.result(timeout=50)
             self.addCleanup(lambda: self.driver.call('close_session', self.cap(second)))
+            self.assertEqual(second['cookie_import']['snapshot_revision'], fresh_revision)
             assert_owned_cookies(second, second_rows, 'second-source')
             assert_owned_cookies(first, first_rows, 'first-source-again')
             self.assertEqual(first['pages'][0]['url'], 'about:blank')

@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "adobe-premiere",
-  "version": "0.1.2",
-  "description": "项目、素材、序列、轨道、字幕、剪辑计划和导出；CEP 面板实验接入",
+  "version": "0.2.0",
+  "description": "剪辑、字幕与导出，支持CEP扩展发现和动作调用，保留预览及未知写入保护。",
   "author": {
     "name": "zhang-yj"
   },
@@ -15,7 +15,7 @@
       "onboardingSkill": "./skills/control-premiere/SKILL.md",
       "interface": {
         "displayName": "Premiere Pro · 剪辑与导出控制（实验版）",
-        "shortDescription": "项目、素材、序列、轨道、字幕、剪辑计划和导出；CEP 面板实验接入",
+        "shortDescription": "剪辑、字幕与导出，支持CEP扩展发现和动作调用，保留预览及未知写入保护。",
         "developerName": "zhang-yj · leancoderkavy/premiere-pro-mcp",
         "category": "Developer Tools",
         "capabilities": [
