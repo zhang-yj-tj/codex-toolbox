@@ -62,6 +62,14 @@ The desktop manager has independent Codex插件, AGENTS.md and optional 反重�
 - The apply command checks the template, existing local file and proposed bytes against the preview. Stale previews need a fresh review. Previous local bytes are retained before a changed file is atomically written and read back. A matching file is a no-op. The desktop page offers the same source/local paths, SHA-256 status, template diff and an editable merge area; the apply buttons are explicit writes.
 - A plugin update, marketplace refresh, install, manager launch or repository template modification never automatically applies the template to the local global file. Use the owning repository workflow for edits to the distributable template; keep private settings outside the public template.
 
+## 首装登录与凭据窗口
+
+账号型插件首次安装后必须读取真实原生包的 onboardingSkill 并完成其登录引导，不止报告“已安装”。管理器对 antigravity-bridge、plugin-importer、git-publisher、owner-ops 的原生注册完成后接入同一包的登录入口；也可调用 `login PLUGIN_ID [--request-id CURRENT_INTERACTION]`，运维可带实际 `--device`。当前聊天没有桌面 MCP 时，入口使用已安装且核验的 Windows CoWork 同实现，不让用户复制终端命令。有效登录或已配置凭据按真实检查复用；确实未登录时提供轻量本机窗口，密码/令牌只在本机遮罩输入。导入器引导安装 Git 依赖时只打开导入器所属的密码窗，之后共享原引用，不并排索取第二遍。
+
+超星、消息机器人、LHomeDesk 等使用既有官方认证页面的包，按其实际运行 Skill 的首装检查及真实认证缺失兜底调用；普通匿名入口、不需账号的插件和只读状态不造登录。OAuth/SSO/MFA/浏览器权限保持官方流程，不代收第三方密码。新包没有可调用入口或当前依赖确实不可用时说明限制，不声称 manifest 可以强制宿主自动显示，也不通过普通 Tk 或前台方式伪装成功。
+
+只把窗口真实显示、账号认证和业务执行分别报告；UI completed 是本地交互回执，业务仍须重新检查所需平台/账号。当前交互稳定 request_id 重试可复用，未来新的登录不用永久固定 ID。登录后沿原任务核对状态；未知发布、发信、评分或运维写入不因登录就重发。各平台确认点、账号切换及全局 AGENTS 应用边界保持原有规则。命令见[操作说明](references/operations.md)。
+
 ## Optional Antigravity extension
 
 `antigravity-bridge` is always an ordinary Codex plugin: keep it in the Codex catalog, search results, plan and explicitly requested install flow whether or not it is installed. Do not hide or filter that Codex package.

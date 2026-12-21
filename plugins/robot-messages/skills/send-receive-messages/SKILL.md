@@ -5,13 +5,13 @@ description: Send messages through the owner's self-hosted mail and SMS APIs, at
 
 # 我的消息机器人
 
-使用 robot-messages MCP；不接第三方通知供应商，不读取 SMTP/路由器密码。安装引导可调用 session_status，缺少 Node20/系统Chrome/Edge 时说明运行条件，不因安装而发送测试消息或自动安装运行环境。插件根 main.py 双击可打开登录与状态窗口。
+使用 robot-messages MCP；不接第三方通知供应商，不读取 SMTP/路由器密码。首次安装检查 session_status 和目标访问模式；当前仅走不需要账号的内网接口时不造登录要求。已选择公网且实际需要 SSO 时直接调用 login，引导用户在本机官方认证页面输入；没有完成登录时，后续真实 login_required 同样自动发起此登录兜底，不再交给用户复制命令或重复请求开窗审批。缺少 Node20/系统Chrome/Edge 时说明运行条件，不因安装而发送测试消息或自动安装运行环境。插件根 main.py 双击保留手动登录与状态入口。
 
 ## 访问和登录
 
 默认 mode=auto：优先 https://mail.lhome.zhangyjfile.top / https://sms.lhome.zhangyjfile.top；只有内网网络不可达才转公网 https://mail.home.zhangyjfile.top:8088 / https://sms.home.zhangyjfile.top:8088。也可明确选择 lan 或 public。协议错误、服务故障不当成密码过期，不关闭 TLS 验证，不回退裸IP或HTTP。
 
-公网每次使用以实际只读探测确认会话。普通查询、状态和发送预检发现需要 SSO 时返回 `login_required`、`interaction_required=true`、`login_tool` 与 `login_arguments`，并保持静默。向用户说明需要人工认证及登录入口；明确进行登录时才调用 `login`，或由用户双击主程序、点击登录。系统浏览器启动可见认证窗口时可能自行激活；用户输入密码/验证码，插件不读取或自动填写这些字段。用 session_status 查看工作进度，认证完成后窗口自动关闭，将本插件邮件、短信共用会话以当前Windows用户DPAPI加密保存。有效期内直接通过HTTP调用；session_status.saved_session只是本地存在。登录前或 pending 时保留当前 operation_id 和 plan_hash，完成后继续同一计划；发送预检返回 `not_sent=true`、`operation_state=prepared`。
+公网每次使用以实际只读探测确认会话。普通查询、状态和发送预检发现需要 SSO 时返回 `login_required`、`interaction_required=true`、`login_tool` 与 `login_arguments`，尚未打开窗口；按这些真实参数直接调用 `login`，让用户在本机官方页面完成认证，不再新增一次是否开窗的确认。系统浏览器启动可见认证窗口时可能自行激活；用户输入密码/验证码，插件不读取或自动填写这些字段，不用插件自造密码表单代收 SSO 密码。用 session_status 查看工作进度，认证完成后窗口自动关闭，将本插件邮件、短信共用会话以当前Windows用户DPAPI加密保存。有效期内直接通过HTTP调用；session_status.saved_session只是本地存在。登录前或 pending 时保留当前 operation_id 和 plan_hash，完成后继续同一计划；发送预检返回 `not_sent=true`、`operation_state=prepared`，响应未知的发送不重放。
 
 只有用户明确要求才 logout，清除两端共用的本地会话并使旧公网计划失效。此操作不撤销服务端全局SSO；切换身份需要在下一登录窗口选择相应账号。不要索取密码到聊天、输出Cookie或复制其他应用的浏览器会话。账号有效期、人工SSO和宿主权限始终保留。
 

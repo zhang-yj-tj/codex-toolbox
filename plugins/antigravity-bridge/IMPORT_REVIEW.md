@@ -1,3 +1,32 @@
+# antigravity-bridge 0.1.8：首次及后续登录窗口（Issue #35）
+
+基线为提交 `2970b3e99e972a9c2e27e61cc24fda1432b44178` 的 0.1.7。首次安装时官方 CLI 未登录，旧 setup 只返回 `interaction_required/window_opened=false`，用户没有直接可操作的登录窗口；后续首次需要官方认证时也只有错误文本。所有者要求统一账号相关插件在首次安装主动检查并显示必要登录交互，后续确需认证而未登录时提供同一轻量本机窗口兜底，已有登录直接复用。反重力保留官方 OAuth 认证方式及用户账号选择，点击本地“登录反重力”才发起授权，账号密码与令牌由官方页面和 CLI 处理。
+
+检查实际 portable manifest、mcp.json、两份运行 Skill、两份 `agents/openai.yaml`、workflow、README、`main.py` 的 setup/login/任务分发、`interaction_launcher.py` 的已安装控制器验证及互动记录、`background_ui.py` 受控窗口入口、`bridge/ui.py` 主线程操作、`bridge/login.py` 的官方状态读回/登录结果及私有回执、`bridge/cli.py` 官方身份和命令传输、`bridge/engine.py` 任务与插件操作、`bridge/state.py` 共享路径与锁、`bridge/process_job.py` 进程清理。轻量窗口先读取当前账号，防止重复点击启动多个认证，超时和取消可重试；取消仅停止该次直接 CLI 进程。官方 OAuth 完成与否以 `agy login --status` 的独立读回为准，回执字段仅含交互 ID、状态、是否已确认登录和固定错误代码。任务已有的复用、配额、评估和停止守卫继续生效，认证过程本身不重放写操作。
+
+| ID | 最终状态、位置与触发 | 所有者明确决定依据 |
+|---|---|---|
+| AG-LOGIN-01 | 修改后保留外部认证。`main.py` setup/login/任务登录兜底，manage Skill、`background_ui.py`、`bridge/ui.py`、`bridge/login.py`、`bridge/cli.py`；无账号在官方页面选账号和授权，已有官方状态确认登录则直接复用 | 本次 Issue #35 及统一首装、后续兜底登录要求；既有不擅自换号或退出的决定 |
+| AG-BACKGROUND-01 | 修改后保留。`interaction_launcher.py`、`background_ui.py`、`bridge/ui.py`、manage Skill；已验证的控制器首次非激活映射并保留任务栏，只在收到真实显示和读回证据时报告；确实无受支持路径保留手动入口 | 本次统一可视化登录要求以及既有静默启动、用户本人官方交互决定 |
+| AG-DELEGATE-01 | 原有授权范围保留。delegate Skill、`engine.py` create/launch 由用户选定任务，无类别门或额外审批 | 既有由用户决定分工和当前已授权任务范围要求 |
+| AG-HANDOFF-01 | 原有持续交接授权保留。delegate/manage Skill、workflow、README 明确实际用户本人选择的全信任双向交接范围，无逐次审批 | 0.1.7 所有者持续交接权限及具体材料范围决定 |
+| AG-HOST-REVIEW-01 | 外部强制审批保留。delegate/manage Skill、workflow；宿主或组织拒绝时遵守实际结果并报告，不绕过 | 既有强制外部机制和平台边界决定 |
+| AG-PLUGIN-01 | 原有明确目标限制保留，`engine.py` plugin_operation、manage Skill 使用稳定请求和实际列表读回 | 既有明确安装、卸载、启停目标的决定 |
+| AG-SHARE-01 | 原有技术校验保留，`engine.py`、`state.py`、delegate Skill、workflow 共享路径/摘要/原件/凭据排除 | 既有共享目录、原件与凭据保护决定 |
+| AG-CONTEXT-01 | 原有会话隔离保留，`engine.py` launch、`cli.py` session_args 仅允许续接本任务 | 既有会话隔离及停止保护决定 |
+| AG-PROGRESS-01 | 原有互斥评估、两轮无改善硬停止、时间和轮数限制保留，`engine.py`、delegate Skill | 既有两轮停止和评估修复决定 |
+| AG-INTENT-01 | 原有原文、目标、反馈和真实结果要求保留，delegate Skill、`engine.py` | 既有用户原文和授权范围决定 |
+| AG-QUOTA-LOW-01 | 原有低额度提示后默认继续，用户可明确暂停，`cli.py`、`engine.py`、delegate Skill | 既有低余额通知、默认继续及暂停决定 |
+| AG-QUOTA-ZERO-01 | 原有耗尽停止，未知余额如实标记，`engine.py`、delegate Skill | 既有耗尽停止决定 |
+| AG-QUOTA-REPORT-01 | 原有正式交付规则保留，两份 Skill 与 main.py 的 quota 工具说明；仅本轮实际任务协作报告，复用本轮结果 | 既有 Issue #17 及额度说明决定 |
+| AG-CAPABILITY-01 | 原有官方权限约束保留，`engine.py`、`cli.py`、workflow 只使用准确匹配的任务命令和明确工具授权，禁止推测权限、自动重放 | 既有 Issue #23 与精确能力、平台权限决定 |
+
+最终包内执行审批人工断点仍为 0，新增和删除包内审批均为 0。已有 1 类外部官方认证开始路径和 1 类静默启动实现修改，依据所有者当前登录体验要求；未决 ID 为空。没有自动调用模型、索取第三方账号密码、复制个人凭据或新增登录批准流程。两份运行 Skill 保持 `allow_implicit_invocation: true`。官方 CLI 的闭源 OAuth 流程及宿主审核仍由外部平台执行。
+
+两份仓库规则复核结果：仓库根 `AGENTS.md` 无需反重力专属修改，现有静默启动、验证以及逐项审查规则仍准确；分发模板 `docs/templates/AGENTS.md` 需要同步并已新增“账号、运维与操作边界”下统一登录体验、本机输入与官方 OAuth、首次非激活窗口和后续请求兜底三条约定，和本包轻量窗口行为一致。此次更新不把市场模板变化等同本机全局指令已应用。
+
+使用临时状态、fake 官方 CLI 子进程以及主线程假控件完成专项回归，覆盖复用、显式按键、重复点击、超时与取消、保留模拟浏览器子进程、CLI 退出但状态未确认、结果丢失后的读回及同窗重试、私有固定字段回执与拒绝覆盖。既有反重力测试 25 项，24 通过、1 项 Windows 非特权符号链接环境跳过；原 BackgroundTk smoke 通过。真实账号未退出、未换号、未输入真实账号或启动真实官方 OAuth，未实际调用模型、额度或安装。后台窗口首次映射及安装后的实际衔接验证以本批次独立验收记录为准。
+
 # antigravity-bridge 0.1.7：当前任务的持续交接授权
 
 基线为提交 `35ec52db4cc4380bb5f5ef38c686cb5f2e17eb52` 中的 0.1.6。所有者报告宿主自动审核曾拒绝非公开课程材料交接，并明确授权本人 Codex 将本人选定账号的官方反重力视为全信任协作工具，持续双向交接当前已授权任务所需的文件、上下文和结果。已涵盖非公开课程材料、教材、作业/报告、个人和业务文档，无需单独或逐次征求同意。公开插件仅依据当前用户本人实际授予的信任与权限执行；本次决定不替其他用户授权。尚未取得原审核回执或实测其服务端处理，不能由本包指令变更认定宿主审核已修复。

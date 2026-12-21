@@ -4,6 +4,20 @@ import hashlib,json,os,re,subprocess,sys
 ROOT=Path(__file__).resolve().parent
 SOURCE='https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox.git'
 
+class PublisherAuthenticationRequired(ValueError):
+    """Keep the supported local login response without disguising a failed write."""
+    def __init__(self, value):
+        code=value.get('error','AUTHENTICATION_REQUIRED')
+        if code not in {'LEGACY_LOGIN_MISSING','AUTH_EXPIRED','API_TOKEN_REQUIRED','ACCOUNT_UNAVAILABLE','PUBLICATION_PLATFORMS_REQUIRED'}:
+            code='AUTHENTICATION_REQUIRED'
+        super().__init__(code)
+        incoming=value.get('login') if isinstance(value.get('login'),dict) else {}
+        fields={'state','window_opened','window_requested','interaction_id','error_code','configured','reused','signed_in','login_plugin','authentication_required','business_replayed'}
+        self.result={'state':'authentication_required','error':code,
+                     'login':{key:incoming[key] for key in fields if key in incoming},
+                     'operation_replayed':False,
+                     'operation_state':value.get('operation_state','inspect_existing_receipt')}
+
 def home():return Path(os.environ.get('TOOLBOX_HOME') or Path(os.environ.get('LOCALAPPDATA',Path.home()/'AppData/Local'))/'CodexToolbox').resolve()
 
 def tree(path):
@@ -54,7 +68,9 @@ def bootstrap(repo=None,manager_home=None,register=True):
     if not selected:raise ValueError('MARKETPLACE_CHECKOUT_REQUIRED: use manage-toolbox to select/clone the existing Gogs market, then run setup --repo; do not create another market')
     sys.path.insert(0,str(selected/'plugins/toolbox-manager'))
     from toolbox.manager import Manager
-    manager=Manager(selected,manager_home);result=manager.install('git-publisher',register=register)
+    # The importer owns this first-login interaction. Its Git dependency will
+    # reuse that credential by reference instead of opening a second PAT form.
+    manager=Manager(selected,manager_home);result=manager.install('git-publisher',register=register,interactive_onboarding=False)
     if register and result.get('registration',{}).get('status')!='registered':raise ValueError('GIT_PUBLISHER_INSTALL_PENDING: package prepared but native registration is not verified; inspect its existing receipt')
     item=manager.state()['plugins']['git-publisher'];path=verify_root(Path(item.get('native_installed_path') or manager.home/item['artifact']),item['source_sha256'] if item.get('native_registered') else item['installed_sha256'])
     return {'plugin':'git-publisher','version':item['version'],'prepared':True,'native_registered':bool(item.get('native_registered')),'new_session_required':bool(register),'root':str(path)}
@@ -69,7 +85,9 @@ def invoke(name,arguments,repo=None,publisher_root=None):
     except subprocess.TimeoutExpired:raise ValueError('PUBLISHER_TIMEOUT: reconcile the existing remote action; never assume it failed') from None
     try:value=json.loads(result.stdout)
     except (ValueError,UnicodeDecodeError):raise ValueError('Publisher returned an invalid response; no alternative transport was used') from None
-    if result.returncode:raise ValueError(value.get('error','Publisher operation failed'))
+    if result.returncode:
+        if value.get('state')=='authentication_required':raise PublisherAuthenticationRequired(value)
+        raise ValueError(value.get('error','Publisher operation failed'))
     return value
 
 class Remote:

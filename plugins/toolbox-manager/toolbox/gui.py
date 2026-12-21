@@ -171,6 +171,7 @@ def launch(repo=None, home=None, platform="codex", resource_repo=None, bridge_ho
             elif action == "plan": result = manager.plan(plugin)
             elif action == "install": result = manager.install(plugin, native)
             elif action == "verify": result = manager.verify(plugin)
+            elif action == "login": result = manager.login(plugin, request_id)
             elif action == "rollback": result = manager.rollback(plugin)
             elif action == "refresh": result = manager.refresh()
             elif action in {"start", "stop"}:
@@ -199,20 +200,25 @@ def launch(repo=None, home=None, platform="codex", resource_repo=None, bridge_ho
         entries.append(check)
         controls = ttk.Frame(page)
         controls.pack(fill="x", pady=6)
+        login_button = None
         for index, (label, action) in enumerate(actions):
             button = ttk.Button(controls, text=label, command=lambda t=target, a=action: run_plugin(t, a))
             button.grid(row=index // 5, column=index % 5, padx=2, pady=3, sticky="ew")
             buttons.append(button)
+            if action == "login":
+                login_button = button
         output = scroll_text(page)
         pages[target] = {
             "page": page, "resource": resource, "selection": selection,
             "prepare_only": prepare_only, "output": output,
+            "login_button": login_button,
         }
+        selection.trace_add("write", lambda *_: update_controls())
 
     plugin_page("codex", "Codex插件", [
         ("查询目录", "list"), ("环境检查", "doctor"), ("安装计划", "plan"),
         ("安装 / 更新", "install"), ("启动服务", "start"), ("停止服务", "stop"),
-        ("验证", "verify"), ("状态", "status"), ("本地文件回滚", "rollback"), ("刷新仓库", "refresh"),
+        ("验证", "verify"), ("登录 / 凭据", "login"), ("状态", "status"), ("本地文件回滚", "rollback"), ("刷新仓库", "refresh"),
     ])
     if optional:
         resource_error = None
@@ -278,6 +284,11 @@ def launch(repo=None, home=None, platform="codex", resource_repo=None, bridge_ho
         state = "disabled" if busy else "normal"
         for widget in buttons + entries:
             widget.configure(state=state)
+        for page in pages.values():
+            button = page.get("login_button")
+            if button is not None:
+                allowed = not busy and page["selection"].get() in {"antigravity-bridge", "plugin-importer", "git-publisher", "owner-ops"}
+                button.configure(state="normal" if allowed else "disabled")
         preview_state = "normal" if not busy and preview and preview["ready_for_preview"] else "disabled"
         for widget in (copy_button, compare_button, merge_button, replace_button, edit_output):
             widget.configure(state=preview_state)
@@ -398,8 +409,20 @@ def launch(repo=None, home=None, platform="codex", resource_repo=None, bridge_ho
             else:
                 readiness = result.get("capture_readiness") or result.get("registration", {}).get("capture_readiness")
                 onboarding = result.get("browser_onboarding") or result.get("registration", {}).get("browser_onboarding")
+                login_state = result.get("login_onboarding") or result.get("registration", {}).get("login_onboarding")
+                if action == "login":
+                    login_state = result
                 details = json.dumps(result, ensure_ascii=False, indent=2)
-                if ok and onboarding:
+                if ok and login_state:
+                    labels = {"ready": "反重力已登录，可直接复用。", "window_opened": "登录窗口已显示，请在窗口内继续。",
+                              "completed": "登录已完成。", "cancelled": "登录已取消，原账号未变。",
+                              "unknown": "登录状态待核对，请勿重复发起。"}
+                    guidance = labels.get(login_state.get("state"), "登录尚未完成，请查看交互状态。")
+                    if login_state.get("state") == "ready":
+                        guidance = "登录已配置，可直接复用。"
+                    write_text(pages[target]["output"], guidance + "\n\n" + details)
+                    status.set(guidance)
+                elif ok and onboarding:
                     guidance = browser_onboarding_text(onboarding)
                     write_text(pages[target]["output"], guidance + "\n\n" + details)
                     status.set(guidance.splitlines()[0])
@@ -407,7 +430,7 @@ def launch(repo=None, home=None, platform="codex", resource_repo=None, bridge_ho
                     write_text(pages[target]["output"], details)
                 if ok and readiness and readiness["ready"] is not True:
                     status.set("抓包尚未就绪，请按结果中的依赖准备或验证步骤处理。")
-                elif not onboarding or not ok:
+                elif (not onboarding and not login_state) or not ok:
                     status.set("执行结束，请查看结果中的注册状态和服务状态。" if ok else "执行失败，详情见上方。")
             busy = False
             update_controls()

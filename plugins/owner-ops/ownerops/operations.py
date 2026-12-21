@@ -132,6 +132,12 @@ class Ops:
    if item['state']!='prepared':return receipt_with_legacy_diagnostic(item) # Never replay running/unknown/completed effects.
    p=self.profile();plan=item['plan']
    if digest(p)!=plan['profile_hash']:raise ValueError('Inventory changed since preview; prepare a new plan')
+   # Fail missing SSH credentials before claiming an authorized write. Only
+   # this still-prepared operation can open a login fallback without replaying
+   # an existing running/unknown/completed operation.
+   device=plan['device'] if plan['kind']=='command' else p['gateway']['device'] if plan['kind']=='gateway' else None
+   if device is not None and not self.store.load(p['devices'][device]['credential_ref']):
+    raise ValueError('CREDENTIAL_REQUIRED: use masked setup for '+device)
    if not self.journal.claim(operation_id,plan_hash):return receipt_with_legacy_diagnostic(self.journal.get(operation_id))
    try:
     if plan['kind']=='command':

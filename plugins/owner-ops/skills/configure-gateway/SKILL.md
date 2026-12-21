@@ -9,6 +9,8 @@ description: Configure paired internal/public routes in the owner actual Web Gat
 
 遇到 `DPAPI_UNAVAILABLE` 时按 [共用凭据的执行身份恢复](../manage-operations/SKILL.md) 使用同一已验证入口及原 Windows 用户上下文；有副作用操作先核对回执。
 
+网关 SSH 通道确实缺少凭据或读取/准备操作收到明确账号拒绝时使用 [共用可视化登录](../manage-operations/SKILL.md) 的目标设备窗口，认证完成后按原计划状态继续已授权操作。未知写入必须独立认证后先查原回执。
+
 OPS-PUBLIC-SSO-01：公网 SSO 未明确时先询问；用户当前已明确，或私有清单记录该服务的明确决定时直接采用，不重复问，不把其他服务的决定当全局授权。prepare_gateway 生成双入口精确预览；范围已获授权且匹配时 apply_plan。保留现有认证，不为方便内嵌关闭公网 SSO。网关使用本机私有清单指定的真实原生接口，通过已验身份的旁路由 SSH 通道访问；PUT 带稳定 Idempotency-Key，写前核对基线、加密备份，写后读回。超时先核对，不另造 ID 重提。
 
 每次维护 Web 服务都检查私有清单指定的 www→US 外壳→家中入口 iframe 链路。读取当前应用代码、反代与实际响应头，使用 iframe_audit 辅助检查父页 frame-src、子页 frame-ancestors、X-Frame-Options、重定向和 sandbox；登录态、Cookie、JS 跳出和实际导航还需浏览器验收。父页自己的 frame-ancestors 'none' 不阻止它嵌入子页，不能因此删掉外壳防护。

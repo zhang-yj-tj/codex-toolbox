@@ -1,4 +1,15 @@
 {
+  "issue_35": {
+    "version": "0.1.8",
+    "validation_scope": "isolated fake official CLI processes, caller-reserved private interaction receipts and main-thread widget simulation",
+    "login_ui_tests": {"tests": 9, "passed": 9, "skipped": 0, "errors": 0, "failures": 0},
+    "existing_bridge_tests": {"tests": 25, "passed": 24, "skipped": 1, "errors": 0, "failures": 0,
+      "skip_reason": "Windows cannot create an unprivileged symlink fixture"},
+    "verified": ["existing-account reuse", "no automatic OAuth", "one attempt at a time", "official status required for success", "cancel and timeout retry", "only the owned direct CLI process stopped", "surrogate browser descendants preserved", "main-thread-only widget operations", "private receipt validation"],
+    "real_official_oauth_tested": false,
+    "real_model_or_quota_calls": 0,
+    "local_installation_or_registration_modified_by_tests": false
+  },
   "version": "0.1.5",
   "change_type": "Issue #23: report headless MCP denial without inventing an authorization request; read-only projection for existing task receipts",
   "permission_rules_changed": false,

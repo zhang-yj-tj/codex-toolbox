@@ -1,3 +1,32 @@
+# plugin-importer 0.3.8：Gogs 共享密码可视化登录（Issue #36）
+
+复核最终 manifest、两个运行 Skill 与 `agents/openai.yaml`、Gogs 发布/问题工作流及导入审阅引用。原路径 `main.py setup/feedback → publisher_bridge/Git 发布器` 保留。本次 `main.py login` 和 `setup` 共同验证原 DPAPI 凭据，确实缺失或 Basic 认证拒绝旧凭据才调用包内 `interaction_launcher.py → background_ui.py → 已核验 Windows 共用控制器 BackgroundTk → main.py` 的单窗验证、加密保存。Issue `LEGACY_LOGIN_MISSING` 对应 Skill 实际调用登录入口。原流程假 Tk 复现为确认按钮先销毁窗口、随后认证拒绝报错；无法在原窗重试。新实现由主线程遮罩窗和后台线程队列保持窗口响应，忙时阻止重复确认，401 清空密码供重新输入，网络或保存失败保留遮罩值供重试，不清旧文件。取消在原子写入开始前阻止提交；已开始原子替换、取消又无法及时核实的极端情况返回固定未知结果，后续应先核实已有加密凭据。
+
+有效原凭据只读验证，保持 CTB1/DPAPI 当前与历史熵、源账号、凭据路径、共享引用与 Git 操作方式。密码不出现在命令参数、聊天、日志或互动回执；回执由既有私有目录和互动 ID 绑定。后台窗口以首次显示不激活的已核验宿主启动，保留任务栏入口。MCP 无暴露时使用相同控制器的受支持入口，无配套能力时手工 `setup --interactive` 仍可用。登录入口本身不触发依赖安装；原 setup 继续已获授权的 Git 依赖引导，验证成功后绑定共享引用。没有新增服务、外部权限或包内业务确认。
+
+| ID | 最终变化、触发、决定依据 |
+|---|---|
+| IMPORT-CHECKPOINT-01 | 原逐项报告、获取仍未决定的实际审批点决定以及最终包审查门槛保留，`import-plugin/SKILL.md` 的包审查及发布段；依据既有导入规则。 |
+| IMPORT-VISIBILITY-01 | 原不可检查区域需报告及由所有者决定是否接受的流程保留，`import-plugin/SKILL.md` 检查范围；依据既有可见性规则。 |
+| IMPORT-AGENTS-REVIEW-01 | 原根仓库及通用模板同步审查、需更新则同批调整的流程保留；依据既有每次修改审查要求。 |
+| IMPORT-GIT-BOOTSTRAP-01 | 原 setup 引导核验 git-publisher 0.2.5+ 依赖保留，`main.py setup → publisher_bridge.bootstrap`；依据既有明确首次依赖安装决定。`login` 仅处理凭据。 |
+| IMPORT-AUTH-01 | 修改后保留真实缺失/认证失败时的必要密码输入，`main.py visual_login/setup/prompt_password`、`background_ui.py`、两份 Skill 及引用。按所有者当前可视化登录修复决定主动发起已核验的后台窗，取消有效，成功才加密保存和继续已授权操作。已有有效凭据直接复用；确认按钮提交认证输入，无额外审批。旧的自动入口仅返回手工指引的正常分支被主动窗口请求替代，缺少受支持入口的手工指引保留。 |
+| IMPORT-AUTH-LIFECYCLE-01 | 新增自动审查标准，`import-plugin/SKILL.md` 的所有者规则、登录流程包审查、最终发布门槛及 `references/package-review.md`。依据所有者本次明确要求，有认证插件首装确需登录即实际调用认证入口，后续认证缺失/失效有同一轻量本机交互兜底，有效凭据复用。无账号插件无需新增登录；OAuth/SSO/验证码保留官方入口，不由插件代收官方密码。该审查项不设人工批准；实际发现新的未决审批或不可审查实现仍沿用既有逐项决定流程。 |
+| IMPORT-OS-01 | 平台身份认证、DPAPI 当前用户权限、宿主审核/系统权限为真实外部机制，保留；windows-cowork 控制器启用、摘要、入口与首次显示核验属于技术条件，按既有静默启动和平台权限要求执行。 |
+| IMPORT-PUBLISH-01 | 原默认全部已确认发布平台、显式单次子集、首次建仓按 Git 发布器决定保留；`main.py publish → publisher_bridge.invoke`。 |
+| FEEDBACK-OPEN-01 | 原提出/再次提交/编辑/补充后读回 open，旧关闭条目重开，自动流程保留；依据既有明确 Issue 决定。 |
+| FEEDBACK-CLOSE-01 | 原当前故障实测通过并记录结果后才单独关闭，取消人工关闭等待点的决定保留。 |
+| FEEDBACK-EDIT-01 | 原 sections/append 编辑去重、未知回执先核对的技术约束和无需人工审批保留。 |
+
+新增人工审批 0，删除人工审批 0，修改必要输入的展示与处理 1 类，新增自动认证生命周期审查 1 项，待决 0。旧报告中已取消的 Issue 人工提出和关闭等待点仍不启用；两份运行 Skill 均继续 `allow_implicit_invocation: true`。实际首次登录和系统批准由外部平台/宿主执行。
+
+| AGENTS.md 审查路径 | 插件范围结论及依据 |
+|---|---|
+| 仓库根 `AGENTS.md` | 需同步且已复核同批新增 `Account-based plugins` 开发条款。原静默启动、核验单根 BackgroundTk、原数据保护与审批边界适用；新增需认证插件真实首装引导、后续兜底和有效状态复用要求已进入仓库开发规范。 |
+| `docs/templates/AGENTS.md` | 需同步且已复核同批新增“统一登录体验”账号规则。原控制器优先、MCP 未暴露时复用受支持入口及不因网络错误重输密码的规则适用；通用模板补充须认证插件首装和后续认证的真实入口、必要官方机制、无秘密状态与复用约定。实际本机全局指令仍独立管理。 |
+
+本插件隔离复现与回归见 `tests/test_importer_login_ui.py`，8/8 通过。模拟同窗错误反馈、线程隔离与重复点击、重试、关闭及加密准备期间取消、原子提交已开始时如实等待结果、原凭据保留、同一互动固定回执、已有凭据复用均已验证。原 `test_importer.py` 其余 11 项通过，真实 DPAPI 临时文件用例在沙箱进程返回 Windows DPAPI error 2，需以实际用户 Windows 执行上下文重新验证。当前实现的本机遮罩和 DPAPI 入口仅适用 Windows 与已核验 Tk 宿主；非 Windows 加密登录、真实市场首次密码录入、其他插件官方 OAuth/SSO/验证码流程未由本插件实现或验收。此次专项未操作真实账号、缓存、安装或远端 Issue；实际后台窗口及启动器验收另见本批验证结果。
+
 # plugin-importer 0.3.7：静默 Git 与发布器桥接子进程
 
 复核两份运行 Skill、引用、manifest、main.py setup/publish/feedback → publisher_bridge → 已核验发布器的 stdin CLI，兼容 Git 路径亦纳入审查。Windows 上直接调用 Git 和发布器 Python 子进程均显式使用 `CREATE_NO_WINDOW`；原有参数、标准输入输出、认证环境、超时与错误边界保留。缺少实际登录输入时，自动入口报告 `interaction_required` 及受支持的交互入口，不创建默认裸 Tk 登录窗口。用户主动登录或已核验 cowork 后台宿主仍可提供原密码输入能力，不新增业务审批或改变认证。第三方程序内部启动窗口的行为需另行验证。

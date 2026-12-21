@@ -1,6 +1,6 @@
 """Double-click login manager, deterministic JSON CLI and independent stdio MCP."""
 from pathlib import Path
-import argparse,json,os,shutil,sys,tempfile,uuid
+import argparse,json,os,re,shutil,sys,tempfile,uuid
 ROOT=Path(__file__).resolve().parent
 sys.path.insert(0,str(ROOT))
 from publisher import VERSION
@@ -13,7 +13,7 @@ def tools():
     base=[
       tool('health','Check this independent MCP, local Git and credential-store availability. Never requires the OpenAI GitHub app or opens a browser.',read=True),
       tool('accounts','List saved account identities and defaults without secrets. probe=true verifies each identity through its own provider API.',{'probe':boolean},read=True),
-      tool('login','Open/reuse the native multi-platform login window. Enter tokens only there; never send passwords/tokens through chat or tool arguments.'),
+      tool('login','Reuse an actually verified saved account, or open the native multi-platform login window if needed. add_account=true only for an explicitly requested new identity. Enter tokens only in that window.',{'request_id':s,'add_account':boolean}),
       tool('switch_account','On explicit account-switch request, select a saved identity. Optional project switches its credentials for this origin, preserving its exact repository owner; adding a new origin requires first-publication approval.',{'account_id':s,'project':s},['account_id']),
       tool('logout','Only on explicit logout request: remove this one saved account, retaining every other platform/account. Does not revoke the server token.',{'account_id':s},['account_id']),
       tool('publication_platforms','Read the confirmed persistent publication platform/account list and saved identities, without secrets.',read=True),
@@ -50,7 +50,7 @@ def validate(args,definition):
         if 'enum' in definition['properties'][name] and value not in definition['properties'][name]['enum']:raise ValueError('Unsupported argument value')
         if kind=='array' and (not isinstance(value,list) or not 1<=len(value)<=20 or any(not isinstance(item,str) or not item or len(item)>1024 for item in value)):raise ValueError('Use a bounded nonempty platform list')
 
-def dispatch(home,name,args):
+def _dispatch(home,name,args):
     from publisher.engine import Engine
     definitions={t['name']:t['inputSchema'] for t in tools()}
     if name not in definitions:raise ValueError('Unknown tool')
@@ -62,11 +62,13 @@ def dispatch(home,name,args):
             from publisher.remote import Client
             for account in result['accounts']:
                 try:account['connection']='verified' if Client(store.account(account['id'])).identity()==account['login'] else 'identity_mismatch'
-                except ValueError as error:account['connection']=str(error).split(':')[0]
+                except ValueError as error:
+                    code=str(error).split(':',1)[0]
+                    account['connection']=code if code in {'AUTH_EXPIRED','PERMISSION_DENIED','API_UNAVAILABLE','API_TOKEN_REQUIRED','LEGACY_LOGIN_MISSING','DPAPI_UNAVAILABLE','REDIRECT_REFUSED'} else 'connection_unavailable'
         return result
     if name=='login':
         from publisher.ui import open_login
-        return open_login(home)
+        return open_login(home,request_id=args.get('request_id'),add_account=args.get('add_account',False))
     if name=='logout':
         with lock(home):
             value=store.accounts();account=value['accounts'].pop(args['account_id'],None)
@@ -103,6 +105,106 @@ def dispatch(home,name,args):
     from publisher.forge import Forge
     return Forge(home).dispatch(name,args)
 
+
+AUTH_OPERATIONS = frozenset({
+    'enroll_project','prepare_publish','publish_project','sync_project','resume_publication',
+    'check_similar_repositories','bind_existing_repository','publish_marketplace',
+    'bind_marketplace_repository','pull_project','list_repositories','search_github',
+    'repository_read','list_issues','read_issue','pull_requests','prepare_forge_action',
+    'execute_forge_action','configure_publication_platforms','marketplace_feedback','reuse_importer_login',
+})
+MUTATING_OPERATIONS = frozenset({'publish_project','sync_project','resume_publication',
+                                 'publish_marketplace','pull_project','execute_forge_action','marketplace_feedback'})
+AUTH_CODES = frozenset({'AUTH_EXPIRED','ACCOUNT_UNAVAILABLE','API_TOKEN_REQUIRED'})
+
+
+class AuthenticationPending(ValueError):
+    def __init__(self, result):
+        super().__init__(result['error'])
+        self.result = result
+
+
+def authentication_targets(home, name, args):
+    """Return only original account references, never select a replacement."""
+    if name in {'marketplace_feedback','reuse_importer_login'}:
+        from publisher.legacy import ORIGIN, USERNAME
+        return [{'provider':'gogs','origin':ORIGIN,'login':USERNAME}]
+    store=Store(home)
+    try:
+        saved=store.accounts()['accounts']
+        configured=store.load('publication-platforms',{}) or {}
+        choices=configured.get('platforms',[])
+        identities=[]
+        if args.get('account_id'):
+            identities.append(args['account_id'])
+        if args.get('account_ids'):
+            identities.extend(args['account_ids'])
+        if isinstance(args.get('operation_id'),str) and re.fullmatch('[a-f0-9]{64}',args['operation_id']):
+            if name=='execute_forge_action':
+                record=store.secure_load(args['operation_id']) or {}
+                identities.append(record.get('account_id'))
+            elif name in {'publish_project','resume_publication'}:
+                record=store.load('plans/'+args['operation_id'],{}) or {}
+                identities.extend(target['account_id'] for target in record.get('targets',[]))
+        if not identities and name in {'enroll_project','prepare_publish','sync_project','check_similar_repositories','publish_marketplace'}:
+            platforms=args.get('platforms')
+            identities.extend(choice['id'] for choice in choices if platforms is None or
+                              choice['provider'] in platforms or choice['origin'] in platforms)
+        result=[]
+        for ident in dict.fromkeys(identities):
+            if not isinstance(ident,str):continue
+            account=saved.get(ident) or next((choice for choice in choices if choice['id']==ident),None)
+            if account:
+                result.append({'account_id':ident,**{key:account[key] for key in ('provider','origin','login') if key in account}})
+        return result
+    except (ValueError,OSError,KeyError,TypeError):
+        return []
+
+
+def authentication_fallback(home, name, args, code, *, prior_result=None, legacy=False):
+    try:
+        if legacy:
+            from publisher.importer_login import open_importer_login
+            login=open_importer_login(home,request_id=args.get('request_id'))
+        else:
+            from publisher.ui import open_login
+            login=open_login(home,require_input=True)
+    except Exception:login={'state':'failed','window_opened':False,'window_requested':False,'error_code':'WINDOW_UNAVAILABLE'}
+    return {'state':'authentication_required','error':code,'login':login,
+            'required_accounts':authentication_targets(home,name,args),'operation_replayed':False,
+            'operation_state':'inspect_existing_receipt' if name in MUTATING_OPERATIONS or prior_result else 'not_executed'}
+
+
+def dispatch(home,name,args):
+    try:
+        result=_dispatch(home,name,args)
+    except ValueError as error:
+        code=str(error).split(':',1)[0]
+        if name not in AUTH_OPERATIONS:
+            raise
+        # Shared marketplace passwords belong to the importer login flow.
+        if code=='LEGACY_LOGIN_MISSING' or str(error).startswith('AUTH_EXPIRED: run the existing importer setup'):
+            raise AuthenticationPending(authentication_fallback(home,name,args,code,legacy=True)) from None
+        if code=='PUBLICATION_PLATFORMS_REQUIRED' and not Store(home).accounts()['accounts']:
+            raise AuthenticationPending(authentication_fallback(home,name,args,code)) from None
+        if code in AUTH_CODES:
+            raise AuthenticationPending(authentication_fallback(home,name,args,code)) from None
+        raise
+    # A partially completed publication may explicitly record a 401. Keep
+    # its original result and frozen targets; a login never replays it.
+    if name in {'publish_project','sync_project','resume_publication'} and isinstance(result,dict) and result.get('state') in {'partial','unknown'}:
+        targets=result.get('preview',{}).get('targets',[])
+        try:saved=Store(home).accounts()['accounts']
+        except (ValueError,OSError):saved={}
+        expired=[target['account_id'] for index,target in enumerate(targets)
+                 if result.get('results',{}).get(str(index),{}).get('error_code')=='AUTH_EXPIRED' and target['account_id'] in saved]
+        if expired:
+            legacy=saved[expired[0]].get('credential_source')=='plugin-importer-gogs'
+            selected=[ident for ident in expired if (saved[ident].get('credential_source')=='plugin-importer-gogs')==legacy]
+            result={**result,'authentication':authentication_fallback(home,name,{'account_ids':selected},'AUTH_EXPIRED',prior_result=result,legacy=legacy)}
+    return result
+
+
 def serve(home):
     initialized=False
     while True:
@@ -125,6 +227,7 @@ def serve(home):
             elif method=='tools/call':
                 params=request.get('params',{})
                 try:value={'content':[{'type':'text','text':json.dumps(dispatch(home,params.get('name'),params.get('arguments',{})),ensure_ascii=False)}]}
+                except AuthenticationPending as error:value={'isError':True,'content':[{'type':'text','text':json.dumps(error.result,ensure_ascii=False)}]}
                 except ValueError as error:value={'isError':True,'content':[{'type':'text','text':str(error)}]}
                 except Exception:value={'isError':True,'content':[{'type':'text','text':'Publisher operation failed. Inspect its existing receipt; do not switch to browser upload or repeat repository creation.'}]}
             else:
@@ -143,14 +246,18 @@ def main():
         if len(data)>1024*1024:raise ValueError('Request too large')
         request=json.loads(data);print(json.dumps(dispatch(args.home,request['name'],request.get('arguments',{})),ensure_ascii=False));return
     if args.command=='health':print(json.dumps(dispatch(args.home,'health',{}),ensure_ascii=False));return
-    from publisher.ui import gui
-    gui(args.home)
+    if args.command=='setup' or (len(sys.argv)==1 and sys.stdin and sys.stdin.isatty()):
+        from publisher.ui import gui
+        from tkinter import Tk
+        return gui(args.home,root_factory=Tk)
+    print(json.dumps(dispatch(args.home,'login',{}),ensure_ascii=False))
 
 if __name__=='__main__':
     try:main()
     except Exception as error:
-        print(json.dumps({'ok':False,'error':str(error) if isinstance(error,ValueError) else 'Publisher startup failed; check Python/Git, token permission and Windows identity.'},ensure_ascii=False))
-        if len(sys.argv)==1:
+        value=error.result if isinstance(error,AuthenticationPending) else {'error':str(error) if isinstance(error,ValueError) else 'Publisher startup failed; check Python/Git, token permission and Windows identity.'}
+        print(json.dumps({'ok':False,**value},ensure_ascii=False))
+        if len(sys.argv)==1 and sys.stdin and sys.stdin.isatty():
             try:input('Press Enter to close...')
             except EOFError:pass
         raise SystemExit(1)

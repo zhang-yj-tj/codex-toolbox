@@ -4,7 +4,7 @@
 
 Windows、Python3.11+、Git for Windows。运行时只用 Python 标准库。无 gh、OpenAI GitHub 插件、浏览器自动化服务、pip/npm 或常驻进程依赖。可选 gh 仅从其已登录账号读取令牌到内存，经平台验证后保存本插件加密库。
 
-双击插件根 main.py 进入原生账号管理窗口；安装引导执行同一 main.py setup。平台支持 GitHub.com、GitHub Enterprise、HTTPS 根地址的 Gogs/Gitea。当前不支持 SSH 私钥认证、子路径部署或任意 Git 托管商的未知 API；不能把一个 Git URL 假当所有厂商 API 均兼容。
+双击插件根 main.py 进入原生账号管理窗口；自动安装引导实际调用本包 `login` 的核验后台宿主，已有有效账号直接复用。显式新增账号使用 `login(add_account=true)`，验证和原子加密写入成功后可继续添加或完成。后续授权业务缺少账号或认证被明确拒绝时发起登录兜底，保留原身份和已有业务回执；固定市场的共享密码使用导入器本机登录入口。平台支持 GitHub.com、GitHub Enterprise、HTTPS 根地址的 Gogs/Gitea。当前不支持 SSH 私钥认证、子路径部署或任意 Git 托管商的未知 API；不能把一个 Git URL 假当所有厂商 API 均兼容。
 
 正常路径：health → accounts(probe=true) → 必要时 login → publication_platforms → 首次确认/保存 configure_publication_platforms → 首次 enroll_project → 必要时 create_database_example → prepare_publish → 展示预览/用户首次批准 → publish_project。后续代码修复且检查通过：sync_project。platforms 可选 provider（github/gogs/gitea）或已确认且绑定的完整 origin，仅按用户本次明确范围传；省略则已确认长期清单全部。
 
@@ -15,6 +15,8 @@ MCP 尚未加载时，复用实际安装目录 ENTRY 的同一 CLI；保存不�
 ```
 
 调用 `python -B ENTRY --request REQUEST.json`。登录令牌不进入该文件。自定义 `--home` 必须在源码目录之外；验收使用临时 home，不能使用真实 Codex 安装来替代隔离测试。普通用户直接双击主入口即可，不要求先打开终端登录。
+
+登录接口的参数是可选的 `request_id` 和显式新增账号才用的 `add_account`。状态回执使用 `interaction_launcher.py --status --request-stdin` 和原请求编号，核对同一真实窗口/完成状态。远端业务返回 `authentication_required` 时查看原 `required_accounts`，通知用户选择对应身份。登录成功仅证明保存的身份通过验证，原业务仍需重新核实；未知或部分完成的写入先查询原操作回执。长期平台清单及首次发布预览保持独立确认。
 
 ## 0.3.0 独立 CI 策略
 

@@ -19,9 +19,11 @@ def clean(text):
     return text
 
 
-def stop_process(process):
+def stop_process(process, own_tree=True):
     if process.poll() is None:
-        if os.name == 'nt':
+        if not own_tree:
+            process.kill()
+        elif os.name == 'nt':
             subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'], capture_output=True, timeout=10,
                            creationflags=subprocess.CREATE_NO_WINDOW)
         else:
@@ -31,6 +33,13 @@ def stop_process(process):
     except subprocess.TimeoutExpired:
         process.kill()
         process.wait(timeout=5)
+
+
+def cli_environment():
+    return {key: value for key, value in os.environ.items() if key.upper() in {
+        'PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH',
+        'HOME', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'LANG', 'LC_ALL', 'TERM', 'COLORTERM',
+        'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS'}}
 
 
 class Runner:
@@ -43,10 +52,7 @@ class Runner:
         flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0
         process = subprocess.Popen([*self.command, *args], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, creationflags=flags, start_new_session=os.name != 'nt',
-                                   env={k: v for k, v in os.environ.items() if k.upper() in {
-                                       'PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH',
-                                       'HOME', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'LANG', 'LC_ALL', 'TERM', 'COLORTERM',
-                                       'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS'}})
+                                   env=cli_environment())
         job = ProcessJob(process) if own_tree else None
         messages = queue.Queue(maxsize=512)
         def read(stream, source):
@@ -117,7 +123,7 @@ class Runner:
         finally:
             if job:
                 job.close()
-            stop_process(process)
+            stop_process(process, own_tree=own_tree)
             process.stdout.close()
             process.stderr.close()
             for reader in readers:
@@ -135,7 +141,38 @@ class Runner:
 
     def auth(self):
         result = self.run(['login', '--status'], timeout=15, idle=15)
-        return {'signed_in': result['exit_code'] == 0, 'status': clean(result['stdout'])[:300]}
+        status = clean(result['stdout'])[:300]
+        signed_out = re.search(r'\b(?:not (?:signed|logged) in|(?:signed|logged) out|not authenticated|no (?:active )?(?:login|session|account))\b',
+                               status + '\n' + result['stderr'], re.I)
+        signed_in = result['exit_code'] == 0 and not signed_out
+        return {'signed_in': signed_in, 'status': status,
+                'state_known': bool(signed_in or signed_out), 'exit_code': result['exit_code']}
+
+    def login(self, cancelled, timeout=240):
+        """The official CLI opens its OAuth page; own only the CLI process.
+
+        No pipes are inherited by browser descendants, no OAuth text or link
+        is recorded, and cancelling never kills an existing browser/session.
+        """
+        if not self.command:
+            raise ValueError('AGY_NOT_FOUND: install the official Antigravity CLI, then reopen setup')
+        if cancelled():
+            raise ValueError('CANCELLED: stopped this login attempt')
+        flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0
+        process = subprocess.Popen([*self.command, 'login'], stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   creationflags=flags, start_new_session=os.name != 'nt', env=cli_environment())
+        deadline = time.monotonic() + timeout
+        try:
+            while process.poll() is None:
+                if cancelled():
+                    raise ValueError('CANCELLED: stopped this login attempt')
+                if time.monotonic() >= deadline:
+                    raise ValueError('LOGIN_TIMEOUT: authentication was not completed in time')
+                time.sleep(.1)
+            return {'exit_code': process.returncode}
+        finally:
+            stop_process(process, own_tree=False)
 
     def quota(self):
         try:

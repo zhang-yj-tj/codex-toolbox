@@ -1,3 +1,31 @@
+# owner-ops 0.1.7：首次 SSH 登录及后续认证兜底
+
+所有者要求账号相关插件首次安装检查并主动显示必要的本地轻量登录窗口，后续确需认证且未登录时通过同一入口兜底，已有登录直接复用。0.1.6 的后台入口只打开通常状态窗口，再需要用户打开另一个 Tk Toplevel 凭据窗口，无法保证该子窗口兼容首次非激活显示。本次保留手动管理入口，自动化的 `main.py login`、MCP `login` 与真实缺少 SSH 凭据的操作统一使用 `interaction_launcher.py`、`background_ui.py --purpose login` 和一个 BackgroundTk 根窗口。初次选择一个现有私有 SSH 设备，不要求依次录入其他设备。后续窗口绑定实际缺凭据的设备；另一个目标已有活动窗口时保持交互隔离。无私有设备清单、无已核验离线环境、DPAPI 失败或本机凭据文件无法读取时返回对应真实状态，不猜设备、强制重输或安装环境。
+
+实际最终入口检查涵盖 portable manifest、mcp.json、四份运行 Skill 及 `agents/openai.yaml`、README、main.py 工具分发/登录/手动管理及 stdio、共用启动器的安装/摘要/设备范围/回执、background_ui.py 的单根入口、ownerops/setup_ui.py 的遮罩输入/运行时核验/验证/保存/取消/队列/私有回执、ownerops/runtime.py 的离线依赖及解释器、ownerops/state.py 的 Store/DPAPI/私有清单/锁和 journal、ownerops/transport.py 的严格 SSH 和实际路由器认证、ownerops/operations.py 的预览/应用/状态、ownerops/frames.py 的 HTTP 和内嵌检查。自动窗口保留任务栏且不从子进程启动第二个 GUI。候选凭据只在用户选定设备的 SSH 严格身份验证通过后，以既有 DPAPI 格式保存并读回；密钥内容留在原文件，持久化仅保存路径/口令。取消发生在提交之前时保留原账号，已开始原子提交时等待实际结果，未知提交不冒称取消或成功。保存前核对当前 inventory 与原凭据快照，避免覆盖验证期间出现的新配置。登录回执仅含交互 ID、状态、configured 及固定错误码，绑定已登记的私有路径、home 和设备。
+
+现有 `apply_plan` 在原有锁内验证预览 hash、inventory hash 和 prepared 状态后、journal.claim 前检查该 SSH 设备的真实凭据是否存在；缺失时返回目标登录兜底且维持原操作 prepared。SSH 服务器明确拒绝已保存凭据时，读取和准备操作也调用 `main.py login --device ID --reauthenticate` 或等效 MCP 路径，验证新凭据前保留旧记录。已有 running/unknown/completed 或执行中结果未知的写入仍使用原回执，不自动弹窗、不因认证而重发；独立重新认证后先查 `operation_status`，再决定业务。主机密钥未知/变化、网络失败或 DPAPI 不可用仍按既有实际原因处理，不触发重新输入。已保存账号的 `ready` 表示本机凭据配置可读，实时认证仍以业务实际连接为准。
+
+Web 路由器认证实际代码是 `ownerops/transport.py` Router 构造函数，通过既有校验过的 HTTPS 原生 `/Action/login` 接口提交本机 Store 保存的 `login_payload`。包和私有配置的公开架构没有可核验的用户名/密码转换协议。该特殊认证保留实际原生登录方式或已有已验证的适配器；没有实现任意 Web 密码转成 login_payload，也不会把缺少此数据误导到 SSH 窗口。
+
+| ID | 最终状态及位置 | 明确决定依据 |
+|---|---|---|
+| OPS-PUBLIC-SSO-01 | 保留逐服务公网 SSO 决定，内网无 SSO；configure-gateway Skill、operations.py prepare_gateway | 既有公网逐服务 SSO 规则 |
+| OPS-DATA-01 | 保留已授权对象直接执行、未授权数据删除或扩大范围须明确选择；configure-network、maintain-servers、configure-gateway | 既有数据保护与任务范围决定 |
+| OPS-AUTH-INPUT-01 | 修改必要认证输入路径；main.py login/dispatch、background_ui.py、setup_ui.py、manage Skill 与子 Skill，首次及 SSH 缺凭据或读取/准备操作确有账号拒绝时自动显示单根遮罩窗口，正常已存凭据复用，用户在本机输入。明确设备的 reauthenticate 参数保留旧记录直至新验证保存，SSH 主机信任与 Router 特定原生协议保留 | 本次统一首装和后续登录兜底要求，包含真实 SSH 账号拒绝时重新认证；既有共享凭据、主机身份、证书/平台权限和不擅自退出换号决定 |
+| OPS-DPAPI-01 | 保留当前 Windows 用户 DPAPI、结构化恢复与不自动重输规则；state.py、setup_ui.py、main.py、所有 Skill | 既有 Issue #15 及实际宿主权限和当前用户绑定决定 |
+| OPS-MISSING-INPUT-01 | 保留必要设备/对象输入；缺清单、SSH 设备凭据引用或未准备运行环境时报告实际状态，使用本人选择的配置 | 既有实际运维目标与不猜测私有清单要求 |
+| OPS-IFRAME-01 | 保留已确认的 www 内嵌修复授权规则；configure-gateway、maintain-servers | 既有明确内嵌来源及认证边界决定 |
+| OPS-SETUP-01 | 修改登录可视化启动，离线 runtime.prepare 仍仅在明确安装请求时执行。共用启动器只使用实际已安装且摘要核实的控制器及现有运行时，手动入口仅用于真实需要 | 本次统一登录体验，以及保留显式安装、不新增依赖和不抢前台的决定 |
+| OPS-STDIN-01 | 保留长脚本传输、主机/预览绑定、原授权范围和回执不重放；operations.py、transport.py | 既有 Issue #9 与命令传输决定 |
+| OPS-STATUS-01 | 保留锁竞争只读回执、对账、未知写不重发；新增 prepared 真实缺 SSH 凭据的 claim 前检查 | 既有 Issue #19 与本次缺登录时原请求兜底决定 |
+
+最终保留两类条件式人工授权边界（公网 SSO 决定、未授权数据/范围变更）。必要凭据输入与运行环境、官方/OS 权限独立列明。新增或删除包内人工审批均为 0，未决 ID 为空。无新增第三方运行依赖、储存格式、信任策略、凭据格式或自动网络写入。全部四份运行 Skill 继续设置 `allow_implicit_invocation: true`。
+
+两份仓库规则复核：根 `AGENTS.md` 现有静默启动、受控单根 Tk、任务验收及导入审查规则已经覆盖本包修改，无需专属改动；`docs/templates/AGENTS.md` 在“账号、运维与操作边界”已同步首装轻量登录、有效账号复用、操作兜底、本机遮罩输入及实际外部认证协议限制，与本包当前能力及缺少原生 Web 密码映射的条件一致。模板改动与应用本机全局设置分别验证。
+
+专项 17 项全部通过，使用独立临时设备清单、内存凭据 Store 和合成 SSH 验证器，覆盖精确设备、首次缺凭据、已有复用、明确账号拒绝的自动兜底和独立 CLI/MCP 重新认证、网络/主机身份/DPAPI 不触发、遮罩及主线程队列、多击保护、取消后保留、提交时取消实际读回、保存结果未知时禁止换设备或重试并保留未知回执、拒绝覆盖并发变更、保存后读回、固定私有回执、prepared 不 claim 及 running/unknown/completed 不重放。原远端合成业务测试补显式合成已配置 SSH 凭据前提；静默解释器包装专项 10 项全部通过。原 40 项在受限 Windows 身份复跑为 33 通过、1 平台跳过、6 项真实 DPAPI protect 因执行身份限制报错；未修改、跳过这些真实 DPAPI 验证。完整原用户上下文测试及实际窗口映射验收由本批次独立执行记录核对。未测试真实设备登录、生产写入、真实账号或密钥、真实 Web 认证，也未进行本机安装或注册。
+
 # owner-ops 0.1.6：自动工具静默启动
 
 复核最终 manifest、stdio MCP、四份 Skill、main.py、ownerops/runtime.py 和受控 background_ui.py 入口。离线依赖准备、受当前授权触发的交互设置解释器转接及 MCP/CLI 解释器转接均使用下述首次隐藏的专用控制台，保持环境过滤、命令和 stdio。CPython 3.12 的 Windows venv 重定向器启动真实 Python 时使用创建标志 0，并仅转交标准句柄相关 startup flags。给外层 venv 重定向器单独设置 CREATE_NO_WINDOW 不能保证真实 Python 及 ensurepip 的后代静默。venv 子进程采用 CREATE_NEW_CONSOLE 与 STARTF_USESHOWWINDOW/SW_HIDE，使专用控制台从创建起隐藏并由后代继承。先创建无 pip 的 venv，再显式运行原离线 ensurepip 参数，保持 VIRTUAL_ENV、工作目录、PYTHONHOME/PYTHONPATH 清理、输出捕获和异常。受控单根 Tk 入口允许注入已核验的 BackgroundTk，普通手工界面保留。自动流程优先复用凭据和无界面工具；确需凭据输入按受控首次非激活路径或明确的手工入口处理。

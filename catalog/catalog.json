@@ -6,11 +6,11 @@
   "plugins": [
     {
       "id": "lhomedesk-debug",
-      "version": "0.1.2",
+      "version": "0.1.3",
       "title": "LHomeDesk 远程调试（实验版）",
       "description": "双激活入口内网优先、不可达时公网SSO，配合本机完整版审批后SSH调试与只读画面；三小时无真实消息自动断开。",
       "path": "plugins/lhomedesk-debug",
-      "sha256": "ba4186540c6600d24733e1667a4d66deb745b797bc7abb5b7efd89e8214891c1",
+      "sha256": "604a3ce4066390d01d0cc9c7dac07a3b66a5b6586faa99f2d700d83e3881dd14",
       "platforms": [
         "windows"
       ],
@@ -30,11 +30,11 @@
     },
     {
       "id": "git-publisher",
-      "version": "0.3.2",
+      "version": "0.3.3",
       "title": "我的 Git 发布器",
       "description": "独立GitHub/Gogs发布与仓库查重，Issue、PR、分支与Release；维护项目默认关闭独立CI自动触发，保留手动校验。",
       "path": "plugins/git-publisher",
-      "sha256": "36a7eb8d7bdc8a314079c39dcd4afb76c142ee5ef09647f9f5cbe40b468f36c4",
+      "sha256": "9ff758c76001188f01310551f0599fdf953962b23425cf68f9d437260ec2b854",
       "platforms": [
         "windows"
       ],
@@ -42,11 +42,11 @@
     },
     {
       "id": "antigravity-bridge",
-      "version": "0.1.7",
+      "version": "0.1.8",
       "title": "反重力协作中枢",
       "description": "官方反重力CLI登录、消息与共享文件、插件管理、额度和防卡死；复用用户全信任交接授权，不重复审批；保留真实无头权限限制，使用范围由用户决定。",
       "path": "plugins/antigravity-bridge",
-      "sha256": "95ddf80006ad3a0be10c9656eab7e15815158a3ad9a4b7a745e2f614d0afade0",
+      "sha256": "41aa9cc8994ec87bf186e69679fdadf0444c67b0c4a19666fe0a87ea645bc04c",
       "platforms": [
         "windows"
       ],
@@ -54,11 +54,11 @@
     },
     {
       "id": "toolbox-manager",
-      "version": "0.3.5",
+      "version": "0.3.6",
       "title": "工具库管理器",
       "description": "查询、安装及更新Codex插件、可选反重力插件，管理AGENTS.md比较合并、显式应用及原文备份，区分原生登记和依赖就绪。",
       "path": "plugins/toolbox-manager",
-      "sha256": "80e58648507a98744b9dee55b4a4af28aa075f5553f0915fa9916f6e7e3d0c49",
+      "sha256": "148112e6637b2b52e907d330177d839658fb90909a0588c40784413c77bc3a56",
       "platforms": [
         "windows",
         "linux",
@@ -68,11 +68,11 @@
     },
     {
       "id": "plugin-importer",
-      "version": "0.3.7",
+      "version": "0.3.8",
       "title": "插件导入与改造",
       "description": "审查导入及修复插件，每次检查并同步仓库AGENTS.md；复用Git发布器维护详细Issue，原场景验证后关闭。",
       "path": "plugins/plugin-importer",
-      "sha256": "f25b1fdc9ff338ff5faef5534065f68fd8283ba26109e8a6d05e405ebb0a05fc",
+      "sha256": "a064aba4b6814770d8773d86b93b94e763258ca41ad680603b949d0c118274e1",
       "platforms": [
         "windows",
         "linux",
@@ -126,11 +126,11 @@
     },
     {
       "id": "chaoxing-toolbox",
-      "version": "0.4.5",
+      "version": "0.4.6",
       "title": "超星融合工具箱（实验版）",
       "description": "教师/学生共享账号；仅必要认证前台，完成后服务自动无头；课程作业批阅、草稿和确认后提交，手动退出换号。",
       "path": "plugins/chaoxing-toolbox",
-      "sha256": "e39f6088a8875e963440c4d91f3df224801fadfb13bc8398694f58f79f61b7cc",
+      "sha256": "affd82e7e718ac2319f681dc2b434b3fa5d500a168b562c5c4b44a3e2b8f611b",
       "platforms": [
         "windows",
         "linux",
@@ -214,11 +214,11 @@
     },
     {
       "id": "owner-ops",
-      "version": "0.1.6",
+      "version": "0.1.7",
       "title": "我的运维工具箱（实验版）",
       "description": "个人设备与服务盘点、共享加密凭据、SSH 运维、原生分流监控/转发、双入口代理、SSO 及 iframe 维护。",
       "path": "plugins/owner-ops",
-      "sha256": "8446bbfe2a6565a568062b70270dffedf469edb29a68d11f03587685e0c68fca",
+      "sha256": "d0105875c0b8aaf903eb457f81b3efc27a9d108817d4483e3d232a7ea0691a7e",
       "platforms": [
         "windows"
       ],
@@ -226,11 +226,11 @@
     },
     {
       "id": "robot-messages",
-      "version": "0.1.4",
+      "version": "0.1.5",
       "title": "我的消息机器人",
       "description": "自建邮件附件与短信发送、消息查询、共享加密SSO登录及发送去重；公网按需认证。",
       "path": "plugins/robot-messages",
-      "sha256": "350957a233afe6327518de5f083ab90e9994c3667a7ff65347e5dce73c5dad55",
+      "sha256": "a8fe54486ac6d3db8133e76bd55f65e97fd981eacce14d420d1886cf41cf8af3",
       "platforms": [
         "windows"
       ],

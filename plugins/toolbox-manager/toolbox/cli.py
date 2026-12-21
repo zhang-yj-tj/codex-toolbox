@@ -32,6 +32,10 @@ def parser(antigravity_available=None):
         root.add_argument("--resource-repo", type=Path, help="Antigravity resource checkout or reviewed immutable snapshot")
         root.add_argument("--bridge-home", type=Path, help="Explicit Antigravity bridge state for isolated tests; default reuses existing login/configuration")
     commands = root.add_subparsers(dest="command")
+    login = commands.add_parser("login", help="Open a verified installed plugin's nonactivating local login window")
+    login.add_argument("plugin", choices=["antigravity-bridge", "plugin-importer", "git-publisher", "owner-ops"])
+    login.add_argument("--request-id", help="Stable interaction request; inspect before retrying an unknown result")
+    login.add_argument("--device", help="Operations only: exact device ID from the private inventory")
     agents = commands.add_parser("agents", help="Compare and explicitly manage the global AGENTS.md")
     agents_actions = agents.add_subparsers(dest="agents_action", required=True)
     agents_actions.add_parser("status", help="Read source and local file state")
@@ -108,6 +112,8 @@ def dispatch(args):
         raise ToolboxError("This command is Codex-specific and is not supported for Antigravity")
     manager = Manager(args.repo, args.home)
     command = args.command
+    if command == "login":
+        return manager.login(args.plugin, args.request_id, args.device)
     if command == "list":
         return manager.list(args.query)
     if command == "validate":

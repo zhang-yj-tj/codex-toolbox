@@ -5,10 +5,12 @@ import base64
 import ctypes
 import json
 import os
+import queue
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import urllib.error
 import urllib.request
 
@@ -22,6 +24,22 @@ BRANCH = "main"
 
 class AuthenticationFailed(ValueError):
     pass
+
+
+class CredentialSetupError(ValueError):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+class InteractionRequired(CredentialSetupError):
+    def __init__(self):
+        super().__init__('INTERACTION_REQUIRED', 'INTERACTION_REQUIRED: use the supported background login window, or run setup --interactive manually. No window was opened.')
+
+
+class CredentialSetupCancelled(CredentialSetupError):
+    def __init__(self):
+        super().__init__('CANCELLED', 'Credential setup cancelled; nothing was saved')
 
 
 def protect(data, decrypt=False, source=SOURCE):
@@ -78,7 +96,7 @@ class Store:
             return body["password"]
         raise ValueError("Could not unlock this account's Gogs credential; the existing file was preserved")
 
-    def save(self,password):
+    def save(self,password, *, commit=None):
         data = b"CTB1" + protect(json.dumps({"source":SOURCE,"username":USERNAME,"password":password}).encode())
         self.path.parent.mkdir(parents=True,exist_ok=True)
         fd,temporary = tempfile.mkstemp(prefix=".gogs-",dir=self.path.parent)
@@ -87,7 +105,12 @@ class Store:
                 stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(temporary,self.path)
+            if commit is None:
+                os.replace(temporary,self.path)
+            else:
+                # A cancellable GUI may withdraw permission until the atomic
+                # replacement starts. The encrypted temporary file is then removed.
+                commit(temporary,self.path)
         finally:
             if Path(temporary).exists():
                 Path(temporary).unlink()
@@ -124,45 +147,244 @@ def check_password(password):
         raise ValueError("Gogs authentication check unavailable; saved credential was not changed") from None
 
 
-def prompt_password(*, root_factory=None):
-    if root_factory is None and not (sys.stdin and sys.stdin.isatty()):
-        raise ValueError('INTERACTION_REQUIRED: use background_ui.py through verified windows-cowork, or run setup --interactive manually. No window was opened.')
+class PasswordAttempt:
+    """Worker owns secret verification and storage. Only the main thread owns Tk."""
+
+    def __init__(self, store, verify):
+        self.store = store
+        self.verify = verify
+        self.events = queue.SimpleQueue()
+        self.lock = threading.Lock()
+        self.phase = 'idle'
+
+    def begin(self, password):
+        with self.lock:
+            if self.phase != 'idle' or not password:
+                return False
+            self.phase = 'verifying'
+        threading.Thread(target=self._run, args=(password,), daemon=True).start()
+        return True
+
+    def cancel(self):
+        with self.lock:
+            if self.phase in ('committing', 'completed'):
+                return False
+            self.phase = 'cancelled'
+            return True
+
+    def _commit(self, temporary, destination):
+        with self.lock:
+            if self.phase == 'cancelled':
+                return
+            self.phase = 'committing'
+        os.replace(temporary, destination)
+
+    def _run(self, password):
+        try:
+            self.verify(password)
+        except AuthenticationFailed:
+            self._error('AUTHENTICATION_REJECTED')
+            return
+        except Exception:
+            self._error('AUTHENTICATION_CHECK_UNAVAILABLE')
+            return
+        try:
+            with self.lock:
+                if self.phase == 'cancelled':
+                    return
+                self.phase = 'saving'
+                self.events.put(('saving', None))
+            self.store.save(password, commit=self._commit)
+        except Exception:
+            self._error('CREDENTIAL_SAVE_FAILED')
+            return
+        with self.lock:
+            if self.phase != 'cancelled':
+                self.phase = 'completed'
+                self.events.put(('completed', None))
+
+    def _error(self, code):
+        with self.lock:
+            if self.phase != 'cancelled':
+                self.phase = 'idle'
+                self.events.put(('error', code))
+
+
+def prompt_password(store=None, *, verify=check_password, root_factory=None, on_state=None):
+    if root_factory is None:
+        raise InteractionRequired()
+    if store is None:
+        raise ValueError('Credential storage must be selected before opening the password window')
+    attempt = PasswordAttempt(store, verify)
+    root = None
+    result = None
+    poll_id = None
+    close_timeout = None
+    busy = False
     try:
         import tkinter as tk
         from tkinter import ttk
-        root = (root_factory or tk.Tk)()
-        root.title('Gogs 首次凭据设置')
-        root.geometry('680x230')
-        frame = ttk.Frame(root, padding=16)
+        root = root_factory()
+        root.title('Gogs 账号验证')
+        frame = ttk.Frame(root, padding=18)
         frame.pack(fill='both', expand=True)
-        ttk.Label(frame, text=f'市场：{SOURCE}\n用户名：{USERNAME}\n密码仅在本机加密保存，不发送到聊天。', wraplength=640).pack(anchor='w')
+        frame.columnconfigure(0, weight=1)
+        ttk.Label(frame, text='服务器：git.home.zhangyjfile.top:8088').grid(row=0, column=0, columnspan=2, sticky='w')
+        ttk.Label(frame, text=f'账号：{USERNAME}').grid(row=1, column=0, columnspan=2, sticky='w', pady=(5, 12))
+        ttk.Label(frame, text='Gogs 密码').grid(row=2, column=0, columnspan=2, sticky='w')
         secret = tk.StringVar(master=root)
-        ttk.Entry(frame, textvariable=secret, show='*').pack(fill='x', pady=12)
-        result = []
-        def accept():
-            if secret.get():
-                result.append(secret.get())
-                secret.set('')
-                root.destroy()
-        ttk.Button(frame, text='保存并验证', command=accept).pack(anchor='e')
+        entry = ttk.Entry(frame, textvariable=secret, show='*', width=42)
+        entry.grid(row=3, column=0, columnspan=2, sticky='ew', pady=(4, 9))
+        status = tk.StringVar(master=root, value='密码仅在本机加密保存。')
+        ttk.Label(frame, textvariable=status, wraplength=420).grid(row=4, column=0, columnspan=2, sticky='w', pady=(0, 12))
+        buttons = ttk.Frame(frame)
+        buttons.grid(row=5, column=0, columnspan=2, sticky='e')
+
+        def finish(value):
+            nonlocal result
+            result = value
+            secret.set('')
+            if poll_id is not None:
+                root.after_cancel(poll_id)
+            if close_timeout is not None:
+                root.after_cancel(close_timeout)
+            if on_state:
+                if isinstance(value, CredentialSetupCancelled):
+                    terminal = {'state': 'cancelled', 'configured': False}
+                elif isinstance(value, CredentialSetupError):
+                    terminal = {'state': 'failed', 'configured': False, 'error_code': value.code}
+                else:
+                    terminal = {'state': 'completed', 'configured': True}
+                try:
+                    # Publish while the verified window still exists, so its
+                    # disappearance cannot race ahead of the final receipt.
+                    on_state(terminal)
+                except Exception:
+                    # The adapter will try the same final receipt after return.
+                    pass
+            root.destroy()
+
+        def accept(event=None):
+            nonlocal busy
+            if busy:
+                return
+            password = secret.get()
+            if not password:
+                return
+            if attempt.begin(password):
+                busy = True
+                entry.state(['disabled'])
+                confirm.state(['disabled'])
+                status.set('正在验证账号，请稍候…')
+
+        def close_unknown():
+            finish(CredentialSetupError('COMMIT_OUTCOME_UNKNOWN', 'Credential write outcome is unknown; check the existing encrypted credential before retrying'))
+
+        def cancel(event=None):
+            nonlocal close_timeout
+            if attempt.cancel():
+                finish(CredentialSetupCancelled())
+            elif close_timeout is None:
+                status.set('正在完成加密写入，请稍候…')
+                cancel_button.state(['disabled'])
+                # The atomic file replacement has already begun. Do not claim
+                # cancellation, and do not trap the user in a stalled window.
+                close_timeout = root.after(5000, close_unknown)
+
+        def drain():
+            nonlocal poll_id, close_timeout, busy
+            poll_id = None
+            messages = {
+                'AUTHENTICATION_REJECTED': '密码验证失败，请重新输入。',
+                'AUTHENTICATION_CHECK_UNAVAILABLE': '无法验证账号，请检查网络或服务器权限，再重试。已有凭据已保留。',
+                'CREDENTIAL_SAVE_FAILED': '加密保存失败，请检查本机权限，再重试。已有凭据已保留。',
+            }
+            while True:
+                try:
+                    event, code = attempt.events.get_nowait()
+                except queue.Empty:
+                    break
+                if event == 'completed':
+                    finish({'configured': True, 'reused': False, 'username': USERNAME, 'source': SOURCE})
+                    return
+                if event == 'saving':
+                    status.set('账号验证成功，正在加密保存…')
+                if event == 'error':
+                    if close_timeout is not None:
+                        root.after_cancel(close_timeout)
+                        close_timeout = None
+                        finish(CredentialSetupCancelled())
+                        return
+                    status.set(messages[code])
+                    if code == 'AUTHENTICATION_REJECTED':
+                        secret.set('')
+                    # A network/storage problem does not imply a wrong password.
+                    busy = False
+                    entry.state(['!disabled'])
+                    confirm.state(['!disabled'])
+                    if on_state:
+                        on_state({'state': 'shown', 'configured': False, 'error_code': code})
+            poll_id = root.after(50, drain)
+
+        def ready():
+            if on_state:
+                on_state({'state': 'shown', 'configured': False})
+
+        def callback_error(*unused):
+            attempt.cancel()
+            finish(CredentialSetupError('WINDOW_UNAVAILABLE', 'Password window unavailable; no credential is printed'))
+
+        confirm = ttk.Button(buttons, text='确认', command=accept)
+        confirm.pack(side='left', padx=(0, 8))
+        cancel_button = ttk.Button(buttons, text='取消', command=cancel)
+        cancel_button.pack(side='left')
+        root.geometry('480x280')
+        root.minsize(440, 255)
+        root.protocol('WM_DELETE_WINDOW', cancel)
+        root.bind('<Return>', accept)
+        root.bind('<Escape>', cancel)
+        root.report_callback_exception = callback_error
+        # Timers are dispatched in the mainloop, after BackgroundTk has
+        # successfully shown its verified native host; update_idletasks does
+        # not run this first-show callback.
+        root.after(0, ready)
+        poll_id = root.after(50, drain)
         root.mainloop()
-        password = result[0] if result else None
     except Exception:
-        raise ValueError('Password window unavailable; use the supported local setup entry. Do not send passwords in chat or command arguments') from None
-    if not password:
-        raise ValueError('Credential setup cancelled; nothing was saved')
-    return password
+        attempt.cancel()
+        if root is not None:
+            try:
+                root.destroy()
+            except Exception:
+                pass
+        raise CredentialSetupError('WINDOW_UNAVAILABLE', 'Password window unavailable; use the supported local setup entry. Do not send passwords in chat or command arguments') from None
+    if isinstance(result, CredentialSetupError):
+        raise result
+    if result is None:
+        attempt.cancel()
+        raise CredentialSetupCancelled()
+    return result
 
 
-def setup(store,prompt=prompt_password,verify=check_password):
-    previous = store.load()
+def setup(store,prompt=None,verify=check_password,*,root_factory=None,on_state=None):
+    try:
+        previous = store.load()
+    except Exception:
+        raise CredentialSetupError('CREDENTIAL_LOAD_FAILED', 'Could not unlock the existing Gogs credential; the existing file was preserved') from None
     if previous:
         try:
             verify(previous)
             return {"configured":True,"reused":True,"username":USERNAME,"source":SOURCE}
         except AuthenticationFailed:
             pass  # User asked for setup; an invalid password is a request for missing authentication input.
+        except Exception:
+            raise CredentialSetupError('AUTHENTICATION_CHECK_UNAVAILABLE', 'Gogs authentication check unavailable; saved credential was not changed') from None
+    if prompt is None:
+        return prompt_password(store, verify=verify, root_factory=root_factory, on_state=on_state)
+    # Preserve the explicitly injected, non-GUI prompt used by existing callers.
     password = prompt()
+    if not password:
+        raise CredentialSetupCancelled()
     verify(password)
     store.save(password)
     return {"configured":True,"reused":False,"username":USERNAME,"source":SOURCE}
@@ -208,9 +430,26 @@ def publish(repo,platforms=None):
     return publisher_bridge.invoke('publish_marketplace',args,repo=repo)
 
 
+def visual_login(store, request_id=None):
+    """Reuse valid credentials or launch the packaged, verified background dialog."""
+    try:
+        result = setup(store)
+    except InteractionRequired:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('importer_owned_login_launcher',
+                    Path(__file__).resolve().with_name('interaction_launcher.py'))
+        launcher = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(launcher)
+        return launcher.launch(purpose='login', credential_file=store.path, request_id=request_id)
+    except CredentialSetupError as exc:
+        return {'state': 'failed', 'window_requested': False, 'window_opened': False,
+                'error_code': exc.code}
+    return {**result, 'state': 'ready', 'window_requested': False, 'window_opened': False}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action",choices=["setup","status","publish","feedback"],nargs="?",default="setup")
+    parser.add_argument("action",choices=["setup","login","status","publish","feedback"],nargs="?",default="setup")
     parser.add_argument("feedback_action",nargs="?",choices=["draft","preview","list","check","submit","sync","update","prepare-close","close"])
     parser.add_argument("--repo",type=Path)
     parser.add_argument("--platform",action="append",help="Explicit publication subset only; repeat for several configured platforms")
@@ -220,6 +459,7 @@ def main():
     parser.add_argument("--id",dest="report_id")
     parser.add_argument("--confirm",help="Optional legacy integrity digest; Issue submission/verified closure no longer needs human approval")
     parser.add_argument("--interactive",action="store_true",help="Manual local setup window only; automated callers use background_ui.py")
+    parser.add_argument("--request-id",help="Stable local login interaction; inspect unknown results before retrying")
     args = parser.parse_args()
     if args.action == "feedback":
         return feedback_command(args)
@@ -229,9 +469,16 @@ def main():
     if args.action == "setup":
         import publisher_bridge
         dependency=publisher_bridge.bootstrap(args.repo) if not args.credential_file else {'isolated_setup':True,'installation_not_requested':True}
-        result = setup(store, prompt=lambda: prompt_password(root_factory=__import__("tkinter").Tk)) if args.interactive or len(sys.argv)==1 else setup(store)
+        manual = args.interactive or (len(sys.argv)==1 and sys.stdin and sys.stdin.isatty())
+        result = setup(store, root_factory=__import__("tkinter").Tk) if manual else visual_login(store,args.request_id)
         if not args.credential_file:
-            result['git_publisher']=dependency;result['shared_login']=publisher_bridge.invoke('reuse_importer_login',{},repo=args.repo)
+            result['git_publisher']=dependency
+            if result.get('configured') is True:
+                result['shared_login']=publisher_bridge.invoke('reuse_importer_login',{},repo=args.repo)
+            else:
+                result['shared_login']={'state':'pending_local_login','password_requested_again':False}
+    elif args.action == "login":
+        result = visual_login(store,args.request_id)
     elif args.action == "status":
         result = {"configured":store.load() is not None,"username":USERNAME,"source":SOURCE}
     else:
@@ -293,7 +540,11 @@ if __name__ == "__main__":
         main()
     except Exception as exc:
         message = str(exc) if isinstance(exc,ValueError) else "Setup/publish failed. Verify the Gogs destination, account and local runtime; no credential is printed."
-        print(json.dumps({"ok":False,"error":message}))
+        interaction=getattr(exc,'result',None)
+        if isinstance(interaction,dict) and interaction.get('state')=='authentication_required':
+            print(json.dumps({"ok":False,**interaction},ensure_ascii=False))
+        else:
+            print(json.dumps({"ok":False,"error":message}))
         pause_for_desktop()
         raise SystemExit(1)
     else:

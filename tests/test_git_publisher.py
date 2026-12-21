@@ -86,7 +86,6 @@ class PublisherTests(unittest.TestCase):
   self.assertEqual(self.engine.sync(str(self.project))['state'],'published')
   self.assertTrue(all(repo['private'] is True for repo in self.host.repos.values()))
  def test_double_click_main_opens_settings_without_login_or_network(self):
-  import tkinter as tk
   sys.path.insert(0,str(ROOT/'plugins/windows-cowork'))
   from cowork.tk_host import BackgroundTk
   from publisher.ui import gui
@@ -98,13 +97,16 @@ class PublisherTests(unittest.TestCase):
     while pending:
      widget=pending.pop();pending.extend(widget.winfo_children())
      if widget.winfo_class() in ('TEntry','TCombobox'):fields.append(widget)
-    self.assertEqual(len(fields),3)
-    self.assertTrue(all(widget.winfo_parent()==str(widget.pack_info()['in']) for widget in fields),'Each login field must be a child of its layout row, not a sibling covered by that row')
+    self.assertEqual(len(fields),4)
+    self.assertTrue(all(widget.winfo_parent()==str(widget.grid_info()['in']) for widget in fields),'Each login field must belong to the real form layout')
+    self.assertEqual(sum(widget.winfo_class()=='TCombobox' for widget in fields),2)
+    self.assertEqual(sum(widget.winfo_class()=='TEntry' and widget.cget('show')=='*' for widget in fields),1)
+    self.assertLessEqual(root._explicit_size[0],560);self.assertLessEqual(root._explicit_size[1],400)
    finally:root.destroy()
   # Construct the real widgets without raw Tk's first-wrapper activation or
   # showing a test settings window on the user's input desktop.
-  with patch.object(BackgroundTk,'mainloop',finish),patch.object(tk,'Tk',BackgroundTk):gui(self.home)
-  self.assertTrue(observed);self.assertIn('多平台登录',observed[0])
+  with patch.object(BackgroundTk,'mainloop',finish),patch('publisher.ui.Client',side_effect=AssertionError('Opening settings must not authenticate')):gui(self.home,root_factory=BackgroundTk)
+  self.assertTrue(observed);self.assertIn('账号登录',observed[0])
  def test_live_schema_defaults_do_not_become_public_credentials(self):
   database=self.project/'app.db'
   with closing(sqlite3.connect(database)) as db:db.execute("CREATE TABLE users(id INTEGER PRIMARY KEY, password TEXT DEFAULT 'private-default-secret')");db.commit()

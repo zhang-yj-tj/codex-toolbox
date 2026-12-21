@@ -1,3 +1,20 @@
+# toolbox-manager 0.3.6 首装登录与现成本机交互入口
+
+所有者要求修复 #35/#36，并明确所有账号型插件首次安装即登录、确实缺认证时后续兜底、有效身份复用。实际追踪 manifest/onboarding Skill、CLI/GUI、Manager.install/register/原生核验、四个账号插件和共用启动器。只有原生注册成功、实际已启用包及固定安装路径/完整摘要核验后，才在安装写锁外调用登录入口；prepare-only、列表、doctor、verify不偷偷弹窗。安装成功与登录未完成分别报告。当前四个本机账号包有直接入口；官方网页登录包按其实际安装 Skill 的既有认证入口完成，不发明密码协议。
+
+| ID | 最终处理与依据 |
+|---|---|
+| MANAGE-LOGIN-01 | 按本次明确要求增加首装和登录按钮/CLI。先读有效状态，必要时才显示；用户在本机输入为必要信息，无新增总审批。 |
+| MANAGE-LOGIN-DEPENDENCY-01 | 导入器自己的 Git 依赖不另开 PAT 窗，保留原共享凭据引用；显式安装发布器仍正常引导其账号。 |
+| MANAGE-LOGIN-RECEIPT-01 | 真实窗口、账号可用与业务执行分别读回，UI回执不是账号证明；不永久复用已结束请求，新交互由当前活动窗口去重，未知不重放。 |
+| MANAGE-LOGIN-IDENTITY-01 | 只执行已核验的实际原生账号包，拒绝目录重定向、修改摘要、未登记/未启用或旧版本无入口；桌面MCP未暴露可用同一已装控制器，不自动补装或改用前台。 |
+| MANAGE-INSTALL-01 / MANAGE-MIGRATION-01 / MANAGE-CAPTURE-01 / MANAGE-BROWSER-01 / MANAGE-BROWSER-VERIFY-01 | 原目标安装、迁移、抓包、浏览器扩展及验证条件保留。 |
+| MANAGE-QUEUE-01 / MANAGE-RECOVERY-01 / MANAGE-AGY-OPTIONAL-01 / MANAGE-AGY-WRITE-01 / MANAGE-AGY-AUTH-01 / MANAGE-AGY-CHECK-01 / MANAGE-AGENTS-APPLY-01 | 原锁、恢复、可选反重力及AGENTS显式应用条件保留；登录不扩展业务目标、账号或写权限。 |
+
+新增包内人工审批0，删除0，未决0。平台登录、OAuth/SSO/MFA/UAC及宿主真实机制保留；既有业务写入或账号切换确认不被移除。运行Skill仍允许自动调用。根 AGENTS.md：本批需修改，已补统一认证入口与执行验证规范；docs/templates/AGENTS.md：本批需修改，已补首装/后续认证兜底和本机遮罩输入。模板应用到实际全局文件须走本次已授权的管理器合并/备份，不因市场更新默认覆盖。
+
+定向测试覆盖真实原生身份和摘要门、未注册不启动、固定安全参数和UTF-8、超时未知不重放、错误/秘密过滤、旧入口不可用、依赖登录窗抑制及当前交互请求范围。四个候选GUI由已安装Windows CoWork后台现场验收，使用虚构认证；共用启动器原字节在隔离宿主通过真实控制器与映射/回执/释放链路。没有实际登录第三方账号、SSH设备或更新本机安装；原始Provider认证与客户端热加载未验收。本批完整回归、目录锁及发布结果另行记录。
+
 # toolbox-manager 0.3.5 隔离浏览器首次扩展配置引导
 
 所有者要求隔离浏览器首次安装时提示配置扩展、可以选择常用浏览器，扩展安装后自动接入。复核实际 `plugin.json` → `skills/manage-toolbox/SKILL.md` 和 operations 引用 → `main.py` → `toolbox/cli.py`、`gui.py`、`manager.py`。管理器仅在 install/update/register 的原生登记流程结束后和 verify 时检查隔离浏览器组件。实际原生身份、启用状态、指定 Git 来源、版本、缓存路径及完整摘要全部匹配，且拒绝目录链接或联接后，才在安装锁外用无窗口进程运行固定只读命令 `main.py --json onboarding-status`。旧版、异常、未配置或配置不完整时返回相应状态，CLI 返回部分完成。精确匹配的既有安装复用后重新读取状态，prepare-only、plan、list、doctor 不执行组件代码。

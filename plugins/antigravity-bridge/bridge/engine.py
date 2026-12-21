@@ -236,7 +236,10 @@ class Engine:
                 value['state'] = 'stopped_budget'
                 self.store.save_task(value)
                 return self.view(value)
-            if not self.runner.auth()['signed_in']:
+            authentication = self.runner.auth()
+            if authentication.get('signed_in') is None or authentication.get('state_known', True) is False:
+                raise ValueError('AUTH_STATUS_UNAVAILABLE: preserve the current login; no task was started')
+            if not authentication['signed_in']:
                 raise ValueError('LOGIN_REQUIRED: open the visual setup window; do not ask for a password in chat')
             quota = quota_policy(self.runner.quota(), model)
             value['quota'] = quota

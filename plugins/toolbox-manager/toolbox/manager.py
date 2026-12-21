@@ -123,7 +123,7 @@ class Manager:
                 if expected and expected != digest:
                     raise ToolboxError(f"Shared service conflict: {service_id} is pinned by {other_id}. Coordinated upgrades are not supported in v1.")
 
-    def install(self, plugin_id, register=True):
+    def install(self, plugin_id, register=True, *, interactive_onboarding=True):
         plugin_id = identifier(plugin_id)
         # Hashing every package is read-only and can be slow on Windows disks.
         # Keep it outside the mutation queue; _stage rechecks every selected
@@ -187,7 +187,24 @@ class Manager:
             self._add_capture_registration_readiness(registration)
         elif plugin_id == "isolated-browser" and register:
             self._add_browser_registration_onboarding(registration)
+        elif plugin_id in {"antigravity-bridge", "plugin-importer", "git-publisher", "owner-ops"} and register and interactive_onboarding:
+            self._add_login_registration_onboarding(registration, plugin_id)
         return result
+
+    def login(self, plugin_id, request_id=None, device=None):
+        from .login import onboarding
+        return onboarding(self, identifier(plugin_id), request_id, device)
+
+    def _add_login_registration_onboarding(self, registration, plugin_id="antigravity-bridge"):
+        if registration.get("status") != "registered":
+            registration["login_onboarding"] = {"state": "native_unverified", "window_opened": False}
+            return
+        try:
+            registration["login_onboarding"] = self.login(plugin_id)
+        except (ToolboxError, OSError, ValueError):
+            # Successful installation remains successful when onboarding needs attention.
+            registration["login_onboarding"] = {"state": "interaction_required", "window_opened": False,
+                                                  "error_code": "LOGIN_READINESS_UNAVAILABLE"}
 
     def _codex(self, arguments):
         executable = shutil.which("codex")
@@ -318,7 +335,7 @@ class Manager:
             codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser().resolve()
             relative = f"plugins/cache/{MARKET}/{plugin_id}/{prepared['version']}"
             cache = inside(codex_home, relative)
-            if plugin_id in {"network-capture", "isolated-browser"}:
+            if plugin_id in {"network-capture", "isolated-browser", "antigravity-bridge", "plugin-importer", "git-publisher", "owner-ops"}:
                 # This cache will be used to execute a component-specific
                 # command. Refuse redirected cache directories even when
                 # their destination remains inside CODEX_HOME.
@@ -600,6 +617,8 @@ class Manager:
             self._add_capture_registration_readiness(result)
         elif plugin_id == "isolated-browser":
             self._add_browser_registration_onboarding(result)
+        elif plugin_id in {"antigravity-bridge", "plugin-importer", "git-publisher", "owner-ops"}:
+            self._add_login_registration_onboarding(result, plugin_id)
         return result
 
     def service(self, action, service_id):

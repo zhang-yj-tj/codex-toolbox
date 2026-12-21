@@ -23,7 +23,7 @@ create_task传用户本次完整原文original_request及简短objective；后�
 
 ## 任务接口
 
-1. health/account_status检查运行环境及登录；首次安装或缺登录用manage-antigravity，已有账号直接复用。
+1. health/account_status 检查运行环境及登录。首次安装应由安装引导使用 manage-antigravity 检查官方账号并在缺登录时显示轻量窗口；后续启动任务发现确需登录时，用同一入口兜底。已登录账号直接复用。用户在官方浏览器完成授权，按官方状态读回确认后继续原任务；登录窗口不会自动重放任务。
 2. create_task使用稳定request_id和当前session_id，同一请求沿用同一任务。此步骤只交接文件，不调用模型。可用plugins指定已安装Skill命令，先读取真实插件列表核对名称；消息点名和实际执行证据分别报告。
 3. 用户所选调用范围明确后start_task。context支持auto/reuse/new，只能续接当前任务自己的conversation_id，不能使用全局continue。工具没有kind、领域白名单或任务分类接口；简单问答、后端、媒体或文档等都可作为用户选定的任务输入。
 4. commands 必须是含全部参数和引号的完整字面命令，单条最多16384字符；python、node或powershell等程序名不能代替带参数的命令。插件转义并锚定整行；mcp_tools 只接受已独立确认的 server/tool，官方规则作用于工具级，不能限定参数。仅 capability_requests_path 中 can_grant_exactly=true 且确在任务授权内的命令可复制到下一轮 commands；该标记只表示能按字面匹配，执行前先核对实际状态和失败原因。MCP_HEADLESS_AUTHORIZATION_UNAVAILABLE 表示官方无头调用无法交互授权，当前回执没有可安全采用的精确 MCP 请求。capability_status.observed_failed_tools 仅列出观察到的失败工具名和步骤，不能通过拆分工具名推测 server/tool、编造参数或重复被拒调用。禁止全局通配、skip-permissions 和修改全局权限。

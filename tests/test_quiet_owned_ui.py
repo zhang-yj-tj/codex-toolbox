@@ -18,15 +18,16 @@ def entry(name):
     return module
 
 class QuietOwnedUITests(unittest.TestCase):
-    def test_antigravity_setup_configures_shared_folder_without_opening_ui(self):
+    def test_antigravity_setup_without_cli_does_not_launch_a_raw_window(self):
         module = entry('antigravity-bridge')
-        with tempfile.TemporaryDirectory() as tmp, patch('subprocess.Popen', side_effect=AssertionError('No automatic GUI/CLI launch')):
+        with tempfile.TemporaryDirectory() as tmp, patch('subprocess.Popen', side_effect=AssertionError('No raw GUI/CLI launch')), \
+                patch.object(module, 'probe_account', return_value={'state':'cli_unavailable','signed_in':None,'cli_available':False}):
             home, shared = Path(tmp) / 'private', Path(tmp) / 'shared'
             result = module.dispatch(home, 'setup', {'shared_dir': str(shared)})
             self.assertTrue(result['configured'])
             self.assertTrue(shared.is_dir())
             self.assertFalse(result['window_opened'])
-            self.assertEqual(result['state'], 'interaction_required')
+            self.assertEqual(result['state'], 'cli_unavailable')
             self.assertTrue(Path(result['entry']).is_file())
 
     def test_isolated_setup_returns_conversation_instructions_without_process(self):
@@ -43,11 +44,16 @@ class QuietOwnedUITests(unittest.TestCase):
         entry('git-publisher')
         from publisher.ui import open_login
         from publisher.state import Store
-        with tempfile.TemporaryDirectory() as tmp, patch('subprocess.Popen', side_effect=AssertionError('No raw Tk launch')):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        launch = Mock(return_value={'state':'interaction_required','window_opened':False,'error_code':'CONTROLLER_NOT_INSTALLED'})
+        with tempfile.TemporaryDirectory() as tmp, patch('subprocess.Popen', side_effect=AssertionError('No raw Tk launch')), \
+                patch('publisher.ui.load_launcher', return_value=SimpleNamespace(launch=launch)):
             result = open_login(Path(tmp))
             self.assertEqual(result['state'], 'interaction_required')
             self.assertFalse(result['window_opened'])
             self.assertNotEqual(Store(tmp).load('login', {}).get('state'), 'open')
+        launch.assert_called_once()
 
     def test_importer_missing_password_in_automation_never_creates_a_tk_root(self):
         module = entry('plugin-importer')

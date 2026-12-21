@@ -1,120 +1,274 @@
 """Native visual onboarding; official OAuth owns and stores authentication."""
 import json
+import queue
 import threading
 import tkinter as tk
 from tkinter import filedialog, ttk
 
 from .engine import Engine
+from .login import attempt_login, probe_account
 from .state import lock
 from .cli import clean
 
 
-def window(home, shared_dir=None, login_now=False, smoke=False, *, root_factory=None):
+ACCOUNT_LABELS = {
+    'signed_in': '已登录，可使用反重力',
+    'signed_out': '尚未登录反重力',
+    'unknown': '暂未确认登录状态',
+    'cli_unavailable': '未找到官方反重力 CLI',
+}
+ACCOUNT_MESSAGES = {
+    'signed_in': '已通过官方 CLI 确认登录。当前账号可以直接复用。',
+    'signed_out': '点击“登录反重力”，在官方浏览器页面选择账号并完成授权。',
+    'unknown': '暂时无法确认官方登录状态，可以刷新状态或点击登录重新检查。',
+    'cli_unavailable': '请先安装官方 Antigravity CLI，再重新打开此窗口。',
+}
+LOGIN_ERRORS = {
+    'AUTH_STATUS_UNAVAILABLE': '无法读取官方登录状态，请刷新后重试。',
+    'LOGIN_CANCELLED': '登录已取消，可以重新登录。',
+    'LOGIN_TIMEOUT': '等待官方认证超时，可以重新登录。',
+    'LOGIN_FAILED': '官方登录未完成，可以重新登录。',
+    'LOGIN_NOT_CONFIRMED': '官方状态尚未确认登录成功，可以刷新或重试。',
+}
+
+
+def window(home, shared_dir=None, login_now=False, smoke=False, *, root_factory=None,
+           purpose='management', interaction_result=None):
+    # Keep the old CLI flag accepted, but official OAuth always needs an
+    # intentional button click once the window is visible.
+    if login_now:
+        purpose = 'login'
+    if purpose not in {'login', 'management'}:
+        raise ValueError('Unknown window purpose')
+    login_only = purpose == 'login'
     engine = Engine(home)
-    engine.setup(shared_dir)
     with lock(engine.home, 'visual-manager'):
+        engine.setup(shared_dir)
         root = (root_factory or tk.Tk)()
-        root.title('反重力协作 · 登录与共享文件夹')
-        root.geometry('820x580')
+        root.title('登录反重力' if login_only else '反重力协作 · 登录与共享文件夹')
+        root.geometry('580x340' if login_only else '820x580')
         if smoke:
             root.withdraw()
         frame = ttk.Frame(root, padding=20)
         frame.pack(fill='both', expand=True)
-        ttk.Label(frame, text='Codex ↔ 反重力', font=('Microsoft YaHei UI', 18)).pack(anchor='w')
-        ttk.Label(frame, text='首次使用请登录。已有官方 CLI 登录可直接复用，密码和令牌不会进入共享文件夹。', wraplength=770).pack(anchor='w', pady=10)
-        shared = tk.StringVar(value=str(shared_dir or engine.shared))
-        row = ttk.Frame(frame)
-        row.pack(fill='x', pady=8)
-        ttk.Label(row, text='共享文件夹').pack(side='left')
-        ttk.Entry(row, textvariable=shared).pack(side='left', fill='x', expand=True, padx=8)
-        def choose():
-            value = filedialog.askdirectory(parent=root, title='选择与反重力共享的文件夹')
-            if value:
-                shared.set(value)
-        ttk.Button(row, text='选择…', command=choose).pack(side='left')
-        status = tk.StringVar(value='请保存共享文件夹，然后核对登录状态。')
-        ttk.Label(frame, textvariable=status, wraplength=760).pack(anchor='w', pady=8)
-        output = tk.Text(frame, wrap='word', height=14)
-        output.pack(fill='both', expand=True, pady=8)
-        buttons = []
-        busy = False
-        closing = threading.Event()
-        def readable(value):
-            if isinstance(value, dict) and 'signed_in' in value:
-                return ('已登录，可复用官方账号。' if value['signed_in'] else '尚未登录，请点击“登录 / 复用登录”并在官方浏览器完成认证。') + '\n' + value.get('notice', '')
-            if isinstance(value, dict) and 'buckets' in value:
-                return '\n\n'.join(row['group'] + '：剩余 ' + str(row['remaining_percent']) + '%\n重置时间：' + str(row.get('reset_time') or '未知') for row in value['buckets']) or '暂时无法查询额度；不会把未知状态当作零余额。'
-            if isinstance(value, dict) and value.get('configured'):
-                return '共享文件夹已保存：\n' + value['shared_dir']
-            if isinstance(value, list):
-                return '\n'.join(str(row.get('name', '插件')) + '  ' + str(row.get('version', '')) for row in value if isinstance(row, dict)) or '当前没有安装插件。'
-            return json.dumps(value, ensure_ascii=False, indent=2)
-        def work(label, function):
-            nonlocal busy
-            if busy:
+        ttk.Label(frame, text='登录反重力' if login_only else 'Codex ↔ 反重力',
+                  font=('Microsoft YaHei UI', 18)).pack(anchor='w')
+        account_label = tk.StringVar(value='正在检查官方登录状态…')
+        ttk.Label(frame, textvariable=account_label, font=('Microsoft YaHei UI', 13)).pack(anchor='w', pady=(16, 4))
+        details = tk.StringVar(value='请稍候。')
+        ttk.Label(frame, textvariable=details, wraplength=520 if login_only else 760).pack(anchor='w', pady=(0, 12))
+        shared = tk.StringVar(value=str(engine.shared))
+        shared_widgets = []
+        if login_only:
+            ttk.Label(frame, text='共享文件夹已配置', font=('Microsoft YaHei UI', 10)).pack(anchor='w', pady=(4, 2))
+            ttk.Label(frame, textvariable=shared, wraplength=520).pack(anchor='w', pady=(0, 12))
+        else:
+            row = ttk.Frame(frame)
+            row.pack(fill='x', pady=8)
+            ttk.Label(row, text='共享文件夹').pack(side='left')
+            entry = ttk.Entry(row, textvariable=shared)
+            entry.pack(side='left', fill='x', expand=True, padx=8)
+
+            def choose():
+                value = filedialog.askdirectory(parent=root, title='选择与反重力共享的文件夹')
+                if value:
+                    shared.set(value)
+
+            chooser = ttk.Button(row, text='选择…', command=choose)
+            chooser.pack(side='left')
+            shared_widgets.extend((entry, chooser))
+
+        activity = tk.StringVar(value='')
+        ttk.Label(frame, textvariable=activity, wraplength=520 if login_only else 760).pack(anchor='w', pady=(0, 8))
+        output = None
+        if not login_only:
+            output = tk.Text(frame, wrap='word', height=12, state='disabled')
+            output.pack(fill='both', expand=True, pady=8)
+
+        controls = ttk.Frame(frame)
+        controls.pack(fill='x', pady=4)
+        messages = queue.Queue()
+        current_action = None
+        active_cancel = None
+        closing = False
+        result_written = False
+        receipt_failed = False
+        current_account = {'state': 'unknown', 'cli_available': False, 'signed_in': None}
+        other_buttons = []
+
+        def receipt(state, signed_in=None, error_code=None):
+            nonlocal result_written, receipt_failed
+            if interaction_result is not None:
+                try:
+                    interaction_result.write(state, signed_in=signed_in, error_code=error_code)
+                except (OSError, ValueError):
+                    # All receipt writes happen outside the running worker.
+                    # If feedback is impossible, exit instead of leaving a
+                    # disconnected window behind with a misleading status.
+                    receipt_failed = True
+                    root.destroy()
+                    raise ValueError('UI_RECEIPT_FAILED') from None
+                result_written = interaction_result.state is not None
+
+        def show_output(value):
+            if output is None:
                 return
-            busy = True
-            for button in buttons:
-                button.configure(state='disabled')
-            status.set(label + '…')
-            def done(value, error=False):
-                nonlocal busy
-                busy = False
-                if not root.winfo_exists():
-                    return
-                status.set('操作失败：' + value if error else '已完成')
-                output.delete('1.0', 'end')
-                output.insert('end', value)
-                for button in buttons:
-                    button.configure(state='normal')
+            if isinstance(value, dict) and 'buckets' in value:
+                value = '\n\n'.join(row['group'] + '：剩余 ' + str(row['remaining_percent']) + '%\n重置时间：' + str(row.get('reset_time') or '未知') for row in value['buckets']) or '暂时无法查询额度。'
+            elif isinstance(value, dict) and value.get('configured'):
+                value = '共享文件夹已保存：\n' + value['shared_dir']
+            elif isinstance(value, list):
+                value = '\n'.join(str(row.get('name', '插件')) + '  ' + str(row.get('version', '')) for row in value if isinstance(row, dict)) or '当前没有安装插件。'
+            elif not isinstance(value, str):
+                value = json.dumps(value, ensure_ascii=False, indent=2)
+            output.configure(state='normal')
+            output.delete('1.0', 'end')
+            output.insert('end', value)
+            output.configure(state='disabled')
+
+        def update_controls():
+            idle = current_action is None and not closing
+            can_login = idle and current_account['cli_available'] and current_account['signed_in'] is not True
+            login_button.configure(state='normal' if can_login else 'disabled')
+            refresh_button.configure(state='normal' if idle else 'disabled')
+            can_cancel = not closing and current_action == 'login' and not active_cancel.is_set()
+            cancel_button.configure(state='normal' if can_cancel else 'disabled')
+            close_button.configure(text='完成' if current_account['signed_in'] is True else '关闭',
+                                   state='disabled' if closing else 'normal')
+            for widget in shared_widgets + other_buttons:
+                widget.configure(state='normal' if idle else 'disabled')
+
+        def show_account(value):
+            nonlocal current_account
+            current_account = value
+            account_label.set(ACCOUNT_LABELS[value['state']])
+            details.set(ACCOUNT_MESSAGES[value['state']])
+            error_code = value.get('error_code')
+            activity.set(LOGIN_ERRORS.get(error_code, '') if value['signed_in'] is not True else '登录状态已读回，反重力已就绪。')
+            receipt('completed' if value['signed_in'] is True else 'shown',
+                    signed_in=value['signed_in'], error_code=error_code)
+
+        def work(kind, label, function):
+            nonlocal current_action, active_cancel
+            if current_action is not None or closing:
+                return
+            current_action = kind
+            active_cancel = threading.Event()
+            cancelled = active_cancel.is_set
+            activity.set(label)
+            update_controls()
+
             def run():
                 try:
-                    value = function()
-                    text = readable(value)
-                    root.after(0, lambda: done(text))
+                    messages.put((kind, function(cancelled), None))
                 except Exception as error:
-                    text = clean(str(error))[:2000]
-                    try:
-                        root.after(0, lambda: done(text, True))
-                    except tk.TclError:
-                        pass
+                    messages.put((kind, None, clean(str(error))[:1000]))
+
             threading.Thread(target=run, daemon=True).start()
+
+        def refresh():
+            work('account', '正在读取官方登录状态…', lambda _: probe_account(engine.runner))
+
         def login():
+            if not current_account['cli_available'] or current_account['signed_in'] is True:
+                return
             selected_shared = shared.get()
-            def action():
-                engine.setup(selected_shared)
-                auth = engine.runner.auth()
-                if auth['signed_in']:
-                    return {**auth, 'reused': True, 'notice': '已复用当前官方账号；换号请先明确要求退出。'}
-                result = engine.runner.run(['login'], timeout=240, idle=240, cancelled=closing.is_set, own_tree=False)
-                return {**engine.runner.auth(), 'exit_code': result['exit_code']}
-            work('正在通过官方浏览器登录，请在浏览器完成认证', action)
-        controls = ttk.Frame(frame)
-        controls.pack(fill='x')
-        def save_shared():
-            selected_shared = shared.get()
-            work('保存配置', lambda: engine.setup(selected_shared))
-        actions = [('保存共享文件夹', save_shared),
-                   ('登录 / 复用登录', login), ('检查登录', lambda: work('检查登录', engine.runner.auth)),
-                   ('查看额度', lambda: work('查询额度', engine.runner.quota)),
-                   ('已安装插件', lambda: work('查询插件', lambda: engine.plugin_operation('list')))]
-        for label, action in actions:
-            button = ttk.Button(controls, text=label, command=action)
-            button.pack(side='left', padx=3)
-            buttons.append(button)
-        ttk.Label(frame, text='认证由官方 agy login 完成；界面不收集账号密码。任务结果保存在共享目录，可随时取消当前任务。', wraplength=760).pack(anchor='w', pady=10)
+
+            def action(cancelled):
+                if not login_only:
+                    engine.setup(selected_shared)
+                return attempt_login(engine.runner, cancelled)
+
+            work('login', '请在官方浏览器页面选择账号并完成授权，最长等待 4 分钟。', action)
+
+        def cancel_login():
+            if current_action == 'login' and active_cancel is not None:
+                active_cancel.set()
+                activity.set('正在取消本次登录…')
+                update_controls()
+
+        def finish_close():
+            if result_written:
+                receipt('cancelled', signed_in=current_account['signed_in'])
+            root.destroy()
+
+        def close():
+            nonlocal closing
+            closing = True
+            if current_action is not None:
+                active_cancel.set()
+                activity.set('正在停止此窗口启动的操作…')
+                update_controls()
+            else:
+                finish_close()
+
+        def drain():
+            nonlocal current_action, active_cancel
+            try:
+                kind, value, error = messages.get_nowait()
+            except queue.Empty:
+                pass
+            else:
+                current_action = active_cancel = None
+                if error is not None:
+                    activity.set('操作未完成，请重试。')
+                    if kind in {'account', 'login'}:
+                        code = 'LOGIN_FAILED' if kind == 'login' else 'AUTH_STATUS_UNAVAILABLE'
+                        receipt('shown', signed_in=current_account['signed_in'], error_code=code)
+                    else:
+                        show_output(error)
+                elif kind in {'account', 'login'}:
+                    show_account(value)
+                else:
+                    activity.set('操作已完成。')
+                    show_output(value)
+                if closing:
+                    finish_close()
+                    return
+                update_controls()
+            root.after(75, drain)
+
+        login_button = ttk.Button(controls, text='登录反重力', command=login)
+        login_button.pack(side='left', padx=(0, 8))
+        refresh_button = ttk.Button(controls, text='刷新状态', command=refresh)
+        refresh_button.pack(side='left', padx=(0, 8))
+        cancel_button = ttk.Button(controls, text='取消登录', command=cancel_login)
+        cancel_button.pack(side='left', padx=(0, 8))
+        close_button = ttk.Button(controls, text='关闭', command=close)
+        close_button.pack(side='right')
+        if not login_only:
+            def save_shared():
+                selected_shared = shared.get()
+                work('save', '正在保存配置…', lambda _: engine.setup(selected_shared))
+
+            actions = [('保存共享文件夹', save_shared),
+                       ('查看额度', lambda: work('quota', '正在查询额度…', lambda _: engine.runner.quota())),
+                       ('已安装插件', lambda: work('plugins', '正在查询插件…', lambda _: engine.plugin_operation('list')))]
+            for label, action in actions:
+                button = ttk.Button(controls, text=label, command=action)
+                button.pack(side='left', padx=3)
+                other_buttons.append(button)
+        ttk.Label(frame, text='认证由官方浏览器完成。此窗口不收集密码或令牌。',
+                  wraplength=520 if login_only else 760).pack(anchor='w', pady=(12, 0))
+        root.protocol('WM_DELETE_WINDOW', close)
+        update_controls()
+
+        def begin():
+            # BackgroundTk calls the Tk event loop only after the verified
+            # native frame has mapped. An idle callback would run too early.
+            host = getattr(root, '_host', None)
+            if host is not None and not host.shown:
+                receipt('failed', error_code='UI_FAILED')
+                root.destroy()
+                return
+            receipt('shown')
+            refresh()
+            root.after(75, drain)
+
         if smoke:
             root.after(80, root.destroy)
-        elif login_now:
-            root.after(150, login)
         else:
-            root.after(150, lambda: work('检查登录', engine.runner.auth))
-        def close():
-            closing.set()
-            if busy:
-                status.set('正在停止此窗口启动的操作…')
-                root.after(100, close)
-            else:
-                root.destroy()
-        root.protocol('WM_DELETE_WINDOW', close)
+            root.after(0, begin)
         root.mainloop()
+        if receipt_failed:
+            raise ValueError('UI_RECEIPT_FAILED')

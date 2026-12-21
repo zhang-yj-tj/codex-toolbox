@@ -8,13 +8,14 @@ def default_home():
 
 def digest(value):return hashlib.sha256(json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()
 
-def atomic(path,value):
+def atomic(path,value,*,commit=None):
     path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
     fd,name=tempfile.mkstemp(prefix='.publisher-',dir=path.parent)
     try:
         with os.fdopen(fd,'wb') as stream:
             stream.write(value if isinstance(value,bytes) else (json.dumps(value,ensure_ascii=False,indent=2)+'\n').encode());stream.flush();os.fsync(stream.fileno())
-        os.replace(name,path)
+        if commit is None:os.replace(name,path)
+        else:return commit(name,path)
     finally:
         if Path(name).exists():Path(name).unlink()
 
@@ -59,7 +60,10 @@ class Store:
     def accounts(self):
         path=self.home/'accounts.dpapi'
         return json.loads(protect(path.read_bytes(),True)) if path.exists() else {'accounts':{},'active':{},'epoch':uuid.uuid4().hex}
-    def save_accounts(self,value):atomic(self.home/'accounts.dpapi',protect(json.dumps(value).encode()))
+    def save_accounts(self,value,*,commit=None):
+        encrypted=protect(json.dumps(value).encode())
+        if commit is None:return atomic(self.home/'accounts.dpapi',encrypted)
+        return atomic(self.home/'accounts.dpapi',encrypted,commit=commit)
     def list_accounts(self):
         value=self.accounts()
         return {'accounts':[{k:v for k,v in account.items() if k not in ('token','password')} for account in value['accounts'].values()],'active':value['active']}

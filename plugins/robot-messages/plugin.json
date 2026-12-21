@@ -1,21 +1,30 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "robot-messages",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Send owner-hosted mail with attachments and SMS, query messages, and reuse a shared encrypted SSO session with manual public login when required.",
-  "author": {"name": "zhang-yj"},
+  "author": {
+    "name": "zhang-yj"
+  },
   "repository": "https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox",
   "license": "MIT",
-  "extensions": {"com.openai": {
-    "requires_local_executor": true,
-    "onboardingSkill": "./skills/send-receive-messages/SKILL.md",
-    "interface": {
-      "displayName": "我的消息机器人",
-      "shortDescription": "邮件附件、短信收发与公网 SSO 会话复用",
-      "developerName": "zhang-yj",
-      "category": "Productivity",
-      "capabilities": ["Read", "Write"],
-      "defaultPrompt": ["通过我的邮件或短信接口发送消息，并核对发送状态。"]
+  "extensions": {
+    "com.openai": {
+      "requires_local_executor": true,
+      "onboardingSkill": "./skills/send-receive-messages/SKILL.md",
+      "interface": {
+        "displayName": "我的消息机器人",
+        "shortDescription": "邮件附件、短信收发与公网 SSO 会话复用",
+        "developerName": "zhang-yj",
+        "category": "Productivity",
+        "capabilities": [
+          "Read",
+          "Write"
+        ],
+        "defaultPrompt": [
+          "通过我的邮件或短信接口发送消息，并核对发送状态。"
+        ]
+      }
     }
-  }}
+  }
 }

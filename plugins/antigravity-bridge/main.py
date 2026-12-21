@@ -10,6 +10,7 @@ sys.dont_write_bytecode = True
 from bridge import VERSION
 from bridge.engine import Engine
 from bridge.cli import clean, quota_policy
+from bridge.login import probe_account
 from bridge.state import default_home
 
 
@@ -27,8 +28,8 @@ def tools():
     return [
         tool('health', 'Read local bridge/CLI availability without login prompts or model calls.', read=True),
         tool('account_status', 'Read official agy login status, without exposing the account email or cached credentials.', read=True),
-        tool('setup', 'On explicit installation/setup: create the shared folder and return a nonactivating visual-login entry. Reuse an existing login.', {'shared_dir': text}),
-        tool('login', 'Request the nonactivating visual manager; click Login for official OAuth; the user signs in directly. Never request a password/token in chat.'),
+        tool('setup', 'On explicit installation/setup: create the shared folder and check official authentication. Reuse an existing login or show the nonactivating login interface.', {'shared_dir': text, 'request_id': text}),
+        tool('login', 'Reuse confirmed official authentication or show the nonactivating login interface; only the user clicking Login starts official OAuth. Never request a password/token in chat.', {'request_id': text}),
         tool('quota', 'Read official model-group limits. Below 30 percent: notify and continue by default. Zero applicable quota: stop. Never auto-buy credits. Report a quota footer only when AGY actually collaborates on the task in the current user turn (including continuing a delegated task or using its new results). Setup, login, installation/plugin management, status/quota checks alone, staging inputs, reading/editing AGY code or skills, Codex subagents, and earlier-turn use do not trigger a footer. Reuse the latest real quota result obtained in this turn through normal collaboration and label the check timing when needed. If unavailable, state quota was not obtained this turn. Never query quota just for a footer or redelegate for it. Answer an explicit quota question in the body. Unknown stays unknown. This query does not call a model.', {'model': text}, read=True),
         tool('plugins', 'Read installed AGY plugins, or perform an explicitly requested install/uninstall/enable/disable using the native CLI. Reuse request_id; uncertain writes are never replayed.',
              {'action': {'type': 'string', 'enum': ['list', 'install', 'uninstall', 'enable', 'disable']}, 'target': text, 'request_id': text}, ['action']),
@@ -64,15 +65,35 @@ def validate(name, args):
             raise ValueError('Unsupported argument value')
 
 
-def open_window(home, start_login=False):
+def open_window(home, start_login=False, *, account=None, request_id=None):
     # A hidden console does not prevent a normal Tk root from taking focus.
     # The caller uses the verified cooperative entry through windows-cowork.
-    return {'window_requested': True, 'window_opened': False,
-            'state': 'interaction_required', 'launch_mode': 'background_tk',
+    account = account or {'state': 'unknown', 'signed_in': None, 'cli_available': True}
+    state = 'ready' if account['signed_in'] is True else 'cli_unavailable' if not account['cli_available'] else 'interaction_required'
+    result = {'window_requested': state == 'interaction_required', 'window_opened': False,
+            'state': state, 'account_state': account['state'], 'signed_in': account['signed_in'],
+            'cli_available': account['cli_available'], 'launch_mode': 'background_tk', 'purpose': 'login',
             'entry': str(Path(__file__).resolve().with_name('background_ui.py')),
             'home': str(Path(home).resolve()),
             'login_requested': bool(start_login),
-            'notice': 'Use the verified windows-cowork launch_app entry; click Login in the window for official OAuth. Without a safe GUI adapter provide the manual entry, never launch raw Tk automatically.'}
+            'manual_entry': str(Path(__file__).resolve()), 'manual_args': ['--home', str(Path(home).resolve()), '--purpose', 'login'],
+            'notice': 'Use the verified windows-cowork launch_app entry; click 登录反重力 in the window for official OAuth. Without a safe GUI adapter provide the manual entry.'}
+    if request_id is not None:
+        result['request_id'] = request_id
+    if state == 'ready':
+        result['notice'] = 'Official authentication confirmed. The current account is ready to reuse.'
+    elif state == 'cli_unavailable':
+        result['notice'] = 'Install the official Antigravity CLI, then reopen the login interface.'
+    elif state == 'interaction_required':
+        # Load the owning package explicitly; other plugin copies may coexist
+        # in one test/interpreter and must never select another package's UI.
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('agy_owned_login_launcher',
+                    Path(__file__).resolve().with_name('interaction_launcher.py'))
+        launcher = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(launcher)
+        result.update(launcher.launch(purpose='login', home=home, request_id=request_id))
+    return result
 
 
 def dispatch(home, name, args):
@@ -85,9 +106,10 @@ def dispatch(home, name, args):
     if name == 'account_status':
         return engine.runner.auth()
     if name == 'setup':
-        return {**engine.setup(**args), **open_window(engine.home)}
+        configured = engine.setup(args.get('shared_dir'))
+        return {**configured, **open_window(engine.home, account=probe_account(engine.runner), request_id=args.get('request_id'))}
     if name == 'login':
-        return open_window(engine.home, True)
+        return open_window(engine.home, True, account=probe_account(engine.runner), request_id=args.get('request_id'))
     if name == 'quota':
         return quota_policy(engine.runner.quota(), args.get('model'))
     if name == 'plugins':
@@ -95,7 +117,18 @@ def dispatch(home, name, args):
     if name == 'create_task':
         return engine.create(**args)
     if name in {'start_task', 'continue_task'}:
-        return engine.launch(**args)
+        try:
+            return engine.launch(**args)
+        except ValueError as error:
+            if not str(error).startswith('LOGIN_REQUIRED:'):
+                raise
+            account = probe_account(engine.runner)
+            if account['signed_in'] is None:
+                return {'state':'authentication_unknown','error_code':'AUTH_STATUS_UNAVAILABLE',
+                        'window_requested':False,'window_opened':False,'task_id':args['task_id'],'task_started':False}
+            return {**open_window(engine.home, True, account=account),
+                    'task_id': args['task_id'], 'task_started': False,
+                    'next_action': 'Complete official login, then continue the same task with its original request_id; no task was replayed.'}
     if name == 'assess_task':
         return engine.assess(**args)
     if name == 'cancel_task':
@@ -159,6 +192,7 @@ def main():
     parser.add_argument('--worker')
     parser.add_argument('--gui', action='store_true')
     parser.add_argument('--login-now', action='store_true')
+    parser.add_argument('--purpose', choices=['login', 'management'], default='management')
     parser.add_argument('command', nargs='?', choices=['health', 'setup'])
     args = parser.parse_args()
     if args.stdio:
@@ -177,7 +211,7 @@ def main():
         print(json.dumps(dispatch(args.home, 'setup', {'shared_dir': str(args.shared_dir)} if args.shared_dir else {}), ensure_ascii=False))
     else:
         from bridge.ui import window
-        return window(args.home, args.shared_dir, args.login_now)
+        return window(args.home, args.shared_dir, args.login_now, purpose=args.purpose)
 
 
 if __name__ == '__main__':

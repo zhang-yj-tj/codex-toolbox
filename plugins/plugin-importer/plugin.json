@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "plugin-importer",
-  "version": "0.3.7",
+  "version": "0.3.8",
   "description": "Inspect and adapt marketplace plugins, maintain the repository AGENTS.md rules and distributable template, and manage reproducible Gogs Issues through the independent Git publisher.",
   "author": {
     "name": "zhang-yj-tj"

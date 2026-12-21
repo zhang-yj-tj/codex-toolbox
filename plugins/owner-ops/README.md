@@ -1,3 +1,9 @@
+# owner-ops 0.1.7
+
+首次安装完成后检查已有私有设备清单、离线环境和 SSH 凭据，需要登录时直接显示轻量本地输入窗口。用户可选择一个已配置设备，输入用户名、遮罩密码或原私钥文件路径及口令。设备主机身份及账号验证通过、当前用户 DPAPI 加密保存并读回后才报告登录完成。已有本机加密凭据直接复用；后续确需 SSH 而缺少凭据，或在读取/准备操作中收到明确的 SSH 账号拒绝时，自动显示目标设备的同一窗口。未启动的 prepared 写入保持该状态；已有 running/unknown/completed 操作保留原回执。需要独立重新认证时使用 `main.py login --device ID --reauthenticate`，完成后先读取 `operation_status` 核对原写入状态。
+
+实际路由器的 Web 登录沿用已部署私有 `login_payload` 与经过验证的 HTTPS 接口。其用户名/密码至登录参数的转换协议未被本包验证，缺少此凭据时使用已授权的原生 Web 登录或已有适配器，没有通用 SSH 凭据窗替代。
+
 # owner-ops 0.1.6
 
 Windows 自动执行的虚拟环境 Python 子进程使用从创建起隐藏、由重定向器后代继承的控制台，保持 MCP stdio、CLI 返回码和既有授权范围。虚拟环境的本地 pip bootstrap 同样使用该方式启动。确需凭据等人工输入时，优先使用已核验 windows-cowork 的受控首次非激活入口，或按[运维 Skill](skills/manage-operations/SKILL.md) 使用明确的手工入口。
@@ -24,7 +30,7 @@ Issue #9：超过短命令安全长度自动走 SSH stdin，兼容中文旧编�
 
 本地 stdio MCP 与四份自动选择 Skill，共用本机设备清单和当前用户 DPAPI 凭据。提供设备/服务核验、严格 SSH、命令计划与读回、原生路由查询/端口转发计划、成对内外网代理、SSO 决策及 iframe 诊断与维护流程。
 
-Windows x64/Python3.12；SSH 依赖随包离线固定分发，仅显式 main.py prepare 时安装到私有环境。双击 main.py 有状态与遮罩凭据窗口，main.py setup 进入同一设置；MCP 启动不安装。私有清单位于工具库用户数据 owner-ops/inventory.json，也可用 OWNER_OPS_HOME 指定独立目录；凭据不随插件版本/Skill复制。密钥只保存文件路径，不复制内容。其他电脑先导入自己的私有清单，不从公共包猜设备地址。
+Windows x64/Python3.12；SSH 依赖随包离线固定分发，仅显式 `main.py prepare` 时安装到私有环境。双击 `main.py` 打开管理窗口，`main.py setup [--device ID]` 是手动单独打开轻量凭据窗的入口；`main.py login [--device ID] [--request-id ID]` 是安装以及需要认证时的受控自动入口。MCP 启动不安装依赖。私有清单位于工具库用户数据 owner-ops/inventory.json，也可用 OWNER_OPS_HOME 指定独立目录；凭据不随插件版本/Skill 复制。密钥只保存文件路径。其他电脑先导入自己的私有清单。
 
 生产写入只在具体任务授权范围内执行；计划哈希、身份绑定、稳定操作ID、原生网关幂等键、备份和读回保护保留。外部 SSH/账号/OS/Codex 权限不绕过。未知写入不重放。命令计划并不能证明用户已经授权，必须由 Skill 对照真实请求。固件和运行中服务的外部并发改动仍需核对；网关没有服务端比较基线的接口，不承诺跨所有外部操作者的原子事务。
 
@@ -32,6 +38,6 @@ Windows x64/Python3.12；SSH 依赖随包离线固定分发，仅显式 main.py 
 
 ## 自动化静默启动
 
-自动化入口不直接启动普通 Tk 设置窗口。运维 MCP 继续仅执行无界面操作；需要配置界面时使用本包 `background_ui.py`；这不是窗口已经打开，也不是新增审批。先复用已保存账号，确需交互才继续。Windows 上核对已安装且启用的 windows-cowork 包根和内容摘要，通过它的本聊天 shared `launch_app` 调用已核对的 Python，参数为 `-B -E <本包/background_ui.py> --cowork-root <已核验控制器包根>`；本包支持 `--home` 时传实际私有状态目录。入口显式使用 `root_factory=BackgroundTk`，首次显示不激活、不置顶并保留任务栏。仅把包名检查当身份提示，不代替调用前的实际安装与摘要核验；不猜缓存路径，不动态搜索加载代码。
+安装阶段运行 `main.py login` 或 MCP 的 `login` 检查需要认证的设备。缺私有清单或离线环境时提供对应配置步骤；已有凭据时只返回本机配置状态。后续 `CREDENTIAL_REQUIRED` 或读取/准备阶段明确 `AUTHENTICATION_FAILED` 绑定实际 SSH 设备并调用同一安全启动入口。重新认证由 `--reauthenticate` 或 MCP `reauthenticate=true` 显式指定设备，验证新凭据前保留旧记录。通过核对已安装、已启用及摘要匹配的 windows-cowork，启动 `background_ui.py --purpose login`，该入口只创建一个 BackgroundTk 根窗口，首次显示不激活、不置顶并保留任务栏。状态、错误与完成回执只含最少固定字段，凭据留在本机。真实窗口及登录状态分别验证。
 
-没有这个适配器或实际入口不支持时，提供用户可手动运行的原生设置入口及限制，不自动安装控制器、不自动启动裸 Tk，也不先弹出后最小化。密码和配对资料仅在本地字段输入，不能放入聊天或命令参数。官方 OAuth、文件选择与 UAC 等确需本人操作的机制保留；后台进程隐藏控制台不能约束第三方浏览器/应用自身的激活行为。仅检查、发送、查询或恢复失败，不因此打开登录窗口。手动双击的原生界面继续可用。
+无受支持后台入口时提供手动 `main.py setup [--device ID]` 及具体限制。密码和私钥口令只在本机遮罩字段输入。普通状态查询、网络故障、SSH 主机身份拒绝、DPAPI_UNAVAILABLE 均不触发重新输入窗口。手动双击的管理窗口继续可用。

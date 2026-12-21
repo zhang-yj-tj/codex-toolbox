@@ -9,6 +9,8 @@ description: Read the owner router routing/system logs, policy rules, port forwa
 
 遇到 `DPAPI_UNAVAILABLE` 时按 [共用凭据的执行身份恢复](../manage-operations/SKILL.md) 使用同一已验证入口及原 Windows 用户上下文；有副作用操作先核对回执。
 
+路由器 Web 登录的已部署私有认证数据缺失时，使用原生登录页面或已经验证的实际适配器，见 [共用凭据说明](../manage-operations/SKILL.md)。当前插件没有通用的 Web 密码映射，SSH 登录窗口只用于实际 SSH 设备。
+
 端口转发先读 dnat，明确公网端口、协议、内网地址/端口、接口及现有 rule_id，再 prepare_forward 展示精确 add/edit/delete 计划。用户已明确要求且预览在该范围内时 apply_plan，不额外总确认。删除/覆盖具体对象未获授权、存在歧义或影响超范围时，列影响并等待明确选择。平台权限与主机验证不绕过。
 
 保留稳定 operation_id/plan_hash。已运行、未知或完成的操作不重发；先 operation_status、重新读取 dnat 和业务连通性核验。真实 API 拒绝或读回不符要如实报告；测试通过不代表所有固件写入都验收。WireGuard 操作先核对 iKuai 与校园主机两端，不能因为业务旁路由有 SSH 就假定 WireGuard 终结在该设备。

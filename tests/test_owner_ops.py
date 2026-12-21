@@ -17,6 +17,10 @@ class OperationsTests(unittest.TestCase):
   self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup);self.home=Path(self.temp.name)/'ops'
   self.p={'schema_version':1,'devices':{'server':{'host':'192.0.2.10','port':22,'username':'fixture','os':'windows','project_root':r'D:\myproject','credential_ref':'server-ssh'}},'gateway':{'device':'server','host':'127.0.0.1','port':16601,'lan_listener_id':'lan','public_listener_id':'pub'},'policy':{'lan_suffix':'lan.example.test','public_suffix':'home.example.test','public_sso_decisions':{},'allowed_web_origins':['https://www.example.test','https://home.example.test']}}
   atomic(self.home/'inventory.json',self.p);self.ops=Ops(self.home)
+  # These remote-operation fixtures substitute the authenticated SSH and
+  # gateway transport; supply its matching synthetic saved-account premise.
+  # Missing-account and real DPAPI paths have independent tests.
+  credentials=patch.object(Store,'load',return_value={'username':'fixture','password':'synthetic-fixture'});credentials.start();self.addCleanup(credentials.stop)
   self.cfg={'auth':{'otp':{'password':'fixture-backup-secret'}},'certificate':{'unchanged':True},'listeners':[{'id':'lan','port':443,'tls':True,'routes':[]},{'id':'pub','port':8088,'tls':True,'routes':[]}]}
   self.sent=0;self.lose_response=False
   def gateway(p,store,method='GET',body=None,operation_id=None):
@@ -110,7 +114,7 @@ def run(*args,**kwargs):
    if time.monotonic()>deadline:raise TimeoutError('fixture holder release timed out')
    time.sleep(.02)
  return {'exit_code':0,'stdout':'fixture result','stderr':''}
-with patch('ownerops.operations.transport.ssh',ssh),patch('ownerops.operations.transport.fingerprint',return_value='fixture-pin'),patch('ownerops.operations.transport.run',side_effect=run):
+with patch('ownerops.operations.Store.load',return_value={'username':'fixture','password':'synthetic-fixture'}),patch('ownerops.operations.transport.ssh',ssh),patch('ownerops.operations.transport.fingerprint',return_value='fixture-pin'),patch('ownerops.operations.transport.run',side_effect=run):
  result=Ops(home).apply(sys.argv[3],sys.argv[4]);print(json.dumps({'state':result['state']}))
 """
   process=subprocess.Popen([sys.executable,'-B','-c',holder,str(PLUGIN),str(self.home),active['operation_id'],active['plan_hash']],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,encoding='utf-8')

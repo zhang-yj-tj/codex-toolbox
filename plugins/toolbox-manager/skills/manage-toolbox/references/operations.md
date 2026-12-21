@@ -1,5 +1,11 @@
 # Operations reference
 
+## Native login
+
+`python ENTRY --repo REPO --home HOME --json login antigravity-bridge` opens the installed plugin's supported lightweight login entry when authentication is missing. The same command supports `plugin-importer`, `git-publisher` and `owner-ops`; the latter accepts an actual `--device` from its private inventory. An optional `--request-id` is for retrying the same interaction only. Omit it for a new request; active/unknown interactions are still deduplicated. A descriptor or dispatched process is not a displayed window, and a local completed receipt is not proof of platform access. Read returned status and retain the original business operation before continuing.
+
+## Management commands
+
 All global options precede the subcommand. Examples assume `ENTRY`, `REPO`, and `HOME` have been resolved to real absolute paths; they are not literal paths to execute.
 
 ```text
