@@ -1,4 +1,72 @@
 {
+  "release_0_1_10": {
+    "version": "0.1.10",
+    "issue": 23,
+    "validation_scope": "synthetic attachment and turn receipts, actual stdio MCP and detached worker using controlled CLI events, local test-only idle deadline hook, concurrency and legacy read-only projection",
+    "bridge_tests_excluding_gui_smoke": {
+      "tests": 44,
+      "passed": 43,
+      "skipped": 1,
+      "errors": 0,
+      "failures": 0,
+      "duration_seconds": 14.022,
+      "skip_reason": "Windows cannot create an unprivileged symlink fixture"
+    },
+    "new_focused_tests": {
+      "tests": 13,
+      "passed": 13
+    },
+    "verified": [
+      "separate terminal turn records and actual response/inventory paths",
+      "attachment MCP denial followed by an actual controlled CLI idle timeout with partial output",
+      "empty versus partial output and unverified inventory",
+      "queued and running cancellation, preparation errors and spawn failure",
+      "losing worker and late Popen/heartbeat/finalization races cannot overwrite a completed or newer turn",
+      "historical task_status projection does not write the receipt; explicit assessment materializes the missing turn",
+      "previous assessment signature and files preserved",
+      "failed-turn assessment counts once and stops after two consecutive no-progress turns",
+      "private stable launch request receipts across turns, known legacy last request compatibility, no preflight-only success record",
+      "bounded Windows atomic replacement under actual transient read-handle sharing denial, same fsynced temporary payload",
+      "persistent sharing failure, noneligible platform/error and missing temporary payload propagate original error without replay"
+    ],
+    "pre_storage_fix_full_repository_suite": {
+      "tests": 787,
+      "passed": 778,
+      "skipped": 8,
+      "failures": 1,
+      "errors": 0,
+      "failure": "expected IDLE_TIMEOUT, observed WORKER_DEADLINE in actual stdio synthetic attachment continuation",
+      "original_worker_stderr_captured": false
+    },
+    "windows_storage_contention_diagnostics": {
+      "unforced_control_runs_before_fix": 12,
+      "unforced_control_passed": 12,
+      "forced_actual_worker_before_fix": {
+        "runner_error": "IDLE_TIMEOUT",
+        "terminal_save_winerror": 5,
+        "worker_exit_code": 1,
+        "status_after_worker_exit": "WORKER_DEADLINE"
+      },
+      "transient_reader_pressure_runs_after_fix": 5,
+      "pressure_passed": 5,
+      "pressure_each_observed_real_winerror": 5,
+      "pressure_each_terminal_state_preserved": "IDLE_TIMEOUT",
+      "pressure_each_worker_exit_code": 0,
+      "pressure_each_second_worker_stderr_bytes": 0,
+      "maximum_atomic_replace_retry_seconds": 0.8,
+      "unique_cause_of_actual_full_suite_failure_proven": false,
+      "model_replayed_for_atomic_retry": false
+    },
+    "production_idle_timeout_changed": false,
+    "official_historical_idle_timeout_cause_confirmed": false,
+    "real_official_model_calls": 0,
+    "real_gui_tests": 0,
+    "original_production_task_modified": false,
+    "installed_version_at_source_validation": "0.1.9",
+    "global_permissions_or_local_install_changed": false,
+    "manual_approval_gates_added": 0,
+    "unresolved_checkpoint_ids": []
+  },
   "release_0_1_9": {
     "version": "0.1.9",
     "issue": 23,
@@ -161,5 +229,30 @@
     },
     "real_oauth_first_install_verified": false,
     "private_material_original_rejection_verified": false
+  },
+  "release_0_1_10_final_acceptance": {
+    "repository_regression": {
+      "total": 794,
+      "passed": 786,
+      "skipped": 8,
+      "failed": 0,
+      "errors": 0
+    },
+    "frozen_runtime_and_test_hashes_matched": true,
+    "actual_local_legacy_record_readonly_view": true,
+    "current_turn": 2,
+    "assessment_turn": 2,
+    "current_assessment_pending": true,
+    "stale_result_paths_hidden_from_current_turn": true,
+    "historical_assessment_and_counter_preserved": true,
+    "source_bytes_mtime_and_input_unchanged": true,
+    "production_task_assessment_not_written": true,
+    "same_public_transaction_identity_verified": false,
+    "official_cli_idle_root_cause_known": false,
+    "real_model_recalled_for_state_patch": false,
+    "windows_read_handle_worker_finalization_race_reproduced": true,
+    "same_fsynced_temp_replace_retry_budget_seconds": 0.8,
+    "actual_worker_forced_overlap_passes": 5,
+    "original_full_failure_unique_cause_proven": false
   }
 }

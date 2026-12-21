@@ -4,11 +4,13 @@ from collections import Counter
 from concurrent.futures import Future, ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import base64
+import errno
 import hashlib
 import hmac
 import importlib.util
 import json
 import os
+import random
 import shutil
 import subprocess
 import sys
@@ -30,10 +32,32 @@ from browserkit.auth import Sources, SYNC_TIMEOUT, validate_cookies
 from browserkit.state import seal, redact
 from browserkit.owned import process_alive
 from browserkit.addons import Artifacts, Cards, script_info, search, crx, unzip
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import io
 import zipfile
 import struct
+
+
+FIXTURE_PORTS = range(49152, 65536)
+FIXTURE_PORT_ATTEMPTS = 64
+
+
+def fixture_http_server(handler):
+    """Bind the actual fixture on a Chromium-safe loopback port, without a probe/rebind race."""
+    last_collision = None
+    for port in random.sample(FIXTURE_PORTS, FIXTURE_PORT_ATTEMPTS):
+        server = ThreadingHTTPServer(('127.0.0.1', port), handler, bind_and_activate=False)
+        server.allow_reuse_address = False
+        try:
+            server.server_bind()
+            server.server_activate()
+            return server
+        except BaseException as error:
+            server.server_close()
+            if not isinstance(error, OSError) or (error.errno != errno.EADDRINUSE and getattr(error, 'winerror', None) != 10048):
+                raise
+            last_collision = error
+    raise last_collision
 
 
 def answer_source_refresh(future, load_source, sync_source, initial_revision):
@@ -63,6 +87,63 @@ def answer_source_refresh(future, load_source, sync_source, initial_revision):
 
 
 class IsolatedProtocolTests(unittest.TestCase):
+    def test_fixture_http_server_binds_an_actual_browser_safe_high_port(self):
+        first = fixture_http_server(BaseHTTPRequestHandler)
+        self.addCleanup(first.server_close)
+        candidates = [first.server_port] + random.sample([port for port in FIXTURE_PORTS if port != first.server_port], FIXTURE_PORT_ATTEMPTS - 1)
+        with patch(__name__ + '.random.sample', return_value=candidates):
+            second = fixture_http_server(BaseHTTPRequestHandler)
+        self.addCleanup(second.server_close)
+        for server in (first, second):
+            self.assertEqual(server.server_address[0], '127.0.0.1')
+            self.assertIn(server.server_port, FIXTURE_PORTS)
+            self.assertFalse(server.allow_reuse_address)
+        self.assertNotEqual(first.server_port, second.server_port)
+
+    def test_fixture_http_server_retries_only_collisions_and_closes_each_failed_socket(self):
+        address_in_use = OSError(errno.EADDRINUSE, 'synthetic collision')
+        winsock_collision = OSError('synthetic Winsock collision')
+        winsock_collision.winerror = 10048
+        servers = [Mock(), Mock(), Mock()]
+        servers[0].server_bind.side_effect = address_in_use
+        servers[1].server_activate.side_effect = winsock_collision
+        ports = [49152, 49153, 49154]
+        with patch(__name__ + '.random.sample', return_value=ports), patch(__name__ + '.ThreadingHTTPServer', side_effect=servers) as create:
+            result = fixture_http_server(BaseHTTPRequestHandler)
+        self.assertIs(result, servers[2])
+        self.assertEqual([call.args[0] for call in create.call_args_list], [('127.0.0.1', port) for port in ports])
+        self.assertTrue(all(call.kwargs == {'bind_and_activate': False} for call in create.call_args_list))
+        servers[0].server_close.assert_called_once_with()
+        servers[0].server_activate.assert_not_called()
+        servers[1].server_close.assert_called_once_with()
+        servers[2].server_close.assert_not_called()
+        self.assertTrue(all(not server.allow_reuse_address for server in servers))
+
+    def test_fixture_http_server_exhausts_unique_candidates_and_propagates_original_errors(self):
+        ports = list(FIXTURE_PORTS)[:FIXTURE_PORT_ATTEMPTS]
+        errors = [OSError(errno.EADDRINUSE, f'synthetic collision {port}') for port in ports]
+        servers = [Mock() for _ in ports]
+        for server, error in zip(servers, errors):
+            server.server_bind.side_effect = error
+        with patch(__name__ + '.random.sample', return_value=ports) as sampled, patch(__name__ + '.ThreadingHTTPServer', side_effect=servers) as create:
+            with self.assertRaises(OSError) as exhausted:
+                fixture_http_server(BaseHTTPRequestHandler)
+        self.assertIs(exhausted.exception, errors[-1])
+        sampled.assert_called_once_with(FIXTURE_PORTS, FIXTURE_PORT_ATTEMPTS)
+        self.assertEqual(create.call_count, FIXTURE_PORT_ATTEMPTS)
+        for server in servers:
+            server.server_close.assert_called_once_with()
+        for phase, error in [('bind', PermissionError(errno.EACCES, 'synthetic access denial')), ('activate', RuntimeError('synthetic setup failure'))]:
+            with self.subTest(phase=phase):
+                server = Mock()
+                getattr(server, f'server_{phase}').side_effect = error
+                with patch(__name__ + '.ThreadingHTTPServer', return_value=server) as create:
+                    with self.assertRaises(type(error)) as failure:
+                        fixture_http_server(BaseHTTPRequestHandler)
+                self.assertIs(failure.exception, error)
+                create.assert_called_once()
+                server.server_close.assert_called_once_with()
+
     def test_source_refresh_fixture_waits_for_delayed_request(self):
         elapsed = 0.0
         sync_times = []
@@ -323,6 +404,7 @@ class IsolatedBrowserTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory(prefix='isolated-browser-test-')
+        cls.addClassCleanup(cls.temp.cleanup)
         cls.base = Path(cls.temp.name)
         cls.home = cls.base / 'private'
         cls.payload = b'synthetic binary fixture\x00\xff' * 5000
@@ -358,8 +440,10 @@ class IsolatedBrowserTests(unittest.TestCase):
                     body=b'<html><body><input id="inner" value="original"><p>Cross-origin frame</p></body></html>'
                     self.send_response(200);self.send_header('Content-Type','text/html');self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body);return
                 self.send_response(200);self.send_header('Content-Length', '2');self.end_headers();self.wfile.write(b'OK')
-        cls.other = ThreadingHTTPServer(('127.0.0.1', 0), Other)
+        cls.other = fixture_http_server(Other)
+        cls.addClassCleanup(cls.other.server_close)
         threading.Thread(target=cls.other.serve_forever, daemon=True).start()
+        cls.addClassCleanup(cls.other.shutdown)
         (cls.media_dir/'unobserved.m3u8').write_text('#EXTM3U\n#EXTINF:1,\nhttp://127.0.0.1:'+str(cls.other.server_port)+'/unexpected.ts\n#EXT-X-ENDLIST\n')
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *_): pass
@@ -404,8 +488,10 @@ class IsolatedBrowserTests(unittest.TestCase):
             def do_POST(self):
                 self.rfile.read(int(self.headers.get('Content-Length', '0')))
                 cls.counts['post'] += 1;self.respond(b'{"accepted":true}', 'application/json')
-        cls.http = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        cls.http = fixture_http_server(Handler)
+        cls.addClassCleanup(cls.http.server_close)
         threading.Thread(target=cls.http.serve_forever, daemon=True).start()
+        cls.addClassCleanup(cls.http.shutdown)
         cls.url = 'http://127.0.0.1:' + str(cls.http.server_port)
         cls.source = Sources(cls.home).create('Synthetic authorized Chrome profile')
         cls.auth_process = subprocess.Popen([sys.executable, '-B', str(PLUGIN / 'main.py'), '--home', str(cls.home), '--auth-daemon'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
@@ -458,8 +544,6 @@ class IsolatedBrowserTests(unittest.TestCase):
         cls.fixture_thread.join(12)
         cls.driver.close()
         cls.auth_process.terminate();cls.auth_process.wait(timeout=10)
-        cls.http.shutdown();cls.http.server_close();cls.other.shutdown();cls.other.server_close()
-        cls.temp.cleanup()
         if cls.fixture_errors:
             raise AssertionError('Synthetic cookie source emitter failed: '+str(cls.fixture_errors))
 

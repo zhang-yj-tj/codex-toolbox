@@ -29,9 +29,9 @@ create_task传用户本次完整原文original_request及简短objective；后�
 2. create_task使用稳定request_id和当前session_id，同一请求沿用同一任务。此步骤只暂存消息或文件，不调用模型。可用plugins指定已安装Skill命令，先读取真实插件列表核对名称；消息点名和实际执行证据分别报告。已创建任务保留所选 text_only 模式，不能改 ID 改模式重置任务。
 3. 用户所选调用范围明确后start_task。context支持auto/reuse/new，只能续接当前任务自己的conversation_id，不能使用全局continue。工具没有kind、领域白名单或任务分类接口；简单问答、后端、媒体或文档等都可作为用户选定的任务输入。
 4. commands 必须是含全部参数和引号的完整字面命令，单条最多16384字符；python、node或powershell等程序名不能代替带参数的命令。插件转义并锚定整行；mcp_tools 只接受已独立确认的 server/tool，官方规则作用于工具级，不能限定参数。仅 capability_requests_path 中 can_grant_exactly=true 且确在任务授权内的命令可复制到下一轮 commands；该标记只表示能按字面匹配，执行前先核对实际状态和失败原因。MCP_HEADLESS_AUTHORIZATION_UNAVAILABLE 表示官方无头调用无法交互授权，当前回执没有可安全采用的精确 MCP 请求。capability_status.observed_failed_tools 仅列出观察到的失败工具名和步骤，不能通过拆分工具名推测 server/tool、编造参数或重复被拒调用。禁止全局通配、skip-permissions 和修改全局权限。
-5. task_status读取进度和结果，不重复start_task。查看实际文件、回应和工具事件后，每轮评估二选一：在 start_task/continue_task 中内联传 assessment+observation；或先 assess_task，随后 start_task/continue_task 必须省略这两个字段。两条路径互斥，不重写已记录评估；读取 continuation.next_action 决定下一步。不要倾倒内部推演或隐藏思考。
+5. task_status读取进度和结果，不重复start_task。当前轮的 response_path、artifacts_path 只在实际保存成功时返回，历史已确认路径在 rounds。根据 continuation.assessment_turn 和 next_action 核对该轮输出、回应、工具事件和失败原因。可续接的轮次有两条互斥评估路径：在 start_task/continue_task 中内联传 assessment+observation，或先 assess_task，随后续接时省略这两个字段。失败、超时或取消的终态如需评估，只调用 assess_task；评估不会重新启动已停止任务。相同评估不重复计数，既有评估不能重写。已排队的原 request_id 即使在后续轮次迟到重发也只读回当前状态。不要倾倒内部推演或隐藏思考。
 6. response为空也要检查 artifacts_available、artifacts_path 和 verification_incomplete；已有文件可由 Codex 取回实际验证，不因最终工具受阻就重复生成。若 continuation.next_action 为 inspect_existing_artifacts_no_replay，先检查回应及现有文件，按 assessment_required 记录必要评估，并使用已有授权范围内的其他可行步骤处理剩余事项。needs_capability 表示模型轮次尚有未完成事项，是否满足用户目标须根据实际产物核验。已有任务若确认剩余目标只需上下文文字且证据允许续接，可沿原 task_id、context=reuse 显式请求仅基于已有上下文直接完成正文，不授予新工具能力、不重放被拒调用。该续接保留原评估、模式及停止计数。纯文本成功回执中的空正文不能视为交付完成。
-7. 连续两轮无改善、退步或阻塞强制停止，换会话或ID不能重置；不得编造improved。单轮及空闲时间有上限，总任务最多8轮、2小时。取消只停止本任务拥有的进程，保留文件与其他会话。
+7. 连续两轮无改善、退步或阻塞强制停止，换会话或ID不能重置；不得编造improved。没有正常返回的失败轮以显式评估累计一次。旧回执缺少当前终态轮次时，task_status 只读投影，只有显式评估才保存该轮，历史评估和原始文件保留。单轮及空闲时间有上限，总任务最多8轮、2小时。取消只停止本任务拥有的进程，保留文件与其他会话。
 
 ## 额度和会话暂停
 

@@ -38,8 +38,8 @@ def tools():
               'plugins': strings, 'text_only': {'type': 'boolean', 'default': False}}, ['original_request', 'objective', 'request_id', 'session_id']),
         tool('start_task', 'Execute one bounded turn. Continuation: EITHER pass inline assessment+observation OR assess_task first then omit both fields. Text-only tasks do not accept commands or mcp_tools. Other commands are full literal command lines, including arguments/quotes (not executable prefixes), escaped and anchored; no wildcard. Inspect task_status before retrying.', launch, ['task_id', 'request_id']),
         tool('continue_task', 'Inspect output, then EITHER give assessment+observation here OR, if assess_task already recorded them, OMIT both fields. Include concise feedback. Only non-text-only tasks accept full exact authorized command/MCP grants. Two no-progress rounds hard-stop; never reset through new task/context.', launch, ['task_id', 'request_id', 'feedback']),
-        tool('task_status', 'Read progress, continuation next_action, recorded sanitized command requests, capability_status and actual artifact paths. For MCP_HEADLESS_AUTHORIZATION_UNAVAILABLE this receipt contains no exact MCP authorization request: observed_failed_tools are observations, not grants. Do not infer MCP server/tool or retry the denied call. Empty response with needs_capability can still contain usable artifacts; inspect existing files and assess if required. verification_incomplete signals the model turn did not complete verification. No prompt is sent.', task, ['task_id'], True),
-        tool('assess_task', 'Record an actual output assessment with concrete evidence. Two consecutive no-improvement turns hard-stop; do not invent improvement or rewrite prior evidence.',
+        tool('task_status', 'Read progress, continuation next_action and assessment_turn, recorded sanitized command requests, capability_status and actual per-turn artifact paths. A failed, timed-out or cancelled turn can still require assessment; it cannot be restarted. For MCP_HEADLESS_AUTHORIZATION_UNAVAILABLE this receipt contains no exact MCP authorization request: observed_failed_tools are observations, not grants. Do not infer MCP server/tool or retry the denied call. Empty response with needs_capability can still contain usable artifacts; inspect existing files and assess if required. verification_incomplete signals the output has not been fully verified. No prompt is sent.', task, ['task_id'], True),
+        tool('assess_task', 'Record concrete evidence for the current completed or failed turn identified by task_status continuation.assessment_turn. Two consecutive no-improvement turns hard-stop; assessments of halted tasks never restart them. Do not invent improvement or rewrite prior evidence.',
              {**task, 'assessment': launch['assessment'], 'observation': text}, ['task_id', 'assessment', 'observation']),
         tool('cancel_task', 'Stop only this bridge-owned task and its CLI process tree; preserve artifacts and other AGY sessions.', task, ['task_id']),
         tool('set_session_enabled', 'Pause or resume CLI calls for this session on the user instruction. Enabling only permits calls; it never selects tasks or starts them. A quota warning never counts as user authorization.',
@@ -190,6 +190,7 @@ def main():
     parser.add_argument('--request', type=Path)
     parser.add_argument('--request-stdin', action='store_true')
     parser.add_argument('--worker')
+    parser.add_argument('--worker-turn', type=int)
     parser.add_argument('--gui', action='store_true')
     parser.add_argument('--login-now', action='store_true')
     parser.add_argument('--purpose', choices=['login', 'management'], default='management')
@@ -198,7 +199,9 @@ def main():
     if args.stdio:
         return serve(args.home)
     if args.worker:
-        return Engine(args.home).run(args.worker)
+        if args.worker_turn is None or args.worker_turn < 1:
+            raise ValueError('WORKER_TURN_REQUIRED: preserve existing task state')
+        return Engine(args.home).run(args.worker, args.worker_turn)
     if args.request or args.request_stdin:
         raw = sys.stdin.buffer.read(1024 * 1024 + 1) if args.request_stdin else args.request.read_bytes()
         if len(raw) > 1024 * 1024:

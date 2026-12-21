@@ -1,5 +1,6 @@
 """Official CLI contract, durable task guards and isolated shared files; no login/install."""
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 import importlib.util
 import json
@@ -17,8 +18,9 @@ PLUGIN = ROOT / 'plugins/antigravity-bridge'
 sys.path.insert(0, str(PLUGIN))
 from bridge.engine import Engine
 from bridge.cli import Runner, quota_policy
-from bridge.state import atomic, digest, file_digest
+from bridge.state import atomic, digest, file_digest, lock
 from bridge.process_job import process_alive
+import bridge.state as bridge_state
 
 
 class FakeCLI:
@@ -85,6 +87,20 @@ class BridgeTests(unittest.TestCase):
 
     def start(self, task_id, request_id='turn-1', **kwargs):
         return self.engine.launch(task_id, request_id, spawn=False, **kwargs)
+
+    def stdio_task_call(self, name, args, env=None):
+        messages = [{'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-03-26'}},
+                    {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call', 'params': {'name': name, 'arguments': args}}]
+        data = ''.join(json.dumps(message, ensure_ascii=False) + '\n' for message in messages).encode('utf-8')
+        flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+        result = subprocess.run([sys.executable, '-B', str(PLUGIN / 'main.py'), '--home', str(self.engine.home), '--stdio'],
+                                input=data, capture_output=True, timeout=30, env=env, creationflags=flags)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(result.stderr)
+        reply = json.loads(result.stdout.decode('utf-8').splitlines()[1])['result']
+        if reply.get('isError'):
+            return reply
+        return json.loads(reply['content'][0]['text'])
 
     def test_shared_verbatim_input_and_stable_retries(self):
         task = self.create()
@@ -346,6 +362,55 @@ else:
             self.engine.assess(task['task_id'], 'improved', 'A fabricated reset')
         self.assertEqual(self.engine.task(task['task_id'])['no_progress'], 1)
 
+    def test_delayed_prior_launch_readback_never_queues_third_turn(self):
+        for legacy in (False, True):
+            with self.subTest(legacy_latest_only=legacy):
+                task = self.create(session_id=f'late-replay-{legacy}')
+                ident = task['task_id']
+                self.start(ident, 'A')
+                self.engine.run(ident)
+                self.engine.assess(ident, 'improved', 'First output read')
+                if legacy:
+                    value = self.engine.task(ident)
+                    value.pop('launch_receipts')
+                    self.engine.store.save_task(value)
+                receipt = self.engine.home / 'tasks' / (ident + '.json')
+                before = receipt.read_bytes()
+                self.assertEqual(self.start(ident, 'A')['turn'], 1)
+                self.assertEqual(receipt.read_bytes(), before)
+                self.start(ident, 'B', feedback='Second output', context='reuse')
+                self.engine.run(ident)
+                self.engine.assess(ident, 'improved', 'Second output read')
+                before = receipt.read_bytes()
+                models = self.fake.models
+                returned = self.start(ident, 'A')
+                self.assertEqual((returned['turn'], returned['state']), (2, 'completed'))
+                self.assertNotIn('launch_receipts', returned)
+                self.assertNotIn('last_launch_digest', returned)
+                self.assertFalse(any('launch_receipts' in row for row in returned['rounds']))
+                with self.assertRaisesRegex(ValueError, 'REQUEST_CONFLICT'):
+                    self.start(ident, 'A', feedback='Different first-turn content')
+                self.assertEqual(self.start(ident, 'B', feedback='Second output', context='reuse')['turn'], 2)
+                self.assertEqual(receipt.read_bytes(), before)
+                self.assertEqual(self.fake.models, models)
+                self.assertEqual(set(self.engine.task(ident)['launch_receipts']), {digest('A'), digest('B')})
+
+    def test_launch_preflight_does_not_record_unexecuted_request(self):
+        task = self.create()
+        ident = task['task_id']
+        auth = self.fake.auth
+        self.fake.auth = lambda: {'signed_in': False}
+        with self.assertRaisesRegex(ValueError, 'LOGIN_REQUIRED'):
+            self.start(ident, 'preflight')
+        self.assertNotIn('launch_receipts', self.engine.task(ident))
+        self.fake.auth = auth
+        self.assertEqual(self.start(ident, 'preflight')['turn'], 1)
+        self.assertEqual(len(self.engine.task(ident)['launch_receipts']), 1)
+        other = self.create(session_id='no-quota-receipt')
+        self.fake.fraction = 0
+        self.assertEqual(self.start(other['task_id'], 'quota')['state'], 'stopped_quota')
+        self.assertNotIn('launch_receipts', self.engine.task(other['task_id']))
+
     def test_capability_recovery_preserves_long_exact_command_artifacts_and_assessment(self):
         task=self.create();original=self.fake.run;command='python -c "print(\''+'x'*2400+'\')"'
         def denied(args,**kwargs):
@@ -381,6 +446,459 @@ else:
         result = self.engine.status(other['task_id'])
         self.assertEqual(result['state'], 'timed_out')
         self.assertTrue(result['cancel_requested'])
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows file sharing semantics')
+    def test_atomic_windows_transient_reader_reuses_fsynced_temporary_file(self):
+        target = self.base / 'receipt.json'
+        atomic(target, {'state': 'running'})
+        ready, release = threading.Event(), threading.Event()
+        def read():
+            with target.open('r', encoding='utf-8'):
+                ready.set()
+                release.wait(5)
+        reader = threading.Thread(target=read)
+        reader.start()
+        self.assertTrue(ready.wait(5))
+        original_replace = os.replace
+        attempts, sharing_errors = [], []
+        def replace(source, destination):
+            attempts.append((source, destination))
+            try:
+                original_replace(source, destination)
+            except PermissionError as error:
+                sharing_errors.append(error.winerror)
+                release.set()
+                raise
+        try:
+            with patch('bridge.state.os.replace', side_effect=replace), patch('bridge.state.os.fsync', wraps=os.fsync) as fsync:
+                atomic(target, {'state': 'timed_out'})
+                self.assertEqual(fsync.call_count, 1)
+        finally:
+            release.set()
+            reader.join(5)
+        self.assertFalse(reader.is_alive())
+        self.assertTrue(sharing_errors)
+        self.assertTrue(all(code in {5, 32, 33} for code in sharing_errors))
+        self.assertGreaterEqual(len(attempts), 2)
+        self.assertEqual(len(set(attempts)), 1)
+        self.assertEqual(json.loads(target.read_text(encoding='utf-8')), {'state': 'timed_out'})
+        self.assertEqual(list(self.base.glob('.bridge-*')), [])
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows file sharing semantics')
+    def test_atomic_windows_persistent_reader_stops_with_original_sharing_error(self):
+        target = self.base / 'persistent.json'
+        atomic(target, {'state': 'running'})
+        before = target.read_bytes()
+        with target.open('r', encoding='utf-8'), patch('bridge.state.os.replace', wraps=os.replace) as replace, patch('bridge.state.os.fsync', wraps=os.fsync) as fsync:
+            start = time.monotonic()
+            with self.assertRaises(PermissionError) as failure:
+                atomic(target, {'state': 'timed_out'})
+            elapsed = time.monotonic() - start
+            self.assertIn(failure.exception.winerror, {5, 32, 33})
+            self.assertGreaterEqual(replace.call_count, 2)
+            self.assertEqual(fsync.call_count, 1)
+        self.assertGreaterEqual(elapsed, .5)
+        self.assertLess(elapsed, 2)
+        self.assertEqual(target.read_bytes(), before)
+        self.assertEqual(list(self.base.glob('.bridge-*')), [])
+
+    def test_atomic_other_platform_error_or_missing_temporary_file_is_not_retried(self):
+        target = self.base / 'not-retried.json'
+        for platform, code, remove in [('posix', 5, False), ('nt', 123, False), ('nt', 5, True)]:
+            with self.subTest(platform=platform, code=code, missing=remove):
+                error = PermissionError('synthetic replace denial')
+                error.winerror = code
+                attempts = []
+                def replace(source, destination):
+                    attempts.append(source)
+                    if remove:
+                        Path(source).unlink()
+                    raise error
+                fake_os = SimpleNamespace(name=platform, fdopen=os.fdopen, fsync=os.fsync, replace=replace)
+                with patch.object(bridge_state, 'os', fake_os), self.assertRaises(PermissionError) as failure:
+                    atomic(target, {'state': 'failed'})
+                self.assertIs(failure.exception, error)
+                self.assertEqual(len(attempts), 1)
+                self.assertFalse(target.exists())
+                self.assertEqual(list(self.base.glob('.bridge-*')), [])
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows file sharing semantics')
+    def test_idle_timeout_terminal_receipt_survives_reader_and_never_replays_model(self):
+        task = self.create()
+        ident = task['task_id']
+        receipt = self.engine.home / 'tasks' / (ident + '.json')
+        def denied(args, **kwargs):
+            self.fake.models += 1
+            kwargs['event']({'event': 'result', 'result': {'response': ''}})
+            return {'exit_code': 0, 'stdout': '', 'stderr': 'a tool required the "mcp" permission that headless mode cannot prompt for, so it was auto-denied.'}
+        self.fake.run = denied
+        self.start(ident, 'A')
+        self.assertEqual(self.engine.run(ident)['state'], 'needs_capability')
+        self.engine.assess(ident, 'blocked', 'First turn denied')
+        self.start(ident, 'B', context='reuse')
+        release = threading.Event()
+        readers, sharing_errors = [], []
+        def timeout(args, **kwargs):
+            self.fake.models += 1
+            (Path(kwargs['cwd']) / 'output/turn-2/partial.txt').write_text('synthetic partial', encoding='utf-8')
+            ready = threading.Event()
+            def hold_receipt():
+                with receipt.open('r', encoding='utf-8'):
+                    ready.set()
+                    release.wait(5)
+            reader = threading.Thread(target=hold_receipt)
+            readers.append(reader)
+            reader.start()
+            self.assertTrue(ready.wait(5))
+            raise ValueError('IDLE_TIMEOUT: fixture')
+        self.fake.run = timeout
+        original_replace = os.replace
+        def replace(source, destination):
+            try:
+                original_replace(source, destination)
+            except PermissionError as error:
+                if destination == receipt:
+                    sharing_errors.append(error.winerror)
+                    release.set()
+                raise
+        try:
+            with patch('bridge.state.os.replace', side_effect=replace):
+                second = self.engine.run(ident, 2)
+        finally:
+            release.set()
+            for reader in readers:
+                reader.join(5)
+        self.assertTrue(sharing_errors)
+        self.assertEqual(second['state'], 'timed_out')
+        self.assertIn('IDLE_TIMEOUT', second['error'])
+        self.assertTrue(second['artifacts_path'].endswith('turn-2-artifacts.json'))
+        self.assertEqual(second['artifacts'][0]['relative'], 'partial.txt')
+        with patch('bridge.engine.process_alive', return_value=False):
+            self.assertIn('IDLE_TIMEOUT', self.engine.status(ident)['error'])
+        self.assertEqual(self.engine.assess(ident, 'blocked', 'Second turn timed out')['no_progress'], 2)
+        self.assertEqual(self.start(ident, 'A')['state'], 'stopped_no_progress')
+        self.assertEqual(self.start(ident, 'B', context='reuse')['state'], 'stopped_no_progress')
+        self.assertEqual(self.fake.models, 2)
+
+    def test_attachment_timeout_has_own_round_paths_and_assessment(self):
+        source = self.base / 'attachment.txt'
+        source.write_bytes(b'synthetic attachment\n' * 2500)
+        for partial in (False, True):
+            with self.subTest(partial=partial):
+                task = self.create(files=[str(source)], session_id=f'timeout-{partial}')
+                ident = task['task_id']
+                def denied(args, **kwargs):
+                    self.fake.models += 1
+                    kwargs['event']({'event': 'init', 'conversation_id': '12345678-1234-1234-1234-123456789012'})
+                    kwargs['event']({'event': 'step_update', 'step_update': {'step_type': 'tool', 'tool_name': 'mcp_fixture_read', 'step_index': 1, 'state': 'ERROR'}})
+                    kwargs['event']({'event': 'result', 'result': {'response': '', 'usage': {'total_tokens': 7}}})
+                    return {'exit_code': 0, 'stdout': '', 'stderr': 'a tool required the "mcp" permission that headless mode cannot prompt for, so it was auto-denied.'}
+                self.fake.run = denied
+                self.start(ident)
+                first = self.engine.run(ident)
+                self.assertEqual(first['state'], 'needs_capability')
+                self.assertEqual(first['continuation']['assessment_turn'], 1)
+                paths = [Path(first['response_path']), Path(first['artifacts_path'])]
+                before = [path.read_bytes() for path in paths]
+                self.engine.assess(ident, 'blocked', 'Observed no response or deliverable')
+                raw_first = dict(self.engine.task(ident)['rounds'][0])
+                def timeout(args, **kwargs):
+                    self.fake.models += 1
+                    self.assertIn('--conversation=12345678-1234-1234-1234-123456789012', args)
+                    if partial:
+                        (Path(kwargs['cwd']) / 'output/turn-2/partial.txt').write_text('partial fixture', encoding='utf-8')
+                    raise ValueError('IDLE_TIMEOUT: fixture')
+                self.fake.run = timeout
+                launch = {'feedback': 'Use prior context for remaining work', 'context': 'reuse'}
+                queued = self.start(ident, 'second', **launch)
+                self.assertEqual(queued['turn'], 2)
+                self.assertFalse(queued['continuation']['assessment_required'])
+                self.assertIsNone(queued['continuation']['assessment_turn'])
+                for field in ('response_path', 'artifacts_path', 'usage', 'worker_pid', 'started_at', 'heartbeat', 'finished_at', 'events', 'capability_status'):
+                    self.assertNotIn(field, queued)
+                second = self.engine.run(ident)
+                self.assertEqual(second['state'], 'timed_out')
+                self.assertEqual(second['no_progress'], 1)
+                self.assertEqual([row['turn'] for row in second['rounds']], [1, 2])
+                self.assertEqual(second['rounds'][0]['response_path'], str(paths[0]))
+                self.assertEqual(second['rounds'][0]['artifacts_path'], str(paths[1]))
+                self.assertNotIn('response_path', second)
+                self.assertNotIn('usage', second)
+                self.assertTrue(second['artifacts_path'].endswith('turn-2-artifacts.json'))
+                self.assertEqual(len(second['artifacts']), int(partial))
+                self.assertEqual(second['verification_incomplete'], partial)
+                self.assertEqual(second['continuation']['assessment_turn'], 2)
+                self.assertTrue(second['continuation']['assessment_required'])
+                self.assertEqual(second['continuation']['next_action'], 'assess_task')
+                self.assertFalse(second['rounds'][1]['automatic_no_progress'])
+                self.assertEqual(self.engine.task(ident)['rounds'][0], raw_first)
+                final = self.engine.assess(ident, 'blocked', 'Observed no response or deliverable')
+                self.assertEqual((final['state'], final['no_progress']), ('stopped_no_progress', 2))
+                self.assertEqual(final['rounds'][1]['state'], 'timed_out')
+                self.assertTrue(final['continuation']['already_assessed'])
+                self.assertEqual(self.engine.assess(ident, 'blocked', 'Observed no response or deliverable')['no_progress'], 2)
+                with self.assertRaisesRegex(ValueError, 'ASSESSMENT_ALREADY_RECORDED'):
+                    self.engine.assess(ident, 'improved', 'Different result')
+                self.assertEqual(self.start(ident, 'second', **launch)['state'], 'stopped_no_progress')
+                with self.assertRaisesRegex(ValueError, 'TASK_HALTED'):
+                    self.start(ident, 'third')
+                self.assertEqual([path.read_bytes() for path in paths], before)
+                self.assertEqual(self.engine.task(ident)['rounds'][0], raw_first)
+
+    def test_queued_cancel_running_cancel_and_spawn_failure_record_their_own_round(self):
+        queued = self.create(session_id='queued-cancel')
+        self.start(queued['task_id'])
+        result = self.engine.cancel(queued['task_id'])
+        self.assertEqual((result['state'], result['rounds'][0]['turn']), ('cancelled', 1))
+        self.assertNotIn('artifacts_path', result)
+        self.assertEqual(self.engine.run(queued['task_id'], 1)['state'], 'cancelled')
+        first = self.create(session_id='spawn-failure')
+        with patch('bridge.engine.subprocess.Popen', side_effect=OSError('synthetic command detail')):
+            result = self.engine.launch(first['task_id'], 'spawn-fails')
+        self.assertEqual(result['state'], 'failed')
+        self.assertIn('WORKER_START_FAILED', result['error'])
+        self.assertNotIn('synthetic command detail', result['error'])
+        self.assertEqual(result['continuation']['assessment_turn'], 1)
+        self.assertEqual(self.engine.assess(first['task_id'], 'blocked', 'Worker launch failed')['no_progress'], 1)
+        running = self.create(session_id='running-cancel')
+        started, release = threading.Event(), threading.Event()
+        def cancelled(args, **kwargs):
+            started.set()
+            self.assertTrue(release.wait(5))
+            self.assertTrue(kwargs['cancelled']())
+            raise ValueError('CANCELLED: fixture')
+        self.fake.run = cancelled
+        self.start(running['task_id'])
+        outcome = []
+        worker = threading.Thread(target=lambda: outcome.append(self.engine.run(running['task_id'], 1)))
+        worker.start()
+        try:
+            self.assertTrue(started.wait(5))
+            self.assertEqual(self.engine.cancel(running['task_id'])['state'], 'running')
+        finally:
+            release.set()
+            worker.join(10)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(outcome[0]['state'], 'cancelled')
+        self.assertEqual(outcome[0]['rounds'][0]['state'], 'cancelled')
+        self.assertEqual(outcome[0]['continuation']['next_action'], 'assess_task')
+
+    def test_status_does_not_overwrite_completed_or_newer_turn_and_late_worker_cannot_publish(self):
+        task = self.create()
+        ident = task['task_id']
+        self.start(ident)
+        observed, release = threading.Event(), threading.Event()
+        def stale_observation(value):
+            observed.set()
+            self.assertTrue(release.wait(5))
+            return True
+        outputs = []
+        with patch.object(self.engine, 'worker_expired', side_effect=stale_observation):
+            watcher = threading.Thread(target=lambda: outputs.append(self.engine.status(ident)))
+            watcher.start()
+            try:
+                self.assertTrue(observed.wait(5))
+                self.assertEqual(self.engine.run(ident, 1)['state'], 'completed')
+                self.start(ident, 'second', assessment='improved', observation='New result requested')
+            finally:
+                release.set()
+                watcher.join(10)
+        self.assertFalse(watcher.is_alive())
+        self.assertEqual((outputs[0]['state'], outputs[0]['turn']), ('queued', 2))
+        self.assertEqual(self.engine.run(ident, 1)['state'], 'queued')
+        self.assertEqual(self.fake.models, 1)
+        entered, finish = threading.Event(), threading.Event()
+        def late(args, **kwargs):
+            entered.set()
+            self.assertTrue(finish.wait(10))
+            kwargs['event']({'event': 'result', 'result': {'status': 'SUCCESS', 'response': 'late uncommitted response'}})
+            return {'exit_code': 0, 'stdout': '', 'stderr': ''}
+        self.fake.run = late
+        outcomes = []
+        worker = threading.Thread(target=lambda: outcomes.append(self.engine.run(ident, 2)))
+        worker.start()
+        try:
+            self.assertTrue(entered.wait(5))
+            with lock(self.engine.home, 'state-' + ident, timeout=2):
+                stale = self.engine.task(ident)
+                stale['queued_at'] = time.time() - 700
+                self.engine.store.save_task(stale)
+            timed_out = self.engine.status(ident)
+            self.assertEqual(timed_out['state'], 'timed_out')
+            self.assertTrue(timed_out['verification_incomplete'])
+            self.engine.assess(ident, 'blocked', 'Observed a deadlined worker without response')
+            receipt = self.engine.home / 'tasks' / (ident + '.json')
+            before = receipt.read_bytes()
+        finally:
+            finish.set()
+            worker.join(10)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(outcomes[0]['state'], 'timed_out')
+        self.assertEqual(receipt.read_bytes(), before)
+        self.assertFalse((Path(task['shared_dir']) / 'turn-2-response.txt').exists())
+        self.assertEqual(self.engine.task(ident)['rounds'][1]['assessment'], 'blocked')
+
+    def test_spawn_return_after_finalization_cannot_overwrite_timeout(self):
+        for failed in (False, True):
+            with self.subTest(spawn_failed=failed):
+                task = self.create(session_id=f'late-spawn-{failed}')
+                ident = task['task_id']
+                class LateProcess:
+                    pid = 4321
+                    def wait(self):
+                        return None
+                def late_spawn(*args, **kwargs):
+                    with lock(self.engine.home, 'state-' + ident, timeout=2):
+                        pending = self.engine.task(ident)
+                        pending['queued_at'] = time.time() - 100
+                        self.engine.store.save_task(pending)
+                    self.assertEqual(self.engine.status(ident)['state'], 'timed_out')
+                    if failed:
+                        raise OSError('synthetic launch failure')
+                    return LateProcess()
+                with patch('bridge.engine.subprocess.Popen', side_effect=late_spawn):
+                    result = self.engine.launch(ident, 'late')
+                self.assertEqual(result['state'], 'timed_out')
+                self.assertNotIn('worker_pid', result)
+                self.assertEqual(len(result['rounds']), 1)
+                self.assertIn('WORKER_DEADLINE', result['error'])
+
+    def test_preparation_and_inventory_errors_finalize_without_false_empty_inventory(self):
+        for mode in ('directory', 'scan', 'inventory-write'):
+            with self.subTest(mode=mode):
+                task = self.create(session_id='failure-' + mode)
+                ident = task['task_id']
+                self.start(ident)
+                if mode == 'directory':
+                    (Path(task['shared_dir']) / 'output/turn-1').write_text('not a directory')
+                    result = self.engine.run(ident)
+                elif mode == 'scan':
+                    with patch.object(self.engine, 'artifacts', side_effect=OSError('synthetic read failure')):
+                        result = self.engine.run(ident)
+                else:
+                    def write(path, content):
+                        if Path(path).name == 'turn-1-artifacts.json':
+                            raise OSError('synthetic inventory write failure')
+                        return atomic(path, content)
+                    with patch('bridge.engine.atomic', side_effect=write):
+                        result = self.engine.run(ident)
+                self.assertEqual(result['state'], 'failed')
+                self.assertEqual(result['continuation']['assessment_turn'], 1)
+                self.assertTrue(result['verification_incomplete'])
+                self.assertNotIn('artifacts_path', result)
+                if mode != 'inventory-write':
+                    self.assertNotIn('artifacts', result)
+                self.assertFalse(result['rounds'][0]['automatic_no_progress'])
+
+    def test_legacy_missing_round_status_is_read_only_and_assess_materializes_current_turn(self):
+        task = self.create()
+        ident = task['task_id']
+        folder = Path(task['shared_dir'])
+        old_response = folder / 'turn-1-response.txt'
+        old_inventory = folder / 'turn-1-artifacts.json'
+        atomic(old_response, b'')
+        atomic(old_inventory, [])
+        prior = {'turn': 1, 'state': 'needs_capability', 'response': '', 'artifacts': [], 'signature': 'legacy-signature',
+                 'assessment': 'blocked', 'observation': 'Known prior block', 'assessment_digest': 'legacy-assessment-digest'}
+        value = self.engine.task(ident)
+        value.update(turn=2, state='timed_out', rounds=[prior], no_progress=1, error='IDLE_TIMEOUT: fixture',
+                     response_path=str(old_response), artifacts_path=str(old_inventory), usage={'total_tokens': 9}, artifacts=[])
+        self.engine.store.save_task(value)
+        receipt = self.engine.home / 'tasks' / (ident + '.json')
+        before = receipt.read_bytes()
+        result = self.stdio_task_call('task_status', {'task_id': ident})
+        self.assertEqual(result['state'], 'timed_out')
+        self.assertEqual([row['turn'] for row in result['rounds']], [1, 2])
+        self.assertEqual(result['rounds'][0]['response_path'], str(old_response))
+        self.assertEqual(result['rounds'][0]['artifacts_path'], str(old_inventory))
+        for key in ('response_path', 'artifacts_path', 'usage', 'artifacts'):
+            self.assertNotIn(key, result)
+        self.assertEqual(result['continuation']['assessment_turn'], 2)
+        self.assertEqual(result['continuation']['next_action'], 'assess_task')
+        self.assertEqual(receipt.read_bytes(), before)
+        args = {'task_id': ident, 'assessment': 'blocked', 'observation': 'Observed the current timeout'}
+        final = self.stdio_task_call('assess_task', args)
+        self.assertEqual((final['state'], final['no_progress']), ('stopped_no_progress', 2))
+        after = self.engine.task(ident)
+        self.assertEqual({key: after['rounds'][0][key] for key in prior}, prior)
+        self.assertEqual(after['rounds'][1]['state'], 'timed_out')
+        self.assertEqual(after['rounds'][1]['assessment'], 'blocked')
+        self.assertEqual(self.stdio_task_call('assess_task', args)['no_progress'], 2)
+        self.assertTrue(self.stdio_task_call('assess_task', {**args, 'assessment': 'improved'})['isError'])
+        self.assertEqual(old_response.read_bytes(), b'')
+        self.assertEqual(json.loads(old_inventory.read_text()), [])
+
+    def test_real_stdio_and_cli_worker_reproduce_attachment_denial_then_idle_timeout(self):
+        source = self.base / 'synthetic-attachment.txt'
+        source.write_bytes(b'attachment fixture\n' * 3000)
+        script = self.base / 'synthetic-two-turn-cli.py'
+        script.write_text('''import json,sys,time
+from pathlib import Path
+args=sys.argv[1:]
+if args[:2]==['login','--status']:
+ print('Signed in');raise SystemExit(0)
+if args[:1]==['usage']:
+ print(json.dumps({'command':{'data':{'groups':[{'name':'Gemini','buckets':[{'remaining_fraction':.8}]}]}}}));raise SystemExit(0)
+sys.stdin.buffer.read()
+turn=Path(args[args.index('--settings')+1]).stem.rsplit('-',1)[1]
+print(json.dumps({'event':'init','conversation_id':'12345678-1234-1234-1234-123456789012'}),flush=True)
+print(json.dumps({'event':'step_update','step_update':{'step_type':'tool','tool_name':'view_file','state':'DONE','step_index':1}}),flush=True)
+if turn=='1':
+ print(json.dumps({'event':'step_update','step_update':{'step_type':'tool','tool_name':'mcp_fixture_search','state':'ERROR','step_index':2}}),flush=True)
+ print(json.dumps({'event':'result','result':{'response':'','usage':{'total_tokens':7}}}),flush=True)
+ print('a tool required the "mcp" permission that headless mode cannot prompt for, so it was auto-denied.',file=sys.stderr,flush=True)
+else:
+ assert '--conversation=12345678-1234-1234-1234-123456789012' in args
+ (Path.cwd()/'output/turn-2/partial.txt').write_text('synthetic partial output',encoding='utf-8')
+ time.sleep(4)
+''', encoding='utf-8')
+        # This per-fixture hook shortens only the test CLI's idle wait. Production
+        # Runner settings and the real MCP/worker code are unchanged.
+        hook = self.base / 'sitecustomize.py'
+        hook.write_text('''from bridge.cli import Runner
+original=Runner.run
+def bounded(self,args,**kwargs):
+ if '--input-format' in args and any(str(p).endswith('synthetic-two-turn-cli.py') for p in self.command):
+  kwargs['idle']=1
+ return original(self,args,**kwargs)
+Runner.run=bounded
+''', encoding='utf-8')
+        atomic(self.engine.home / 'config.json', {'shared_dir': str(self.engine.shared), 'command': [sys.executable, str(script)]})
+        env = dict(os.environ, PYTHONIOENCODING='cp936', PYTHONPATH=os.pathsep.join([str(self.base), str(PLUGIN)]), PYTHONDONTWRITEBYTECODE='1')
+        def call(name, args):
+            return self.stdio_task_call(name, args, env)
+        task = call('create_task', {'original_request': '读取合成附件并按目标处理', 'objective': '返回文字结果',
+                                    'session_id': 'actual-stdio-timeout', 'request_id': 'create', 'files': [str(source)]})
+        ident = task['task_id']
+        def wait_turn():
+            for _ in range(160):
+                if self.engine.task(ident)['state'] not in {'queued', 'running'}:
+                    break
+                time.sleep(.05)
+            return call('task_status', {'task_id': ident})
+        call('start_task', {'task_id': ident, 'request_id': 'turn-1'})
+        first = wait_turn()
+        self.assertEqual(first['state'], 'needs_capability', first)
+        self.assertEqual(first['capability_status']['observed_failed_tools'][0]['tool'], 'mcp_fixture_search')
+        self.assertEqual(first['continuation']['assessment_turn'], 1)
+        path = Path(first['response_path'])
+        first_response = path.read_bytes()
+        assessment = {'task_id': ident, 'assessment': 'blocked', 'observation': 'Observed denied search without a response'}
+        self.assertEqual(call('assess_task', assessment)['no_progress'], 1)
+        launch = {'task_id': ident, 'request_id': 'turn-2', 'context': 'reuse', 'feedback': '仅使用已有上下文'}
+        call('continue_task', launch)
+        second = wait_turn()
+        self.assertEqual(second['state'], 'timed_out', second)
+        self.assertIn('IDLE_TIMEOUT', second['error'])
+        self.assertEqual(second['continuation']['assessment_turn'], 2)
+        self.assertNotIn('response_path', second)
+        self.assertTrue(second['artifacts_path'].endswith('turn-2-artifacts.json'))
+        self.assertEqual(second['artifacts'][0]['relative'], 'partial.txt')
+        self.assertTrue(second['verification_incomplete'])
+        final = call('assess_task', {**assessment, 'observation': 'Observed timeout and partial output'})
+        self.assertEqual((final['state'], final['no_progress']), ('stopped_no_progress', 2))
+        self.assertEqual(call('continue_task', launch)['turn'], 2)
+        self.assertEqual(path.read_bytes(), first_response)
 
     def test_cancel_only_target_and_input_integrity(self):
         first = self.create()

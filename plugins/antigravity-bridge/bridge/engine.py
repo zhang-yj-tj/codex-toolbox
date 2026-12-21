@@ -1,5 +1,6 @@
 """Durable, bounded CLI tasks with an explicit shared-file handoff."""
 from pathlib import Path
+import copy
 import difflib
 import json
 import os
@@ -16,6 +17,11 @@ from .cli import Runner, clean, quota_policy, session_args
 from .process_job import process_alive
 
 TERMINAL = {'completed', 'failed', 'stopped_no_progress', 'stopped_quota', 'cancelled', 'timed_out', 'session_disabled', 'stopped_budget'}
+ACTIVE = {'queued', 'running'}
+ROUND_PATHS = {'response_path': 'response.txt', 'artifacts_path': 'artifacts.json', 'capability_requests_path': 'capability-requests.json'}
+ROUND_FIELDS = (*ROUND_PATHS, 'error', 'response', 'response_transport_truncated', 'artifacts', 'artifacts_unverified',
+                'events', 'stderr_notice', 'failed_command_requests', 'capability_requests', 'capability_status',
+                'available_tools', 'usage', 'worker_pid', 'started_at', 'heartbeat', 'finished_at')
 
 MCP_HEADLESS_ERROR = ('MCP_HEADLESS_AUTHORIZATION_UNAVAILABLE: AGY headless mode cannot prompt for MCP permission. '
                       'No exact MCP authorization request is available in this receipt. Inspect existing artifacts; '
@@ -67,19 +73,113 @@ class Engine:
     def task(self, task_id):
         return self.store.task(task_id)
 
-    def status(self, task_id):
-        value = self.task(task_id)
+    @staticmethod
+    def current_round(value):
+        return next((row for row in reversed(value['rounds']) if row['turn'] == value['turn']), None)
+
+    @staticmethod
+    def active_turn(value, turn):
+        return value['turn'] == turn and value['state'] in ACTIVE and Engine.current_round(value) is None
+
+    @staticmethod
+    def worker_expired(value):
+        if value['state'] not in ACTIVE:
+            return False
         age = time.time() - value.get('queued_at', value['created_at'])
         dead = value.get('worker_pid') and process_alive(value['worker_pid']) is False
-        if value['state'] in {'queued', 'running'} and (dead or age > (60 if value['state'] == 'queued' else 680)):
+        return bool(dead or age > (60 if value['state'] == 'queued' else 680))
+
+    def restore_round_paths(self, value):
+        """Associate only names belonging to this task and their actual turn."""
+        folder = Path(value['shared_dir'])
+        for field, suffix in ROUND_PATHS.items():
+            path = value.get(field)
+            if not path:
+                continue
+            for row in value['rounds']:
+                if Path(path) == folder / f"turn-{row['turn']}-{suffix}":
+                    row.setdefault(field, path)
+                    break
+            if Path(path) != folder / f"turn-{value['turn']}-{suffix}":
+                value.pop(field)
+
+    def round_record(self, value, automatic=False):
+        response = value.get('response', '')
+        artifacts = [{'relative': row['relative'], 'sha256': row['sha256']} for row in value.get('artifacts', [])]
+        signature = re.sub(r'\s+', ' ', response).strip()
+        previous = value['rounds'][-1] if value['rounds'] else None
+        same = bool(automatic and previous and previous.get('artifacts') == artifacts and
+                    difflib.SequenceMatcher(None, previous.get('normalized_response', ''), signature).ratio() >= .97)
+        row = {'turn': value['turn'], 'state': value['state'], 'response': response, 'artifacts': artifacts,
+               'automatic_no_progress': same, 'normalized_response': signature,
+               'signature': digest({'response': signature, 'artifacts': artifacts})}
+        for field in (*ROUND_PATHS, 'error', 'response_transport_truncated', 'artifacts_unverified', 'usage', 'finished_at'):
+            if field in value:
+                row[field] = value[field]
+        return row
+
+    def finalize_locked(self, value, state, *, automatic=False):
+        """Called with the task's state lock and the latest active turn."""
+        if self.current_round(value) is not None:
+            return
+        self.restore_round_paths(value)
+        value.update(state=state, finished_at=time.time())
+        if value['turn'] > 0:
+            row = self.round_record(value, automatic)
+            value['rounds'].append(row)
+            if row['automatic_no_progress']:
+                value['no_progress'] += 1
+            if value['no_progress'] >= 2:
+                value['state'] = 'stopped_no_progress'
+        self.store.save_task(value)
+
+    def legacy_round(self, value):
+        """Project an older terminal receipt with a missing current round."""
+        if value['turn'] <= 0 or value['state'] not in TERMINAL | {'needs_capability'} or self.current_round(value) is not None:
+            return
+        old_response_path = value.get('response_path')
+        self.restore_round_paths(value)
+        if old_response_path and not value.get('response_path'):
+            value.pop('response', None)
+        # Old launches cleared artifacts but could leave the prior inventory
+        # path and usage behind. Retain only known current-turn artifact entries.
+        value.pop('usage', None)
+        if value.get('started_at', 0) < value.get('queued_at', 0):
+            for field in ('worker_pid', 'started_at', 'heartbeat'):
+                value.pop(field, None)
+        output = Path(value['shared_dir']) / 'output' / f"turn-{value['turn']}"
+        if 'artifacts' in value:
+            artifacts = [row for row in value['artifacts'] if row.get('path') and Path(row['path']).is_relative_to(output)]
+            if artifacts:
+                value['artifacts'] = artifacts
+            elif not value.get('artifacts_path'):
+                value.pop('artifacts')
+        if not value.get('artifacts_path'):
+            value['artifacts_unverified'] = True
+        value['rounds'].append(self.round_record(value))
+
+    def status(self, task_id):
+        value = self.task(task_id)
+        if self.worker_expired(value):
+            turn = value['turn']
             with lock(self.home, 'state-' + task_id, timeout=2):
                 value = self.task(task_id)
-                value.update(state='timed_out', cancel_requested=True, error='WORKER_DEADLINE: no indefinite pending task')
-                self.store.save_task(value)
+                if self.active_turn(value, turn) and self.worker_expired(value):
+                    cancelled = value.get('cancel_requested', False)
+                    started = value['state'] == 'running'
+                    self.restore_round_paths(value)
+                    for field in ('usage', 'response', 'artifacts'):
+                        value.pop(field, None)
+                    value.update(cancel_requested=True, artifacts_unverified=started,
+                                 error='CANCELLED: stopped this bridge task' if cancelled else 'WORKER_DEADLINE: no indefinite pending task')
+                    self.finalize_locked(value, 'cancelled' if cancelled else 'timed_out')
         return self.view(value)
 
     def view(self, value):
-        result = {k: v for k, v in value.items() if k not in {'request_digest', 'assessment_digest', 'original_request', 'routing'}}
+        value = copy.deepcopy(value)
+        self.legacy_round(value)
+        self.restore_round_paths(value)
+        result = {k: v for k, v in value.items() if k not in {'request_digest', 'assessment_digest', 'original_request', 'routing', 'launch_receipts', 'last_launch_digest'}}
         result['text_only'] = value.get('text_only', False)
         result['user_request_path'] = str(Path(value['shared_dir']) / 'user-request.txt')
         result['rounds'] = [{k: v for k, v in row.items() if k not in {'response', 'normalized_response', 'artifacts', 'assessment_digest'}} for row in value['rounds']]
@@ -91,10 +191,12 @@ class Engine:
         if len(result.get('response', '')) > 4000:
             result['response'] = result['response'][:4000]
             result['response_truncated'] = True
-        pending=bool(value['rounds'] and not value['rounds'][-1].get('assessment_digest'))
+        row = self.current_round(value) if value['state'] not in ACTIVE and value['turn'] > 0 else None
+        pending=bool(row and not row.get('assessment_digest'))
         halted=value['state'].startswith('stopped_') or value['state'] in {'cancelled','timed_out','failed'}
-        result['continuation']={'assessment_required':pending,'next_action':'task_status' if value['state'] in {'queued','running'} else 'none' if halted else 'assess_task OR start_task/continue_task with inline assessment' if pending else 'start_task/continue_task WITHOUT assessment or observation',
-                                'already_assessed':bool(value['rounds'] and not pending)}
+        result['continuation']={'assessment_required':pending,'assessment_turn':row['turn'] if row else None,
+                                'next_action':'task_status' if value['state'] in ACTIVE else ('assess_task' if pending else 'none') if halted else 'assess_task OR start_task/continue_task with inline assessment' if pending else 'start_task/continue_task WITHOUT assessment or observation',
+                                'already_assessed':bool(row and not pending)}
         if value['state'] == 'needs_capability':
             # Older task receipts contain only the stderr notice and public tool events.
             # Project the diagnosis without changing the receipt or losing its assessment.
@@ -104,7 +206,7 @@ class Engine:
                 result['error'] = MCP_HEADLESS_ERROR
                 result['continuation']['next_action'] = capability['next_action']
         result['artifacts_available']=bool(value.get('artifacts'))
-        result['verification_incomplete']=bool(value.get('artifacts') and value['state']!='completed')
+        result['verification_incomplete']=bool(value.get('artifacts_unverified') or (value.get('artifacts') and value['state']!='completed'))
         return result
 
     def create(self, original_request, objective, request_id, session_id, files=None, plugins=None, text_only=False):
@@ -226,18 +328,23 @@ class Engine:
                 raise ValueError('TEXT_ONLY_CONFLICT: text-only tasks cannot grant commands or MCP tools')
             intent = digest({'request_id': request_id, 'model': model, 'context': context, 'feedback': feedback, 'assessment': assessment,
                              'observation': observation, 'commands': commands or [], 'mcp_tools': mcp_tools or []})
-            if value.get('last_launch_request') == request_id:
-                if value.get('last_launch_digest') != intent:
+            request_key = digest(request_id)
+            historical = value.get('launch_receipts', {}).get(request_key)
+            if historical is not None or value.get('last_launch_request') == request_id:
+                previous_intent = historical['intent'] if historical is not None else value.get('last_launch_digest')
+                if previous_intent != intent:
                     raise ValueError('REQUEST_CONFLICT')
                 return self.view(value)
-            if value['state'] in {'queued', 'running'}:
+            if value['state'] in ACTIVE:
                 raise ValueError('TASK_IN_PROGRESS: inspect the existing turn; do not start another')
             if value['state'].startswith('stopped_') or value['state'] in {'cancelled', 'timed_out', 'failed'}:
                 raise ValueError('TASK_HALTED: preserve this result; do not reset it through a new conversation')
             if assessment:
                 self.assess_locked(value, assessment, observation)
-            elif value['rounds'] and not value['rounds'][-1].get('assessment_digest'):
-                raise ValueError('ASSESS_RESULT_REQUIRED: inspect output, then EITHER include assessment+observation in start_task/continue_task OR call assess_task first and omit those fields on the next launch')
+            elif value['turn'] > 0:
+                row = self.current_round(value)
+                if not row or not row.get('assessment_digest'):
+                    raise ValueError('ASSESS_RESULT_REQUIRED: inspect output, then EITHER include assessment+observation in start_task/continue_task OR call assess_task first and omit those fields on the next launch')
             if value['no_progress'] >= 2:
                 value['state'] = 'stopped_no_progress'
                 self.store.save_task(value)
@@ -262,35 +369,62 @@ class Engine:
                 value['state'] = 'stopped_quota'
                 self.store.save_task(value)
                 return self.view(value)
+            self.restore_round_paths(value)
+            for field in ROUND_FIELDS:
+                value.pop(field, None)
+            # Only remember requests that actually reached the durable queue.
+            # Older receipts can establish the latest launch but cannot prove
+            # request IDs that were never saved by their bridge version.
+            receipts = value.setdefault('launch_receipts', {})
+            if value.get('last_launch_request') and value.get('last_launch_digest'):
+                receipts.setdefault(digest(value['last_launch_request']),
+                                    {'intent': value['last_launch_digest'], 'turn': value['turn']})
+            receipts[request_key] = {'intent': intent, 'turn': value['turn'] + 1}
             value.update(turn=value['turn'] + 1, state='queued', feedback=feedback, model=model, context=context,
                          commands=commands or [], mcp_tools=mcp_tools or [], last_launch_request=request_id,
                          last_launch_digest=intent, cancel_requested=False, queued_at=time.time())
-            for field in ['error', 'response', 'response_transport_truncated', 'artifacts', 'events', 'stderr_notice', 'failed_command_requests','capability_requests','capability_requests_path', 'capability_status']:
-                value.pop(field, None)
             if context == 'new':
                 value.pop('conversation_id', None)
             elif context == 'auto' and value.get('conversation_id') and (value['no_progress'] > 0 or value['turn'] > 4):
                 value.pop('conversation_id', None)
             self.store.save_task(value)
-            if spawn:
-                entry = Path(__file__).resolve().parents[1] / 'main.py'
-                flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0
-                process = subprocess.Popen([sys.executable, '-B', str(entry), '--home', str(self.home), '--worker', task_id],
-                                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                           creationflags=flags, start_new_session=os.name != 'nt')
-                threading.Thread(target=process.wait, daemon=True).start()
+            turn = value['turn']
+        if not spawn:
+            return self.view(value)
+        entry = Path(__file__).resolve().parents[1] / 'main.py'
+        flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0
+        try:
+            process = subprocess.Popen([sys.executable, '-B', str(entry), '--home', str(self.home), '--worker', task_id, '--worker-turn', str(turn)],
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                       creationflags=flags, start_new_session=os.name != 'nt')
+        except (OSError, subprocess.SubprocessError):
+            with lock(self.home, 'state-' + task_id, timeout=2):
+                value = self.task(task_id)
+                if self.active_turn(value, turn):
+                    value['error'] = 'WORKER_START_FAILED: worker launch did not complete; no automatic retry'
+                    self.finalize_locked(value, 'failed')
+                return self.view(value)
+        threading.Thread(target=process.wait, daemon=True).start()
+        with lock(self.home, 'state-' + task_id, timeout=2):
+            value = self.task(task_id)
+            if self.active_turn(value, turn):
                 value['worker_pid'] = process.pid
                 self.store.save_task(value)
             return self.view(value)
 
     def assess_locked(self, value, assessment, observation):
-        if assessment not in {'improved', 'unchanged', 'regressed', 'blocked', 'satisfied'} or not observation.strip() or not value['rounds']:
+        if assessment not in {'improved', 'unchanged', 'regressed', 'blocked', 'satisfied'} or not observation.strip() or value['state'] in ACTIVE:
             raise ValueError('Assess an actual completed turn with concrete visual/output evidence')
-        row = value['rounds'][-1]
+        self.legacy_round(value)
+        row = self.current_round(value)
+        if row is None or value['turn'] <= 0:
+            raise ValueError('Assess an actual completed turn with concrete visual/output evidence')
         signature = digest({'assessment': assessment, 'observation': observation})
         if row.get('assessment_digest'):
             if row['assessment_digest'] == signature:
                 return
+            if value['state'].startswith('stopped_') or value['state'] in {'cancelled', 'timed_out', 'failed'}:
+                raise ValueError('ASSESSMENT_ALREADY_RECORDED: inspect task_status; do not replay or start another turn')
             raise ValueError('ASSESSMENT_ALREADY_RECORDED: call start_task/continue_task WITHOUT assessment or observation; keep the recorded evidence and stop counter')
         row.update(assessment=assessment, observation=observation, assessment_digest=signature)
         if not row.get('automatic_no_progress'):
@@ -301,7 +435,7 @@ class Engine:
     def assess(self, task_id, assessment, observation):
         with lock(self.home, 'state-' + task_id, timeout=2):
             value = self.task(task_id)
-            if value['state'] in {'running', 'queued'}:
+            if value['state'] in ACTIVE:
                 raise ValueError('Wait for the real result before assessing it')
             self.assess_locked(value, assessment, observation)
             self.store.save_task(value)
@@ -310,16 +444,25 @@ class Engine:
     def cancel(self, task_id):
         with lock(self.home, 'state-' + task_id, timeout=2):
             value = self.task(task_id)
-            value['cancel_requested'] = True
-            if value['state'] != 'running':
-                value['state'] = 'cancelled'
-            self.store.save_task(value)
+            if value['state'] in {'prepared', 'queued'} or (value['state'] == 'session_disabled' and not value['turn']):
+                value.update(cancel_requested=True, error='CANCELLED: stopped this bridge task')
+                self.finalize_locked(value, 'cancelled')
+            elif value['state'] == 'session_disabled':
+                value.update(cancel_requested=True, state='cancelled', error='CANCELLED: stopped this bridge task')
+                self.store.save_task(value)
+            elif value['state'] == 'running':
+                value['cancel_requested'] = True
+                self.store.save_task(value)
             return self.view(value)
 
     def artifacts(self, folder):
         folder = plain_path(folder)
+        if not folder.is_dir():
+            raise ValueError('Output directory is unavailable')
         rows, total = [], 0
-        for directory, dirs, names in os.walk(folder, followlinks=False):
+        def scan_error(error):
+            raise error
+        for directory, dirs, names in os.walk(folder, followlinks=False, onerror=scan_error):
             for name in dirs:
                 plain_path(Path(directory) / name)
             for name in sorted(names):
@@ -332,47 +475,24 @@ class Engine:
                 rows.append({'path': str(path), 'relative': path.relative_to(folder).as_posix(), 'size': path.stat().st_size, 'sha256': file_digest(path)})
         return rows
 
-    def run(self, task_id):
-        with lock(self.home, 'task-' + task_id):
+    def run(self, task_id, expected_turn=None):
+        with lock(self.home, 'task-' + task_id, timeout=2):
             with lock(self.home, 'state-' + task_id, timeout=2):
                 value = self.task(task_id)
-                if value['state'] != 'queued' or value['cancel_requested']:
+                turn = value['turn'] if expected_turn is None else expected_turn
+                if value['state'] != 'queued' or value['cancel_requested'] or not self.active_turn(value, turn):
                     return self.view(value)
                 value.update(state='running', started_at=time.time(), heartbeat=time.time())
                 self.store.save_task(value)
-            folder = plain_path(value['shared_dir'])
-            output = folder / 'output' / ('turn-' + str(value['turn']))
-            output.mkdir(parents=True, exist_ok=True)
-            settings = folder / ('session-settings-' + str(value['turn']) + '.json')
             text_only = value.get('text_only', False)
-            skill_commands = ['/' + name for name in value['plugins']]
-            sections = [
-                '用户原文（完整保留）：\n' + value['original_request'],
-                '协作目标：\n' + value['objective'],
-                '本轮反馈：\n' + value.get('feedback', ''),
-                '显式调用的Skill：' + ' '.join(skill_commands)]
-            if text_only:
-                # The official session permissions deny execution; they do not hide tools.
-                allow = []
-                deny = ['mcp(*)', 'command(*)', 'read_file(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)']
-                sections.append('本任务只需要基于消息及已选文字指导完成正文。请直接在最终回应中返回完整文本，不进行文件读写、搜索、命令或外部MCP调用。')
-            else:
-                allow = ['read_file(' + folder.as_posix() + ')', 'write_file(' + output.as_posix() + ')']
-                allow += ['command(regex:^' + re.escape(c) + '$)' for c in value['commands']]
-                allow += ['mcp(' + c + ')' for c in value['mcp_tools']]
-                deny = ['write_file(' + (folder / 'input').as_posix() + ')']
-                deny += ['write_file(' + p.as_posix() + ')' for p in (folder / 'output').iterdir() if p != output]
-                sections[2:2] = [
-                    '共享输入文件（完整清单见 ' + str(folder / 'handoff.json') + '）：\n' + '\n'.join('@' + row['path'] for row in value['inputs'][:200]),
-                    '本轮输出目录：' + str(output)]
-                sections += [
-                    '本次已配置的精确命令能力：\n' + '\n'.join(value['commands']),
-                    '文件从共享输入读取，交付文件写入本轮输出目录。'
-                    '请在最终答复简述结果文件路径、实际检查和仍有的问题。任务要求读取媒体时，请真实读取原文件，不能仅凭文件名推测。']
-            atomic(settings, {'permissions': {'allow': allow, 'deny': deny}})
-            prompt = ('\n'.join(skill_commands) + '\n\n' if skill_commands else '') + '\n\n'.join(sections)
-            atomic(folder / ('turn-' + str(value['turn']) + '-request.txt'), prompt.encode())
+            folder = output = None
+            runner_returned = False
             public_events, result, requested_commands = [], {}, {}
+
+            def cancelled():
+                latest = self.task(task_id)
+                return latest.get('cancel_requested', False) or not self.active_turn(latest, turn)
+
             def emit(event):
                 nonlocal result
                 if event.get('event') == 'init':
@@ -397,34 +517,58 @@ class Engine:
                                     value.setdefault('failed_command_requests', []).append(request['command'])
                 if time.time() - value['heartbeat'] > 1:
                     value['heartbeat'] = time.time()
-                    # Preserve concurrent cancellation; never overwrite it with an older worker copy.
                     with lock(self.home, 'state-' + task_id, timeout=2):
-                        value['cancel_requested'] = self.task(task_id).get('cancel_requested', False)
+                        latest = self.task(task_id)
+                        if not self.active_turn(latest, turn):
+                            raise ValueError('CANCELLED: turn no longer active')
+                        value['cancel_requested'] = latest.get('cancel_requested', False)
+                        if latest.get('worker_pid') is not None:
+                            value['worker_pid'] = latest['worker_pid']
+                        value['events'] = public_events[-200:]
                         self.store.save_task(value)
             try:
+                folder = plain_path(value['shared_dir'])
+                output = plain_path(folder / 'output' / f'turn-{turn}')
+                output.mkdir(parents=True, exist_ok=True)
+                settings = folder / f'session-settings-{turn}.json'
+                skill_commands = ['/' + name for name in value['plugins']]
+                sections = [
+                    '用户原文（完整保留）：\n' + value['original_request'],
+                    '协作目标：\n' + value['objective'],
+                    '本轮反馈：\n' + value.get('feedback', ''),
+                    '显式调用的Skill：' + ' '.join(skill_commands)]
+                if text_only:
+                    # The official session permissions deny execution; they do not hide tools.
+                    allow = []
+                    deny = ['mcp(*)', 'command(*)', 'read_file(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)']
+                    sections.append('本任务只需要基于消息及已选文字指导完成正文。请直接在最终回应中返回完整文本，不进行文件读写、搜索、命令或外部MCP调用。')
+                else:
+                    allow = ['read_file(' + folder.as_posix() + ')', 'write_file(' + output.as_posix() + ')']
+                    allow += ['command(regex:^' + re.escape(c) + '$)' for c in value['commands']]
+                    allow += ['mcp(' + c + ')' for c in value['mcp_tools']]
+                    deny = ['write_file(' + (folder / 'input').as_posix() + ')']
+                    deny += ['write_file(' + p.as_posix() + ')' for p in (folder / 'output').iterdir() if p != output]
+                    sections[2:2] = [
+                        '共享输入文件（完整清单见 ' + str(folder / 'handoff.json') + '）：\n' + '\n'.join('@' + row['path'] for row in value['inputs'][:200]),
+                        '本轮输出目录：' + str(output)]
+                    sections += [
+                        '本次已配置的精确命令能力：\n' + '\n'.join(value['commands']),
+                        '文件从共享输入读取，交付文件写入本轮输出目录。'
+                        '请在最终答复简述结果文件路径、实际检查和仍有的问题。任务要求读取媒体时，请真实读取原文件，不能仅凭文件名推测。']
+                atomic(settings, {'permissions': {'allow': allow, 'deny': deny}})
+                prompt = ('\n'.join(skill_commands) + '\n\n' if skill_commands else '') + '\n\n'.join(sections)
+                atomic(folder / f'turn-{turn}-request.txt', prompt.encode())
                 if any(file_digest(row['path']) != row['sha256'] for row in value['inputs']):
                     raise ValueError('SHARED_INPUT_CHANGED: original inputs must be staged as a new human task')
+                if cancelled():
+                    raise ValueError('CANCELLED: stopped this bridge task')
                 wire = self.runner.run(session_args(folder, settings, value.get('model'), value.get('conversation_id')),
                                        cwd=folder, input_text=json.dumps({'event': 'user', 'message': {'content': prompt}}, ensure_ascii=False) + '\n',
-                                       timeout=620, idle=120, event=emit,
-                                       cancelled=lambda: self.task(task_id).get('cancel_requested', False))
-                value['artifacts'] = self.artifacts(output)
+                                       timeout=620, idle=120, event=emit, cancelled=cancelled)
+                runner_returned = True
                 if any(file_digest(row['path']) != row['sha256'] for row in value['inputs']):
                     raise ValueError('SHARED_INPUT_CHANGED: original host files remain untouched; inspect this handoff')
-                value['events'] = public_events[-200:]
-                value['response'] = clean(result.get('response', ''))
-                response_file = folder / ('turn-' + str(value['turn']) + '-response.txt')
-                atomic(response_file, value['response'].encode())
-                value['response_path'] = str(response_file)
-                inventory_file = folder / ('turn-' + str(value['turn']) + '-artifacts.json')
-                atomic(inventory_file, value['artifacts'])
-                value['artifacts_path'] = str(inventory_file)
-                if value.get('capability_requests'):
-                    request_file=folder/('turn-'+str(value['turn'])+'-capability-requests.json')
-                    atomic(request_file,value['capability_requests']);value['capability_requests_path']=str(request_file)
-                value['conversation_id'] = result.get('conversation_id') or value.get('conversation_id')
                 value['stderr_notice'] = re.sub(r'Alternatively,[^\n]*dangerously[^\n]*', '', wire['stderr'])[:4000]
-                value['usage'] = {k: v for k, v in result.get('usage', {}).items() if type(v) in (int, float)}
                 status = result.get('status', '')
                 error = clean(result.get('error', ''))
                 if status != 'SUCCESS' and re.search(r'quota|resource.?exhaust|额度|rate.?limit', status + ' ' + error + ' ' + wire['stderr'], re.I):
@@ -440,43 +584,71 @@ class Engine:
                         value.update(state='needs_capability', error='TASK_CAPABILITY_DENIED: inspect recorded requests; grant only an exact authorized action if available; no blind repeat')
                 elif not result or wire['exit_code'] or status != 'SUCCESS':
                     value.update(state='failed', error=error or 'CLI_TRANSPORT_OR_TASK_FAILED: no valid successful result')
-                elif text_only and not value['response'].strip():
+                elif text_only and (not isinstance(result.get('response'), str) or not clean(result['response']).strip()):
                     value.update(state='failed', error='TEXT_RESPONSE_EMPTY: no complete text was returned')
                 else:
                     value['state'] = 'completed'
-                current = {'turn': value['turn'], 'state': value['state'], 'response': value['response'],
-                           'artifacts': [{'relative': p['relative'], 'sha256': p['sha256']} for p in value['artifacts']]}
-                signature = re.sub(r'\s+', ' ', value['response']).strip()
-                previous = value['rounds'][-1] if value['rounds'] else None
-                same_text = bool(previous) and difflib.SequenceMatcher(None, previous.get('normalized_response', ''), signature).ratio() >= .97
-                same_files = bool(previous) and previous.get('artifacts') == current['artifacts']
-                current['automatic_no_progress'] = bool(previous and same_text and same_files)
-                current['normalized_response'] = signature
-                if current['automatic_no_progress']:
-                    value['no_progress'] += 1
-                current['signature'] = digest({'response': signature, 'artifacts': current['artifacts']})
-                value['rounds'].append(current)
-                if value['no_progress'] >= 2:
-                    value['state'] = 'stopped_no_progress'
-            except (ValueError, OSError, subprocess.TimeoutExpired) as error:
-                message = clean(str(error))
+            except Exception as error:
+                if isinstance(error, subprocess.TimeoutExpired):
+                    message = 'TURN_TIMEOUT: worker response deadline exceeded'
+                elif isinstance(error, OSError):
+                    message = 'TURN_IO_ERROR: unable to prepare or verify this turn'
+                elif isinstance(error, ValueError):
+                    message = clean(str(error))
+                else:
+                    message = 'TURN_INTERNAL_ERROR: failed to complete this turn'
                 value.update(state='cancelled' if message.startswith('CANCELLED') else 'timed_out' if 'TIMEOUT' in message else 'failed', error=message[:2000])
                 if message.startswith(('CLI_LINE_TOO_LARGE', 'CLI_OUTPUT_LIMIT')):
                     value['response_transport_truncated'] = True
-                    # A transport cap means this turn has no verified response file.
-                    value.pop('response_path', None)
-                value['events'] = public_events[-200:]
+            # Only inspect this turn's actual output. A missing/unsafe directory or
+            # an unreadable file cannot establish a complete empty inventory.
+            try:
+                if output is None:
+                    raise ValueError('Output directory is unavailable')
+                value['artifacts'] = self.artifacts(output)
+            except Exception:
+                value['artifacts_unverified'] = True
+                if value['state'] not in {'failed', 'timed_out', 'cancelled'}:
+                    value.update(state='failed', error='ARTIFACT_INVENTORY_UNAVAILABLE: could not verify this turn output')
+            value['events'] = public_events[-200:]
+            if isinstance(result, dict):
+                value['conversation_id'] = result.get('conversation_id') or value.get('conversation_id')
+                if isinstance(result.get('usage'), dict):
+                    value['usage'] = {k: v for k, v in result['usage'].items() if type(v) in (int, float)}
+                if not value.get('response_transport_truncated') and isinstance(result.get('response'), str):
+                    value['response'] = clean(result['response'])
+            if runner_returned and 'response' not in value:
+                value['response'] = ''
+
+            with lock(self.home, 'state-' + task_id, timeout=2):
+                latest = self.task(task_id)
+                if not self.active_turn(latest, turn):
+                    return self.view(latest)
+                if latest.get('worker_pid') is not None:
+                    value['worker_pid'] = latest['worker_pid']
+                if latest.get('cancel_requested'):
+                    value.update(cancel_requested=True, state='cancelled', error='CANCELLED: stopped this bridge task')
                 try:
-                    value['artifacts'] = self.artifacts(output)
-                except ValueError:
-                    value['artifacts'] = []
-            finally:
-                with lock(self.home, 'state-' + task_id, timeout=2):
-                    if self.task(task_id).get('cancel_requested'):
-                        value.update(cancel_requested=True, state='cancelled')
-                    value['finished_at'] = time.time()
-                    self.store.save_task(value)
-            return self.view(value)
+                    if folder is not None:
+                        if isinstance(result, dict) and isinstance(result.get('response'), str) and 'response' in value:
+                            response_file = plain_path(folder / f'turn-{turn}-response.txt')
+                            atomic(response_file, value['response'].encode())
+                            value['response_path'] = str(response_file)
+                        if 'artifacts' in value:
+                            inventory_file = plain_path(folder / f'turn-{turn}-artifacts.json')
+                            atomic(inventory_file, value['artifacts'])
+                            value['artifacts_path'] = str(inventory_file)
+                        if value.get('capability_requests'):
+                            request_file = plain_path(folder / f'turn-{turn}-capability-requests.json')
+                            atomic(request_file, value['capability_requests'])
+                            value['capability_requests_path'] = str(request_file)
+                except Exception:
+                    if 'artifacts_path' not in value:
+                        value['artifacts_unverified'] = True
+                    if value['state'] not in {'timed_out', 'cancelled', 'failed'}:
+                        value.update(state='failed', error='TURN_RECEIPT_WRITE_FAILED: this turn could not be fully recorded')
+                self.finalize_locked(value, value['state'], automatic=runner_returned and value['state'] in {'completed', 'needs_capability'})
+                return self.view(value)
 
     def plugin_operation(self, action, target=None, request_id=None):
         if action == 'list':

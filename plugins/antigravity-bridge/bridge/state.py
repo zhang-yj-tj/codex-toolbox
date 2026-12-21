@@ -38,7 +38,22 @@ def atomic(path, value):
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        deadline = time.monotonic() + .8
+        while True:
+            try:
+                os.replace(temporary, path)
+                break
+            except OSError as error:
+                # Windows readers can briefly deny replacement of an open file.
+                # Retry only that OS failure using the same already-fsynced data.
+                if os.name != 'nt' or getattr(error, 'winerror', None) not in {5, 32, 33}:
+                    raise
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not Path(temporary).is_file():
+                    raise
+                time.sleep(min(.025, remaining))
+                if time.monotonic() >= deadline:
+                    raise
     finally:
         Path(temporary).unlink(missing_ok=True)
 

@@ -24,6 +24,10 @@ CLI：python ENTRY --request REQUEST.json；或--request-stdin读取一份JSON�
 
 每次反馈先真实看图/读文件/检查结果。assess_task供只评估不续聊；continue_task可评估并发送下一轮。相同评估重复请求复用，已有评估不能被改写清零；相同文字+相同文件摘要会自动计为无改善，视觉效果不变但字节变化时由Codex根据证据判定。总轮数和时限仍是硬上限，不保证任何任务在上限内完成。
 
+0.1.10 起，`continuation.assessment_turn` 是当前可评估轮的编号，排队和运行态尚无可评估轮。每个真正排队的轮次单独定稿，即使准备失败、CLI 抛错、取消或worker失联。当前 `response_path` 仅指实际保存的本轮回应，`artifacts_path` 仅指实际核验保存的本轮清单；历史已确认路径在 `rounds`。没有清单或目录内容无法核实时保留 `verification_incomplete`。失败、超时或取消轮的 `next_action=assess_task` 只允许记录证据和停止计数，不会继续调用模型。未正常返回的失败轮由显式评估计数，两个连续无改善轮仍触发 `stopped_no_progress`，历史轮保留实际状态。旧缺尾行回执会在查询期间只读投影当前终态，只有显式评估才能保存该行和评估，既有评估不覆盖。
+
+真实进入排队的稳定请求 ID 与完整意图摘要同轮落盘。原 ID 的相同请求即使稍后才返回，也只读回当前任务状态，改变内容返回 `REQUEST_CONFLICT`。认证、额度等预检未启动轮次时不伪造已排队回执。旧版只兼容仍能从已保存回执明确识别的请求 ID，未知历史 ID 不推定为成功或重新提交。原有空闲/单轮时限和官方权限约束继续适用。
+
 新调用使用--input-format stream-json通过stdin传消息，避免Windows命令行长度限制；输出只保留最终回应、数值usage、真实工具名和状态。AGY的OAuth缓存仍由官方CLI管理；不传Codex的API密钥环境变量。这里的共享与单次权限是文件交接范围，不能冒充完整OS沙箱。
 
 参考：[官方Headless](https://antigravity.google/docs/cli/headless/)、[执行模式](https://antigravity.google/docs/cli/modes/)、[官方额度](https://antigravity.google/docs/cli/commands/usage/)、[权限](https://antigravity.google/docs/permissions/)。
