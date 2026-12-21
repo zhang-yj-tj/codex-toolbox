@@ -47,6 +47,8 @@ export_capture输出脱敏JSON/HAR；需要准确敏感协议数据时raw=true�
 
 0.1.9 在 `auth_sources` 增加来源 `last_success_age_seconds`、`pending_age_seconds` 及已选 Chrome 的 `extension_load.chrome`。`health` 的选定 Chrome 行也返回 `extension_load`。`persistent_path_present` 与 `cached_path_present` 表示静态登记及文件存在，`missing_cached_extension` 表示已登记的版本缓存扩展缺失，`unknown` 表示无法可靠判断。若实际刷新超时并附 `CHROME_DEFAULT_EXTENSION_PATH_MISSING`，按 [登录来源管理](../manage-browser-auth/SKILL.md) 检查用户选定的配置及实际扩展登记；不要用准备状态、历史 `verification` 或静态登记判断当前来源在线，也不要推断标准 Chrome 配置与某个来源 UUID 的绑定。仍需通过新认证快照实际验证。
 
+0.1.10 提供已选 Edge 的静态登记诊断、首次原生接入 `native_diagnostic` 和 0.1.4 扩展选项页的固定错误码。实际失败发生在其他电脑时，在该电脑的同一 Windows 用户与已核验插件版本中收集状态。主机登记或启动器待修复时沿用该电脑保存的原选择。已有正常 Chrome/Edge 0.1.3 配置及既有配对继续可用，其前台或后台实际新鲜同步才是当前来源验收依据。完整流程见 [登录来源管理](../manage-browser-auth/SKILL.md)。
+
 检查 new_session / session_status 的 cookie_snapshot_time 与 cookie_import。received_count、imported_count、snapshot_skipped_counts、expired_count、duplicate_count、browser_rejected_count 与 browser_adjusted_count 描述实际导入结果，partial 或 no_cookies_imported 需如实报告。Cookie为空仍可能是来源当前状态，网站也可能要求 localStorage/IndexedDB、设备绑定、验证码或SSO等额外认证。导入后两会话本地状态不互相写回，但共用网站账号的服务端操作可能互相影响。
 
 接收端支持 Chrome 官方 Cookie API 返回的规范 `chrome://` 单标签站点，以及从 0.1.9 起支持 `chrome-extension://[a-p]{32}` 形式的分区键，保留分区站点和祖先跨站标记进入原导入流程。对 `unsupported_partition_key` 检查新认证快照及后续实际导入计数，不通过删去分区标志重试。仅报告脱敏计数，目标站点登录仍依据实际访问结果判断。只要实际登记的 0.1.3 来源扩展及同步正常，即可沿用。

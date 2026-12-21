@@ -42,11 +42,11 @@
     },
     {
       "id": "antigravity-bridge",
-      "version": "0.1.8",
+      "version": "0.1.9",
       "title": "反重力协作中枢",
       "description": "官方反重力CLI登录、消息与共享文件、插件管理、额度和防卡死；复用用户全信任交接授权，不重复审批；保留真实无头权限限制，使用范围由用户决定。",
       "path": "plugins/antigravity-bridge",
-      "sha256": "41aa9cc8994ec87bf186e69679fdadf0444c67b0c4a19666fe0a87ea645bc04c",
+      "sha256": "6f0b5592145997e0bd0bc56963668800b75c5bfdf0c2461944a0cba01f250f94",
       "platforms": [
         "windows"
       ],
@@ -252,11 +252,11 @@
     },
     {
       "id": "isolated-browser",
-      "version": "0.1.9",
+      "version": "0.1.10",
       "title": "我的隔离浏览器",
       "description": "普通网页导航、阅读、填表和截图优先入口；多聊天隔离、选定登录复用、网络调试、视频流及指定扩展脚本。",
       "path": "plugins/isolated-browser",
-      "sha256": "f81581b65784059a0d3854fc7c0fe3e3378bc77d4de06cbc38a3830d2dca765e",
+      "sha256": "d10154375faa0beb97d967b887471fc1f8a6c3f5eb9984cc92c0a68060fdeaa7",
       "platforms": [
         "windows"
       ],
@@ -264,11 +264,11 @@
     },
     {
       "id": "windows-cowork",
-      "version": "0.2.4",
+      "version": "0.2.5",
       "title": "Windows 共用控制器（实验版）",
       "description": "多聊天窗口租约、后台控件与合作式 Tk 宿主；诊断管理员窗口权限，支持单次标准 UAC 原生操作，保留未知回执与前台保护。",
       "path": "plugins/windows-cowork",
-      "sha256": "7cfb092ff6f3ed713c81a108599269f38b22e40ff64fce11a53f938212ffbf90",
+      "sha256": "c6a2992a0f0e89f609994e9d87ad4ef176e6414e9cc3405c5c3835e275ec88d7",
       "platforms": [
         "windows"
       ],

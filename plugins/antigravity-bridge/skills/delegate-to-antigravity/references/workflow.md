@@ -8,7 +8,15 @@ ENTRY是插件根main.py。Windows/Python3.11+、官方agy CLI1.5.29已测；零
 {"name":"create_task","arguments":{"original_request":"用户本次完整原话","objective":"执行用户所选任务并返回结果","request_id":"同一请求稳定ID","session_id":"当前Codex窗口ID","files":["D:/example/source.docx"]}}
 ```
 
-CLI：python ENTRY --request REQUEST.json；或--request-stdin读取一份JSON。首次登记不会调用模型。start_task(task_id,request_id)快速返回队列状态；task_status读进度。没有固定sleep轮询器或无限重试。结果中response_path、artifacts_path为共享文件；工具内长内容/清单被明确截断时可读对应文件，不将截断当不存在。
+CLI：python ENTRY --request REQUEST.json；或--request-stdin读取一份JSON。首次登记不会调用模型。start_task(task_id,request_id)快速返回队列状态；task_status读进度。没有固定sleep轮询器或无限重试。结果中response_path、artifacts_path为共享文件；`response_truncated` 表示状态中的正文预览受限，完整脱敏正文保存在 response_path。CLI 单行 1 MiB 或总输出 8 MiB 的传输上限触发时返回 failed、`response_transport_truncated=true` 和实际错误，当前轮没有已核实的完整回应文件，不自动重发。
+
+仅依赖已有消息、上下文及文字 Skill 的任务，可在创建时显式选择文字模式。
+
+```json
+{"name":"create_task","arguments":{"original_request":"请根据这段合成文字写一份短篇脚本","objective":"在回应中返回完整文字脚本","request_id":"text-request","session_id":"当前Codex窗口ID","text_only":true}}
+```
+
+`text_only` 默认 false，旧请求的摘要保持兼容，无附件不能推断该任务属于文字模式。为当前任务选用的文字 Skill 可继续通过 `plugins` 指定。文字模式拒绝非空 `files` 和各轮 `commands`、`mcp_tools`，省去向模型发送交接目录、清单、写文件指令，要求直接返回完整正文。持久的本地任务目录继续保存原文、回应、事件及空/已有产物清单，供审计和读回。其单次 session settings 使用官方 `mcp(*)`、`command(*)`、`read_file(*)`、`write_file(*)`、`read_url(*)`、`execute_url(*)` deny 约束执行。CLI 没有已确认的单次隐藏工具开关，模型仍可能尝试这些工具。成功但未返回非空正文时标记失败。模式选择是任务输入的一部分，同一任务或同一原文工作流更换 request_id 后仍不可改模式，双向冲突均返回 `REQUEST_CONFLICT` 并保留原任务和停止计数。
 
 共享根下task_id/input存不可变输入副本；user-request.txt保留原文，handoff.json有完整清单；output/turn-N存实际交付，turn-N-request.txt和turn-N-response.txt记录可见交流，不记录模型隐藏推演。已有共享文件不自动清理；任何链接/目录联接在复制和输出枚举时拒绝。单文件1GiB、总输入2GiB、10000文件；输入文件夹跳过.git、凭据、node_modules等运行目录，不把它们交给模型。明确单独选中的凭据文件拒绝。
 
@@ -44,5 +52,7 @@ commands 是完整命令，不是程序前缀；上述命令不会授权其他�
 官方无头模式对需要交互授权的 MCP 调用可能自动拒绝（包括退出码0），且实际拒绝信息可能只给出权限种类和 `mcp(<target>)` 占位。task_status 对该情况返回 `needs_capability`、`MCP_HEADLESS_AUTHORIZATION_UNAVAILABLE` 和 `capability_status`。`headless_prompt_supported=false`、`can_grant_exactly=false`、`model_turn_completed=false` 表明当前回执无精确 MCP 授权请求且模型轮次的请求目标尚未完成，即使 CLI 本身已退出也可能存在未完成的工具操作。`observed_failed_tools` 只包含实际观察到的失败工具名及步骤，不能证明哪条调用被权限拒绝。同轮捕获的命令请求仍单独保留，其中 can_grant_exactly 只描述字面命令、不能证明命令未执行或被拒绝。`mcp_tools` 仅接收已独立核实的 server/tool，权限为官方工具级规则，无法约束调用参数。不要猜测下划线分隔、伪造授权目标、修改全局配置或重放被拒调用。
 
 已有产物时，artifacts_available=true；最终校验受阻会显示 verification_incomplete=true，即使 response 为空也能读取 artifacts_path 中的文件。`continuation.next_action=inspect_existing_artifacts_no_replay` 时先由宿主实际检查文件，按 `assessment_required` 记录所需评估。如果已足够就整合交付，剩余事项可使用任务授权内独立可行的途径处理。旧任务的相同拒绝会在状态查询时显示这一诊断，不改写原任务或已记录评估。两轮没有改善仍强制停止，不通过换ID、会话或重新生成绕过。
+
+已有任务首轮受阻、确认剩余事项只需要文字时，先检查其实际回应/产物及评估。依据证据使用原 task_id 和 `context: "reuse"`，反馈明确要求只使用已有上下文、直接返回正文，省略 commands/mcp_tools。按评估规则提交本轮请求，保留先前模式、回执与停止计数。续接请求只执行这一已授权的文字工作，禁止自动重放被拒工具。若工具确属任务必要而无法执行，就保留真实 `needs_capability` 回执。
 
 只有本轮实际进行反重力任务协作（包括继续推进已委派任务或取回并使用新结果）时，在本轮正式交付末尾报告实际剩余额度。配置、安装、插件管理、状态或纯额度查询、代码或Skill阅读修改、仅Codex子Agent协作和旧轮调用均不触发页脚。显式额度问题在正文回答。复用本轮正常协作流程中最后一次实际取得的额度，按模型组/限制窗口展示并注明必要的检查时点；无结果就写本轮未取得，不专为页脚查询quota或派发任务。具体规则见上级Skill的“正式回答末尾报告额度”。

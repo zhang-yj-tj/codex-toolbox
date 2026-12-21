@@ -80,6 +80,7 @@ class Engine:
 
     def view(self, value):
         result = {k: v for k, v in value.items() if k not in {'request_digest', 'assessment_digest', 'original_request', 'routing'}}
+        result['text_only'] = value.get('text_only', False)
         result['user_request_path'] = str(Path(value['shared_dir']) / 'user-request.txt')
         result['rounds'] = [{k: v for k, v in row.items() if k not in {'response', 'normalized_response', 'artifacts', 'assessment_digest'}} for row in value['rounds']]
         for key in ['inputs', 'artifacts']:
@@ -106,15 +107,22 @@ class Engine:
         result['verification_incomplete']=bool(value.get('artifacts') and value['state']!='completed')
         return result
 
-    def create(self, original_request, objective, request_id, session_id, files=None, plugins=None):
+    def create(self, original_request, objective, request_id, session_id, files=None, plugins=None, text_only=False):
         if not original_request.strip() or len(original_request) > 128000 or not objective.strip() or len(objective) > 12000:
             raise ValueError('Supply the user verbatim request and a concise collaboration objective')
         if not request_id or not session_id or len(request_id) > 200 or len(session_id) > 200:
             raise ValueError('Supply stable request_id and current Codex session_id')
+        if type(text_only) is not bool:
+            raise ValueError('text_only must be a boolean')
+        if text_only and files:
+            raise ValueError('TEXT_ONLY_CONFLICT: text-only tasks cannot stage input files')
         selection = plugins or []
         if any(not isinstance(p, str) or not re.fullmatch(r'[A-Za-z0-9_.-]+', p) for p in selection):
             raise ValueError('Use installed skill/command names for explicit plugin invocation')
         intent = {'original_request': original_request, 'objective': objective, 'files': files or [], 'session_id': session_id, 'plugins': selection}
+        # An omitted or false mode must still match receipts created by older bridges.
+        if text_only:
+            intent['text_only'] = True
         ident = digest({'session': session_id, 'request': request_id})[:32]
         workflow_key = digest({'session': session_id, 'original_request': original_request})
         with lock(self.home):
@@ -126,6 +134,8 @@ class Engine:
             workflows = self.store.read('workflows', {})
             if workflow_key in workflows:
                 previous = self.task(workflows[workflow_key])
+                if previous.get('text_only', False) != text_only:
+                    raise ValueError('REQUEST_CONFLICT: this workflow already has a different text_only mode; inspect the original task')
                 return {**self.view(previous), 'duplicate_workflow': True,
                         'notice': 'Reuse/inspect the original task; changing request_id/objective/context never resets its stop guard'}
             folder = self.shared / ident
@@ -173,13 +183,16 @@ class Engine:
                             raise ValueError('Input changed while staging; no task was sent')
                         staged.append({'path': str(target), 'sha256': before, 'size': target.stat().st_size})
                 atomic(folder / 'user-request.txt', original_request.encode())
-                atomic(folder / 'handoff.json', {'original_request': original_request, 'objective': objective, 'inputs': staged, 'requested_skills': selection})
+                handoff = {'original_request': original_request, 'objective': objective, 'inputs': staged, 'requested_skills': selection}
+                if text_only:
+                    handoff['text_only'] = True
+                atomic(folder / 'handoff.json', handoff)
             except Exception:
                 # Preserve staged inputs for inspection; do not create an executable task.
                 atomic(folder / 'staging-error.json', {'state': 'staging_failed', 'sent': False})
                 raise
             value = {'task_id': ident, 'session_id': session_id, 'original_request': original_request, 'objective': objective,
-                     'request_digest': digest(intent), 'shared_dir': str(folder), 'inputs': staged, 'plugins': selection,
+                     'request_digest': digest(intent), 'shared_dir': str(folder), 'inputs': staged, 'plugins': selection, 'text_only': text_only,
                      'state': 'prepared', 'turn': 0,
                      'no_progress': 0, 'rounds': [], 'created_at': time.time(), 'cancel_requested': False}
             self.store.save_task(value)
@@ -209,6 +222,8 @@ class Engine:
             raise ValueError('Grant exact MCP server/tool names only')
         with lock(self.home, 'state-' + task_id, timeout=2):
             value = self.task(task_id)
+            if value.get('text_only', False) and (commands or mcp_tools):
+                raise ValueError('TEXT_ONLY_CONFLICT: text-only tasks cannot grant commands or MCP tools')
             intent = digest({'request_id': request_id, 'model': model, 'context': context, 'feedback': feedback, 'assessment': assessment,
                              'observation': observation, 'commands': commands or [], 'mcp_tools': mcp_tools or []})
             if value.get('last_launch_request') == request_id:
@@ -250,7 +265,7 @@ class Engine:
             value.update(turn=value['turn'] + 1, state='queued', feedback=feedback, model=model, context=context,
                          commands=commands or [], mcp_tools=mcp_tools or [], last_launch_request=request_id,
                          last_launch_digest=intent, cancel_requested=False, queued_at=time.time())
-            for field in ['error', 'response', 'artifacts', 'events', 'stderr_notice', 'failed_command_requests','capability_requests','capability_requests_path', 'capability_status']:
+            for field in ['error', 'response', 'response_transport_truncated', 'artifacts', 'events', 'stderr_notice', 'failed_command_requests','capability_requests','capability_requests_path', 'capability_status']:
                 value.pop(field, None)
             if context == 'new':
                 value.pop('conversation_id', None)
@@ -329,22 +344,33 @@ class Engine:
             output = folder / 'output' / ('turn-' + str(value['turn']))
             output.mkdir(parents=True, exist_ok=True)
             settings = folder / ('session-settings-' + str(value['turn']) + '.json')
-            allow = ['read_file(' + folder.as_posix() + ')', 'write_file(' + output.as_posix() + ')']
-            allow += ['command(regex:^' + re.escape(c) + '$)' for c in value['commands']]
-            allow += ['mcp(' + c + ')' for c in value['mcp_tools']]
-            deny = ['write_file(' + (folder / 'input').as_posix() + ')']
-            deny += ['write_file(' + p.as_posix() + ')' for p in (folder / 'output').iterdir() if p != output]
-            atomic(settings, {'permissions': {'allow': allow, 'deny': deny}})
-            prompt = ('\n'.join('/' + name for name in value['plugins']) + '\n\n' if value['plugins'] else '') + '\n\n'.join([
+            text_only = value.get('text_only', False)
+            skill_commands = ['/' + name for name in value['plugins']]
+            sections = [
                 '用户原文（完整保留）：\n' + value['original_request'],
                 '协作目标：\n' + value['objective'],
-                '共享输入文件（完整清单见 ' + str(folder / 'handoff.json') + '）：\n' + '\n'.join('@' + row['path'] for row in value['inputs'][:200]),
-                '本轮输出目录：' + str(output),
                 '本轮反馈：\n' + value.get('feedback', ''),
-                '显式调用的Skill：' + ' '.join('/' + name for name in value['plugins']),
-                '本次已配置的精确命令能力：\n' + '\n'.join(value['commands']),
-                '文件从共享输入读取，交付文件写入本轮输出目录。'
-                '请在最终答复简述结果文件路径、实际检查和仍有的问题。任务要求读取媒体时，请真实读取原文件，不能仅凭文件名推测。'])
+                '显式调用的Skill：' + ' '.join(skill_commands)]
+            if text_only:
+                # The official session permissions deny execution; they do not hide tools.
+                allow = []
+                deny = ['mcp(*)', 'command(*)', 'read_file(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)']
+                sections.append('本任务只需要基于消息及已选文字指导完成正文。请直接在最终回应中返回完整文本，不进行文件读写、搜索、命令或外部MCP调用。')
+            else:
+                allow = ['read_file(' + folder.as_posix() + ')', 'write_file(' + output.as_posix() + ')']
+                allow += ['command(regex:^' + re.escape(c) + '$)' for c in value['commands']]
+                allow += ['mcp(' + c + ')' for c in value['mcp_tools']]
+                deny = ['write_file(' + (folder / 'input').as_posix() + ')']
+                deny += ['write_file(' + p.as_posix() + ')' for p in (folder / 'output').iterdir() if p != output]
+                sections[2:2] = [
+                    '共享输入文件（完整清单见 ' + str(folder / 'handoff.json') + '）：\n' + '\n'.join('@' + row['path'] for row in value['inputs'][:200]),
+                    '本轮输出目录：' + str(output)]
+                sections += [
+                    '本次已配置的精确命令能力：\n' + '\n'.join(value['commands']),
+                    '文件从共享输入读取，交付文件写入本轮输出目录。'
+                    '请在最终答复简述结果文件路径、实际检查和仍有的问题。任务要求读取媒体时，请真实读取原文件，不能仅凭文件名推测。']
+            atomic(settings, {'permissions': {'allow': allow, 'deny': deny}})
+            prompt = ('\n'.join(skill_commands) + '\n\n' if skill_commands else '') + '\n\n'.join(sections)
             atomic(folder / ('turn-' + str(value['turn']) + '-request.txt'), prompt.encode())
             public_events, result, requested_commands = [], {}, {}
             def emit(event):
@@ -363,7 +389,7 @@ class Engine:
                             command = parameters.get('CommandLine') or parameters.get('command')
                             if isinstance(command, str) and len(command) <= 16384:
                                 safe=clean(command)
-                                requested_commands[step.get('step_index')] = {'command':safe,'can_grant_exactly':safe==command and not any(x in command for x in ('\n','\r','\x00','*'))}
+                                requested_commands[step.get('step_index')] = {'command':safe,'can_grant_exactly':not text_only and safe==command and not any(x in command for x in ('\n','\r','\x00','*'))}
                             if step.get('state') == 'ERROR' and step.get('step_index') in requested_commands:
                                 request=requested_commands[step['step_index']]
                                 if request not in value.setdefault('capability_requests',[]) and len(value['capability_requests'])<16:
@@ -386,7 +412,7 @@ class Engine:
                 if any(file_digest(row['path']) != row['sha256'] for row in value['inputs']):
                     raise ValueError('SHARED_INPUT_CHANGED: original host files remain untouched; inspect this handoff')
                 value['events'] = public_events[-200:]
-                value['response'] = clean(result.get('response', ''))[:80000]
+                value['response'] = clean(result.get('response', ''))
                 response_file = folder / ('turn-' + str(value['turn']) + '-response.txt')
                 atomic(response_file, value['response'].encode())
                 value['response_path'] = str(response_file)
@@ -403,14 +429,19 @@ class Engine:
                 error = clean(result.get('error', ''))
                 if status != 'SUCCESS' and re.search(r'quota|resource.?exhaust|额度|rate.?limit', status + ' ' + error + ' ' + wire['stderr'], re.I):
                     value.update(state='stopped_quota', error=error)
-                elif re.search(r'auto[- ]denied|soft[- ]denied|permission denied|requires approval|headless mode cannot prompt|not allowed', wire['stderr'], re.I):
+                elif re.search(r'auto[- ]denied|soft[- ]denied|permission denied|requires approval|headless mode cannot prompt|not allowed', wire['stderr'], re.I) or (
+                        text_only and status != 'SUCCESS' and re.search(r'permission denied|not allowed|denied by (?:the )?(?:permission|policy)', error, re.I)):
                     capability = mcp_headless_status(wire['stderr'], public_events)
                     if capability:
                         value.update(state='needs_capability', error=MCP_HEADLESS_ERROR, capability_status=capability)
+                    elif text_only:
+                        value.update(state='needs_capability', error='TEXT_ONLY_CAPABILITY_DENIED: inspect the recorded turn; grants and blind repeats are unavailable in text-only mode')
                     else:
                         value.update(state='needs_capability', error='TASK_CAPABILITY_DENIED: inspect recorded requests; grant only an exact authorized action if available; no blind repeat')
                 elif not result or wire['exit_code'] or status != 'SUCCESS':
                     value.update(state='failed', error=error or 'CLI_TRANSPORT_OR_TASK_FAILED: no valid successful result')
+                elif text_only and not value['response'].strip():
+                    value.update(state='failed', error='TEXT_RESPONSE_EMPTY: no complete text was returned')
                 else:
                     value['state'] = 'completed'
                 current = {'turn': value['turn'], 'state': value['state'], 'response': value['response'],
@@ -430,6 +461,10 @@ class Engine:
             except (ValueError, OSError, subprocess.TimeoutExpired) as error:
                 message = clean(str(error))
                 value.update(state='cancelled' if message.startswith('CANCELLED') else 'timed_out' if 'TIMEOUT' in message else 'failed', error=message[:2000])
+                if message.startswith(('CLI_LINE_TOO_LARGE', 'CLI_OUTPUT_LIMIT')):
+                    value['response_transport_truncated'] = True
+                    # A transport cap means this turn has no verified response file.
+                    value.pop('response_path', None)
                 value['events'] = public_events[-200:]
                 try:
                     value['artifacts'] = self.artifacts(output)

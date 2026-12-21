@@ -1,11 +1,72 @@
 {
+  "release_0_1_9": {
+    "version": "0.1.9",
+    "issue": 23,
+    "validation_scope": "isolated synthetic stream-json official CLI, actual packaged MCP stdio and JSON stdin entrypoints, explicit text-only request mode",
+    "bridge_tests_excluding_gui_smoke": {
+      "tests": 31,
+      "passed": 30,
+      "skipped": 1,
+      "errors": 0,
+      "failures": 0,
+      "duration_seconds": 7.641,
+      "skip_reason": "Windows cannot create an unprivileged symlink fixture"
+    },
+    "new_focused_tests": {
+      "tests": 7,
+      "passed": 7
+    },
+    "verified": [
+      "explicit text-only opt-in and boolean schema",
+      "verbatim request, objective, feedback and requested skill preserved",
+      "no shared-file instructions or file/command/MCP grants",
+      "one-turn official settings serialization",
+      "full sanitized Unicode response beyond 80,000 characters with bounded status preview",
+      "empty artifact inventory",
+      "default no-attachment file handoff and historical request digest compatibility",
+      "same-ID and cross-ID bidirectional mode conflicts preserve original workflow receipts and stop guard",
+      "needs_capability, no blind replay, stop guards and empty-response failure",
+      "actual synthetic CLI single-line and total transport limits report failed and response_transport_truncated with no false current response path",
+      "JSON stdin and MCP stdio with cp936 environment and synthetic official CLI worker"
+    ],
+    "official_tools_hidden_from_model": false,
+    "official_tool_denial_boundary_verified_live": false,
+    "real_official_model_calls": 0,
+    "real_quota_queries": 0,
+    "real_gui_tests": 0,
+    "global_permissions_or_local_install_changed": false,
+    "manual_approval_gates_added": 0,
+    "unresolved_checkpoint_ids": []
+  },
   "issue_35": {
     "version": "0.1.8",
     "validation_scope": "isolated fake official CLI processes, caller-reserved private interaction receipts and main-thread widget simulation",
-    "login_ui_tests": {"tests": 9, "passed": 9, "skipped": 0, "errors": 0, "failures": 0},
-    "existing_bridge_tests": {"tests": 25, "passed": 24, "skipped": 1, "errors": 0, "failures": 0,
-      "skip_reason": "Windows cannot create an unprivileged symlink fixture"},
-    "verified": ["existing-account reuse", "no automatic OAuth", "one attempt at a time", "official status required for success", "cancel and timeout retry", "only the owned direct CLI process stopped", "surrogate browser descendants preserved", "main-thread-only widget operations", "private receipt validation"],
+    "login_ui_tests": {
+      "tests": 9,
+      "passed": 9,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0
+    },
+    "existing_bridge_tests": {
+      "tests": 25,
+      "passed": 24,
+      "skipped": 1,
+      "errors": 0,
+      "failures": 0,
+      "skip_reason": "Windows cannot create an unprivileged symlink fixture"
+    },
+    "verified": [
+      "existing-account reuse",
+      "no automatic OAuth",
+      "one attempt at a time",
+      "official status required for success",
+      "cancel and timeout retry",
+      "only the owned direct CLI process stopped",
+      "surrogate browser descendants preserved",
+      "main-thread-only widget operations",
+      "private receipt validation"
+    ],
     "real_official_oauth_tested": false,
     "real_model_or_quota_calls": 0,
     "local_installation_or_registration_modified_by_tests": false
@@ -76,5 +137,29 @@
   "new_manual_approval_checkpoints": 0,
   "unresolved_checkpoints": [],
   "local_plugin_installation_or_configuration_modified_by_repair": false,
-  "installed_plugin_cache_updated_by_repair": false
+  "installed_plugin_cache_updated_by_repair": false,
+  "current_issue_repair_acceptance": {
+    "repository_regression": {
+      "total": 778,
+      "passed": 770,
+      "skipped": 8,
+      "failed": 0,
+      "errors": 0
+    },
+    "real_official_cli_text_only": {
+      "completed": true,
+      "turns": 1,
+      "response_bytes": 328,
+      "response_chars": 110,
+      "tool_event_count": 0,
+      "input_count": 0,
+      "artifact_count": 0,
+      "grants_count": 0,
+      "transmission_truncated": false,
+      "global_permissions_changed": false,
+      "existing_plugins_preserved": true
+    },
+    "real_oauth_first_install_verified": false,
+    "private_material_original_rejection_verified": false
+  }
 }

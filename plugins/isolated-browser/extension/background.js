@@ -10,6 +10,33 @@ const ERRORS={
   PAIRING_INVALID:'已保存的本地连接异常，请在隔离浏览器的 Codex 对话中检查原登录来源。',
   NATIVE_UNAVAILABLE:'尚未连接。请先在隔离浏览器的 Codex 对话中选择并准备当前浏览器，扩展随后自动重试。',
   NATIVE_NOT_PREPARED:'本机接入尚未准备完成，请在隔离浏览器的 Codex 对话中准备当前浏览器。',
+  NATIVE_CONFIGURATION_INVALID:'本机接入配置无法读取，请检查原配置状态。',
+  NATIVE_INSTANCE_INVALID:'扩展实例标识无效，请核对当前扩展配置。',
+  NATIVE_HOST_NOT_FOUND:'浏览器没有找到本机消息主机，请核对当前 Windows 用户的原生登记。',
+  NATIVE_HOST_FORBIDDEN:'浏览器拒绝访问本机消息主机，请核对扩展允许来源和浏览器策略。',
+  NATIVE_HOST_START_FAILED:'浏览器找到了本机消息主机，启动未成功，请核对主机清单和启动器。',
+  NATIVE_HOST_DISCONNECTED:'本机消息主机在回复前断开，请核对启动器及当前插件入口。',
+  NATIVE_HOST_COMMUNICATION_FAILED:'浏览器与本机消息主机通信失败。',
+  NATIVE_API_FAILED:'浏览器原生消息请求失败，浏览器未提供可识别的具体错误。',
+  NATIVE_PROTOCOL_INVALID:'本机消息协议不兼容，请检查当前实际加载的插件版本。',
+  NATIVE_FRAME_INVALID:'本机消息帧无效，请检查连接程序。',
+  NATIVE_REQUEST_EXPIRED:'本机接入请求已过期，请核对本机时间后重试。',
+  NATIVE_REQUEST_TIMEOUT:'启动器未在期限内收到浏览器请求。',
+  NATIVE_CONNECTION_TIMEOUT:'启动器等待本机连接程序回复超时。',
+  NATIVE_PYTHON_MISSING:'本机启动器绑定的 Python 不可用，请重新准备原已选择的浏览器。',
+  NATIVE_ENTRY_MISSING:'本机启动器绑定的插件入口不可用，请重新准备原已选择的浏览器。',
+  NATIVE_CHILD_START_FAILED:'本机启动器未能启动 Python 连接程序。',
+  NATIVE_CHILD_RESPONSE_INVALID:'Python 连接程序未返回有效的原生消息。',
+  NATIVE_RESPONSE_INVALID:'本机消息主机返回了无效连接回执。',
+  NATIVE_DPAPI_UNAVAILABLE:'当前 Windows 用户无法访问来源加密状态，请在已授权的来源所属账号中核对。',
+  NATIVE_PAIRING_CONFLICT:'同一扩展实例的既有来源绑定不一致，请检查原来源。',
+  NATIVE_SOURCE_STATE_FAILED:'本机无法登记或读取来源状态，请核对当前账户及来源文件。',
+  NATIVE_SOURCE_BUSY:'来源正在处理其他请求，稍后自动重试。',
+  NATIVE_RECEIVER_UPGRADE_REQUIRED:'本机接收服务协议不兼容，请核对当前实际运行版本。',
+  NATIVE_RECEIVER_PORT_IN_USE:'本机接收服务端口被其他进程占用。',
+  NATIVE_RECEIVER_RUNTIME_CHANGED:'本机接收服务身份在连接过程中发生变化。',
+  NATIVE_RECEIVER_BUSY:'本机接收服务正在启动，稍后自动重试。',
+  NATIVE_RECEIVER_START_FAILED:'本机接收服务启动或身份检查失败。',
   NATIVE_BROWSER_UNVERIFIED:'本机接入未能验证当前浏览器，请检查选定的浏览器及安装路径。',
   NATIVE_EXTENSION_UNAUTHORIZED:'本机接入未接受扩展身份，请使用插件提供的扩展目录。',
   NATIVE_SOURCE_DISABLED:'此登录来源已通过 Codex 对话停用，需在对话中启用后才会同步。',
@@ -46,13 +73,27 @@ function browserCandidates(){
   // A Chromium browser may omit its product brand. Native launchers validate the actual executable path.
   return [...(edge?['edge','chrome']:['chrome','edge']),'360se','360chromex'];
 }
+function nativeApiError(error){
+  // Classify stable browser API errors. Never persist raw exception strings:
+  // Chromium/Gecko can include local paths or extensions in their messages.
+  const message=typeof error?.message==='string'?error.message:'';
+  if(/(?:native (?:messaging )?host|native application).*(?:not found|does not exist|not installed)|\bhost not found\b|no such native application/i.test(message))return 'NATIVE_HOST_NOT_FOUND';
+  if(/(?:access|permission).*(?:native (?:messaging )?host|native application).*(?:forbidden|denied)|(?:forbidden|not allowed|permission denied).*(?:native (?:messaging )?host|native application)/i.test(message))return 'NATIVE_HOST_FORBIDDEN';
+  if(/(?:failed|unable|could not) to (?:start|launch).*(?:native (?:messaging )?host|native application)/i.test(message))return 'NATIVE_HOST_START_FAILED';
+  if(/(?:native (?:messaging )?host|native application).*(?:exited|disconnected|closed)|message port closed/i.test(message))return 'NATIVE_HOST_DISCONNECTED';
+  if(/(?:communicating|communication).*(?:native (?:messaging )?host|native application)/i.test(message))return 'NATIVE_HOST_COMMUNICATION_FAILED';
+  return 'NATIVE_API_FAILED';
+}
 async function connect(force=false){
   await migration;
   const {paused,instanceId}=await api.storage.local.get(['paused','instanceId']);
   if(paused)throw Error('SYNC_PAUSED');
   const previous=await current();
   if(previous&&(!previous.native||!force))return previous;
-  if(typeof api.runtime.sendNativeMessage!=='function')throw Error('NATIVE_UNAVAILABLE');
+  if(typeof api.runtime.sendNativeMessage!=='function'){
+    await api.storage.local.set({nativeAttempts:[]});
+    throw Error('NATIVE_UNAVAILABLE');
+  }
   let instance=instanceId;
   if(!instance){
     instance=crypto.randomUUID();
@@ -60,21 +101,33 @@ async function connect(force=false){
     await api.storage.local.set({instanceId:instance});
   }
   const origin=api.runtime.getURL('').replace(/\/$/,'');
-  let response,lastCode='NATIVE_UNAVAILABLE';
+  let response;
+  const attempts=[];
   for(const product of browserCandidates()){
     try{
       response=await api.runtime.sendNativeMessage(HOST_NAMESPACE+'.'+product,
         {type:'connect',protocol:NATIVE_PROTOCOL,instance_id:instance,origin,issued_at:Date.now()});
-    }catch{continue;}
-    if(response?.ok&&response.protocol===NATIVE_PROTOCOL)break;
-    const code=response?.error;
-    if(code==='NATIVE_BROWSER_UNVERIFIED'){
-      lastCode=code;
+    }catch(error){
+      attempts.push({browser:product,code:nativeApiError(error)});
       continue;
     }
-    throw Error(Object.hasOwn(ERRORS,code)?code:'NATIVE_CONNECTION_FAILED');
+    if(response?.ok&&response.protocol===NATIVE_PROTOCOL){attempts.push({browser:product,code:'NATIVE_CONNECTED'});break;}
+    const code=response?.ok?'NATIVE_PROTOCOL_INVALID':Object.hasOwn(ERRORS,response?.error)?response.error:'NATIVE_RESPONSE_INVALID';
+    attempts.push({browser:product,code});
+    if(code==='NATIVE_BROWSER_UNVERIFIED'){
+      continue;
+    }
+    await api.storage.local.set({nativeAttempts:attempts});
+    throw Error(code);
   }
-  if(!response?.ok||response.protocol!==NATIVE_PROTOCOL)throw Error(lastCode);
+  await api.storage.local.set({nativeAttempts:attempts});
+  if(!response?.ok||response.protocol!==NATIVE_PROTOCOL){
+    // A fallback host for a different product rejecting the caller cannot
+    // erase an actionable failure from the preferred browser's host.
+    const preferred=attempts[0]?.code;
+    const relevant=attempts.find(attempt=>!['NATIVE_HOST_NOT_FOUND','NATIVE_BROWSER_UNVERIFIED','NATIVE_API_FAILED'].includes(attempt.code));
+    throw Error(relevant?.code||preferred||'NATIVE_UNAVAILABLE');
+  }
   const config=valid({...response.pairing,native:true});
   // Preserve a prior binding even if an unexpected host/receiver returns another key or source.
   if(previous&&(previous.source_id!==config.source_id||previous.secret!==config.secret||previous.store_id!==config.store_id))
@@ -127,11 +180,11 @@ async function perform(config){
     if(!await isCurrent(config))throw Error('PAIRING_CHANGED');
     const report={synced:true,cookie_count:result.cookie_count,received_cookie_count:result.received_cookie_count,
       skipped_cookie_counts:result.skipped_cookie_counts||{},revision:result.revision};
-    await api.storage.local.set({lastSync:Date.now(),lastReport:report,lastError:null});
+    await api.storage.local.set({lastSync:Date.now(),lastReport:report,lastError:null,lastErrorCode:null});
     return report;
   }catch(error){
     const code=Object.hasOwn(ERRORS,error.message)?error.message:'AUTH_OR_SNAPSHOT_FAILED';
-    if(await isCurrent(config))await api.storage.local.set({lastError:ERRORS[code]});
+    if(await isCurrent(config))await api.storage.local.set({lastError:ERRORS[code],lastErrorCode:code});
     return {synced:false,error:ERRORS[code],code};
   }
 }
@@ -148,7 +201,7 @@ async function sync(force=false){
       return result;
     }catch(error){
       const code=Object.hasOwn(ERRORS,error.message)?error.message:'NATIVE_CONNECTION_FAILED';
-      await api.storage.local.set({lastError:ERRORS[code]});
+      await api.storage.local.set({lastError:ERRORS[code],lastErrorCode:code});
       return {synced:false,error:ERRORS[code],code};
     }
   };
@@ -166,7 +219,7 @@ api.alarms.onAlarm.addListener(a=>{if(a.name===ALARM)sync();});
 api.runtime.onStartup.addListener(startup);
 api.runtime.onInstalled.addListener(details=>{
   migration=(async()=>{
-    if(details?.reason==='update'){
+    if(details?.reason==='update'&&!['0.1.2','0.1.3'].includes(details.previousVersion)){
       const {pairing,instanceId,paused}=await api.storage.local.get(['pairing','instanceId','paused']);
       // The previous extension used a forget button that erased pairing without retaining an opt-out flag.
       if(!pairing&&!instanceId&&typeof paused!=='boolean')await api.storage.local.set({paused:true});

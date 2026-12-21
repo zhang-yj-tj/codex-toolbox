@@ -1,4 +1,4 @@
-"""Bounded, current-user Chrome extension registration diagnostics.
+"""Bounded, current-user Chrome/Edge extension registration diagnostics.
 
 The persisted preferences describe an extension's registered directory, not the
 running worker or its authentication state. Never inspect Chrome cookie, login,
@@ -14,6 +14,7 @@ import stat
 MAX_PREFERENCE_BYTES = 8 * 1024 * 1024
 MAX_PROFILE_CANDIDATES = 16
 VERSION = re.compile(r'[0-9]{1,9}(?:\.[0-9]{1,9}){1,3}')
+PERSISTENT_RELEASE = re.compile(r'[0-9]{1,9}(?:\.[0-9]{1,9}){1,3}-[0-9a-f]{64}')
 PROFILE = re.compile(r'Default|Profile [0-9]+')
 MISSING = 'missing_cached_extension'
 MISSING_HINT = 'CHROME_DEFAULT_EXTENSION_PATH_MISSING'
@@ -107,12 +108,18 @@ def path_result(path, state, **fields):
 
 
 def inspect_chrome_registration(plugin_root, prepared_path, extension_id):
+    return inspect_chromium_registration(plugin_root, prepared_path, extension_id, browser='chrome')
+
+
+def inspect_chromium_registration(plugin_root, prepared_path, extension_id, *, browser):
     """Only an unambiguous fixed-ID record in the standard current-user profile.
 
     In particular, the directory referenced by Chrome may differ from the
     persistent directory prepared by the plugin. Do not follow custom paths.
     """
-    result = {'state': 'unknown', 'profile_count': None, 'evidence': 'chrome_preferences',
+    if browser not in {'chrome', 'edge'}:
+        raise ValueError('Unsupported Chromium registration diagnostic')
+    result = {'state': 'unknown', 'profile_count': None, 'evidence': browser + '_preferences',
               'source_binding_verified': False}
     if os.name != 'nt' or not os.environ.get('LOCALAPPDATA'):
         return result
@@ -125,7 +132,8 @@ def inspect_chrome_registration(plugin_root, prepared_path, extension_id):
             return result
         cache = Path(plugin_root).parent
         prepared = local_windows_path(str(prepared_path))
-        base = Path(str(local_windows_path(os.environ['LOCALAPPDATA']))) / 'Google' / 'Chrome' / 'User Data'
+        family = ('Google', 'Chrome') if browser == 'chrome' else ('Microsoft', 'Edge')
+        base = Path(str(local_windows_path(os.environ['LOCALAPPDATA']))) / Path(*family) / 'User Data'
         state = preferences(base / 'Local State')
         if not state or not isinstance(state.get('profile'), dict):
             return result
@@ -151,6 +159,14 @@ def inspect_chrome_registration(plugin_root, prepared_path, extension_id):
             return result | detail
         if registered is None:
             return result
+        # A normal extension update preserves old version-and-digest copies.
+        # Their former registered path may still be in use and is a static
+        # observation, not advice to reinstall a currently connected extension.
+        if (registered.parent.parent == prepared.parent.parent and registered.name == 'chromium' and
+                PERSISTENT_RELEASE.fullmatch(registered.parent.name) and PERSISTENT_RELEASE.fullmatch(prepared.parent.name)):
+            retained = Path(prepared_path).parent.parent / registered.parent.name / 'chromium'
+            detail = path_result(retained, 'persistent_path_present', path_kind='retained_persistent')
+            return result | detail | ({'state': 'unknown'} if detail['state'] == MISSING else {})
         # The registered path is untrusted. Match the exact cache layout
         # lexically, then build the probe path from the trusted package root.
         if (registered.parent.parent != package.parent or registered.name.lower() != 'extension' or

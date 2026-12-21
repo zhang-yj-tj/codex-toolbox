@@ -15,7 +15,7 @@ from browserkit.state import home_default, plain, redact
 from browserkit.runtime import Driver, browser_path, runtime_assets_status, require_runtime_assets, RELOAD_NOTICE
 from browserkit.auth import Sources, serve
 from browserkit.addons import Artifacts, search
-from browserkit.native import chrome_extension_load, native_host, onboarding_status, prepare_native, selectable_browsers
+from browserkit.native import chrome_extension_load, chromium_extension_load, native_host, onboarding_context, onboarding_status, prepare_native, selectable_browsers
 from browserkit.native_verify import verify_sources, verification_status
 
 
@@ -30,9 +30,9 @@ def tools():
         return {'name': name, 'description': description, 'inputSchema': {'type': 'object', 'properties': props or {}, 'required': required or [], 'additionalProperties': False}, 'annotations': {'readOnlyHint': read, 'idempotentHint': name not in {'prepare_session', 'network', 'devtools_events'}, 'openWorldHint': not read}}
     return [
         tool('health', 'Preferred owner browser for ordinary website UI: open/read/navigate/forms/click/screenshot, plus debugging and downloads. Prefer reliable service adapters; honor explicit existing-tab requests. Read loaded runtime asset availability, reload-required state and saved source metadata without accessing live browser cookies, creating state or starting a browser.', read=True),
-        tool('setup', 'Read conversation-based setup options and onboarding status. Ask the user which installed browser(s) they use, then prepare the selected connections and tell them the installed extension directory. No setup window or credentials to copy.', read=True),
+        tool('setup', 'Read conversation-based setup options, current Windows account/HOME comparison hints and native registration stages. Ask for browser choices only when none is saved; reuse saved selections when repairing their connections. No setup window or credentials to copy.', read=True),
         tool('prepare_browser_connections', 'Prepare native messaging and the persistent extension directory ONLY for the browser(s) explicitly selected by the user. Return actual installation paths and platform instructions. 360 browser native messaging is experimental pending actual synchronization. No browser launches or credential output.', {'browsers': {'type': 'array', 'items': {'type': 'string', 'enum': selectable_browsers()}, 'minItems': 1, 'maxItems': len(selectable_browsers()), 'uniqueItems': True}}, ['browsers']),
-        tool('auth_sources', 'List source labels, pairing/refresh age, aggregate cookie counts, saved first-use verification metadata and bounded Chrome extension registration diagnostics; never return cookie values or pairing credentials.', read=True),
+        tool('auth_sources', 'List source labels, pairing/refresh age, aggregate cookie counts, saved first-use verification metadata and bounded Chrome/Edge extension registration diagnostics; never return cookie values or pairing credentials.', read=True),
         tool('set_source_enabled', 'Enable or disable exactly the existing source only upon the user’s explicit instruction. Keeps saved encrypted snapshots and the browser’s extension binding; does not change other sources or websites.', {'source_id': text, 'enabled': boolean}, ['source_id', 'enabled']),
         tool('verify_sources', 'Sequentially test each synchronized, enabled, non-empty selected source in its own temporary headless browser, using a fresh authenticated snapshot and actual import/readback counts. Close each test session. Defaults to all enabled sources and reuses current-version results; recheck=true retries explicitly. Returns count-only results; no websites are opened.', {'source_ids': {'type': 'array', 'items': text, 'minItems': 1, 'maxItems': 100, 'uniqueItems': True}, 'recheck': boolean}),
         tool('sync_source', 'Wait up to 40 seconds for a new authenticated snapshot from the selected profile. Offline/incomplete sources report an error and retain their previous snapshot. No repeated approval.', {'source_id': text}, ['source_id']),
@@ -114,6 +114,11 @@ def dispatch(home, driver, name, args):
                   'session_creation_available': creation_available, 'browser_available': browser_available, 'node_available': node_available,
                   'isolation': 'Independent browser process/context and capability per session; no outside browser attach',
                   'installed': 'Health reports static prerequisites; actual native registration and browser launch require separate verification', 'onboarding': onboarding}
+        if onboarding['state'] == 'status_unavailable':
+            try:
+                result['onboarding_context'] = onboarding_context(home)
+            except (OSError, ValueError):
+                pass
         if not assets['available']:
             result['recovery'] = RELOAD_NOTICE
         return result
@@ -122,16 +127,18 @@ def dispatch(home, driver, name, args):
     if name == 'setup':
         onboarding = onboarding_status(home)
         return onboarding | {'window_opened': False, 'launch_mode': 'conversation', 'home': str(Path(home).resolve()),
-                             'selection_required': onboarding['state'] == 'selection_required',
-                             'notice': 'Choose one or more installed browsers in this conversation. Prepare those selections and give the user the persistent extension directory and installation instructions. The extension connects automatically after installation. Verify each synchronized source independently.'}
+                             'notice': 'Choose one or more installed browsers only if no selection is saved. Reuse saved selections when repairing native connections, and use the target account and HOME. Give the user the persistent extension directory and verify each synchronized source independently.'}
     if name == 'prepare_browser_connections':
         return prepare_native(home, args['browsers'])
     if name == 'auth_sources':
         sources = Sources(home).list()
         result = {'sources': sources, 'verification': verification_status(home, source_rows=sources)}
         extension_load = chrome_extension_load(home)
+        edge_load = chromium_extension_load(home, 'edge')
         if extension_load is not None:
             result['extension_load'] = {'chrome': extension_load}
+        if edge_load is not None:
+            result.setdefault('extension_load', {})['edge'] = edge_load
         return result
     if name == 'set_source_enabled':
         sources = Sources(home)

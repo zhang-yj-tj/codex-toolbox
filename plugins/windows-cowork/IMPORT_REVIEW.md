@@ -1,3 +1,24 @@
+# windows-cowork 0.2.5 受限执行恢复指引（#32）复核
+
+## 本批最终验收补充
+
+完整仓库回归 778 项，770 通过、8 项按环境条件跳过，零失败、零错误。 本批另在真实已安装 0.2.4、同默认共享 broker 复验新版诊断：普通受限用户仅一次 prepare 返回 BROKER_READ_ONLY/ticket_write/not_created/automatic_retry=false；经宿主正规审批，在原 Windows 用户的同一已核验入口、新独立进程创建并关闭自有 shared 会话，关闭后 lease/operation 均 0，无窗口或输入、未终止应用。该对照不表示受限用户权限已恢复，不改变 ACL、账号、加密或共享锁域。0.2.5 仅补齐恢复文档和版本，原生新版安装及读回在发布后单独核验。分发模板同步通用的分阶段诊断与正规宿主恢复原则，不把用户授权等同于宿主已批准；本机全局 AGENTS.md 未应用。
+
+最新真实补充记录使用已安装的 0.2.3，在 workspace-write 执行上下文中 `health` 成功，直接 `Engine.prepare_session()` 报 `sqlite3.OperationalError: attempt to write a readonly database`。该次没有取得票据。经宿主正规权限审批，原 Windows 用户在同一已安装 Engine 中完成共享会话及任务内后台验收。另一次恢复 broker 目录访问后 `new_session` 在 DPAPI 保护阶段失败，独立只读核实未创建 session/窗口，随后由宿主批准在原交互身份的新独立会话完成后台测试。历史 0.2.4 的实际诊断复验证据见下节。尚未追溯生产状态库最初的具体 ACL，也未认定 DPAPI 在所有受限环境可用。
+
+最终复查 `plugin.json`、`mcp.json`、`main.py` → `dispatch` → `Engine.prepare_session/new_session` → `State.ticket/create/db/protect`，以及 control-windows Skill、同一已安装入口参考文档和 README。此次只更新文档和版本元数据，区分新版结构化票据错误、旧版只读异常及后阶段 DPAPI 问题。注明最小必要持久目录访问、宿主正常单次审批及原 Windows 用户上下文中的同一入口是可支持的恢复条件。确保原 broker、共享锁域与跨聊天会话所有权，不复制生产状态，不自行提权、不改 ACL、HOME 或凭据保护。
+
+| ID | 最终处理及明确决定依据 |
+|---|---|
+| WC-CONSENT-01 / WC-SCOPE-01 | 保留，任务已有授权不等于宿主已批准。依据既有具体任务授权、真实外部机制以及 #32 建议中最小必要正规审批要求。 |
+| WC-INPUT-01 / WC-DESKTOP-01 | 保留 shared 默认、后台任务栏窗口、窗口租约与前台约束。恢复指引仅涉及实际会话创建前的执行条件。 |
+| WC-DATA-01 / WC-ENTRY-01 | 修改文档，保留原事务、会话票据与回执规则。只有已确认 not_created 才能重复准备；unknown、created 或丢失回执不得盲目重发。DPAPI 失败需独立证据确认回滚且无 session/窗口，原上下文获准后方可新建独立会话；原票据不可跨进程。依据 #32 原实际回执与既有未知结果不重试决定。 |
+| WC-OS-01 | 保留 OS、DPAPI、Windows ACL/UAC、宿主沙箱和正常审批，文档恢复仅指批准后的原用户同入口。未增加自动提权或绕过。 |
+
+新增、删除及未决包内人工审批均为 0。运行 Skill 继续 `allow_implicit_invocation=true`。仓库根 `AGENTS.md` 已复核，既有静默、脱敏、宿主权限、临时测试 home 与验证规则覆盖本次文档维护，无须追加开发规则。分发模板 `docs/templates/AGENTS.md` 已复核，建议在桌面入口与技术限制说明中补充共享 broker 的必要访问、DPAPI 分阶段与正规原用户恢复路径，调用权限及系统边界不变，模板由本批整合统一更新。
+
+本版未改变运行代码（除版本），因此没有执行新的用户窗口或旧失败事务重放。文档已对照真实历史补充、当前 SQLite/DPAPI 事务实现及原有 0.2.4 合成专项证据检查。未改动生产状态、账号、ACL 或安装。0.2.5 原生加载及同一真实执行边界的验收结果需另行记录。
+
 # windows-cowork 0.2.4 会话票据错误诊断（#32）复核
 
 本轮冻结运行代码的完整回归 664 项：658 通过、6 环境条件跳过、0 失败、0 错误。仅在测试结束后补充本段与验证 JSON，再重锁目录并校验实际 Git 归档；未改运行代码和测试。原场景实测、安装状态与未验收范围仍以上述记录为准。

@@ -1,5 +1,23 @@
 {
   "status": "validated-for-marketplace-with-documented-original-scenario-limits",
+  "release_0_2_5": {
+    "version": "0.2.5",
+    "issue": 32,
+    "change_type": "documentation and version metadata only",
+    "reviewed": [
+      "installed-entry guidance",
+      "control-windows skill",
+      "README",
+      "ticket preparation transaction and structured diagnostics",
+      "new_session DPAPI protection and rollback",
+      "historical 0.2.3 restricted-context original-user recovery receipts"
+    ],
+    "run_time_behavior_changed": false,
+    "new_gui_or_production_session_reproduced": false,
+    "local_installation_or_permissions_changed": false,
+    "manual_approval_gates_added": 0,
+    "unresolved_checkpoint_ids": []
+  },
   "release_0_2_4": {
     "version": "0.2.4",
     "issue": 32,
@@ -501,5 +519,25 @@
     "manual_approval_gates_added": 0,
     "unresolved_checkpoint_ids": [],
     "real_user_global_agents_or_plugin_install_changed": false
+  },
+  "current_issue_repair_acceptance": {
+    "repository_regression": {
+      "total": 778,
+      "passed": 770,
+      "skipped": 8,
+      "failed": 0,
+      "errors": 0
+    },
+    "installed_baseline_version": "0.2.4",
+    "restricted_prepare_calls": 1,
+    "restricted_error": "WINDOWS_COWORK_BROKER_READ_ONLY",
+    "restricted_stage": "ticket_write",
+    "restricted_ticket_outcome": "not_created",
+    "original_user_host_approved_session_create_and_close": true,
+    "remaining_owned_leases": 0,
+    "remaining_owned_operations": 0,
+    "gui_opened": false,
+    "input_sent": false,
+    "acl_or_encryption_changed": false
   }
 }

@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -11,6 +12,7 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
+from types import SimpleNamespace
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -121,6 +123,132 @@ class NativeOnboardingTests(unittest.TestCase):
         self.assertEqual(result['results'][0]['error'], 'NATIVE_REGISTRATION_CONFLICT')
         self.assertEqual(self.registry.values[key], [r'C:\other\native-host.json'])
         self.assertEqual(self.registry.writes, 0)
+
+    def test_selected_edge_registration_diagnosis_keeps_original_selection(self):
+        prepared = self.prepare('edge')
+        self.assertEqual(prepared['selected_browsers'], ['edge'])
+        record = native.config(self.home)['browsers']['edge']
+        key = native.registry_key('edge')
+        self.registry.values.pop(key)
+        missing = native.onboarding_status(self.home, registry=self.registry)
+        row = next(row for row in missing['detected_browsers'] if row['id'] == 'edge')
+        self.assertEqual(row['native_diagnostic'], 'registration_missing')
+        self.assertFalse(row['native_ready'])
+        self.assertTrue(row['selected'])
+        self.assertFalse(missing['selection_required'])
+        self.assertTrue(missing['preparation_required'])
+        self.assertEqual(missing['selected_browsers'], ['edge'])
+        self.assertEqual(row['registered_sources_count'], 0)
+        self.assertEqual(missing['context'], prepared['context'])
+        self.registry.values[key] = [record['manifest'], 'synthetic-unrelated-registration']
+        self.assertEqual(native.registration_diagnostic(self.home, 'edge', record, self.registry, native.HOST_NAMESPACE), 'registration_conflict')
+        self.assertEqual(self.prepare('edge')['results'][0]['error'], 'NATIVE_REGISTRATION_CONFLICT')
+        with patch.object(self.registry, 'get', side_effect=PermissionError('private fixture path')):
+            unreadable = native.onboarding_status(self.home, registry=self.registry)
+        row = next(row for row in unreadable['detected_browsers'] if row['id'] == 'edge')
+        self.assertEqual(row['native_diagnostic'], 'registration_unreadable')
+        self.assertNotIn('private fixture path', json.dumps(unreadable))
+
+    def test_prepared_launcher_readback_does_not_depend_on_probing_python(self):
+        self.prepare('edge')
+        record = native.config(self.home)['browsers']['edge']
+        another_python = Path(self.tmp.name) / 'other-python.exe'
+        another_python.touch()
+        with patch.object(sys, 'executable', str(another_python)):
+            status = native.onboarding_status(self.home, registry=self.registry)
+        self.assertEqual(status['ready_browsers'], ['edge'])
+        # A changed binding or launcher digest still cannot pass readback.
+        changed = dict(record, python=str(another_python))
+        self.assertEqual(native.registration_diagnostic(self.home, 'edge', changed, self.registry, native.HOST_NAMESPACE), 'launcher_binding_changed')
+        changed = dict(record, python=str(another_python.with_name('absent.exe')))
+        self.assertEqual(native.registration_diagnostic(self.home, 'edge', changed, self.registry, native.HOST_NAMESPACE), 'launcher_python_missing')
+        changed = dict(record, entry=str(another_python))
+        self.assertEqual(native.registration_diagnostic(self.home, 'edge', changed, self.registry, native.HOST_NAMESPACE), 'launcher_entry_changed')
+        launcher = Path(record['launcher'])
+        launcher.write_bytes(b'tampered synthetic launcher')
+        self.assertEqual(native.registration_diagnostic(self.home, 'edge', record, self.registry, native.HOST_NAMESPACE), 'launcher_changed')
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows interpreter path shape and reparse boundary')
+    def test_python_binding_rejects_unsafe_saved_paths_before_probing_them(self):
+        self.prepare('edge')
+        record = native.config(self.home)['browsers']['edge']
+        unsafe = (r'\\network.invalid\share\python.exe', r'\\?\C:\normal\python.exe', r'\\.\C:\normal\python.exe',
+                  r'C:relative\python.exe', r'\relative\python.exe', 'python.exe',
+                  r'C:\normal\..\python.exe', r'C:\normal\python.exe:stream', r'C:\NUL\python.exe', r'C:\normal\CON.txt')
+        for value in unsafe:
+            with self.subTest(value=value), patch.object(native, 'local_windows_drive', side_effect=AssertionError('unsafe drive probe')), \
+                    patch.object(native, 'local_state', side_effect=AssertionError('unsafe filesystem probe')):
+                self.assertEqual(native.registration_diagnostic(self.home, 'edge', dict(record, python=value), self.registry,
+                                                                native.HOST_NAMESPACE), 'launcher_python_binding_invalid')
+                with self.assertRaisesRegex(ValueError, 'NATIVE_PYTHON_BINDING_INVALID'):
+                    native.python_binding(value)
+            with patch.object(sys, 'executable', value):
+                self.assertEqual(self.prepare('edge')['results'][0]['error'], 'NATIVE_PYTHON_BINDING_INVALID')
+        with patch.object(native, 'local_windows_drive', return_value=False), \
+                patch.object(native, 'local_state', side_effect=AssertionError('mapped remote drive must not be probed')):
+            self.assertEqual(native.registration_diagnostic(self.home, 'edge', dict(record, python=r'Z:\python.exe'), self.registry,
+                                                            native.HOST_NAMESPACE), 'launcher_python_binding_invalid')
+
+        private_python = Path(self.tmp.name) / 'normal directory with spaces' / 'python.exe'
+        private_python.parent.mkdir()
+        private_python.touch()
+        self.assertEqual(native.python_binding(str(private_python)), str(private_python))
+        original_lstat = Path.lstat
+        reparse = Path(self.tmp.name) / 'redirected'
+        child = reparse / 'python.exe'
+        inspected = []
+
+        def fixture(path, *args, **kwargs):
+            inspected.append(path)
+            if path == reparse:
+                return SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=0x400)
+            self.assertNotEqual(path, child, 'Do not touch a descendant of a reparse point')
+            return original_lstat(path, *args, **kwargs)
+
+        with patch.object(Path, 'lstat', fixture):
+            self.assertEqual(native.registration_diagnostic(self.home, 'edge', dict(record, python=str(child)), self.registry,
+                                                            native.HOST_NAMESPACE), 'launcher_python_binding_invalid')
+        self.assertIn(reparse, inspected)
+        self.assertNotIn(child, inspected)
+
+    def test_windows_reserved_path_check_prefers_new_stdlib_api_and_lazily_falls_back(self):
+        with patch.object(native.ntpath, 'isreserved', return_value=True, create=True) as modern, \
+                patch.object(native.PureWindowsPath, 'is_reserved', side_effect=AssertionError('old pathlib API removed'), create=True):
+            self.assertTrue(native.reserved_windows_component('NUL'))
+            modern.assert_called_once_with('NUL')
+        with patch.object(native.ntpath, 'isreserved', None, create=True), \
+                patch.object(native.PureWindowsPath, 'is_reserved', return_value=False, create=True) as legacy:
+            self.assertFalse(native.reserved_windows_component('normal folder'))
+            legacy.assert_called_once_with()
+
+    def test_registration_context_is_read_only_and_distinguishes_home(self):
+        alternate = self.home.with_name('alternate')
+        first, second = native.onboarding_context(self.home), native.onboarding_context(alternate)
+        self.assertNotEqual(first['home_fingerprint'], second['home_fingerprint'])
+        self.assertEqual(first, native.onboarding_context(self.home))
+        self.assertEqual(first['registry_account_fingerprint'], second['registry_account_fingerprint'])
+        if os.name == 'nt':
+            self.assertRegex(first['registry_account_fingerprint'], r'^[0-9a-f]{16}$')
+        self.assertFalse(self.home.exists())
+        self.assertFalse(alternate.exists())
+
+    @unittest.skipUnless(os.name == 'nt', 'Current-user DPAPI')
+    def test_native_connection_reports_source_and_receiver_stages_without_raw_errors(self):
+        self.prepare('edge')
+        request = self.request()
+        record = native.config(self.home)['browsers']['edge']
+        args = (self.home, 'edge', native.HOST_NAMESPACE, record['stamp'], [request['origin'] + '/'])
+        fixtures = [(patch.object(native.Sources, 'create', side_effect=ValueError('DPAPI_UNAVAILABLE: synthetic-private-marker')), 'NATIVE_DPAPI_UNAVAILABLE'),
+                    (patch.object(native, 'ensure', side_effect=ValueError('AUTH_PORT_IN_USE: synthetic-private-marker')), 'NATIVE_RECEIVER_PORT_IN_USE')]
+        for failure, code in fixtures:
+            out = io.BytesIO()
+            with failure:
+                native.native_host(*args, io.BytesIO(native_frame(request)), out)
+            self.assertEqual(decode_frame(out.getvalue()), {'ok': False, 'error': code})
+            self.assertNotIn(b'synthetic-private-marker', out.getvalue())
+        row = next(row for row in native.onboarding_status(self.home, registry=self.registry)['detected_browsers'] if row['id'] == 'edge')
+        self.assertEqual(row['registered_sources_count'], 1)
+        self.assertEqual(row['connected_sources_count'], 0)
 
     def test_shared_extension_assets_and_family_specific_manifest(self):
         records = {browser: native.prepare_extension(self.home, browser) for browser in native.selectable_browsers()}
@@ -346,6 +474,24 @@ class NativeOnboardingTests(unittest.TestCase):
             daemon.wait(timeout=8)
 
     @unittest.skipUnless(os.name == 'nt' and native.compiler_path(), 'Windows .NET Framework csc')
+    def test_real_launcher_reports_missing_bound_python_and_entry_without_stderr(self):
+        package = Path(self.tmp.name) / 'package'
+        package.mkdir()
+        shutil.copyfile(PLUGIN / 'native-launcher.cs', package / 'native-launcher.cs')
+        python = str(Path(sys.executable).resolve())
+        request = self.request()
+        for interpreter, expected in [(str(package / 'absent.exe'), 'NATIVE_PYTHON_MISSING'), (python, 'NATIVE_ENTRY_MISSING')]:
+            launcher = package / (expected + '.exe')
+            with patch.object(native, 'ROOT', package):
+                native.compile_launcher(launcher, home=self.home, browser='edge', namespace=native.HOST_NAMESPACE,
+                                        executable=python, python=interpreter, stamp='a' * 64)
+            result = subprocess.run([str(launcher), request['origin'] + '/', '--parent-window=0'],
+                                    input=native_frame(request), capture_output=True, timeout=30,
+                                    creationflags=subprocess.CREATE_NO_WINDOW)
+            self.assertEqual(decode_frame(result.stdout), {'ok': False, 'error': expected})
+            self.assertEqual(result.stderr, b'')
+
+    @unittest.skipUnless(os.name == 'nt' and native.compiler_path(), 'Windows .NET Framework csc')
     def test_real_360_launcher_refuses_a_different_ancestor_even_with_valid_extension_id(self):
         browser_path = Path(self.tmp.name) / '360se.exe'
         browser_path.touch()
@@ -462,6 +608,49 @@ async function run(firefox){
   if(JSON.stringify(filters[0].partitionKey)!=='{}')throw Error('partitioned-cookie filter missing');
 }
 (async()=>{await run(false);await run(true)})();
+'''
+        result = subprocess.run(['node', '-e', script, str(PLUGIN / 'extension/background.js')], capture_output=True, timeout=10,
+                                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+        self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
+
+    @unittest.skipUnless(shutil.which('node'), 'JavaScript API fixture')
+    def test_edge_native_error_survives_fallback_and_extension_update_keeps_pause(self):
+        script = r'''
+const fs=require('fs'),vm=require('vm'),crypto=require('crypto');
+const source=fs.readFileSync(process.argv[1],'utf8');
+async function run(edgeError,expected,previousVersion){
+  const state={},calls=[];
+  let message,installed;
+  const noEvent=()=>({addListener:()=>{}});
+  const api={storage:{local:{get:async keys=>Object.fromEntries((Array.isArray(keys)?keys:[keys]).map(key=>[key,state[key]])),
+    set:async values=>Object.assign(state,values)}},cookies:{getAll:async()=>[],onChanged:noEvent()},
+    alarms:{onAlarm:noEvent(),get:async()=>null,create:()=>{}},action:{onClicked:noEvent()},runtime:{id:'extension-fixture',
+    getURL:()=> 'chrome-extension://'+'a'.repeat(32)+'/',onStartup:noEvent(),onInstalled:{addListener:f=>installed=f},
+    onMessage:{addListener:f=>message=f},openOptionsPage:()=>{},sendNativeMessage:async(name)=>{
+      const product=name.split('.').pop();calls.push(product);
+      if(product==='edge')throw Error(edgeError+' synthetic-private-marker');
+      if(product==='chrome')return {ok:false,error:'NATIVE_BROWSER_UNVERIFIED'};
+      throw Error('unrecognized browser error synthetic-private-marker');
+    }}};
+  const scope={chrome:api,URL,setTimeout,clearTimeout,AbortSignal,crypto:crypto.webcrypto,TextEncoder,btoa,navigator:{userAgent:'Chromium Edg/132'}};
+  vm.runInNewContext(source,scope);
+  if(previousVersion)installed({reason:'update',previousVersion});
+  const result=await new Promise(resolve=>message({type:'sync'},{id:api.runtime.id},resolve));
+  if(result.code!==expected||state.lastErrorCode!==expected||JSON.stringify(state).includes('synthetic-private-marker'))throw Error('invalid sanitized code or migration');
+  if(previousVersion==='0.1.1'){
+    if(!state.paused||calls.length)throw Error('legacy opt-out was lost');
+  }else if(state.paused||calls.join(',')!=='edge,chrome,360se,360chromex'||state.nativeAttempts[0].code!==expected||state.nativeAttempts[1].code!=='NATIVE_BROWSER_UNVERIFIED'){
+    throw Error('Edge failure was overwritten by a fallback or upgrade paused first use');
+  }
+}
+(async()=>{
+  await run('Specified native messaging host not found.','NATIVE_HOST_NOT_FOUND','0.1.3');
+  await run('Access to the specified native messaging host is forbidden.','NATIVE_HOST_FORBIDDEN');
+  await run('Failed to start native messaging host.','NATIVE_HOST_START_FAILED');
+  await run('Native host has exited.','NATIVE_HOST_DISCONNECTED');
+  await run('Error when communicating with the native messaging host.','NATIVE_HOST_COMMUNICATION_FAILED');
+  await run('Specified native messaging host not found.','SYNC_PAUSED','0.1.1');
+})();
 '''
         result = subprocess.run(['node', '-e', script, str(PLUGIN / 'extension/background.js')], capture_output=True, timeout=10,
                                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)

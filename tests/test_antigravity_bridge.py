@@ -17,7 +17,7 @@ PLUGIN = ROOT / 'plugins/antigravity-bridge'
 sys.path.insert(0, str(PLUGIN))
 from bridge.engine import Engine
 from bridge.cli import Runner, quota_policy
-from bridge.state import atomic, file_digest
+from bridge.state import atomic, digest, file_digest
 from bridge.process_job import process_alive
 
 
@@ -118,6 +118,184 @@ class BridgeTests(unittest.TestCase):
         self.engine.run(task['task_id'])
         self.assertTrue(any(arg.startswith('--conversation=12345678') for arg in self.fake.calls[-1]))
         self.assertNotIn('--continue', self.fake.calls[-1])
+
+    def test_text_only_prompt_keeps_user_text_and_skills_with_no_handoff_directions(self):
+        task = self.create(files=[], text_only=True, plugins=['writing-skill'], objective='返回完整文字脚本')
+        self.assertTrue(task['text_only'])
+        folder = Path(task['shared_dir'])
+        response = '这是直接返回的完整正文。' * 8000 + '\n正文末尾😀'
+        self.assertGreater(len(response), 80000)
+        def text_response(args, **kwargs):
+            prompt = json.loads(kwargs['input_text'])['message']['content']
+            self.assertTrue(prompt.startswith('/writing-skill\n'))
+            self.assertIn('保留我的原话，别只传概括。', prompt)
+            self.assertIn('返回完整文字脚本', prompt)
+            self.assertIn('直接在最终回应中返回完整文本', prompt)
+            self.assertNotIn(str(folder), prompt)
+            self.assertNotIn('handoff.json', prompt)
+            self.assertNotIn('本轮输出目录', prompt)
+            self.assertNotIn('文件从共享输入读取', prompt)
+            settings = json.loads(Path(args[args.index('--settings') + 1]).read_text(encoding='utf-8'))
+            self.assertEqual(settings['permissions']['allow'], [])
+            self.assertEqual(set(settings['permissions']['deny']), {'mcp(*)', 'command(*)', 'read_file(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)'})
+            self.fake.calls.append(args)
+            kwargs['event']({'event': 'init', 'conversation_id': '12345678-1234-1234-1234-123456789012'})
+            kwargs['event']({'event': 'result', 'result': {'status': 'SUCCESS', 'response': response}})
+            return {'exit_code': 0, 'stdout': '', 'stderr': ''}
+        self.fake.run = text_response
+        self.start(task['task_id'])
+        result = self.engine.run(task['task_id'])
+        self.assertEqual(result['state'], 'completed')
+        self.assertTrue(result['response_truncated'])
+        self.assertEqual(len(result['response']), 4000)
+        self.assertFalse(result.get('response_transport_truncated', False))
+        self.assertEqual(Path(result['response_path']).read_text(encoding='utf-8'), response)
+        self.assertEqual(json.loads(Path(result['artifacts_path']).read_text(encoding='utf-8')), [])
+        self.assertFalse(result['artifacts_available'])
+        self.assertEqual(self.start(task['task_id'], 'turn-2', assessment='satisfied', observation='Read full direct text', feedback='继续本轮具体修订', context='reuse')['turn'], 2)
+        self.assertEqual(self.engine.run(task['task_id'])['state'], 'completed')
+        self.assertTrue(any(arg.startswith('--conversation=') for arg in self.fake.calls[-1]))
+        self.assertIn('继续本轮具体修订', (folder / 'turn-2-request.txt').read_text(encoding='utf-8'))
+
+    def test_text_only_creation_and_launch_conflicts_keep_idempotency_and_legacy_digest(self):
+        with self.assertRaisesRegex(ValueError, 'TEXT_ONLY_CONFLICT'):
+            self.create(text_only=True)
+        with self.assertRaisesRegex(ValueError, 'boolean'):
+            self.create(text_only='true', files=[])
+        task = self.create(text_only=True, files=[])
+        self.assertEqual(self.create(text_only=True, files=[])['task_id'], task['task_id'])
+        with self.assertRaisesRegex(ValueError, 'REQUEST_CONFLICT'):
+            self.create(text_only=False, files=[])
+        with self.assertRaisesRegex(ValueError, 'REQUEST_CONFLICT'):
+            self.create(request_id='new-id', files=[], text_only=False)
+        duplicate = self.create(request_id='new-id', files=[], text_only=True)
+        self.assertTrue(duplicate['duplicate_workflow'])
+        self.assertTrue(duplicate['text_only'])
+        for grant in [{'commands': ['echo text']}, {'mcp_tools': ['fixture/read']}]:
+            with self.assertRaisesRegex(ValueError, 'TEXT_ONLY_CONFLICT'):
+                self.start(task['task_id'], **grant)
+        self.assertEqual(self.engine.task(task['task_id'])['turn'], 0)
+        self.assertEqual(self.start(task['task_id'])['turn'], 1)
+        self.assertEqual(self.start(task['task_id'])['turn'], 1)
+        self.assertEqual(self.fake.models, 0)
+        legacy = self.create(session_id='legacy-chat')
+        value = self.engine.task(legacy['task_id'])
+        value.pop('text_only')
+        original_intent = {'original_request': value['original_request'], 'objective': value['objective'],
+                           'files': [str(self.source)], 'session_id': value['session_id'], 'plugins': []}
+        self.assertEqual(value['request_digest'], digest(original_intent))
+        self.engine.store.save_task(value)
+        self.assertFalse(self.create(session_id='legacy-chat', text_only=False)['text_only'])
+        self.assertFalse(self.create(session_id='legacy-chat')['text_only'])
+        with self.assertRaisesRegex(ValueError, 'REQUEST_CONFLICT'):
+            self.create(files=[], session_id='legacy-chat', text_only=True)
+        with self.assertRaisesRegex(ValueError, 'REQUEST_CONFLICT'):
+            self.create(request_id='new-id', files=[], session_id='legacy-chat', text_only=True)
+        duplicate = self.create(request_id='new-id', session_id='legacy-chat')
+        self.assertTrue(duplicate['duplicate_workflow'])
+        self.assertEqual(duplicate['task_id'], legacy['task_id'])
+        self.start(legacy['task_id'])
+        legacy_result = self.engine.run(legacy['task_id'])
+        self.assertEqual(legacy_result['state'], 'completed')
+        self.assertIn('本轮输出目录', self.fake.prompts[-1])
+        self.assertTrue(legacy_result['artifacts_available'])
+
+    def test_mode_conflict_cannot_reset_workflow_state_or_return_wrong_task(self):
+        for mode in (False, True):
+            with self.subTest(text_only=mode):
+                kwargs = {'session_id': f'blocked-{mode}', 'files': [] if mode else [str(self.source)], 'text_only': mode}
+                task = self.create(**kwargs)
+                value = self.engine.task(task['task_id'])
+                value.update(state='stopped_no_progress', no_progress=2, turn=3)
+                self.engine.store.save_task(value)
+                receipt = self.engine.home / 'tasks' / (task['task_id'] + '.json')
+                workflows = (self.engine.home / 'workflows.json').read_bytes()
+                before = receipt.read_bytes()
+                kwargs.update(request_id='different-id', files=[])
+                with self.assertRaisesRegex(ValueError, 'REQUEST_CONFLICT'):
+                    self.create(**{**kwargs, 'text_only': not mode})
+                same_mode = self.create(**kwargs)
+                self.assertTrue(same_mode['duplicate_workflow'])
+                self.assertEqual(same_mode['task_id'], task['task_id'])
+                self.assertEqual((same_mode['state'], same_mode['no_progress'], same_mode['turn']), ('stopped_no_progress', 2, 3))
+                self.assertEqual(receipt.read_bytes(), before)
+                self.assertEqual((self.engine.home / 'workflows.json').read_bytes(), workflows)
+                self.assertFalse((self.engine.shared / digest({'session': kwargs['session_id'], 'request': kwargs['request_id']})[:32]).exists())
+                self.assertEqual(self.fake.models, 0)
+
+    def test_text_only_needs_capability_preserves_denial_and_never_replays(self):
+        task = self.create(files=[], text_only=True)
+        def denied(args, **kwargs):
+            self.fake.models += 1
+            kwargs['event']({'event': 'step_update', 'step_update': {'step_type': 'tool', 'tool_name': 'mcp_fixture_search', 'step_index': 8, 'state': 'ERROR'}})
+            kwargs['event']({'event': 'step_update', 'step_update': {'step_type': 'tool', 'tool_name': 'run_command', 'step_index': 9, 'state': 'ERROR', 'tool_info': {'parameters': {'CommandLine': 'echo text'}}}})
+            return {'exit_code': 0, 'stdout': '', 'stderr': 'a tool required the "mcp" permission that headless mode cannot prompt for, so it was auto-denied.'}
+        self.fake.run = denied
+        ident = task['task_id']
+        self.start(ident)
+        result = self.engine.run(ident)
+        self.assertEqual(result['state'], 'needs_capability')
+        self.assertFalse(result['response'])
+        self.assertEqual(result['artifacts'], [])
+        self.assertEqual(result['continuation']['next_action'], 'inspect_existing_artifacts_no_replay')
+        self.assertEqual(result['capability_status']['observed_failed_tools'], [{'step_index': 8, 'tool': 'mcp_fixture_search'}])
+        self.assertFalse(result['capability_requests'][0]['can_grant_exactly'])
+        self.assertEqual(self.start(ident)['state'], 'needs_capability')
+        self.assertEqual(self.fake.models, 1)
+        with self.assertRaisesRegex(ValueError, 'TEXT_ONLY_CONFLICT'):
+            self.start(ident, 'new', mcp_tools=['fixture/search'], assessment='blocked', observation='Attempted a prohibited search')
+        self.assertFalse(self.engine.task(ident)['rounds'][0].get('assessment'))
+        self.start(ident, 'turn-2', context='reuse', feedback='只依据已有上下文返回正文', assessment='blocked', observation='No response or artifacts')
+        self.assertEqual(self.engine.run(ident)['state'], 'stopped_no_progress')
+        self.assertEqual(self.fake.models, 2)
+        with self.assertRaisesRegex(ValueError, 'TASK_HALTED'):
+            self.start(ident, 'turn-3', context='new')
+
+    def test_text_only_empty_response_is_not_delivered(self):
+        task = self.create(files=[], text_only=True)
+        def empty(args, **kwargs):
+            kwargs['event']({'event': 'result', 'result': {'status': 'SUCCESS', 'response': '  \n'}})
+            return {'exit_code': 0, 'stdout': '', 'stderr': ''}
+        self.fake.run = empty
+        self.start(task['task_id'])
+        result = self.engine.run(task['task_id'])
+        self.assertEqual(result['state'], 'failed')
+        self.assertIn('TEXT_RESPONSE_EMPTY', result['error'])
+
+    def test_text_only_transport_caps_stop_with_explicit_incomplete_response(self):
+        script = self.base / 'overflow-cli.py'
+        script.write_text('''import sys
+sys.stdin.buffer.read()
+if sys.argv[1]=='line':
+ print('x'*(1024*1024),flush=True)
+else:
+ for _ in range(9):
+  print('x'*(1024*1023),flush=True)
+''', encoding='utf-8')
+        for kind, expected_error in [('line', 'CLI_LINE_TOO_LARGE'), ('total', 'CLI_OUTPUT_LIMIT')]:
+            with self.subTest(cap=kind):
+                task = self.create(files=[], text_only=True, session_id='limit-' + kind)
+                def response(args, **kwargs):
+                    kwargs['event']({'event': 'result', 'result': {'status': 'SUCCESS', 'response': '前轮完整正文'}})
+                    return {'exit_code': 0, 'stdout': '', 'stderr': ''}
+                self.fake.run = response
+                self.start(task['task_id'])
+                previous = self.engine.run(task['task_id'])
+                self.assertEqual(previous['state'], 'completed')
+                previous_path = Path(previous['response_path'])
+                self.fake.run = Runner([sys.executable, str(script), kind]).run
+                self.start(task['task_id'], 'turn-2', assessment='improved', observation='Read first complete response')
+                result = self.engine.run(task['task_id'])
+                self.assertEqual(result['state'], 'failed')
+                self.assertIn(expected_error, result['error'])
+                self.assertTrue(result['response_transport_truncated'])
+                self.assertNotIn('response', result)
+                self.assertNotIn('response_path', result)
+                self.assertFalse((Path(task['shared_dir']) / 'turn-2-response.txt').exists())
+                self.assertEqual(previous_path.read_text(encoding='utf-8'), '前轮完整正文')
+                self.assertEqual(self.start(task['task_id'], 'turn-2', assessment='improved', observation='Read first complete response')['state'], 'failed')
+                with self.assertRaisesRegex(ValueError, 'TASK_HALTED'):
+                    self.start(task['task_id'], 'turn-3')
 
     def test_low_quota_continues_zero_stops_and_no_optout_is_inferred(self):
         task = self.create()
@@ -382,6 +560,72 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(rows[0]['result']['serverInfo']['version'], published_version)
         self.assertEqual(json.loads(rows[2]['result']['content'][0]['text'])['version'], published_version)
         self.assertFalse(home.exists())
+
+    def test_actual_stdio_and_json_cli_text_only_task_uses_synthetic_cli(self):
+        script = self.base / 'text-cli.py'
+        script.write_text('''import json,sys
+from pathlib import Path
+args=sys.argv[1:]
+if args[:2]==['login','--status']:
+ print('Signed in');raise SystemExit(0)
+if args[:1]==['usage']:
+ print(json.dumps({'command':{'data':{'groups':[{'name':'Gemini','buckets':[{'remaining_fraction':.8}]}]}}}));raise SystemExit(0)
+prompt=json.loads(sys.stdin.buffer.read())['message']['content']
+settings=json.loads(Path(args[args.index('--settings')+1]).read_text(encoding='utf-8'))
+assert not settings['permissions']['allow'] and 'mcp(*)' in settings['permissions']['deny']
+assert prompt.startswith('/writing-skill') and 'handoff.json' not in prompt and str(Path.cwd()) not in prompt
+assert 'Unicode: 合成脚本😀' in prompt
+print(json.dumps({'event':'result','result':{'status':'SUCCESS','response':'合成文字😀'}}),flush=True)
+''', encoding='utf-8')
+        atomic(self.engine.home / 'config.json', {'shared_dir': str(self.engine.shared), 'command': [sys.executable, str(script)]})
+        command = [sys.executable, '-B', str(PLUGIN / 'main.py'), '--home', str(self.engine.home)]
+        env = dict(os.environ, PYTHONIOENCODING='cp936')
+        flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+        def call_stdio(*calls):
+            messages = [{'jsonrpc': '2.0', 'id': 0, 'method': 'initialize', 'params': {'protocolVersion': '2025-03-26'}}]
+            for index, (method, params) in enumerate(calls, 1):
+                messages.append({'jsonrpc': '2.0', 'id': index, 'method': method, 'params': params})
+            data = ''.join(json.dumps(message, ensure_ascii=False) + '\n' for message in messages).encode()
+            result = subprocess.run([*command, '--stdio'], input=data, capture_output=True, timeout=25, env=env, creationflags=flags)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(result.stderr)
+            return [json.loads(line)['result'] for line in result.stdout.decode('utf-8').splitlines()][1:]
+        arguments = {'original_request': 'Unicode: 合成脚本😀', 'objective': '完整文字结果', 'request_id': 'same-create',
+                     'session_id': 'text-pipe', 'text_only': True, 'plugins': ['writing-skill']}
+        definitions, prepared, invalid = call_stdio(('tools/list', {}),
+            ('tools/call', {'name': 'create_task', 'arguments': arguments}),
+            ('tools/call', {'name': 'create_task', 'arguments': {**arguments, 'text_only': 'true'}}))
+        schema = next(t for t in definitions['tools'] if t['name'] == 'create_task')['inputSchema']
+        self.assertEqual(schema['properties']['text_only'], {'type': 'boolean', 'default': False})
+        self.assertNotIn('text_only', schema['required'])
+        self.assertTrue(invalid['isError'])
+        self.assertFalse(prepared.get('isError', False))
+        task = json.loads(prepared['content'][0]['text'])
+        self.assertTrue(task['text_only'])
+        duplicate = subprocess.run([*command, '--request-stdin'], input=json.dumps({'name': 'create_task', 'arguments': arguments}, ensure_ascii=False).encode(),
+                                   capture_output=True, timeout=10, env=env, creationflags=flags)
+        self.assertEqual(duplicate.returncode, 0, duplicate.stderr)
+        self.assertEqual(json.loads(duplicate.stdout)['task_id'], task['task_id'])
+        turn = {'task_id': task['task_id'], 'request_id': 'same-turn'}
+        rejected, launched, repeated = call_stdio(
+            ('tools/call', {'name': 'start_task', 'arguments': {**turn, 'mcp_tools': ['fixture/search']}}),
+            ('tools/call', {'name': 'start_task', 'arguments': turn}),
+            ('tools/call', {'name': 'start_task', 'arguments': turn}))
+        self.assertTrue(rejected['isError'])
+        self.assertIn('TEXT_ONLY_CONFLICT', rejected['content'][0]['text'])
+        self.assertEqual(json.loads(launched['content'][0]['text'])['turn'], 1)
+        self.assertEqual(json.loads(repeated['content'][0]['text'])['turn'], 1)
+        for _ in range(100):
+            if self.engine.status(task['task_id'])['state'] not in {'queued', 'running'}:
+                break
+            time.sleep(.05)
+        final, = call_stdio(('tools/call', {'name': 'task_status', 'arguments': {'task_id': task['task_id']}}))
+        result = json.loads(final['content'][0]['text'])
+        self.assertEqual(result['state'], 'completed', result)
+        self.assertEqual(result['response'], '合成文字😀')
+        self.assertEqual(Path(result['response_path']).read_text(encoding='utf-8'), result['response'])
+        self.assertEqual(result['artifacts'], [])
+        self.assertEqual(result['turn'], 1)
 
     def test_real_pipe_watchdog_handles_unread_large_input(self):
         script = self.base / 'hang.py'

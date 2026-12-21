@@ -1,5 +1,87 @@
 {
   "status": "validated-for-marketplace",
+  "release_0_1_10": {
+    "version": "0.1.10",
+    "extension_version": "0.1.4",
+    "issues": [
+      28
+    ],
+    "baseline_cross_interpreter_fixture": {
+      "baseline_version": "0.1.9",
+      "same_temporary_home_and_registration": true,
+      "probe_python_path_changed": true,
+      "baseline_ready_browsers_before": [
+        "edge"
+      ],
+      "baseline_ready_browsers_after": [],
+      "baseline_state_after": "selection_required",
+      "candidate_ready_browsers_after": [
+        "edge"
+      ],
+      "candidate_state_after": "awaiting_extension",
+      "limit": "Reproduced source-level false negative with an in-memory registry and synthetic launcher record; the report's original personal Edge failure is on another computer."
+    },
+    "browser_specialized_suite": {
+      "total": 68,
+      "passed": 68,
+      "skipped": 0,
+      "failures": 0,
+      "errors": 0,
+      "normal_windows_user_context": true,
+      "real_binary_native_messaging_and_current_user_dpapi": true,
+      "unsafe_interpreter_paths_rejected_before_probe": true,
+      "mapped_remote_drive_and_reparse_descendants_not_probed": true,
+      "modern_ntpath_and_legacy_pathlib_reserved_name_api_fixture": true,
+      "initial_sandbox_run": "22 of 25 passed; 3 reached DPAPI_UNAVAILABLE in the sandbox account. All 25 passed in the normal Windows user context; production DPAPI and existing tests were not weakened."
+    },
+    "actual_temporary_edge_native_fixture": {
+      "state": "passed",
+      "consecutive_network_isolated_complete_runs": 3,
+      "headless_private_profile": true,
+      "temporary_random_edge_native_host": true,
+      "extension_fixed_id_and_permissions_preserved": true,
+      "test_only_host_namespace_and_browser_network_flags": true,
+      "initial_missing_host_code": "NATIVE_HOST_NOT_FOUND",
+      "initial_missing_host_sources": 0,
+      "first_pairing_sources": 1,
+      "first_authenticated_snapshot_received": 1,
+      "first_authenticated_snapshot_valid": 1,
+      "fresh_import": {
+        "snapshot_revision_advanced": true,
+        "received_count": 1,
+        "snapshot_valid_count": 1,
+        "imported_count": 1,
+        "expired_count": 0,
+        "duplicate_count": 0,
+        "browser_rejected_count": 0,
+        "browser_adjusted_count": 0,
+        "snapshot_skipped_counts": {},
+        "creation_status_match": true
+      },
+      "session_close_and_closed_status_confirmed": true,
+      "temporary_receiver_stopped": true,
+      "dedicated_driver_closed": true,
+      "random_native_host_registry_keys_deleted_and_readback_empty": true,
+      "personal_edge_or_chrome_registration_changed": false,
+      "initial_fixture_limit": "Earlier non-network-isolated attempts reached the actual missing-host state and first pairing, but an exact single-cookie assertion failed during first or later import. The final fixture restricts browser egress and keeps exactly the synthetic cookie. The earlier count difference was not diagnosed as a product failure."
+    },
+    "original_report_actual_personal_edge_acceptance": {
+      "state": "pending",
+      "reason": "The affected Edge personal configuration belongs to another computer. A temporary Edge test cannot resolve that computer's current registration or verify its personal source."
+    },
+    "source_extension_protocol_compatibility": {
+      "native_protocol": 1,
+      "snapshot_protocol": 2,
+      "native_host_identity_and_allowed_origin_unchanged": true,
+      "existing_0_1_3_pairing_reuse_supported": true,
+      "new_approval_gates": 0,
+      "remaining_decision_ids": []
+    },
+    "repository_agents_review": {
+      "AGENTS.md": "No change. Existing actual registration and runtime separation, silent processes, test isolation, and private data rules cover the repair.",
+      "docs/templates/AGENTS.md": "No change. Existing source selection, durable extension path, actual registration, and fresh snapshot rules apply; new diagnostic details are in the plugin Skills."
+    }
+  },
   "release_0_1_9": {
     "version": "0.1.9",
     "extension_version": "0.1.3",
@@ -942,5 +1024,19 @@
       "docs/templates/AGENTS.md": "Updated conversation selection, persistent paths and automatic per-source verification"
     },
     "note": "Full suite ran on frozen runtime. Later changes only finalize these evidence documents, review text and catalog content locks; native installation is a separate post-publication operation."
+  },
+  "current_issue_repair_acceptance": {
+    "repository_regression": {
+      "total": 778,
+      "passed": 770,
+      "skipped": 8,
+      "failed": 0,
+      "errors": 0
+    },
+    "real_personal_chrome_baseline_version": "0.1.9",
+    "real_personal_chrome_imported": 607,
+    "real_personal_chrome_anomaly_count": 0,
+    "other_device_personal_edge_verified": false,
+    "issue_28_requires_original_device_acceptance": true
   }
 }

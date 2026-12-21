@@ -144,6 +144,35 @@ class ChromeRegistrationTests(unittest.TestCase):
             self.assertEqual(chrome_load.inspect_chrome_registration(ROOT, self.prepared, self.extension_id)['state'], 'unknown')
             self.assertIsNone(native.chrome_extension_load(self.local / 'not-selected'))
 
+    def test_edge_standard_profile_and_retained_chromium_copy_are_only_static_observations(self):
+        edge_data = self.local / 'Microsoft/Edge/User Data'
+        edge_data.parent.mkdir(parents=True)
+        self.data.rename(edge_data)
+        self.data = edge_data
+        self.profile = edge_data / 'Default'
+        self.prepared = self.prepared.parent.parent / ('0.1.4-' + 'a' * 64) / 'chromium'
+        self.prepared.mkdir(parents=True)
+        self.manifest(self.prepared)
+        retained = self.prepared.parent.parent / ('0.1.3-' + 'b' * 64) / 'chromium'
+        retained.mkdir(parents=True)
+        self.manifest(retained)
+        self.write_entry(retained)
+        result = chrome_load.inspect_chromium_registration(self.package, self.prepared, self.extension_id, browser='edge')
+        self.assertEqual(result['state'], 'persistent_path_present')
+        self.assertEqual(result['path_kind'], 'retained_persistent')
+        self.assertEqual(result['evidence'], 'edge_preferences')
+        self.assertFalse(result['source_binding_verified'])
+        self.assertEqual(self.inspect()['state'], 'unknown')
+        self.write_entry(self.old)
+        result = chrome_load.inspect_chromium_registration(self.package, self.prepared, self.extension_id, browser='edge')
+        self.assertEqual(result['state'], chrome_load.MISSING)
+        self.assertEqual(result['evidence'], 'edge_preferences')
+        self.write_entry(retained)
+        (retained / 'manifest.json').unlink()
+        result = chrome_load.inspect_chromium_registration(self.package, self.prepared, self.extension_id, browser='edge')
+        self.assertEqual(result['state'], 'unknown')
+        self.assertFalse(result['manifest_exists'])
+
 
 class ChromeRefreshHintTests(unittest.TestCase):
     def setUp(self):
@@ -224,7 +253,7 @@ class ChromeOnboardingDiagnosticsTests(unittest.TestCase):
             observation = {'state': chrome_load.MISSING, 'source_binding_verified': False}
             with (patch.object(native, 'detected_browsers', return_value=browsers),
                   patch.object(native, 'config', return_value={'browsers': {'chrome': record}}),
-                  patch.object(native, 'ready_registration', return_value=True),
+                  patch.object(native, 'registration_diagnostic', return_value='ready'),
                   patch.object(native, 'ready_extension', return_value='synthetic-persistent-path'),
                   patch.object(native.Sources, 'list', return_value=[row]),
                   patch.object(native, 'chrome_extension_load', return_value=observation)):

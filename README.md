@@ -4,6 +4,8 @@
 >
 > **非 GitHub 平台声明：此为镜像站。** 在 Gogs 等平台查看本项目时可通过上述地址访问 GitHub 原站。
 
+本次问题修复：[隔离浏览器](plugins/isolated-browser/README.md) **0.1.10**（来源扩展 **0.1.4**）修复跨 Python 入口的连接就绪误判并细化 Edge 诊断，保留正常旧扩展与配对；[反重力桥](plugins/antigravity-bridge/README.md) **0.1.9** 新增显式纯文本回应，保留权限及停止保护；[Windows 共用控制器](plugins/windows-cowork/README.md) **0.2.5** 补齐受限状态库和 DPAPI 分阶段诊断的正规恢复说明。实际验收范围分别记录在各插件的导入审查中。
+
 新增 [Ponytail · 节省额度](plugins/ponytail/README.md) **0.1.0**：改造自 DietrichGebert/ponytail，复用已有实现、减少过度设计和重复请求；核心自动选择，审查与审计按需读取。不含 Hooks、会话统计和 PR 循环，无额外服务、账号或收费依赖。节省效果取决于任务，不承诺固定比例。
 
 当前管理器 **0.3.3** 提供 Codex 插件、可选反重力插件、AGENTS.md 管理三个功能；导入器 **0.3.6** 在每次变更中检查并按需同步仓库开发规则及全局分发模板。反重力桥 **0.1.5** 明确报告无头 MCP 授权限制，区分模型未完成与可验证的已有产物，不推断授权或重放任务。

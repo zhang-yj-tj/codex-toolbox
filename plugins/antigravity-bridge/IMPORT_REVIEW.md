@@ -1,3 +1,26 @@
+# antigravity-bridge 0.1.9：纯文本协作入口（Issue #23）
+
+## 本批最终验收补充
+
+完整仓库回归 778 项，770 通过、8 项按环境条件跳过，零失败、零错误。 候选 0.1.9 另完成一次真实官方 AGY 纯文本首轮验收：当前三个既有插件保持启用，裸 Skill 命令 humanizer-zh；完整保留合成样例原文，未附交接路径或写文件指令。结果 completed、正文 110 字/328 UTF-8 字节，全部样例事实与不确定程度已实际核对；无工具事件、附件、授权 grant 或产物，未发生传输截断。首轮预检的技能元数据形状与测试脚本不符，尚未创建任务；只读确认后保留原失败回执、沿同一稳定请求显式恢复，实际只调用模型一轮，未重发业务。没有修改官方全局权限、账号或插件。单次成功不保证模型永不尝试工具，外部无头授权限制保持。分发模板已增加显式纯文本能力，本机全局 AGENTS.md 未应用。
+
+基线为 0.1.8（市场 HEAD `8226848`）。历史 0.1.6 纯文本任务的一轮实际调用尝试 `mcp_agy-fast_fast_batch_search`，随后返回 `needs_capability`、空回应、空产物。同一个原任务经证据评估、明确只用已有上下文返回正文后得到 29,181 字节文本。此证据不能证明授权或 MCP 本身有故障，也不能证明任意任务都能恢复。现有 0.1.8 连无文件任务也会附共享路径、清单和写入目录指令，可能促使模型使用本来无必要的文件工具。官方 AGY 1.5.29 CLI 帮助及 [settings schema](https://antigravity.google/schemas/v1/settings.json)、[权限说明](https://antigravity.google/docs/permissions/) 未确认单次隐藏 MCP 的受支持方法。官方 deny 约束工具执行，模型仍可尝试并被拒绝。
+
+最终复查 `plugin.json`、`mcp.json` → `main.py`（stdio MCP 和 JSON CLI）→ `Engine.create/launch/run`，`bridge/cli.py` 单次传输及 settings、`bridge/state.py` 私有状态与共享目录，`delegate-to-antigravity` Skill、workflow、manage Skill、两份 `agents/openai.yaml` 和 README。新增可选布尔 `text_only`，只有显式 true 才启用；同一请求的 false/省略保持原摘要，已有收据无需迁移。该模式拒绝 files 及各轮 command/MCP grants，提示仅包含用户原文、目标、反馈、所选文字 Skill 和直接返回正文的要求。本地审计目录继续保留。单次配置无文件 allow，使用官方已确认的 `mcp(*)`、`command(*)`、`read_file(*)`、`write_file(*)`、`read_url(*)`、`execute_url(*)` deny。没有新增工具、配置迁移、全局权限改动或依赖。
+
+| ID | 最终状态、位置及明确决定依据 |
+|---|---|
+| AG-DELEGATE-01 / AG-INTENT-01 | 保留用户决定任务范围、用户原文、目标和反馈；调用者只对明确需直接文本的任务选 `text_only`（`main.py`、`engine.py`、delegate Skill），业务分工不由插件自动选择。依据本次 #23 修复与既有用户选择任务要求。 |
+| AG-CAPABILITY-01 | 修改后保留外部官方权限规则。`engine.py` 仅文字模式省去文件授权并设置单轮 deny，仍按真实权限拒绝返回 `needs_capability`。已有任务明确剩余目标只需文字且证据允许时，原 ID、原会话手动续接，禁止推定 MCP grant、全局修改与重放被拒工具。 |
+| AG-SHARE-01 / AG-HANDOFF-01 | 保留用户明确交接授权、原文件与共享目录校验，以及逐轮本地审计。文字模式不复制输入文件。既有共享任务行为保持。 |
+| AG-CONTEXT-01 / AG-PROGRESS-01 | 原幂等、作用域、已有任务摘要、同原文工作流、评估与两轮无改善硬停止均保留。空正文的成功回执在文字模式标记失败。 |
+| AG-LOGIN-01 / AG-BACKGROUND-01 / AG-HOST-REVIEW-01 / AG-PLUGIN-01 | 保留官方 OAuth、一个已确认账号复用、正常宿主审批和登录兜底、安装管理仅明确请求；本次没有相关代码或新增外部机制。 |
+| AG-QUOTA-LOW-01 / AG-QUOTA-ZERO-01 / AG-QUOTA-REPORT-01 | 原真实额度、耗尽停止、低额度告知后默认继续、本轮实际协作页脚规则保留。 |
+
+新增、删除及未决包内人工审批均为 0。两份运行 Skill 继续 `allow_implicit_invocation: true`。仓库根 `AGENTS.md` 已复核，无需新增开发规则。分发模板 `docs/templates/AGENTS.md` 已复核，建议在既有反重力使用指导同步一条显式文字模式说明，不改变任务分工、交接授权、停止与配额规则，模板由本批整合统一更新。模板改变与本机用户实际配置分别处理。
+
+独立审查发现跨 request_id 的工作流去重需要校验原模式，以及旧的 80,000 字截断会使长正文不完整。已修正，双向模式冲突保留原 task、回执、工作流键及停止计数；完整脱敏正文保存在回应文件，状态预览保留既有 4,000 字限制，CLI 单行或总量上限失败明确标记 `response_transport_truncated`，不复用上轮回应文件充当当前轮结果。最终冻结候选非 GUI 桥测试 31 项执行，30 通过、1 项 Windows 非特权符号链接环境跳过，新增 7 项全过。覆盖实际原文和所选 Skill、单次配置、超过 80,000 字的完整正文、旧摘要及跨 ID 双向冲突、附件及能力矛盾、权限回执、停止保护、空回应、实际合成子进程的单行/总量输出上限、实际 stdio MCP 和 JSON stdin 等。中文及非 BMP 字符在 cp936 子进程环境通过 UTF-8 读回。未发真实模型、额度、登录请求，未改本机安装、原任务、实际用户材料或官方权限；本次未验证真实模型一定遵循文字模式指导。本批真实官方合成文字任务验收需独立记录。
+
 # antigravity-bridge 0.1.8：首次及后续登录窗口（Issue #35）
 
 基线为提交 `2970b3e99e972a9c2e27e61cc24fda1432b44178` 的 0.1.7。首次安装时官方 CLI 未登录，旧 setup 只返回 `interaction_required/window_opened=false`，用户没有直接可操作的登录窗口；后续首次需要官方认证时也只有错误文本。所有者要求统一账号相关插件在首次安装主动检查并显示必要登录交互，后续确需认证而未登录时提供同一轻量本机窗口兜底，已有登录直接复用。反重力保留官方 OAuth 认证方式及用户账号选择，点击本地“登录反重力”才发起授权，账号密码与令牌由官方页面和 CLI 处理。

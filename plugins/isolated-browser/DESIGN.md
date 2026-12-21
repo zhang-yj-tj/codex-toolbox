@@ -14,13 +14,19 @@ Windows 上先使用 `main.py --json onboarding-status` 只读检查已检测浏
 
 本机状态 `native-messaging.json` 保留各浏览器注册、启动器与扩展摘要。启动器与清单在 HOME 的 `native-messaging/<namespace>/<browser>` 下保留，并核对其摘要、绑定的解释器、已安装入口和目标浏览器可执行路径。注册只使用当前用户的专用 Native Messaging 键，发生同名未知注册冲突时停止对应浏览器准备，保留已有状态并报告。每个浏览器使用独立主机名。
 
+0.1.10 的准备回执另存编译时实际 Python 绝对路径和插件入口，静态检查用该绑定重算原启动器 stamp，继续核对登记、清单、launcher 文件内容摘要、浏览器可执行文件和持久扩展完整性。Windows 解释器路径先进行字符串形态检查（本地盘符绝对路径、无设备路径及保留名称），再核对本地驱动类型并从根至目标逐级检查，拒绝网络驱动、链接及重解析点。旧记录依原规则核对；版本或原绑定无法核实时沿用已选浏览器重新准备。`detected_browsers[].native_diagnostic` 返回固定阶段名，`selection_required` 和 `preparation_required` 分别描述是否缺少用户选择与现有选择是否尚未就绪，旧顶层 `state` 枚举保持兼容。`registered_sources_count` 记录已完成来源登记的配置数，`connected_sources_count` 仍要求来源曾成功同步。`context` 返回 HOME 与 Windows 进程令牌账号的脱敏短指纹，供本机不同探测入口比对；其他电脑、账号、HOME、旧驻留进程的状态仅代表其自身环境。
+
 唯一扩展源码位于 `extension/`，含 manifest、后台脚本和选项页。`browserkit.native.extension_payload` 为 Firefox 将 `background.service_worker` 转为 `background.scripts`，移除 Chromium 的公开 key 和最低版本字段，设置固定 Gecko ID、最低版本 140.0 及数据收集声明。三个 JavaScript/HTML 文件按相同字节分发。Chrome、Edge、现代 360 安全浏览器 `360se` 和 360 极速浏览器 X `360chromex` 共享原 Chromium manifest（MV3，最低版本 120）及全部扩展文件。传统 `360chrome` 暂无可准备的 Native Messaging 登记，显示 `requires_modern_core`。Firefox 与现代 360 的兼容性标记为 `experimental`，尚无实际原生连接验收。
 
 扩展按版本和摘要保存到 HOME 的 `native-messaging/extensions/<version>-<digest>/chromium` 或 `firefox`，不在 Codex 安装缓存中持有用户加载的唯一副本。固定摘要复检拒绝意外变化，重复准备可复用已经核验的文件和注册。插件更新时，核对并沿用 `selected_browsers` 重新准备绑定新入口的主机，保留旧扩展目录及来源，不自动选择其他浏览器。如果扩展目录发生变化，应在目标配置内通过浏览器支持的加载步骤使用新目录。
 
+0.1.10 的原生 launcher 对 Python、插件入口、请求帧、子进程启动及回复错误返回固定码；扩展 0.1.4 分类浏览器原生消息拒绝和超时，记录有限候选浏览器及固定码，保留主要候选的有效失败信息。选项页显示实际同步结果与诊断码，不保存浏览器异常原文、路径、请求正文、配对数据以外的新敏感字段。升级自具备自动接入的 0.1.2/0.1.3 时保留暂停状态，尚未首次配对且未停用的配置继续尝试；旧手动忘记配对的保护规则继续适用。扩展 ID、权限、原生协议1与快照协议2不变，正常连接的 0.1.3 仍可同步。
+
 0.1.9 增加 `browserkit.chrome_load` 的只读扩展登记诊断。已选 Chrome 且当前入口为经识别的市场安装包时，从当前 Windows 用户 Chrome 标准目录的 `Local State` 识别唯一且无歧义的 `Default` 或 `Profile N` 配置，读取 `Secure Preferences` 和 `Preferences` 的固定扩展 ID 登记，核对 unpacked 扩展的 `location=4` 及路径。每份输入限制为 8 MiB，拒绝重复 JSON 键、异常字段、冲突登记、非本地绝对路径、未知目录布局、符号链接或重解析点。只有路径与已核验的持久目录一致，或精确匹配当前插件的版本缓存布局，才检查目标目录及 `manifest.json` 是否存在。多个配置、不可读取、其他路径或无法唯一判断时返回 `unknown`。只读探测不启动 Chrome、不改 Preferences，也不访问 Cookie、Login Data、历史或扩展存储数据库。
 
 `onboarding.detected_browsers[]` 的选定 Chrome 行返回 `extension_load`，`auth_sources.extension_load.chrome` 也提供此信息。状态包括 `persistent_path_present`、`cached_path_present`、`missing_cached_extension` 和 `unknown`，仅返回安全的路径类型、目录/manifest 存在性、缓存版本、配置数量及证据来源等字段。`source_binding_verified=false` 始终提示，Native Messaging 的扩展 UUID 与标准 Chrome 配置名没有可据此验证的对应关系。这个字段描述静态登记及文件存在性，不能证明浏览器正在运行扩展工作线程、脚本已经健康同步或网站登录有效。其他浏览器暂无该登记诊断。Chrome 缓存缺失会出现在 `next_action`，保留原有四种接入状态枚举。已有 `ready` 状态时，仅在一个已接入的 Chrome 来源且等待时间、距上次成功时间都至少达到同步等待限额时将状态更新为 `awaiting_extension`。近期成功同步的来源仍可使用。
+
+0.1.10 对已选 Edge 的标准目录应用同一只读诊断及限制，结果还可出现在 `auth_sources.extension_load.edge`；不依据另一台机器的配置猜测该来源。若实际路径严格匹配当前已准备目录所属的版本-摘要父目录中另一个持久 Chromium 副本，存在时以 `retained_persistent` 表示该路径类型。其他未知、自定义或多配置情形仍返回 `unknown`。只有 Chrome 已有的具体缺失缓存超时提示继续参与刷新诊断；Edge 静态登记由调用者结合现场的原生消息结果判断。
 
 Chromium 的 Native Messaging 清单限制稳定的扩展 Origin，Firefox 清单限制扩展 ID。Chrome、Edge、Firefox 和两个现代 360 产品使用不同的主机名。现代 360 的候选登记位置为当前用户 Chromium 与 Chrome Native MessagingHosts 键。共用脚本在 Chromium 上按检测到的产品尝试候选连接，启动器仍核对本次进程的浏览器祖先实际可执行路径，并限制单个消息的长度及等待时间。协议1的本机连接请求包含扩展 Origin、随机实例 UUID 和有限有效时间，不使用 HTTP 发放配对资料。扩展在初次启动时生成并保存独立 UUID，收到协议1的本机连接回执后保存该来源的信息。服务端按浏览器 ID 和实例 UUID 重用同一来源，并核对绑定信息，重试或扩展工作线程重启不会为同一实例重复创建来源。不同浏览器配置分别安装扩展，各自生成 UUID 和独立来源，不合并其他配置或容器。已有扩展私有存储中的旧配对继续使用。Firefox 临时加载和永久签名要求保留。Brave 当前不支持自动接入。
 

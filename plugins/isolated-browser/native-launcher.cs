@@ -115,8 +115,12 @@ static class NativeLauncher {
         Stream output = Console.OpenStandardOutput();
         try {
             if (!CalledByBrowser()) { Error(output, "NATIVE_BROWSER_UNVERIFIED"); return 1; }
+            if (!File.Exists(LocalConfig.Python)) { Error(output, "NATIVE_PYTHON_MISSING"); return 1; }
+            if (!File.Exists(LocalConfig.Entry)) { Error(output, "NATIVE_ENTRY_MISSING"); return 1; }
             Task<byte[]> incoming = Task.Factory.StartNew(() => ReadFrame(Console.OpenStandardInput(), 16 * 1024));
-            if (!incoming.Wait(10000)) { Error(output, "NATIVE_CONNECTION_TIMEOUT"); return 1; }
+            try {
+                if (!incoming.Wait(10000)) { Error(output, "NATIVE_REQUEST_TIMEOUT"); return 1; }
+            } catch (AggregateException) { Error(output, "NATIVE_FRAME_INVALID"); return 1; }
             byte[] request = incoming.Result;
             StringBuilder command = new StringBuilder();
             foreach (string arg in new string[] { "-B", "-E", "-s", LocalConfig.Entry, "--home", LocalConfig.Home,
@@ -130,7 +134,11 @@ static class NativeLauncher {
             start.RedirectStandardOutput = true;
             start.RedirectStandardError = true;
             start.WorkingDirectory = Path.GetDirectoryName(LocalConfig.Entry);
-            using (Process child = Process.Start(start)) {
+            Process launched;
+            try { launched = Process.Start(start); }
+            catch (Exception) { Error(output, "NATIVE_CHILD_START_FAILED"); return 1; }
+            if (launched == null) { Error(output, "NATIVE_CHILD_START_FAILED"); return 1; }
+            using (Process child = launched) {
                 try {
                     // Drain stderr silently. It may never go to a browser UI or persistent log.
                     child.BeginErrorReadLine();
@@ -140,10 +148,11 @@ static class NativeLauncher {
                         child.StandardInput.Close();
                         return ReadFrame(child.StandardOutput.BaseStream, 64 * 1024);
                     });
-                    if (!reply.Wait(20000) || !child.WaitForExit(3000)) {
-                        Error(output, "NATIVE_CONNECTION_TIMEOUT");
-                        return 1;
-                    }
+                    try {
+                        if (!reply.Wait(20000) || !child.WaitForExit(3000)) {
+                            Error(output, "NATIVE_CONNECTION_TIMEOUT"); return 1;
+                        }
+                    } catch (AggregateException) { Error(output, "NATIVE_CHILD_RESPONSE_INVALID"); return 1; }
                     byte[] response = reply.Result;
                     output.Write(response, 0, response.Length);
                     output.Flush();

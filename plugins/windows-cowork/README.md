@@ -1,3 +1,13 @@
+# windows-cowork 0.2.5 受限环境的会话恢复说明（Issue #32）
+
+`health` 成功后，宿主文件沙箱仍可能禁止共享 broker 持久目录的必要写入。旧版 0.2.3 的同进程 `Engine.prepare_session()` 可能抛出 `sqlite3.OperationalError: attempt to write a readonly database`，stdio 可能只返回 `WINDOWS_COWORK_INTERNAL_ERROR`。0.2.4 起的结构化诊断见下文。健康检查不能确认实际运行身份拥有 broker 的必要访问权或 DPAPI 能力。
+
+检查 `check_state_access`、底层错误和任务实际执行身份，确认宿主是否允许数据库及其事务辅助文件的必要目录访问。新版只有 `ticket_outcome=not_created` 且故障已修复时才可重新准备；旧版原生只读异常也要先用当前任务范围内的只读证据核实未创建票据。`unknown`、`created` 或未收到回执时停止重发。原任务已有授权且宿主支持正规权限申请时，可请求最小必要目录访问，或通过宿主批准的原 Windows 用户交互上下文重新运行同一已验证插件入口。保持同一个默认共享 broker、账号及租约，禁止自行修改 ACL、自动提权、更换生产 HOME、复制 broker 或切换锁域。
+
+`new_session` 中的 `DPAPI_UNAVAILABLE` 属于另一阶段。此时 `prepare_session` 可能已生成票据；单独核对本次事务是否回滚、是否已有 session 或窗口。确认无 session/窗口且失败事务已回滚，才可在宿主批准的原 Windows 用户上下文中新建独立会话，保留原失败记录和旧票据的既有有效期。票据绑定原进程，不能跨进程传入，未知结果也不能通过新票据重发。DPAPI 不可用时禁止明文替代或绕过系统保护。授权恢复路径详见 [同一插件入口回退](skills/control-windows/references/installed-entry.md)。
+
+本版仅补充运行说明。历史 0.2.3 真实观察已记录只读错误、宿主批准原上下文后正常创建及完成后台测试，以及必要目录权限恢复后另遇 DPAPI 失败的两阶段证据。当前文档改动没有执行新的生产会话、改变身份或数据库权限。实际运行仍依赖宿主的正规授权和当前账号的 DPAPI 支持。
+
 # windows-cowork 0.2.4 会话票据错误诊断（Issue #32）
 
 `health` 成功后，`prepare_session` 仍可能因为 broker 状态库只读、无法打开、锁占用或其他故障而失败。MCP 返回 `isError=true`，其文本内容是 JSON 诊断。CLI 返回相同诊断到 stderr。
@@ -11,7 +21,7 @@
 | `check_state_access` | 是否需要核查实际 broker 状态目录及数据库的访问条件。此提示不证明 Windows ACL 是根因。 |
 | `sqlite_code`、`os_errno`、`winerror` | 底层错误存在时提供对应数字码。诊断中不含原始异常文本、路径、SQL、票据或用户标识。 |
 
-票据只尝试写入一次。提交结果未确认、已创建却未返回，或传输层未收到回执时停止重发。`not_created` 可在真实故障得到修正后独立发起下一次请求；保持同一个已验证 broker，不临时改变生产 `--home`、状态目录权限、执行身份或审批机制以规避限制。
+票据只尝试写入一次。提交结果未确认、已创建却未返回，或传输层未收到回执时停止重发。`not_created` 可在真实故障得到修正后独立发起下一次请求，使用上文的正规宿主权限恢复路径并保持同一个已验证 broker。
 
 在实际受限 Node 子进程中，已安装 0.2.3 的 stdio 入口用独立的合成只读数据库复现了通用错误。0.2.4 的同入口返回 `READ_ONLY / ticket_write / not_created`，票据计数保持 0；独立可写数据库的一次请求计数为 1。历史故障的具体 ACL 或 SQLite 原始错误尚无法追溯。实际用户数据库和本地安装未改动。测试没有创建桌面窗口。
 
