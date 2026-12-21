@@ -76,5 +76,47 @@
       "AGENTS.md": "No change: existing Windows/private state/validation rules cover this implementation",
       "docs/templates/AGENTS.md": "Updated conversation selection, persistent paths and automatic per-source verification"
     }
+  },
+  "release_0_3_7": {
+    "version": "0.3.7",
+    "scope": "natural-language update-all policy in Skill; existing per-item interfaces and write-side implementation preserved",
+    "unqualified_all_means": [
+      "installed_codex_plugins",
+      "manageable_antigravity_plugins_when_bridge_available",
+      "reviewed_global_AGENTS_merge"
+    ],
+    "update_all_plugins_equals_update_all": true,
+    "explicit_platform_or_exclusion_wins": true,
+    "read_only_all_does_not_authorize_updates": true,
+    "missing_bridge_does_not_install_dependencies": true,
+    "AGENTS_preview_backup_preferences_and_readback_preserved": true,
+    "actual_bulk_update_executed": false,
+    "live_antigravity_update_executed": false,
+    "new_manual_approval_gates": 0,
+    "unresolved_checkpoint_ids": [],
+    "repository_regression": {
+      "total": 796,
+      "passed": 787,
+      "skipped": 8,
+      "failures": 1,
+      "errors": 0
+    },
+    "targeted_recheck_after_full_run": {
+      "scope": "test_hung_page_call_can_be_closed_without_affecting_another_browser",
+      "tests": 1,
+      "passed": 1,
+      "failures": 0,
+      "errors": 0,
+      "browser_runtime_and_test_unchanged": true,
+      "original_8_second_assertion_preserved": true,
+      "first_close_seconds": 8.875,
+      "retest_whole_test_including_fixture_seconds": 6.453,
+      "retest_close_seconds_separately_measured": false,
+      "root_cause_confirmed": false,
+      "tracking_issue": 38,
+      "issue_kept_open": true
+    },
+    "validation_outcome": "all changed-component checks passed; full run retained one existing browser timing failure, same unchanged test passed separately",
+    "frozen_runtime_and_manifest_hashes_matched": true
   }
 }

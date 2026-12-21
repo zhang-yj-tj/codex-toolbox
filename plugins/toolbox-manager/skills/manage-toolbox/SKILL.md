@@ -34,10 +34,24 @@ During an explicitly requested isolated-browser installation, follow the install
 
 During an authorized update or repair, reuse nonempty `selected_browsers` from that verified status to run the installed plugin's `prepare-native --browser ID` for each existing selection, as described in its Skill. Do not require another browser choice or add an unselected browser. This preparation is a separate authorized write, never an implicit side effect of status or verify. Recheck status afterward and distinguish local host refresh from any browser-required extension reload.
 
+## 全部更新：三类一起处理
+
+在本工具库的自然语言更新请求中，未明确限定平台时，**“更新全部插件”与“更新全部”完全等同**，默认范围是：已安装 Codex 插件、可管理的反重力原生插件、本机全局 AGENTS.md。不要因“插件”字样漏掉指令文件，或因当前 --platform 只处理一个平台。用户当前明确的包含、排除或单平台范围优先；单个插件更新不扩大成全部。仅查询、列出、比较或预览全部仍为只读，不能据此更新。
+
+按实际能力用已有逐项接口编排，不发明 `update all` 或 `update-all` CLI。执行前在同一对话列出三类范围和实际待更新项，已授权的全部更新不再要求一次泛化确认。
+
+1. 从用户已配置来源刷新 Codex 市场与可用的反重力资源库，使用返回的已审阅快照。读取真实原生安装库存和管理记录，识别已安装且可管理的项目；不把市场目录全部安装，不混用两平台同名 ID。库存读取失败记 unknown，不当成零。已安装但当前接口或来源不能更新的项目单独列为待处理，不能漏掉后称“全部完成”。
+2. 对 Codex 已安装项目使用既有 `plan ID`、`update ID`、`verify ID`，保持同一 HOME、已授权来源、现有账号和配套数据。管理器自身最后更新，或先保留可继续执行的已验证源码快照入口，避免原生缓存更新后旧入口失效。升级桥接后重新定位实际已安装且核验通过的入口，再管理反重力资源；不能将准备副本当成真实安装。
+3. 只有真实安装并启用且完整摘要核验通过的 antigravity-bridge 存在时，才按可选功能文档管理反重力插件。读取真实 native inventory，按选定资源库对已安装目标逐项 plan/update/verify，使用稳定 request_id；未知结果先 reconciliation，不换 ID 盲重发。桥接未安装或未启用时跳过本类，不为补齐“全部”安装桥、CLI 或新插件；桥本身仍是可管理的 Codex 插件。有效空列表与未知状态分别报告。
+4. **该未限定平台的全部更新请求已经授权更新 AGENTS.md。** 读取同次已审阅快照的分发模板和实际本机文件，先 `agents status` / `agents diff`，准备保留用户个性化偏好、最新明确要求和其他既有有效内容的合并稿，再用 `agents diff --merged FILE`、绑定的 `agents apply --merged FILE --preview-id ID` 应用并核验备份及结果。不得用全量请求盲目整份覆盖，也不额外询问是否包括 AGENTS.md。用户已明确只更新某平台或排除指令文件时不应用。缺少模板、文件冲突或不能安全合并时保留本机内容并单独报告技术阻塞，其他可独立更新的类别继续。
+5. 收尾分别列出 Codex、反重力、AGENTS.md：updated / already_current / skipped_not_installed_or_enabled / failed / pending。快照或平台失败不能自动删掉该范围；任何未完成项都记部分完成，不能只凭命令退出 0 或历史回执声称全部已更新。安装登记、组件就绪与当前聊天工具加载仍分别说明。
+
+这项规则只解释已明确提出的全部更新，不授权单纯发现新版时主动全更、不安装缺失包、不切号、不迁移来源、不删除数据，也不改变宿主、平台认证和各组件真实保留断点。平台权限或输出未知继续按现有保护处理。
+
 ## Update and recover
 
 - `refresh --ref main` fetches an immutable snapshot without overwriting the checkout or installed files. Read its `snapshot_repo`, inspect release/code changes relevant to the request, then pass that snapshot as `--repo` for `plan` and `update PLUGIN`. Native installation queries only the target and legacy marketplace, fast-forwards the CLI-confirmed Git source on main without calling marketplace upgrade or touching other installed caches, checks that the selected published plugin and dependencies match the reviewed artifacts, and installs only the requested plugin. A stale/unpublished snapshot is rejected before plugin installation.
-- Update only the plugins requested by the user. Do not update all packages merely because a newer catalog exists. Keep the same `--home`.
+- Update only the requested scope. An unqualified “更新全部插件” / “更新全部” request has the three-part scope above; explicit Codex-only, Antigravity-only or other exclusions override it. Do not update all packages merely because a newer catalog exists. Keep the same `--home`.
 - Registration refreshes and verifies the Git release before checking for an exact existing installation. `native_action=reused_verified_installation` means the enabled native identity, source, version and complete actual cache digest match; no plugin add was needed. `reconciled_verified_installation` means one failed/timed-out add was followed by the same read-back checks, without retrying the mutation. Source paths in plugin list are marketplace files, not proof of installed cache integrity. Treat either outcome as verified registration only, not proof this session loaded the plugin. If registration remains pending, inspect the reason; do not force-delete caches or repeatedly reinstall.
 - If a service startup fails, inspect its log and the returned state. If a version switch failed, the manager attempts pointer recovery and reports restart failures. Verify before trying again; do not loop the same failing operation.
 - `rollback PLUGIN` restores retained local artifacts/services only. It does not roll back the Codex plugin. `rollback --register-codex` is rejected before any change because this installer uses the configured Git main release, not historical native installs. Do not describe local file rollback as a completed plugin rollback. Database migrations and coordinated shared-service upgrades are unsupported.
@@ -60,7 +74,7 @@ The desktop manager has independent Codex插件, AGENTS.md and optional 反重�
 - Run `agents status` to read path, presence and SHA-256 of each file; `agents diff` shows the prospective local-to-template changes and a bound preview ID. These operations are read-only, even if local or template files are missing. They do not imply permission to modify local instructions.
 - Follow the user's current request to preserve owner-specific settings, decide the intended changes, and review the resulting content. For a merge, prepare a UTF-8 file in an authorized workspace, then use `agents diff --merged FILE` followed by `agents apply --merged FILE --preview-id ID`. When the user explicitly requests the complete reviewed template, use `agents diff` followed by `agents apply --replace --preview-id ID`. Return the applied content state and old-file backup path. Do not infer authorization from the preview ID. An already-authorized change needs no repeated task confirmation.
 - The apply command checks the template, existing local file and proposed bytes against the preview. Stale previews need a fresh review. Previous local bytes are retained before a changed file is atomically written and read back. A matching file is a no-op. The desktop page offers the same source/local paths, SHA-256 status, template diff and an editable merge area; the apply buttons are explicit writes.
-- A plugin update, marketplace refresh, install, manager launch or repository template modification never automatically applies the template to the local global file. Use the owning repository workflow for edits to the distributable template; keep private settings outside the public template.
+- Ordinary single-plugin updates, marketplace refresh, install, manager launch or repository template modification never automatically apply the template. An explicitly requested unqualified all-update includes AGENTS.md under the three-part scope above and authorizes a reviewed merge/apply, preserving local preferences and backups. Read-only requests and explicitly platform-limited updates do not authorize it. Keep private settings outside the public template.
 
 ## 首装登录与凭据窗口
 

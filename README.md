@@ -1,5 +1,7 @@
 # Codex Toolbox · 我的个人工具库
 
+[工具库管理器](plugins/toolbox-manager/README.md) **0.3.7**：未限定平台的“更新全部插件”与“更新全部”都包含 Codex 插件、可管理反重力插件与保留个人偏好的 AGENTS.md 合并；明确限定平台时只处理指定范围。
+
 > **GitHub 原站**：[zhang-yj-tj/codex-toolbox](https://github.com/zhang-yj-tj/codex-toolbox)
 >
 > **非 GitHub 平台声明：此为镜像站。** 在 Gogs 等平台查看本项目时可通过上述地址访问 GitHub 原站。

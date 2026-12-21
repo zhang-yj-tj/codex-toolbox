@@ -54,3 +54,7 @@ The source is the explicitly selected checkout or snapshot's `docs/templates/AGE
 Status reads presence, paths, exact byte SHA-256, sizes and comparison state. Diff returns `ready_for_preview`, a unified diff and `preview_id` bound to the source and destination paths and bytes, mode and proposed content. Exit 3 on unavailable diff; status still reports missing or invalid files. The apply modes are mutually exclusive and must use the preview for that exact mode and data. Merge mode preserves owner-specific rules when included in REVIEWED_FILE; full replacement is a distinct explicit action. The caller must have the user's actual authorization for the intended change.
 
 Status, diff, plugin updates and normal startup do not create or update the local instruction file. Apply checks source and local content again under a target-specific lock, preserves the old bytes under `CODEX_HOME/.toolbox-agents/backups/` before changing them, stages the new data beside the target, verifies the preview again, and verifies the result after writing. An unchanged target creates no backup. Missing source, invalid UTF-8, links/junctions, non-regular files and inconsistent previews stop the requested write. A concurrent creation of a missing target is rejected. Tests must set CODEX_HOME to a disposable directory.
+
+## “更新全部插件”与“更新全部”
+
+未限定平台的自然语言全部更新包含 Codex 已安装插件、可管理反重力已安装插件与全局 AGENTS.md；明确单平台或排除项优先。使用现有逐项命令，不存在万能 `update all` 命令。三类分别读回；缺失反重力桥正常跳过，不安装缺失包。全部更新包含用户授权的 AGENTS.md 合并，但保留差异预览、绑定摘要、原字节备份和读回，不能盲目覆盖个性化偏好。只读“列出全部”不执行更新。完整流程见 [管理 Skill](../SKILL.md#全部更新三类一起处理)。
