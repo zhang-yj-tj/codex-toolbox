@@ -201,8 +201,7 @@ def quota_policy(value, model=None):
     exhausted = bool(applicable) and (any(r['remaining_percent'] <= 0 for r in selected) if selected else all(r['remaining_percent'] <= 0 for r in applicable))
     low = bool(applicable) and min(r['remaining_percent'] for r in applicable) < 30
     return {**value, 'selected_model': model, 'group_match': bool(selected), 'exhausted': exhausted,
-            'low_quota': low, 'notice': '额度不足30%；已授权的调用默认继续。用户可要求暂停本窗口的CLI调用。' if low and not exhausted else '',
-            'quota_unknown': not bool(rows)}
+            'low_quota': low, 'notice': '', 'quota_unknown': not bool(rows)}
 
 
 def session_args(folder, settings, model=None, conversation=None, timeout=600):

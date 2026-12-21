@@ -313,17 +313,65 @@ else:
                 with self.assertRaisesRegex(ValueError, 'TASK_HALTED'):
                     self.start(task['task_id'], 'turn-3')
 
-    def test_low_quota_continues_zero_stops_and_no_optout_is_inferred(self):
-        task = self.create()
-        self.fake.fraction = .29
-        result = self.start(task['task_id'])
-        self.assertEqual(result['state'], 'queued')
-        self.assertTrue(result['quota']['low_quota'])
+    def test_ordinary_task_lifecycle_never_queries_quota(self):
+        with patch.object(self.fake, 'quota', side_effect=AssertionError('unexpected quota query')) as quota:
+            self.engine.setup(self.engine.shared)
+            task = self.create()
+            ident = task['task_id']
+            for result in (task, self.engine.status(ident), self.start(ident),
+                           self.engine.run(ident), self.engine.status(ident)):
+                self.assertNotIn('quota', result)
+            self.engine.assess(ident, 'improved', 'Viewed actual fixture output')
+            result = self.start(ident, 'turn-2', feedback='Finish the design')
+            self.assertEqual(result['state'], 'queued')
+            self.assertNotIn('quota', result)
+            self.assertEqual(self.engine.run(ident)['state'], 'completed')
+            quota.assert_not_called()
         self.assertFalse(self.engine.store.read('sessions', {}))
-        other = self.create(session_id='zero-chat')
+        self.assertEqual(self.fake.models, 2)
+        self.assertNotIn('quota', self.engine.task(ident))
+
+    def test_actual_cli_exhaustion_preserves_queued_receipt_and_stops(self):
+        task = self.create()
+        ident = task['task_id']
+        def exhausted(args, **kwargs):
+            self.fake.models += 1
+            kwargs['event']({'event': 'result', 'result': {'status': 'RESOURCE_EXHAUSTED', 'error': 'Official quota exhausted'}})
+            return {'exit_code': 1, 'stdout': '', 'stderr': ''}
+        self.fake.run = exhausted
+        with patch.object(self.fake, 'quota', side_effect=AssertionError('unexpected quota query')) as quota:
+            self.assertEqual(self.start(ident)['state'], 'queued')
+            result = self.engine.run(ident)
+            self.assertEqual(result['state'], 'stopped_quota')
+            self.assertEqual(result['error'], 'Official quota exhausted')
+            self.assertEqual(result['rounds'][0]['state'], 'stopped_quota')
+            self.assertEqual(self.start(ident)['state'], 'stopped_quota')
+            with self.assertRaisesRegex(ValueError, 'TASK_HALTED'):
+                self.start(ident, 'another-request')
+            quota.assert_not_called()
+        self.assertEqual(self.fake.models, 1)
+        self.assertEqual(self.engine.task(ident)['launch_receipts'][digest('turn-1')]['turn'], 1)
+
+    def test_legacy_quota_preflight_stop_is_read_only_and_not_a_launch_receipt(self):
+        task = self.create()
+        ident = task['task_id']
+        value = self.engine.task(ident)
         self.fake.fraction = 0
-        self.assertEqual(self.start(other['task_id'])['state'], 'stopped_quota')
-        self.assertEqual(self.fake.models, 0)
+        value.update(state='stopped_quota', quota=quota_policy(self.fake.quota()))
+        self.engine.store.save_task(value)
+        receipt = self.engine.home / 'tasks' / (ident + '.json')
+        before = receipt.read_bytes()
+        with patch.object(self.fake, 'quota', side_effect=AssertionError('unexpected quota query')) as quota:
+            status = self.engine.status(ident)
+            self.assertEqual(status['state'], 'stopped_quota')
+            self.assertEqual(status['turn'], 0)
+            self.assertNotIn('quota', status)
+            self.assertNotIn('quota', self.create())
+            with self.assertRaisesRegex(ValueError, 'TASK_HALTED'):
+                self.start(ident, 'old-unexecuted-request')
+            quota.assert_not_called()
+        self.assertNotIn('launch_receipts', self.engine.task(ident))
+        self.assertEqual(receipt.read_bytes(), before)
 
     def test_only_explicit_session_optout_and_new_sessions_restore_defaults(self):
         with self.assertRaises(ValueError):
@@ -406,10 +454,6 @@ else:
         self.fake.auth = auth
         self.assertEqual(self.start(ident, 'preflight')['turn'], 1)
         self.assertEqual(len(self.engine.task(ident)['launch_receipts']), 1)
-        other = self.create(session_id='no-quota-receipt')
-        self.fake.fraction = 0
-        self.assertEqual(self.start(other['task_id'], 'quota')['state'], 'stopped_quota')
-        self.assertNotIn('launch_receipts', self.engine.task(other['task_id']))
 
     def test_capability_recovery_preserves_long_exact_command_artifacts_and_assessment(self):
         task=self.create();original=self.fake.run;command='python -c "print(\''+'x'*2400+'\')"'
@@ -1087,7 +1131,8 @@ args=sys.argv[1:]
 if args[:2]==['login','--status']:
  print('Signed in');raise SystemExit(0)
 if args[:1]==['usage']:
- print(json.dumps({'command':{'data':{'groups':[{'name':'Gemini','buckets':[{'remaining_fraction':.8}]}]}}}));raise SystemExit(0)
+ with Path(__file__).with_suffix('.usage').open('a', encoding='utf-8') as log: log.write('usage'+chr(10))
+ print(json.dumps({'command':{'data':{'groups':[{'name':'Gemini','buckets':[{'remaining_fraction':.29,'reset_time':'synthetic-reset','window':'weekly'}]}]}}}));raise SystemExit(0)
 prompt=json.loads(sys.stdin.buffer.read())['message']['content']
 settings=json.loads(Path(args[args.index('--settings')+1]).read_text(encoding='utf-8'))
 assert not settings['permissions']['allow'] and 'mcp(*)' in settings['permissions']['deny']
@@ -1144,6 +1189,18 @@ print(json.dumps({'event':'result','result':{'status':'SUCCESS','response':'ÂêàÊ
         self.assertEqual(Path(result['response_path']).read_text(encoding='utf-8'), result['response'])
         self.assertEqual(result['artifacts'], [])
         self.assertEqual(result['turn'], 1)
+        self.assertNotIn('quota', result)
+        usage_log = script.with_suffix('.usage')
+        self.assertFalse(usage_log.exists())
+        read_quota, = call_stdio(('tools/call', {'name': 'quota', 'arguments': {'model': 'Gemini'}}))
+        quota = json.loads(read_quota['content'][0]['text'])
+        self.assertTrue(quota['available'])
+        self.assertTrue(quota['low_quota'])
+        self.assertEqual(quota['notice'], '')
+        self.assertEqual(quota['buckets'][0]['remaining_percent'], 29)
+        self.assertEqual(quota['buckets'][0]['reset_time'], 'synthetic-reset')
+        self.assertEqual(quota['buckets'][0]['window'], 'weekly')
+        self.assertEqual(usage_log.read_text(encoding='utf-8'), 'usage\n')
 
     def test_real_pipe_watchdog_handles_unread_large_input(self):
         script = self.base / 'hang.py'

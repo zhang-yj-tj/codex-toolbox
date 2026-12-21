@@ -13,7 +13,7 @@ import threading
 import uuid
 
 from .state import Store, atomic, default_shared, digest, file_digest, lock, plain_path
-from .cli import Runner, clean, quota_policy, session_args
+from .cli import Runner, clean, session_args
 from .process_job import process_alive
 
 TERMINAL = {'completed', 'failed', 'stopped_no_progress', 'stopped_quota', 'cancelled', 'timed_out', 'session_disabled', 'stopped_budget'}
@@ -179,10 +179,10 @@ class Engine:
         value = copy.deepcopy(value)
         self.legacy_round(value)
         self.restore_round_paths(value)
-        result = {k: v for k, v in value.items() if k not in {'request_digest', 'assessment_digest', 'original_request', 'routing', 'launch_receipts', 'last_launch_digest'}}
+        result = {k: v for k, v in value.items() if k not in {'request_digest', 'assessment_digest', 'original_request', 'routing', 'launch_receipts', 'last_launch_digest', 'quota'}}
         result['text_only'] = value.get('text_only', False)
         result['user_request_path'] = str(Path(value['shared_dir']) / 'user-request.txt')
-        result['rounds'] = [{k: v for k, v in row.items() if k not in {'response', 'normalized_response', 'artifacts', 'assessment_digest'}} for row in value['rounds']]
+        result['rounds'] = [{k: v for k, v in row.items() if k not in {'response', 'normalized_response', 'artifacts', 'assessment_digest', 'quota'}} for row in value['rounds']]
         for key in ['inputs', 'artifacts']:
             if len(result.get(key, [])) > 50:
                 result[key + '_count'] = len(result[key])
@@ -363,12 +363,6 @@ class Engine:
                 raise ValueError('AUTH_STATUS_UNAVAILABLE: preserve the current login; no task was started')
             if not authentication['signed_in']:
                 raise ValueError('LOGIN_REQUIRED: open the visual setup window; do not ask for a password in chat')
-            quota = quota_policy(self.runner.quota(), model)
-            value['quota'] = quota
-            if quota['exhausted']:
-                value['state'] = 'stopped_quota'
-                self.store.save_task(value)
-                return self.view(value)
             self.restore_round_paths(value)
             for field in ROUND_FIELDS:
                 value.pop(field, None)

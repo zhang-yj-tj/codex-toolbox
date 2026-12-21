@@ -4,7 +4,9 @@
 >
 > **非 GitHub 平台声明：此为镜像站。** 在 Gogs 等平台查看本项目时可通过上述地址访问 GitHub 原站。
 
-本次问题修复：[隔离浏览器](plugins/isolated-browser/README.md) **0.1.10**（来源扩展 **0.1.4**）修复跨 Python 入口的连接就绪误判并细化 Edge 诊断，保留正常旧扩展与配对；[反重力桥](plugins/antigravity-bridge/README.md) **0.1.10** 支持显式纯文本回应，并修复续接超时后的回执、评估和跨轮请求去重，保留权限及停止保护；[Windows 共用控制器](plugins/windows-cowork/README.md) **0.2.5** 补齐受限状态库和 DPAPI 分阶段诊断的正规恢复说明。实际验收范围分别记录在各插件的导入审查中。
+本次更新：[隔离浏览器](plugins/isolated-browser/README.md) **0.1.10**（来源扩展 **0.1.4**）修复跨 Python 入口的连接就绪误判并细化 Edge 诊断，保留正常旧扩展与配对；[反重力桥](plugins/antigravity-bridge/README.md) **0.1.11** 保留纯文本回应、续接回执和跨轮去重，额度改为用户询问时查询，普通任务不预检余额或附额度页脚；[Windows 共用控制器](plugins/windows-cowork/README.md) **0.2.5** 补齐受限状态库和 DPAPI 分阶段诊断的正规恢复说明。实际验收范围分别记录在各插件的导入审查中。
+
+分发的 [AGENTS.md 模板](docs/templates/AGENTS.md) 改为有实际必要才委派子 Agent，优先 Terra/Sol、默认 medium；设计工作先咨询反重力，整块交接，交付前一次视觉审核与最多一次集中返工。插件安装或更新不会自动覆盖用户的全局规则，明确要求后才通过管理器合并应用。
 
 本轮实测、安装读回与仍待现场验证的范围见[插件修复验收记录](docs/issue-repairs-20261221.md)。
 
@@ -32,7 +34,7 @@ AGENTS.md 页可比较仓库 `docs/templates/AGENTS.md` 与本机全局指令，
 
 [我的 Git 发布器](plugins/git-publisher/README.md) 0.3.0：新仓库默认公开，明确指定时允许私有；独立GitHub/Gogs/Gitea连接，提供搜索、Issue编辑补充/验证关闭、PR、分支、Release、CI与快进拉取。维护的项目默认将独立 CI 校验改为手动触发，覆盖新旧登记项目；保留本机必要检查与各自的发布、部署和安全流程。个人仓库查重纳入首次建仓确认，后续修复自动同步；保留脱敏历史、SQLite虚构示例及镜像原站说明。不依赖OpenAI GitHub插件，不回退网页上传。当前Windows、可检查文本源码，其他数据库/二进制需适配后才发布。
 
-新增 [反重力协作中枢](plugins/antigravity-bridge/README.md) **0.1.1**：官方 agy CLI 的独立 MCP、两份功能 Skill 和可双击登录界面；提供消息、共享文件、原生插件管理、额度及防卡死。使用时机与任务范围由用户决定，不预设任务分类或双方分工。低于30%提示后继续已授权调用，耗尽或连续两轮无改善停止。见[方案与验证](docs/antigravity-bridge.md)。
+新增 [反重力协作中枢](plugins/antigravity-bridge/README.md) **0.1.1**：官方 agy CLI 的独立 MCP、两份功能 Skill 和可双击登录界面；提供消息、共享文件、原生插件管理、额度及防卡死。使用时机与任务范围由用户决定，不预设任务分类或双方分工。当前版本额度按需查询，实际 CLI 耗尽或连续两轮无改善停止。见[方案与验证](docs/antigravity-bridge.md)。
 
 把个人常用的 **Skill、MCP 插件和配套服务**放在自建 Gogs 的公开 Git 仓库，通过 Codex 对话按需发现、安装、配置、验证、更新和回滚。
 

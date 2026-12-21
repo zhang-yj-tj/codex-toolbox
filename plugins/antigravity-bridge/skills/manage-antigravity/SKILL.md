@@ -9,7 +9,7 @@ description: Set up the Antigravity CLI collaboration plugin with a native visua
 
 双击 `main.py` 打开完整管理窗口，提供共享目录、官方登录、真实额度与插件列表。用户本人也可运行 `python ENTRY --purpose login` 打开轻量登录窗。窗口显示当前账号状态、登录、刷新、取消及完成按钮。按下登录后仅发起一次官方授权，成功以官方 `agy login --status` 重新读回为准。取消或超时后可以在当前窗口重试。反重力采用官方 OAuth，密码与令牌由官方服务和 CLI 处理。缺少 CLI 或 Tk 时如实报告具体原因，不自动安装未经要求的软件。
 
-MCP未加载可用ENTRY --request REQUEST.json或--request-stdin调用同一实现。health与account_status不调用模型；quota查询使用官方agy usage --json。低于30%告诉用户但默认继续；只有用户明确要求才暂停本窗口CLI调用。额度为0停止本任务。额度无法查询说明unknown，不把不可用当零余额。
+MCP未加载可用ENTRY --request REQUEST.json或--request-stdin调用同一实现。health与account_status不调用模型。用户明确询问额度时才调用quota，使用官方agy usage --json；管理窗“查看额度”也为手动查询入口。按真实结果说明模型组、限制窗口及已知重置时间，无法查询说明unknown。CLI实际报告额度耗尽时停止对应任务；只有用户明确要求才暂停本窗口CLI调用。
 
 plugins(action=list)列出实际原生安装。安装、卸载、启停只在用户当前明确请求或用户已明确批准的安装任务内执行；不要因相关就擅自安装其他插件。对明确目标直接执行，不再加“是否继续”总确认。使用稳定request_id，不把超时当失败后重装；未知状态先用原request_id/列表核对。command succeeded与真实列表读回分别报告。
 
@@ -21,11 +21,7 @@ target可以是官方支持的插件目录、包/市场引用或安装来源。�
 
 仅依赖消息及文字 Skill 的正文任务，可在 `create_task` 使用 `text_only=true`，无需修改已启用插件或全局工具权限。实际调用和既有阻断续接规则见[纯文本任务接口](../delegate-to-antigravity/references/workflow.md)。
 
-## 正式回答末尾报告额度
-
-额度页脚仅适用于本轮实际让反重力协作处理任务的正式交付，包括本轮推进已委派的任务或取回并实际使用其新结果。仅配置、登录、安装或插件管理、健康/状态或额度查询、暂存文件、只编辑或阅读插件、仅使用Codex子Agent、复用旧轮结果，均不触发页脚。每轮独立判断。用户明确询问额度时在正文回答即可。
-
-需要报告页脚时，复用本轮正常协作流程中最后一次实际获得的额度结果，说明必要的检查时点。没有可用结果就如实写本轮未取得。勿专为补页脚调用quota、重新派发、登录或购买额度。正常的协作调度前及执行中额度检查、低于30%告知并默认继续、耗尽停止及两轮无改善停止继续适用。详细规则见[消息与文件任务](../delegate-to-antigravity/SKILL.md#正式回答末尾报告额度)。
+普通协作、配置、登录和状态读取无需自动查额度，交付无需附余额页脚或低额度提示。详细规则见[额度和会话暂停](../delegate-to-antigravity/SKILL.md#额度和会话暂停)。
 
 ## 自动化静默启动
 

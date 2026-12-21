@@ -1,4 +1,52 @@
 {
+  "release_0_1_11": {
+    "version": "0.1.11",
+    "baseline_commit": "24fd8735fa485057c845123e35d6c68aebf8fe3b",
+    "validation_scope": "isolated bridge tests, actual packaged stdio and worker with synthetic official CLI, existing BackgroundTk build smoke, final Skill and template review",
+    "command": "python -m unittest discover -s tests -p test_antigravity_bridge.py -v",
+    "tests": 47,
+    "passed": 46,
+    "skipped": 1,
+    "failures": 0,
+    "errors": 0,
+    "duration_seconds": 14.744,
+    "skip_reason": "Windows cannot create an unprivileged symlink fixture",
+    "verified": [
+      "normal configuration, create, start, run, status, assessment and continuation do not query quota",
+      "synthetic official CLI usage log remains absent until the explicit packaged stdio quota query",
+      "explicit quota returns model-group and window data, percentage and reset time with compatible empty notice",
+      "reported CLI exhaustion finalizes the queued round as stopped_quota and prevents replay",
+      "legacy quota preflight stop remains read-only, hides historical balance and does not create a launch receipt",
+      "existing idempotency, account preflight, permissions and no-progress stop regressions",
+      "both runtime Skills retain implicit invocation and describe user-selected design consultation, direct generation, visual review and limited rework"
+    ],
+    "real_official_model_calls": 0,
+    "real_official_quota_queries": 0,
+    "real_design_visual_review_verified": false,
+    "production_task_modified": false,
+    "local_plugin_install_modified": false,
+    "manual_approval_gates_added": 0,
+    "unresolved_checkpoint_ids": [],
+    "repository_regression": {
+      "total": 796,
+      "passed": 788,
+      "skipped": 8,
+      "failures": 0,
+      "errors": 0
+    },
+    "runtime_and_test_pins_unchanged_after_regression": true,
+    "distributable_agent_template_updated": true,
+    "plugin_update_automatically_applies_global_rules": false,
+    "consultation_output_forms": "text OR actually generated schematic image; not mandatory dual output",
+    "model_preference": "use official automatic option when available; current CLI model omitted for official default, no invented auto alias",
+    "prior_development_regression": {
+      "tests": 796,
+      "failures": 1,
+      "errors": 4,
+      "skipped": 8,
+      "cause": "documentation was merged while regression ran, temporarily invalidating package content locks; development timing error, retained logs, final source relocked and frozen before the complete rerun"
+    }
+  },
   "release_0_1_10": {
     "version": "0.1.10",
     "issue": 23,
