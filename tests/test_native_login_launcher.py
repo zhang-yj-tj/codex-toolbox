@@ -336,6 +336,124 @@ class NativeLoginLauncherTest(unittest.TestCase):
                 self.assertEqual(self.methods().count("launch_app"), count)
                 (self.control / "close").touch()
 
+    def test_slow_validation_in_another_launcher_does_not_block_active_receipt(self):
+        launcher = LAUNCHERS["plugin-importer"]
+        target = self.toolbox / "first.dpapi"
+        first = launcher.launch(credential_file=target, request_id="first", wait_seconds=8)
+        self.assertEqual(first["state"], "window_opened")
+        launcher.write_ui_result(self.result_file(first, "plugin-importer"), first["interaction_id"],
+                                 "failed", error_code="COMMIT_OUTCOME_UNKNOWN")
+        self.wait_state("first", "unknown", window=True, launcher=launcher, credential_file=target)
+        entered = self.control / "validation-started"
+        release = self.control / "validation-release"
+        # Simulate a slow package hash in another real, hidden launcher process.
+        # No new window is opened by that process; it exits with a fixed error.
+        script = '''import importlib.util, json, sys, time
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("fixture_launcher", sys.argv[1])
+launcher = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(launcher)
+entered, release, target = map(Path, sys.argv[2:5])
+def blocked_validation(*args):
+    entered.touch()
+    deadline = time.monotonic() + 30
+    while not release.exists() and time.monotonic() < deadline:
+        time.sleep(.05)
+    raise launcher.InteractionError("CONTROLLER_DISABLED")
+launcher.verify_controller = blocked_validation
+value = launcher.launch(credential_file=target, request_id="other", wait_seconds=0)
+print(json.dumps(value))
+'''
+        child = subprocess.Popen([sys.executable, "-B", "-c", script,
+                                  str(PLUGINS / "plugin-importer/interaction_launcher.py"),
+                                  str(entered), str(release), str(self.toolbox / "other.dpapi")],
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        try:
+            deadline = time.monotonic() + 5
+            while not entered.exists() and time.monotonic() < deadline:
+                time.sleep(.05)
+            self.assertTrue(entered.exists())
+            (self.control / "close").touch()
+            final = self.wait_state("first", "unknown", window=False, launcher=launcher, credential_file=target)
+            self.assertEqual(final["error_code"], "COMMIT_OUTCOME_UNKNOWN")
+            self.assertIsNone(child.poll())
+            repeat = launcher.launch(credential_file=target, request_id="repeat", wait_seconds=0)
+            self.assertEqual(repeat["interaction_id"], first["interaction_id"])
+            self.assertEqual(self.methods().count("launch_app"), 1)
+        finally:
+            release.touch()
+            stdout, stderr = child.communicate(timeout=10)
+        self.assertEqual(child.returncode, 0, stderr)
+        self.assertEqual(json.loads(stdout)["error_code"], "CONTROLLER_DISABLED")
+
+    def test_parallel_validation_rechecks_registry_before_launching(self):
+        launcher = LAUNCHERS["plugin-importer"]
+        verify = launcher.verify_controller
+        barrier = threading.Barrier(2, timeout=5)
+
+        def concurrent_validation(*args):
+            barrier.wait()
+            return verify(*args)
+
+        def launch(request):
+            return launcher.launch(request_id=request, wait_seconds=8)
+
+        with patch.object(launcher, "verify_controller", side_effect=concurrent_validation), ThreadPoolExecutor(max_workers=2) as pool:
+            left, right = list(pool.map(launch, ("one", "two")))
+        self.assertEqual(left["state"], "window_opened")
+        self.assertEqual(right["state"], "window_opened")
+        self.assertEqual(left["interaction_id"], right["interaction_id"])
+        self.assertEqual(sum(value["reused"] for value in (left, right)), 1)
+        self.assertEqual(self.methods().count("launch_app"), 1)
+        launcher.write_ui_result(self.result_file(left, "plugin-importer"), left["interaction_id"], "cancelled")
+        (self.control / "close").touch()
+        self.wait_state("one", "cancelled", window=False, launcher=launcher)
+
+    def test_busy_snapshot_never_claims_current_window_or_recommends_retry(self):
+        launcher = LAUNCHERS["plugin-importer"]
+        result = launcher.launch(request_id="original", wait_seconds=8)
+        ident = result["interaction_id"]
+        launcher.write_ui_result(self.result_file(result, "plugin-importer"), ident, "failed",
+                                 error_code="COMMIT_OUTCOME_UNKNOWN")
+        self.wait_state("original", "unknown", window=True, launcher=launcher)
+        with patch.object(launcher, "_locked", side_effect=launcher.InteractionError("INTERACTION_STATE_BUSY")):
+            for reply in (launcher.status("original"), launcher.launch(request_id="new", wait_seconds=0)):
+                self.assertEqual(reply["state"], "unknown")
+                self.assertEqual(reply["error_code"], "INTERACTION_STATE_BUSY")
+                self.assertEqual(reply["interaction_id"], ident)
+                self.assertFalse(reply["window_opened"])
+                self.assertFalse(reply["automatic_retry"])
+                self.assertNotIn("manual_entry", reply)
+                self.assertTrue(reply["last_observed"]["window_opened"])
+                self.assertEqual(reply["last_observed"]["error_code"], "COMMIT_OUTCOME_UNKNOWN")
+                self.assertGreater(reply["last_observed"]["updated"], 0)
+        (self.control / "close").touch()
+        self.wait_state("original", "unknown", window=False, launcher=launcher)
+
+    def test_worker_loss_before_registry_update_preserves_durable_commit_receipt(self):
+        launcher = LAUNCHERS["plugin-importer"]
+        ident = "a" * 32
+        root = launcher._root()
+        root.mkdir(parents=True)
+        target = self.toolbox / "credential.dpapi"
+        scope = launcher._scope(target)
+        row = {"target": str(target), "scope": scope, "created": time.time(), "updated": time.time(),
+               "state": "window_opened", "phase": "monitoring", "window_opened": True,
+               "worker_pid": 1, "worker_start": 1, "error_code": "", "ticket_outcome": "",
+               "check_state_access": False, "device": None}
+        launcher._save(root, {"records": {ident: row}, "requests": {}})
+        launcher.write_ui_result(root / (ident + ".json"), ident, "failed", error_code="COMMIT_OUTCOME_UNKNOWN")
+        with patch.object(launcher, "_process", return_value=("gone", 0)):
+            status = launcher.status(interaction_id=ident, credential_file=target)
+        self.assertEqual(status["state"], "unknown")
+        self.assertEqual(status["error_code"], "COMMIT_OUTCOME_UNKNOWN")
+        self.assertFalse(status["window_opened"])
+        repeated = launcher.launch(credential_file=target, request_id="retry", wait_seconds=0)
+        self.assertEqual(repeated["interaction_id"], ident)
+        self.assertEqual(repeated["error_code"], "COMMIT_OUTCOME_UNKNOWN")
+        self.assertEqual(self.methods(), [])
+
     def test_concurrent_receipt_write_never_overwrites_terminal_state(self):
         launcher = LAUNCHERS["plugin-importer"]
         result = launcher.launch(request_id="receipt-concurrency", wait_seconds=8)

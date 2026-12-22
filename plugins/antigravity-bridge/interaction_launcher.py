@@ -373,6 +373,15 @@ def _ui_result(root, ident):
     return value
 
 
+def _commit_outcome_unknown(root, ident):
+    # A terminal UI receipt is durable independently of the worker registry.
+    try:
+        result = _ui_result(root, ident)
+        return bool(result and result.get("error_code") == "COMMIT_OUTCOME_UNKNOWN")
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+
+
 def write_ui_result(path, interaction_id, state, error_code=None, *, configured=False, signed_in=False):
     path = _ui_path(path, interaction_id)
     flag = "signed_in" if _plugin() == "antigravity-bridge" else "configured"
@@ -439,7 +448,7 @@ def _active(row):
     return row["phase"] != "finished" or row["state"] == "unknown"
 
 
-def _refresh(row):
+def _refresh(root, ident, row):
     if row["phase"] == "finished":
         return False
     pid, start = row["worker_pid"], row["worker_start"]
@@ -452,7 +461,11 @@ def _refresh(row):
             return False
     elif _process(pid, start)[0] == "alive":
         return False
-    row.update(state="unknown", phase="finished", window_opened=False, error_code="WORKER_OUTCOME_UNKNOWN", updated=time.time())
+    code = "WORKER_OUTCOME_UNKNOWN"
+    if row["error_code"] == "COMMIT_OUTCOME_UNKNOWN" or (
+            row["phase"] in {"launching", "monitoring"} and _commit_outcome_unknown(root, ident)):
+        code = "COMMIT_OUTCOME_UNKNOWN"
+    row.update(state="unknown", phase="finished", window_opened=False, error_code=code, updated=time.time())
     return True
 
 
@@ -485,6 +498,31 @@ def _lookup(registry, scope, request_hash):
     return max(candidates, key=lambda item: item[1]["created"]) if candidates else (None, None)
 
 
+def _busy(root, scope, request_hash, interaction_id=None):
+    # The lock owner may change the registry immediately. An atomic snapshot
+    # can identify the existing request, but never proves a window is open now.
+    result = {"state": "unknown", "error_code": "INTERACTION_STATE_BUSY",
+              "window_requested": False, "window_opened": False, "automatic_retry": False}
+    try:
+        value = _registry(root)
+        if interaction_id is not None:
+            ident, row = interaction_id, value["records"].get(interaction_id)
+        else:
+            ident, row = _lookup(value, scope, request_hash)
+            if not row and request_hash is None:
+                candidates = [(i, r) for i, r in value["records"].items() if r["scope"] == scope]
+                if candidates:
+                    ident, row = max(candidates, key=lambda item: item[1]["created"])
+        if row and row["scope"] == scope:
+            observed = {"state": row["state"], "window_opened": row["window_opened"], "updated": row["updated"]}
+            if row["error_code"]:
+                observed["error_code"] = row["error_code"]
+            result.update(interaction_id=ident, window_requested=True, reused=True, last_observed=observed)
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass  # The registry may have changed during this read; no new launch.
+    return result
+
+
 def _worker_args(root, ident):
     return [sys.executable, "-B", "-E", "-I", "-S", "-X", "pycache_prefix=" + str(root / (".bytecode-" + ident)),
             str(_file(ROOT / "interaction_launcher.py")), "--worker", "--interaction-id", ident,
@@ -502,60 +540,67 @@ def launch(purpose="login", *, home=None, credential_file=None, device=None, req
         scope = _scope(target, device)
         request_hash = _request_hash(scope, request_id)
         root = _root(toolbox_home)
-        with _locked(root):
-            value = _registry(root)
-            ident, row = _lookup(value, scope, request_hash)
-            if row:
-                requested_id = ident
-                changed = _refresh(row)
-                if request_hash and request_hash not in value["requests"]:
-                    if len(value["requests"]) >= MAX_REQUESTS:
-                        raise InteractionError("INTERACTION_HISTORY_LIMIT")
-                    value["requests"][request_hash] = ident
-                    changed = True
-                if changed:
-                    _save(root, value)
-                result = _public(ident, row, reused=True)
-            else:
+        verified = False
+        while True:
+            with _locked(root):
+                value = _registry(root)
+                ident, row = _lookup(value, scope, request_hash)
+                if row:
+                    requested_id = ident
+                    changed = _refresh(root, ident, row)
+                    if request_hash and request_hash not in value["requests"]:
+                        if len(value["requests"]) >= MAX_REQUESTS:
+                            raise InteractionError("INTERACTION_HISTORY_LIMIT")
+                        value["requests"][request_hash] = ident
+                        changed = True
+                    if changed:
+                        _save(root, value)
+                    result = _public(ident, row, reused=True)
+                    break
                 if _plugin() == "owner-ops" and any(_active(item) and _scope(item["target"]) == _scope(target)
                         and item["device"] != device for item in value["records"].values()):
                     raise InteractionError("OTHER_DEVICE_INTERACTION_ACTIVE")
-                verify_controller(root.parent.parent)
-                if len(value["records"]) >= MAX_RECORDS or len(value["requests"]) >= MAX_REQUESTS:
-                    raise InteractionError("INTERACTION_HISTORY_LIMIT")
-                ident = uuid.uuid4().hex
-                if ident in value["records"] or _result_path(root, ident).exists() or (root / (".bytecode-" + ident)).exists():
-                    raise InteractionError("INTERACTION_ID_COLLISION")
-                row = {"target": str(target), "scope": scope, "created": time.time(), "updated": time.time(),
-                       "state": "starting", "phase": "pending", "window_opened": False,
-                       "worker_pid": 0, "worker_start": 0, "error_code": "", "ticket_outcome": "", "check_state_access": False,
-                       "device": device}
-                value["records"][ident] = row
-                if request_hash:
-                    value["requests"][request_hash] = ident
-                _save(root, value)
-                requested_id = ident
-                try:
-                    process = subprocess.Popen(_worker_args(root, ident), stdin=subprocess.DEVNULL,
-                                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, shell=False,
-                                               cwd=str(ROOT), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                except OSError:
-                    row.update(state="failed", phase="finished", error_code="WORKER_START_FAILED")
-                else:
-                    _, start = _process(process.pid)
-                    row.update(worker_pid=process.pid, worker_start=start)
-                    # Reap only our hidden worker. A CLI caller can exit while
-                    # it continues owning the controller session and GUI.
-                    threading.Thread(target=process.wait, daemon=True).start()
-                _save(root, value)
-                result = _public(ident, row)
+                if verified:
+                    if len(value["records"]) >= MAX_RECORDS or len(value["requests"]) >= MAX_REQUESTS:
+                        raise InteractionError("INTERACTION_HISTORY_LIMIT")
+                    ident = uuid.uuid4().hex
+                    if ident in value["records"] or _result_path(root, ident).exists() or (root / (".bytecode-" + ident)).exists():
+                        raise InteractionError("INTERACTION_ID_COLLISION")
+                    row = {"target": str(target), "scope": scope, "created": time.time(), "updated": time.time(),
+                           "state": "starting", "phase": "pending", "window_opened": False,
+                           "worker_pid": 0, "worker_start": 0, "error_code": "", "ticket_outcome": "", "check_state_access": False,
+                           "device": device}
+                    value["records"][ident] = row
+                    if request_hash:
+                        value["requests"][request_hash] = ident
+                    _save(root, value)
+                    requested_id = ident
+                    try:
+                        process = subprocess.Popen(_worker_args(root, ident), stdin=subprocess.DEVNULL,
+                                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, shell=False,
+                                                   cwd=str(ROOT), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                    except OSError:
+                        row.update(state="failed", phase="finished", error_code="WORKER_START_FAILED")
+                    else:
+                        _, start = _process(process.pid)
+                        row.update(worker_pid=process.pid, worker_start=start)
+                        # Reap only our hidden worker. A CLI caller can exit while
+                        # it continues owning the controller session and GUI.
+                        threading.Thread(target=process.wait, daemon=True).start()
+                    _save(root, value)
+                    result = _public(ident, row)
+                    break
+            # Controller validation hashes the entire package. Keep it outside
+            # the registry lock, then recheck the request before reserving.
+            verify_controller(root.parent.parent)
+            verified = True
         deadline = time.monotonic() + wait_seconds
         while result["state"] == "starting" and time.monotonic() < deadline:
             time.sleep(.15)
             with _locked(root):
                 value = _registry(root)
                 row = value["records"][ident]
-                if _refresh(row):
+                if _refresh(root, ident, row):
                     _save(root, value)
                 result = _public(ident, row, reused=result["reused"])
         return result
@@ -563,6 +608,8 @@ def launch(purpose="login", *, home=None, credential_file=None, device=None, req
         code = str(error)
     except (OSError, ValueError, TypeError, AttributeError):
         code = "INTERACTION_STATE_UNAVAILABLE"
+    if code == "INTERACTION_STATE_BUSY":
+        return _busy(root, scope, request_hash, requested_id)
     if requested_id is not None:
         return {**_required(code, target, device), "state": "unknown", "interaction_id": requested_id, "window_requested": True}
     return _required(code, target, device)
@@ -593,10 +640,12 @@ def status(request_id=None, *, interaction_id=None, home=None, credential_file=N
                     ident, row = max(candidates, key=lambda item: item[1]["created"])
             if not row:
                 return _required("NO_INTERACTION", target, device)
-            if _refresh(row):
+            if _refresh(root, ident, row):
                 _save(root, value)
             return _public(ident, row, reused=True)
     except InteractionError as error:
+        if str(error) == "INTERACTION_STATE_BUSY":
+            return _busy(root, scope, request_hash, interaction_id)
         return _required(str(error), target, device)
     except (OSError, ValueError, TypeError, AttributeError):
         return _required("INTERACTION_STATE_UNAVAILABLE", target, device)
@@ -718,10 +767,11 @@ def _monitor(root, ident, engine, cap, pid, started):
                 return "unknown", "WINDOW_OR_RECEIPT_UNVERIFIED"
             time.sleep(.4 if not mapped else 2)
     except Exception:
-        _replace_row(root, ident, phase="monitoring", state="unknown", window_opened=False, error_code="WINDOW_OBSERVATION_UNKNOWN")
+        code = "COMMIT_OUTCOME_UNKNOWN" if _commit_outcome_unknown(root, ident) else "WINDOW_OBSERVATION_UNKNOWN"
+        _replace_row(root, ident, phase="monitoring", state="unknown", window_opened=False, error_code=code)
         while _process(pid, started)[0] == "alive":
             time.sleep(2)
-        return "unknown", "WINDOW_OBSERVATION_UNKNOWN"
+        return "unknown", code
     finally:
         if lease:
             try:
@@ -838,6 +888,8 @@ def _run_worker(toolbox_home, ident):
             except Exception:
                 if not code:
                     code = "CONTROLLER_SESSION_CLEANUP_FAILED"
+        if phase in {"launch", "monitor"} and _commit_outcome_unknown(root, ident):
+            state, code = "unknown", "COMMIT_OUTCOME_UNKNOWN"
         try:
             _replace_row(root, ident, phase="finished", state=state, window_opened=False, error_code=code,
                          ticket_outcome=ticket_outcome, check_state_access=check_state_access)

@@ -3,6 +3,7 @@ import importlib.util
 import json
 from pathlib import Path
 import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -37,6 +38,37 @@ class LoginIntegrationTests(unittest.TestCase):
         self.assertFalse(value['operation_replayed'])
         self.assertNotIn('test-secret-not-for-receipt',json.dumps(value))
         self.assertEqual(run.call_count,1)
+
+    def test_busy_snapshot_survives_both_importer_bridge_boundaries(self):
+        sys.path.insert(0,str(ROOT/'plugins/git-publisher'))
+        from publisher import importer_login, ui
+        observation={'state':'unknown','window_opened':True,'updated':123.5,'error_code':'COMMIT_OUTCOME_UNKNOWN'}
+        busy={'state':'unknown','error_code':'INTERACTION_STATE_BUSY','window_requested':True,
+              'window_opened':False,'automatic_retry':False,'interaction_id':'a'*32,
+              'last_observed':{**observation,'token':'synthetic-private-marker'}}
+        with tempfile.TemporaryDirectory() as directory:
+            home=Path(directory)
+            codex=home/'codex';codex.mkdir()
+            (codex/'config.toml').write_text('[plugins."plugin-importer@codex-toolbox"]\nenabled=true\n',encoding='utf-8')
+            root=codex/'plugins/cache/codex-toolbox/plugin-importer/0.3.8'
+            registered={'native_registered':True,'version':'0.3.8','native_marketplace':'codex-toolbox',
+                        'native_installed_path':str(root),'source_sha256':'a'*64}
+            loaded=SimpleNamespace(_toolbox_home=lambda:home,_codex_home=lambda:codex,_file=Path,_path=Path,
+                                   _tree_digest=lambda _:registered['source_sha256'])
+            loaded._read=lambda path,*args: {'plugins':{'plugin-importer':registered}} if path.name=='state.json' else {'name':'plugin-importer','version':'0.3.8'}
+            process=SimpleNamespace(returncode=0,stdout=json.dumps(busy).encode())
+            with patch.object(ui,'load_launcher',return_value=loaded),patch.object(importer_login.subprocess,'run',return_value=process) as run:
+                receipt=importer_login.open_importer_login(request_id='original')
+            run.assert_called_once()
+        wrapped=publisher_bridge.PublisherAuthenticationRequired({'error':'LEGACY_LOGIN_MISSING','login':receipt}).result
+        for value in (receipt,wrapped['login']):
+            self.assertEqual(value['state'],'unknown')
+            self.assertFalse(value['window_opened'])
+            self.assertFalse(value['automatic_retry'])
+            self.assertEqual(value['interaction_id'],'a'*32)
+            self.assertEqual(value['last_observed'],observation)
+            self.assertNotIn('synthetic-private-marker',json.dumps(value))
+        self.assertFalse(wrapped['operation_replayed'])
 
     def test_importer_bridge_does_not_convert_non_auth_failure_into_login(self):
         response=SimpleNamespace(returncode=1,stdout=b'{"ok":false,"error":"MARKETPLACE_SCAN_REVIEW_REQUIRED"}')

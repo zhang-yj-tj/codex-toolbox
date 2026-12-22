@@ -1,2 +1,2 @@
 """Private-inventory operations implementation; no network effects on import."""
-VERSION = '0.1.7'
+VERSION = '0.1.8'

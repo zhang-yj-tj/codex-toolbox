@@ -148,7 +148,7 @@ class QuietBrowserTests(unittest.TestCase):
             result = Mock(returncode=0, stdout=json.dumps({'ok': True, 'result': {'sample': True}}))
             with patch.object(browser, 'node', return_value='node'), patch.object(browser, 'package', return_value='fixture.js'), \
                     patch.object(browser, 'browser_path', return_value='owned-browser.exe'), \
-                    patch.object(browser, '_endpoint', side_effect=[ValueError('closed'), 'http://127.0.0.1:1']), \
+                    patch.object(browser, '_endpoint', side_effect=[ValueError('closed'), chaoxing.BrowserEndpoint('http://127.0.0.1:1', 'background')]), \
                     patch.object(browser, '_restore'), patch.object(subprocess, 'Popen') as launch, \
                     patch.object(subprocess, 'run', return_value=result) as bridge:
                 browser._open(browser.account_generation())

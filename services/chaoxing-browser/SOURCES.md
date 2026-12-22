@@ -14,3 +14,6 @@ https://github.com/wearemy008/chaoxing-course-automation/tree/0542c0b429952dad45
 https://registry.npmjs.org/playwright-core/-/playwright-core-1.66.0.tgz
 
 0.4.0 的 readers.cjs 为原创 MIT 接入。附件对象元数据和下载方法依据实际页面引用的 /mooc2-ans/js/questionbank/preview-attach.js（只读检查，未分发脚本）及现有DOM：GET /ananas/status/{objectid} →对象匹配的下载地址。未运行页面提供的附件脚本或通用 onclick，没有新增第三方依赖。
+# 0.4.5 inactive authentication window
+
+The owned browser starts without an initial window, then uses the supported [Chrome DevTools Target.createTarget](https://chromedevtools.github.io/devtools-protocol/tot/Target/#method-createTarget) background-window path. The current Windows Chrome path is tested for first-display foreground protection, taskbar eligibility, actual authentication readiness and return to background. Unsupported or unverified inactive display returns a fixed limitation instead of a foreground fallback. Other host/browser versions require their own acceptance.

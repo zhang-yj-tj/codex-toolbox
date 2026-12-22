@@ -18,10 +18,12 @@ from .process_job import process_alive
 
 TERMINAL = {'completed', 'failed', 'stopped_no_progress', 'stopped_quota', 'cancelled', 'timed_out', 'session_disabled', 'stopped_budget'}
 ACTIVE = {'queued', 'running'}
+WORKER_QUEUE_SECONDS = 60
+WORKER_TOTAL_SECONDS = 680
 ROUND_PATHS = {'response_path': 'response.txt', 'artifacts_path': 'artifacts.json', 'capability_requests_path': 'capability-requests.json'}
 ROUND_FIELDS = (*ROUND_PATHS, 'error', 'response', 'response_transport_truncated', 'artifacts', 'artifacts_unverified',
                 'events', 'stderr_notice', 'failed_command_requests', 'capability_requests', 'capability_status',
-                'available_tools', 'usage', 'worker_pid', 'started_at', 'heartbeat', 'finished_at', 'cli_progress', 'transport_diagnostics')
+                'available_tools', 'usage', 'worker_pid', 'worker_progress', 'started_at', 'heartbeat', 'finished_at', 'cli_progress', 'transport_diagnostics')
 
 TRANSPORT_DIAGNOSTICS = {
     'stdout_bytes', 'stderr_bytes', 'stdout_lines', 'stderr_lines', 'init_events', 'step_update_events',
@@ -101,7 +103,42 @@ class Engine:
             return False
         age = time.time() - value.get('queued_at', value['created_at'])
         dead = value.get('worker_pid') and process_alive(value['worker_pid']) is False
-        return bool(dead or age > (60 if value['state'] == 'queued' else 680))
+        return bool(dead or age > (WORKER_QUEUE_SECONDS if value['state'] == 'queued' else WORKER_TOTAL_SECONDS))
+
+    @staticmethod
+    def worker_receipt_name(task_id, turn, pid, kind):
+        return f'workers/{task_id}-{turn}-{pid}-{kind}'
+
+    def worker_progress(self, value):
+        progress = dict(value.get('worker_progress') or {})
+        pid = value.get('worker_pid')
+        if type(pid) is not int or pid <= 0:
+            return progress
+        progress.setdefault('phase', 'claimed' if value.get('started_at') else 'spawned')
+        receipt = self.worker_receipt_name(value['task_id'], value['turn'], pid, 'startup')
+        exit_receipt = self.worker_receipt_name(value['task_id'], value['turn'], pid, 'exit')
+        try:
+            startup = self.store.read(receipt, {})
+            exit_record = self.store.read(exit_receipt, {})
+        except (ValueError, OSError):
+            return progress
+        startup = startup if isinstance(startup, dict) else {}
+        exit_record = exit_record if isinstance(exit_record, dict) else {}
+        if startup.get('phase') in {'entered', 'waiting_task_lock', 'waiting_state_lock', 'claiming', 'claimed', 'queue_deadline', 'failed'}:
+            progress['phase'] = startup['phase']
+        if startup.get('failure_stage') in {'entered', 'waiting_task_lock', 'waiting_state_lock', 'claiming', 'claimed'}:
+            progress['failure_stage'] = startup['failure_stage']
+        if startup.get('failure_code') in {'QUEUE_DEADLINE', 'LOCK_BUSY', 'RECEIPT_IO_ERROR', 'WORKER_ERROR'}:
+            progress['failure_code'] = startup['failure_code']
+        for key in ('entered_at', 'phase_at', 'os_error'):
+            if type(startup.get(key)) in (int, float):
+                progress[key] = startup[key]
+        if type(exit_record.get('exit_code')) is int:
+            progress['exit_code'] = exit_record['exit_code']
+        # A successful state claim is stronger evidence than a lagging diagnostic.
+        if value.get('started_at') and progress['phase'] not in {'claimed', 'failed'}:
+            progress['phase'] = 'claimed'
+        return progress
 
     def restore_round_paths(self, value):
         """Associate only names belonging to this task and their actual turn."""
@@ -127,7 +164,7 @@ class Engine:
         row = {'turn': value['turn'], 'state': value['state'], 'response': response, 'artifacts': artifacts,
                'automatic_no_progress': same, 'normalized_response': signature,
                'signature': digest({'response': signature, 'artifacts': artifacts})}
-        for field in (*ROUND_PATHS, 'error', 'response_transport_truncated', 'artifacts_unverified', 'usage', 'finished_at', 'cli_progress', 'transport_diagnostics'):
+        for field in (*ROUND_PATHS, 'error', 'response_transport_truncated', 'artifacts_unverified', 'usage', 'finished_at', 'worker_progress', 'cli_progress', 'transport_diagnostics'):
             if field in value:
                 row[field] = value[field]
         return row
@@ -138,6 +175,9 @@ class Engine:
             return
         self.restore_round_paths(value)
         value.update(state=state, finished_at=time.time())
+        progress = self.worker_progress(value)
+        if progress:
+            value['worker_progress'] = progress
         if value['turn'] > 0:
             row = self.round_record(value, automatic)
             value['rounds'].append(row)
@@ -184,9 +224,13 @@ class Engine:
                     self.restore_round_paths(value)
                     for field in ('usage', 'response', 'artifacts'):
                         value.pop(field, None)
+                    progress = self.worker_progress(value)
+                    startup_failed = not started and progress.get('phase') == 'failed' and progress.get('failure_code') != 'QUEUE_DEADLINE'
                     value.update(cancel_requested=True, artifacts_unverified=started,
-                                 error='CANCELLED: stopped this bridge task' if cancelled else 'WORKER_DEADLINE: no indefinite pending task')
-                    self.finalize_locked(value, 'cancelled' if cancelled else 'timed_out')
+                                 error='CANCELLED: stopped this bridge task' if cancelled else
+                                 'WORKER_START_FAILED: worker could not claim the queued turn' if startup_failed else
+                                 'WORKER_DEADLINE: no indefinite pending task')
+                    self.finalize_locked(value, 'cancelled' if cancelled else 'failed' if startup_failed else 'timed_out')
         return self.view(value)
 
     def view(self, value):
@@ -197,6 +241,9 @@ class Engine:
         result['text_only'] = value.get('text_only', False)
         result['user_request_path'] = str(Path(value['shared_dir']) / 'user-request.txt')
         result['rounds'] = [{k: v for k, v in row.items() if k not in {'response', 'normalized_response', 'artifacts', 'assessment_digest', 'quota'}} for row in value['rounds']]
+        progress = self.worker_progress(value)
+        if progress:
+            result['worker_progress'] = progress
         for key in ['inputs', 'artifacts']:
             if len(result.get(key, [])) > 50:
                 result[key + '_count'] = len(result[key])
@@ -410,12 +457,22 @@ class Engine:
                 value = self.task(task_id)
                 if self.active_turn(value, turn):
                     value['error'] = 'WORKER_START_FAILED: worker launch did not complete; no automatic retry'
+                    value['worker_progress'] = {'phase': 'spawn_failed'}
                     self.finalize_locked(value, 'failed')
                 return self.view(value)
-        threading.Thread(target=process.wait, daemon=True).start()
+
+        def reap_worker():
+            exit_code = process.wait()
+            if type(exit_code) is int:
+                try:
+                    self.store.save(self.worker_receipt_name(task_id, turn, process.pid, 'exit'), {'exit_code': exit_code})
+                except OSError:
+                    pass
+
+        threading.Thread(target=reap_worker, daemon=True).start()
         with lock(self.home, 'state-' + task_id, timeout=2):
             value = self.task(task_id)
-            if self.active_turn(value, turn):
+            if self.active_turn(value, turn) and value.get('worker_pid') is None:
                 value['worker_pid'] = process.pid
                 self.store.save_task(value)
             return self.view(value)
@@ -483,15 +540,65 @@ class Engine:
                 rows.append({'path': str(path), 'relative': path.relative_to(folder).as_posix(), 'size': path.stat().st_size, 'sha256': file_digest(path)})
         return rows
 
-    def run(self, task_id, expected_turn=None):
-        with lock(self.home, 'task-' + task_id, timeout=2):
-            with lock(self.home, 'state-' + task_id, timeout=2):
+    def run_worker(self, task_id, turn):
+        value = self.task(task_id)
+        if not self.active_turn(value, turn) or value['state'] != 'queued':
+            return self.view(value)
+        deadline = value['queued_at'] + WORKER_QUEUE_SECONDS
+        receipt = self.worker_receipt_name(task_id, turn, os.getpid(), 'startup')
+        progress = {'entered_at': time.time()}
+
+        def checkpoint(phase, error=None):
+            if error is not None:
+                progress['failure_stage'] = progress['phase']
+                busy = isinstance(error, ValueError) and str(error).startswith('BUSY:')
+                progress['failure_code'] = ('QUEUE_DEADLINE' if busy and time.time() >= deadline and progress['phase'] != 'claimed' else
+                                            'LOCK_BUSY' if busy else 'RECEIPT_IO_ERROR' if isinstance(error, OSError) else 'WORKER_ERROR')
+                if type(getattr(error, 'winerror', None)) is int:
+                    progress['os_error'] = error.winerror
+            progress.update(phase=phase, phase_at=time.time())
+            try:
+                self.store.save(receipt, progress)
+            except OSError:
+                # A diagnostic write must not start a duplicate model turn or
+                # prevent an otherwise valid claim of the existing queue.
+                pass
+
+        checkpoint('entered')
+        try:
+            return self.run(task_id, turn, worker_deadline=deadline, checkpoint=checkpoint)
+        except Exception as error:
+            checkpoint('failed', error)
+            raise
+
+    def run(self, task_id, expected_turn=None, *, worker_deadline=None, checkpoint=None):
+        def lock_timeout():
+            return 2 if worker_deadline is None else max(0, worker_deadline - time.time())
+
+        if checkpoint:
+            checkpoint('waiting_task_lock')
+        with lock(self.home, 'task-' + task_id, timeout=lock_timeout()):
+            if checkpoint:
+                checkpoint('waiting_state_lock')
+            with lock(self.home, 'state-' + task_id, timeout=lock_timeout()):
                 value = self.task(task_id)
                 turn = value['turn'] if expected_turn is None else expected_turn
                 if value['state'] != 'queued' or value['cancel_requested'] or not self.active_turn(value, turn):
                     return self.view(value)
+                if checkpoint:
+                    if value.get('worker_pid') not in (None, os.getpid()):
+                        return self.view(value)
+                    value['worker_pid'] = os.getpid()
+                    if time.time() >= worker_deadline:
+                        checkpoint('queue_deadline')
+                        value.update(cancel_requested=True, error='WORKER_DEADLINE: no indefinite pending task')
+                        self.finalize_locked(value, 'timed_out')
+                        return self.view(value)
+                    checkpoint('claiming')
                 value.update(state='running', started_at=time.time(), heartbeat=time.time())
                 self.store.save_task(value)
+                if checkpoint:
+                    checkpoint('claimed')
             text_only = value.get('text_only', False)
             folder = output = None
             runner_returned = False

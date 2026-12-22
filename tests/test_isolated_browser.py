@@ -873,12 +873,17 @@ class IsolatedBrowserTests(unittest.TestCase):
 
     def test_hung_page_call_can_be_closed_without_affecting_another_browser(self):
         a = self.session();b = self.session()
-        with ThreadPoolExecutor(1) as pool:
+        with ThreadPoolExecutor(3) as pool:
             pending = pool.submit(self.driver.call, 'evaluate', {**self.cap(a), 'request_id': 'pending-evaluation', 'expression': 'new Promise(()=>{})'}, 12)
             time.sleep(.2)
             started = time.monotonic()
-            self.call('close_session', a)
+            first = pool.submit(self.call, 'close_session', a)
+            second = pool.submit(self.call, 'close_session', a)
+            result = first.result(timeout=8)
+            self.assertTrue(result['closed'])
+            self.assertEqual(result, second.result(timeout=8))
             self.assertLess(time.monotonic() - started, 8)
+            self.assertIn('log', json.loads(Path(result['har_path']).read_text(encoding='utf-8')))
             with self.assertRaises(ValueError):pending.result(timeout=10)
         self.assertEqual(self.call('evaluate', b, request_id='other-still-works', expression='2+2')['value'], 4)
 

@@ -38,6 +38,8 @@ def login_request(home,device=None,request_id=None,reauthenticate=False):
   spec=importlib.util.spec_from_file_location('owner_ops_owned_login_launcher',ROOT/'interaction_launcher.py')
   launcher=importlib.util.module_from_spec(spec);spec.loader.exec_module(launcher)
   result.update(launcher.launch(purpose='login',home=home,device=device,request_id=request_id))
+  if result.get('error_code')=='INTERACTION_STATE_BUSY':
+   result.pop('manual_entry',None);result.pop('manual_args',None)
  return result
 
 def dispatch(home,name,args):

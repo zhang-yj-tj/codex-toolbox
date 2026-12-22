@@ -69,6 +69,7 @@ class SharedAccountTests(unittest.TestCase):
     def test_relogin_is_one_clean_session_and_opens_once_for_duplicate_requests(self):
         original = self.browser.account_generation()
         with patch.object(self.browser,"_endpoint",side_effect=ValueError("closed")), \
+                patch.object(self.browser,"_prepare_authentication",return_value={"authentication_page_ready":True}), \
                 patch.object(self.browser,"_open",return_value={"opened":True}) as opened:
             first = self.browser.account_action("student","relogin","switch-request-one")
             repeated = self.browser.account_action("teacher","relogin","switch-request-one")

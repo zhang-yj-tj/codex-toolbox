@@ -19,19 +19,66 @@ function loginPage(page) {
 }
 async function humanAuthentication(page, conservative = true) {
   if (!page) return false;
-  if (loginPage(page)) return true;
   try {
-    const url = new URL(page.url());
-    if (/^(?:passport2?|sso)\./.test(url.hostname) && /login|verify|captcha|auth|check/i.test(url.pathname)) return true;
-    return await page.evaluate(() => [...document.querySelectorAll(
-      'input[type="password"],input[autocomplete="one-time-code"],input[name*="captcha" i],input[name*="verifycode" i],input[name*="verification" i]'
-    )].some(el => !!el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden'));
+    for (const frame of page.frames()) {
+      let visible = true;
+      for (let child = frame; child.parentFrame(); child = child.parentFrame()) {
+        const element = await child.frameElement();
+        try {
+          visible = await element.evaluate(el => {
+            if (!el.getClientRects().length) return false;
+            for (let node = el; node; node = node.parentElement) {
+              const style = getComputedStyle(node);
+              if (style.display === 'none' || style.visibility !== 'visible' || Number(style.opacity) === 0) return false;
+            }
+            return true;
+          });
+        } finally { await element.dispose(); }
+        if (!visible) break;
+      }
+      if (!visible) continue;
+      const raw = frame.url();
+      if (allowed(raw)) {
+        const url = new URL(raw);
+        if (/^(?:passport2?|sso)\./.test(url.hostname) && /login|verify|captcha|auth|check/i.test(url.pathname)) return true;
+      }
+      if (await frame.evaluate(() => [...document.querySelectorAll(
+        'input[type="password"],input[autocomplete="one-time-code"],input[name*="captcha" i],input[name*="verifycode" i],input[name*="verification" i]'
+      )].some(el => !!el.getClientRects().length && getComputedStyle(el).visibility === 'visible' &&
+        (!el.checkVisibility || el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))))) return true;
+    }
+    return false;
   } catch {
     // Account monitoring must not close an uncertain authentication window.
     // A requested page read needs a readiness error, not a claim of expired login.
     if (conservative) return true;
     throw new BridgeError('PAGE_NOT_READY','The page changed while checking authentication');
   }
+}
+async function verifyAuthentication(context) {
+  const page = await context.newPage();
+  try {
+    const response = await page.goto('https://i.chaoxing.com/base?t=course',{waitUntil:'domcontentloaded',timeout:15000});
+    if (!allowed(page.url()) || (response && response.status() >= 400)) throw new Error('Account verification page unavailable');
+    const deadline = Date.now() + 6000;
+    while (Date.now() < deadline) {
+      if (await verifiedAuthenticationPage(page)) {
+        return {login_state:'login_required',human_input_required:true,authenticated_page_ready:false};
+      }
+      const details = await accountDetails(context,[page]);
+      if (details.authenticated_page_ready) return details;
+      await new Promise(resolve => setTimeout(resolve,200));
+    }
+  } catch {}
+  await page.close().catch(() => {});  // Only the unsuccessful background read we created.
+  throw new BridgeError('AUTHENTICATION_UNVERIFIED','Background account verification did not establish a valid course page or authentication challenge');
+}
+async function verifiedAuthenticationPage(page) {
+  if (!await humanAuthentication(page,false)) return false;
+  const ready = await page.evaluate(() => location.protocol === 'https:' && document.readyState !== 'loading' &&
+    !!document.body?.childElementCount).catch(() => false);
+  if (!ready) throw new BridgeError('AUTHENTICATION_PAGE_NOT_READY','Official authentication page could not be verified');
+  return true;
 }
 async function selectPage(pages, context) {
   // CDP attachment does not preserve tab array order. Use the actual active tab;
@@ -79,13 +126,67 @@ async function accountDetails(context,pages) {
   const selected = await selectPage(pages,context);
   const current = selected.page;
   const present = !!await session(context);
-  const humanInput = !present || (selected.ambiguous ? (await Promise.all(pages.map(page => humanAuthentication(page)))).some(Boolean) : await humanAuthentication(current));
+  const authentication = await Promise.all(pages.map(page => humanAuthentication(page)));
+  const authenticationTab = authentication.some(Boolean);
+  const humanInput = !present || (selected.ambiguous ? authenticationTab : !!authentication[pages.indexOf(current)]);
+  const verifiedPages = selected.ambiguous ? pages : current ? [current] : [];
+  const authenticatedPage = present && !authenticationTab && (await Promise.all(verifiedPages.map(async page => {
+    try {
+      if (!readURL(page.url())) return false;
+      const documentReady = await page.evaluate(() => location.protocol === 'https:' &&
+        document.readyState !== 'loading' && !!document.body?.innerText.trim());
+      return documentReady && await readViewReady(page,'courses');
+    } catch { return false; }
+  }))).some(Boolean);
   return {account_scope:'shared',
     active_tab_state:selected.ambiguous ? 'ambiguous' : current ? 'identified' : 'none',
     page_selection_required:selected.ambiguous && present && !humanInput,
     page_recovery_required:pages.length === 0 && present,
+    authentication_tab_present:authenticationTab,
+    authenticated_page_ready:authenticatedPage,
     human_input_required:humanInput,
     login_state:present && !humanInput ? 'session_present' : 'login_required'};
+}
+async function inactivePage(browser,context,args) {
+  if (!/^[a-f0-9]{32}$/.test(args.window_key || '')) throw new BridgeError('INACTIVE_BROWSER_WINDOW_UNAVAILABLE','Missing stable owned window key');
+  const marker = 'about:blank#chaoxing-' + args.window_key;
+  const cdp = await browser.newBrowserCDPSession();
+  let targetId;
+  try {
+    const {targetInfos} = await cdp.send('Target.getTargets');
+    const matching = targetInfos.filter(target => target.type === 'page' && target.url === marker);
+    if (matching.length === 1) targetId = matching[0].targetId;
+    else if (matching.length || args.window_retry) throw new BridgeError('INACTIVE_BROWSER_WINDOW_PENDING','Previous inactive target outcome is unverified; retry the original request');
+    else ({targetId} = await cdp.send('Target.createTarget',{url:marker,newWindow:true,background:true,focus:false}));
+    const {bounds} = await cdp.send('Browser.getWindowForTarget',{targetId});
+    if (bounds.windowState === 'minimized') throw new Error('Inactive window is minimized');
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      for (const page of context.pages()) {
+        if (page.url() !== marker) continue;
+        const session = await context.newCDPSession(page);
+        try {
+          if ((await session.send('Target.getTargetInfo')).targetInfo.targetId === targetId) return page;
+        } finally { await session.detach(); }
+      }
+      await new Promise(resolve => setTimeout(resolve,50));
+    }
+    throw new Error('Created target is not attached');
+  } catch (error) {
+    if (targetId) {
+      // The ID was returned for our own unique marker. Never close any other target.
+      const closed = await cdp.send('Target.closeTarget',{targetId}).catch(() => null);
+      const remaining = await cdp.send('Target.getTargets').catch(() => null);
+      if (closed?.success && remaining && !remaining.targetInfos.some(target => target.targetId === targetId)) {
+        throw new BridgeError('INACTIVE_BROWSER_WINDOW_UNAVAILABLE','Inactive target was safely closed after verification failed');
+      }
+    }
+    if (error instanceof BridgeError) throw error;
+    if (!targetId && /Protocol error \(Target\.createTarget\).*?(invalid parameters|not supported|unknown parameter|method not found)/i.test(String(error?.message))) {
+      throw new BridgeError('INACTIVE_BROWSER_WINDOW_UNAVAILABLE','The browser does not support inactive target creation');
+    }
+    throw new BridgeError('INACTIVE_BROWSER_WINDOW_PENDING','Inactive target outcome could not be verified; the original window request remains pending');
+  } finally { await cdp.detach().catch(() => {}); }
 }
 const navigationLabels = {courses:'课程',chapters:'章节',assignments:'作业',classes:'班级',submissions:'批阅'};
 function validateBrowse(role, args) {
@@ -499,6 +600,16 @@ async function main() {
   const context = browser.contexts()[0];
   if (!context) throw new BridgeError('BROWSER_CONTEXT_UNAVAILABLE','The owned browser has no accessible shared context');
   const pages = context.pages().filter(p => allowed(p.url()));
+  if (request.operation === 'browser_process') {
+    const cdp = await browser.newBrowserCDPSession();
+    try {
+      const {processInfo} = await cdp.send('SystemInfo.getProcessInfo');
+      const pid = processInfo.find(process => process.type === 'browser')?.id;
+      if (!Number.isSafeInteger(pid) || pid <= 0) throw new BridgeError('BROWSER_CONNECTION_FAILED','Owned browser process is unavailable');
+      process.stdout.write(JSON.stringify({ok:true,result:{pid}}));
+    } finally { await cdp.detach(); }
+    process.exit(0);
+  }
   if (request.operation === 'capture_session') {
     const cookies = (await context.cookies()).filter(c => /(^|\.)chaoxing\.com$/.test(c.domain));
     const tabs = [];
@@ -517,6 +628,20 @@ async function main() {
     process.exit(0);
   }
   if (request.operation === 'restore_session') {
+    if (request.browser_mode === 'visible' && request.args.window_retry && pages.length) {
+      // An earlier restore may already have navigated successfully before its
+      // bridge response was lost. Reuse the provider page without restoring
+      // old cookies over a user's current authentication or opening a new tab.
+      for (const page of pages) {
+        const ready = await page.evaluate(() => location.protocol === 'https:' && document.readyState !== 'loading' &&
+          !!document.body?.childElementCount).catch(() => false);
+        if (ready) {
+          process.stdout.write(JSON.stringify({ok:true,result:{restored:true,resumed_existing_page:true}}));
+          process.exit(0);
+        }
+      }
+      throw new BridgeError('INACTIVE_BROWSER_WINDOW_PENDING','Previous restoration page is not yet verifiable');
+    }
     const saved = request.args.session || {};
     const cookies = (saved.cookies || []).filter(c => /(^|\.)chaoxing\.com$/.test(c.domain));
     if (cookies.length) await context.addCookies(cookies);
@@ -529,7 +654,7 @@ async function main() {
     },tabs);
     // A restored native tab may carry stale sessionStorage from another tab.
     // Restore into a fresh owned tab and leave existing tabs/data untouched.
-    const page = await context.newPage();
+    const page = request.browser_mode === 'visible' ? await inactivePage(browser,context,request.args) : await context.newPage();
     await page.goto(tabs.at(-1)?.url || 'https://i.chaoxing.com/base?t=course', {waitUntil:'domcontentloaded'});
     process.stdout.write(JSON.stringify({ok:true,result:{restored:true}}));
     process.exit(0);
@@ -537,6 +662,43 @@ async function main() {
   if (request.operation === 'account_status') {
     process.stdout.write(JSON.stringify({ok:true,result:await accountDetails(context,pages)}));
     process.exit(0);
+  }
+  if (request.operation === 'verify_authentication') {
+    if (request.browser_mode !== 'background') throw new BridgeError('AUTHENTICATION_UNVERIFIED','Account verification requires the background browser');
+    process.stdout.write(JSON.stringify({ok:true,result:await verifyAuthentication(context)}));
+    process.exit(0);
+  }
+  if (request.operation === 'ensure_authentication_page') {
+    // A reused browser can contain only blank or unrelated tabs. Prepare the
+    // official login page without closing or replacing any existing tab.
+    for (const page of pages) {
+      if (await verifiedAuthenticationPage(page)) {
+        process.stdout.write(JSON.stringify({ok:true,result:{authentication_page_ready:true,login_state:'login_required'}}));
+        process.exit(0);
+      }
+    }
+    if (request.args.window_retry && (await accountDetails(context,pages)).authenticated_page_ready) {
+      process.stdout.write(JSON.stringify({ok:true,result:{authentication_page_ready:false,login_state:'session_present'}}));
+      process.exit(0);
+    }
+    const page = request.browser_mode === 'visible' ? await inactivePage(browser,context,request.args) : await context.newPage();
+    try {
+      const response = await page.goto('https://passport2.chaoxing.com/login',{waitUntil:'domcontentloaded',timeout:20000});
+      if (!allowed(page.url()) || (response && response.status() >= 400)) throw new Error('Login navigation unavailable');
+      if (await verifiedAuthenticationPage(page)) {
+        process.stdout.write(JSON.stringify({ok:true,result:{authentication_page_ready:true,login_state:'login_required'}}));
+        process.exit(0);
+      }
+      if ((await accountDetails(context,[page])).authenticated_page_ready) {
+        process.stdout.write(JSON.stringify({ok:true,result:{authentication_page_ready:false,login_state:'session_present'}}));
+        process.exit(0);
+      }
+    } catch {}
+    if (!allowed(page.url())) {
+      await page.close().catch(() => {});
+      if (page.isClosed()) throw new BridgeError('AUTHENTICATION_PAGE_RETRYABLE','Failed authentication page was closed safely');
+    }
+    throw new BridgeError('AUTHENTICATION_PAGE_NOT_READY','Official authentication page could not be verified');
   }
   if (['close_shared_browser','suspend_shared_browser'].includes(request.operation)) {
     // This endpoint comes only from the owned shared-profile receipt. Do not
@@ -587,5 +749,5 @@ function failure(error) {
   if (transientFrame(error)) return {ok:false,code:'PAGE_NOT_READY',error:'A frame navigated while being read; no automatic write retry'};
   return {ok:false,code:'UNSUPPORTED_PAGE',error:'The browser operation failed on the current page; inspect the template and role browser'};
 }
-module.exports = {allowed,readURL,inspect,browse,setFields,verify,execute,failure,readViewReady,selectPage,navigationPage,accountDetails};
+module.exports = {allowed,readURL,inspect,browse,setFields,verify,execute,failure,readViewReady,selectPage,navigationPage,accountDetails,inactivePage};
 if (require.main === module) main().catch(error => { process.stdout.write(JSON.stringify(failure(error)));process.exit(1); });

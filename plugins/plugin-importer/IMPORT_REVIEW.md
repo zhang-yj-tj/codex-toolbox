@@ -1,3 +1,13 @@
+# plugin-importer 0.3.9：开放Issue维护审查
+
+共享登录控制器的完整校验移出注册表锁，再持锁复核并原子预留交互。锁忙仅报告unknown及明确标为历史的观察，不推荐另开登录窗；跨桥接保留安全字段。COMMIT_OUTCOME_UNKNOWN在窗口或worker退出后仍保持，禁止凭据提交重放。
+
+检查最终运行入口、修改后的脚本/桥接和相关测试，并逐项复核下方既有完整断点表。官方认证、明确任务范围、凭据保护、未知写入不重放及宿主强制机制均保留；本次只有传输、进程或登录状态的技术修复，没有新增、删除或尚未决定的人工审批断点。依据为所有者本次修复全部开放Issue及既有授权、静默启动和幂等约定。运行Skill继续允许自动选择。
+
+仓库根AGENTS.md与docs/templates/AGENTS.md分别复核：无需变更。现有能力触发、协作、文件和账号权限规则继续适用；此次不改变使用范围或人工决定，只修实现与诊断。没有自动应用本机全局指令。实际验收和限制记录于本包VALIDATION.json；历史验证不冒充本版新验收。
+
+## 既有完整审查与决定
+
 # plugin-importer 0.3.8：Gogs 共享密码可视化登录（Issue #36）
 
 复核最终 manifest、两个运行 Skill 与 `agents/openai.yaml`、Gogs 发布/问题工作流及导入审阅引用。原路径 `main.py setup/feedback → publisher_bridge/Git 发布器` 保留。本次 `main.py login` 和 `setup` 共同验证原 DPAPI 凭据，确实缺失或 Basic 认证拒绝旧凭据才调用包内 `interaction_launcher.py → background_ui.py → 已核验 Windows 共用控制器 BackgroundTk → main.py` 的单窗验证、加密保存。Issue `LEGACY_LOGIN_MISSING` 对应 Skill 实际调用登录入口。原流程假 Tk 复现为确认按钮先销毁窗口、随后认证拒绝报错；无法在原窗重试。新实现由主线程遮罩窗和后台线程队列保持窗口响应，忙时阻止重复确认，401 清空密码供重新输入，网络或保存失败保留遮罩值供重试，不清旧文件。取消在原子写入开始前阻止提交；已开始原子替换、取消又无法及时核实的极端情况返回固定未知结果，后续应先核实已有加密凭据。

@@ -1,4 +1,118 @@
 {
+  "release_0_4_7": {
+    "version": "0.4.7",
+    "companion_version": "0.4.5",
+    "issues": [
+      1
+    ],
+    "baseline_reproduction": [
+      "Existing ready endpoint with stale visible metadata/actual headless was reused without preparing authentication page.",
+      "UID and zero owned pages could wrongly allow authentication-purpose monitoring to return to background."
+    ],
+    "changes": [
+      "Verify actual browser mode at the bound loopback endpoint; checkpoint and wait actual owned browser PID exit before same-profile reopen.",
+      "Prepare and verify the fixed official authentication page, preserve pending transitions, do not treat UID/empty/error pages as completed visible authentication.",
+      "Start visible browser without initial window; supported CDP background new-window creation, no foreground fallback; fixed INACTIVE_BROWSER_WINDOW_UNAVAILABLE limitation when unverified.",
+      "Background UID plus no readable page verifies actual course page/challenge; network errors remain unverified, not reauthentication.",
+      "Inspect visible nested authentication frames, ignore hidden old frames, keep uncertain authentication visible.",
+      "Persist stable window marker before dispatch; known target cleanup only that target, unknown creation remains pending and never automatically creates another."
+    ],
+    "targeted_tests": {
+      "tests": 14,
+      "passed": 13,
+      "skipped": 1,
+      "seconds": 44.859,
+      "skip": "Original expressly focusing visible test remains opt-in and was not enabled.",
+      "final_exact_inactive_integration_recheck": {
+        "tests": 1,
+        "passed": 1,
+        "seconds": 25.446
+      },
+      "final_boundary_suite": {
+        "tests": 17,
+        "passed": 16,
+        "skipped": 1,
+        "seconds": 50.759,
+        "safe_visible_integration_enabled": true
+      }
+    },
+    "real_chrome_synthetic_authentication": {
+      "inactive_first_display_observed": true,
+      "normal_taskbar_eligible": true,
+      "non_topmost": true,
+      "initial_no_window_launch_verified": true,
+      "captcha_kept_visible": true,
+      "after_authentication_returns_headless": true,
+      "same_generation_and_profile": true,
+      "encrypted_session_storage_restored": true,
+      "independent_browser_preserved": true,
+      "official_https_url_intercepted_by_local_test_fixture": true,
+      "real_user_account_login_performed": false
+    },
+    "remaining": "Original user course listing and assignments require actual platform authentication and live navigation; synthetic authentication does not close that part of Issue1.",
+    "manual_approval_gates_added": 0,
+    "unresolved_checkpoint_ids": [],
+    "repository_agents_review": {
+      "AGENTS.md": "reviewed; no new capability or authorization rule",
+      "docs/templates/AGENTS.md": "reviewed; existing inactive startup/shared account rules apply"
+    },
+    "repository_regression_status": "complete_runtime_coverage_with_legacy_fixture_corrected_and_affected_suite_passed",
+    "baseline_commit": "ad148466edfbf784e4d8764fa89831ab537a5b5d",
+    "production_account_switched_or_logged_out": false,
+    "development_regression": {
+      "state": "intentionally_aborted_before_boundary_fixes",
+      "full_result_claimed": false,
+      "reason": "Read-only cross-review found three authentication boundaries; uniquely identified owned test process tree stopped before source edits. Partial log preserved."
+    },
+    "final_targeted_source_review": "Independent read-only review confirmed all three original paths fixed; final runtime SHA256 verified.",
+    "repository_regression": {
+      "tests": 823,
+      "passed": 814,
+      "skipped": 8,
+      "failures": 0,
+      "errors": 1,
+      "seconds": 723.654,
+      "error_scope": "Only legacy quiet-browser mock returned a plain endpoint string instead of BrowserEndpoint with observed mode.",
+      "runtime_code_unchanged_after_full": true,
+      "test_fixture_updated_after_full": [
+        "tests/test_quiet_browser.py",
+        "tests/test_git_publisher.py",
+        "tests/test_login_integration_regressions.py"
+      ],
+      "assertions_or_thresholds_relaxed": false,
+      "complete_suite_repeated_after_fixture_only_change": false,
+      "affected_suite_after_fix": {
+        "tests": 8,
+        "passed": 8,
+        "failures": 0,
+        "errors": 0,
+        "seconds": 0.248
+      },
+      "initial_recheck_class_name_mistake_log_retained": true,
+      "original_full_log_retained": true,
+      "inactive_authentication_window_integration_enabled": true,
+      "original_focusing_test_enabled": false,
+      "git_diagnostic_fixture_after_scan": {
+        "tests": 2,
+        "passed": 2,
+        "seconds": 0.021,
+        "credential_style_url_removed": true,
+        "redaction_and_no_retry_assertions_retained": true
+      },
+      "bridge_placeholder_recheck": {
+        "tests": 7,
+        "passed": 7,
+        "seconds": 0.086,
+        "change": "Clearly synthetic marker in excluded nested token field; exact field/value exclusion assertions retained."
+      }
+    },
+    "source_scan_all_changed_text": {
+      "files": 58,
+      "findings": 0,
+      "saved_account_secret_check": true,
+      "gate_rules_changed": false
+    }
+  },
   "version": "0.4.5",
   "service_version": "0.4.4",
   "issue": 1,

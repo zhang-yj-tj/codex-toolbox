@@ -6,7 +6,7 @@ from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[1];PLUGIN=ROOT/'plugins/git-publisher'
 sys.path.insert(0,str(PLUGIN))
 from publisher.state import Store,protect,digest
-from publisher.remote import Client,git,origin
+from publisher.remote import Client,Transport,git,origin
 from publisher.engine import Engine
 from publisher.policy import configure, status
 from publisher.sanitize import build,findings,check_sqlite
@@ -50,6 +50,37 @@ class FakeHost:
   if account['origin'] in self.fail_before:raise ValueError('GIT_TIMEOUT: synthetic network loss before ref update')
   git(repo,'push',self.target(account,url),commit+':refs/heads/'+branch)
   if account['origin'] in self.fail_after:raise ValueError('GIT_TIMEOUT: synthetic lost successful response')
+
+class GitTransportDiagnosticsTests(unittest.TestCase):
+ def test_ref_failure_diagnostics_are_classified_and_never_disclose_stderr(self):
+  account={'origin':'https://example.invalid','login':'demo','token':'synthetic-diagnostic-token'}
+  url=account['origin']+'/demo/repo.git'
+  samples={
+   b'Could not resolve host':'DNS',b'CONNECT tunnel failed, response 407':'PROXY',
+   b'schannel: SSL certificate problem':'TLS',b'The requested URL returned error: 401':'AUTHENTICATION',
+   b'The requested URL returned error: 403':'PERMISSION',b'Connection timed out':'TIMEOUT',
+   b'Recv failure: Connection was reset':'CONNECTION',b'HTTP/2 stream 1 was not closed cleanly':'PROTOCOL',
+   b'The requested URL returned error: 503':'HTTP',b'arbitrary secret remote response':'UNCLASSIFIED'}
+  with tempfile.TemporaryDirectory() as folder,patch('publisher.remote.shutil.which',return_value='git.exe'):
+   for stderr, category in samples.items():
+    with self.subTest(category=category),patch('publisher.remote.subprocess.run',return_value=subprocess.CompletedProcess([],128,b'',stderr+b' synthetic-diagnostic-token https://example.invalid/private-repo.git')) as child:
+     with self.assertRaisesRegex(ValueError,rf'^GIT_FAILED: stage=ls-remote; category={category}; exit_code=128$'):
+      Transport().head(folder,account,url,'main')
+     self.assertEqual(child.call_count,1)
+     self.assertEqual(child.call_args.kwargs['env']['LC_ALL'],'C')
+
+ def test_ref_timeout_and_failed_push_keep_distinct_retry_guidance(self):
+  account={'origin':'https://example.invalid','login':'demo','token':'synthetic-diagnostic-token'}
+  url=account['origin']+'/demo/repo.git'
+  transport=Transport()
+  with tempfile.TemporaryDirectory() as folder,patch('publisher.remote.shutil.which',return_value='git.exe'),patch('publisher.remote.subprocess.run',side_effect=subprocess.TimeoutExpired(['synthetic-secret'],1)) as child:
+   with self.assertRaisesRegex(ValueError,r'^GIT_TIMEOUT: stage=ls-remote; category=TIMEOUT$'):
+    transport.head(folder,account,url,'main')
+   with self.assertRaisesRegex(ValueError,r'^GIT_TIMEOUT: stage=push-dry-run; category=TIMEOUT$'):
+    transport.dry_run(folder,account,url,'main','a'*40)
+   with self.assertRaisesRegex(ValueError,'GIT_TIMEOUT: stage=push; category=TIMEOUT; read the target ref'):
+    transport.push(folder,account,url,'main','a'*40)
+   self.assertEqual(child.call_count,3)
 
 @unittest.skipUnless(os.name=='nt','Current-user encrypted credentials require Windows')
 class PublisherTests(unittest.TestCase):

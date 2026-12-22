@@ -55,18 +55,24 @@ class BackgroundTests(unittest.TestCase):
         state["generations"][generation] = {"mode":"visible","ready":True,"pending":None}
         self.browser._save_modes(state)
         self.running = True
+        self.actual_mode = "visible"
+        wait = patch.object(self.browser,"_process_exited",return_value=True)
+        wait.start()
+        self.addCleanup(wait.stop)
         def endpoint(_):
             if not self.running: raise ValueError("closed")
-            return "http://127.0.0.1:1"
+            return module.BrowserEndpoint("http://127.0.0.1:1",self.actual_mode)
         def bridge(request):
+            if request["operation"] == "browser_process": return {"pid":1234}
             if request["operation"] == "suspend_shared_browser": self.running = False
             return {"cookies":[],"tabs":[]}
         def opened(generation,mode):
             self.running = True
+            self.actual_mode = mode
             state = self.browser._mode_state()
             state["generations"][generation].update(mode=mode,ready=True)
             self.browser._save_modes(state)
-            return {"opened":True,"account_generation":generation}
+            return {"opened":True,"account_generation":generation,"browser_mode":mode}
         return endpoint,bridge,opened
 
     def test_mode_switch_and_response_loss_are_idempotent_across_roles_and_restart(self):
@@ -81,7 +87,7 @@ class BackgroundTests(unittest.TestCase):
         self.assertEqual(first["account_generation"],original)
         self.assertEqual(launches.call_count,1)
         self.assertEqual([call.args[0]["operation"] for call in commands.call_args_list],
-                         ["capture_session","suspend_shared_browser"])
+                         ["browser_process","capture_session","suspend_shared_browser"])
         restored = module.Browser(self.data)
         with patch.object(restored,"_open",side_effect=AssertionError("No repeated launch")):
             self.assertTrue(restored.set_browser_mode("student","background","background-request-one")["replayed"])
@@ -98,7 +104,7 @@ class BackgroundTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"unavailable"):
                 self.browser.set_browser_mode("student","background","retry-storage-request")
         self.assertTrue(self.running)
-        self.assertEqual([c.args[0]["operation"] for c in commands.call_args_list],["capture_session"])
+        self.assertEqual([c.args[0]["operation"] for c in commands.call_args_list],["browser_process","capture_session"])
         with self.assertRaisesRegex(ValueError,"BROWSER_MODE_PENDING"):
             self.browser.endpoint("teacher")
         with patch.object(self.browser,"_endpoint",side_effect=endpoint), \
@@ -117,6 +123,7 @@ class BackgroundTests(unittest.TestCase):
                 self.browser.set_browser_mode("student","background","lost-browser-response")
         restored = module.Browser(self.data)
         with patch.object(restored,"_endpoint",side_effect=endpoint),patch.object(restored,"_open",side_effect=opened), \
+                patch.object(restored,"_process_exited",return_value=True), \
                 patch.object(restored,"_bridge",side_effect=AssertionError("Already closed; no second capture/close")):
             restored.set_browser_mode("teacher","background","lost-browser-response")
         self.assertEqual(restored.account_generation(),generation)
@@ -148,7 +155,8 @@ class BackgroundTests(unittest.TestCase):
     def test_authenticated_session_rejects_unnecessary_authentication_window(self):
         endpoint,_,_ = self.simulate()
         with patch.object(self.browser,"_endpoint",side_effect=endpoint), \
-                patch.object(self.browser,"_bridge",return_value={"login_state":"session_present","human_input_required":False}), \
+                patch.object(self.browser,"_bridge",return_value={"login_state":"session_present","human_input_required":False,
+                    "authenticated_page_ready":True}), \
                 patch.object(self.browser,"_open",side_effect=AssertionError("Do not open a login UI")):
             with self.assertRaisesRegex(ValueError,"AUTHENTICATION_NOT_REQUIRED"):
                 self.browser.set_browser_mode("teacher","visible","unnecessary-window-request")
@@ -162,6 +170,267 @@ class BackgroundTests(unittest.TestCase):
         with patch.object(self.browser,"set_browser_mode",return_value={"recovered":True}) as change:
             self.assertTrue(self.browser.maintain_background()["recovered"])
         change.assert_called_once_with("student","background",pending)
+
+    def test_login_repairs_stale_visible_mode_and_prepares_authentication_page(self):
+        endpoint,_,opened = self.simulate()
+        generation = self.browser.account_generation()
+        self.actual_mode = "background"
+        def bridge(request):
+            operation = request["operation"]
+            if operation == "account_status":
+                return {"login_state":"login_required", "human_input_required":True}
+            if operation == "browser_process":
+                return {"pid":1234}
+            if operation == "suspend_shared_browser":
+                self.running = False
+            if operation == "ensure_authentication_page":
+                return {"authentication_page_ready":True,"login_state":"login_required"}
+            return {"cookies":[],"tabs":[]}
+        with patch.object(self.browser,"_endpoint",side_effect=endpoint), \
+                patch.object(self.browser,"_bridge",side_effect=bridge) as commands, \
+                patch.object(self.browser,"_open",side_effect=opened) as launches:
+            result = self.browser.login("student")
+        operations = [c.args[0]["operation"] for c in commands.call_args_list]
+        self.assertIn("suspend_shared_browser",operations)
+        self.assertLess(operations.index("capture_session"),operations.index("suspend_shared_browser"))
+        self.assertIn("ensure_authentication_page",operations)
+        launches.assert_called_once_with(generation,"visible")
+        self.assertTrue(result["authentication_page_ready"])
+        self.assertEqual(self.browser.account_generation(),generation)
+
+    def test_automatic_background_does_not_close_unverified_authentication_window(self):
+        endpoint,_,_ = self.simulate()
+        with patch.object(self.browser,"_endpoint",side_effect=endpoint), \
+                patch.object(self.browser,"_bridge",return_value={"login_state":"session_present",
+                    "human_input_required":False,"page_recovery_required":True}), \
+                patch.object(self.browser,"set_browser_mode") as change:
+            self.assertFalse(self.browser.maintain_background()["changed"])
+        change.assert_not_called()
+
+    def test_background_login_requires_business_page_verification(self):
+        endpoint,_,_ = self.simulate()
+        self.actual_mode = "background"
+        def bridge(request):
+            if request["operation"] == "account_status":
+                return {"login_state":"session_present","page_recovery_required":True,"authenticated_page_ready":False}
+            if request["operation"] == "verify_authentication":
+                return {"login_state":"session_present","authenticated_page_ready":True}
+            raise AssertionError(request["operation"])
+        with patch.object(self.browser,"_endpoint",side_effect=endpoint), \
+                patch.object(self.browser,"_bridge",side_effect=bridge) as commands, \
+                patch.object(self.browser,"set_browser_mode") as change:
+            result = self.browser.login("student")
+        self.assertTrue(result["authenticated_page_ready"])
+        self.assertEqual([c.args[0]["operation"] for c in commands.call_args_list],
+                         ["account_status","verify_authentication"])
+        change.assert_not_called()
+
+    def test_unverified_background_authentication_does_not_open_window(self):
+        endpoint,_,_ = self.simulate()
+        self.actual_mode = "background"
+        def bridge(request):
+            if request["operation"] == "verify_authentication":
+                raise ValueError("AUTHENTICATION_UNVERIFIED")
+            return {"login_state":"session_present","authenticated_page_ready":False}
+        with patch.object(self.browser,"_endpoint",side_effect=endpoint), \
+                patch.object(self.browser,"_bridge",side_effect=bridge), \
+                patch.object(self.browser,"set_browser_mode") as change:
+            with self.assertRaisesRegex(ValueError,"AUTHENTICATION_UNVERIFIED"):
+                self.browser.login("student")
+        change.assert_not_called()
+
+    def test_unknown_inactive_window_retries_original_marker_after_restart(self):
+        generation = self.browser.account_generation()
+        endpoint = module.BrowserEndpoint("http://127.0.0.1:1","visible")
+        calls = []
+        def bridge(request):
+            calls.append(request["args"])
+            raise ValueError("INACTIVE_BROWSER_WINDOW_PENDING: unknown target")
+        with patch.object(self.browser,"_browser_pid",return_value=1234),patch.object(self.browser,"_bridge",side_effect=bridge):
+            with self.assertRaisesRegex(ValueError,"PENDING"):
+                self.browser._window_bridge(generation,"student","restore_session",endpoint,{})
+        restored = module.Browser(self.data)
+        with patch.object(restored,"_browser_pid",return_value=1234),patch.object(restored,"_bridge",return_value={"restored":True}) as retry:
+            restored._window_bridge(generation,"student","restore_session",endpoint,{})
+        retry_args = retry.call_args.args[0]["args"]
+        self.assertFalse(calls[0]["window_retry"])
+        self.assertTrue(retry_args["window_retry"])
+        self.assertEqual(calls[0]["window_key"],retry_args["window_key"])
+        self.assertFalse(restored._mode_state()["generations"][generation]["inactive_windows"])
+
+    def test_mode_switch_waits_for_browser_process_after_cdp_stops_listening(self):
+        generation = self.browser.account_generation()
+        with patch.object(self.browser,"_endpoint",side_effect=ValueError("closed")), \
+                patch.object(self.browser,"_process_exited",side_effect=[False,True]) as exited, \
+                patch.object(module.time,"sleep"):
+            self.browser._wait_closed(generation,1234)
+        self.assertEqual([call.args for call in exited.call_args_list],[(1234,),(1234,)])
+
+    def test_real_headless_mode_repair_preserves_profile_and_prepares_official_page(self):
+        try:
+            node,exe = self.browser.node(),self.browser.browser_path()
+        except ValueError as error:
+            self.skipTest(str(error))
+        controller = subprocess.Popen([node,str(ROOT / "tests/fixtures/chaoxing-background.cjs"),
+            str(self.browser.package()),exe,str(self.data / "unrelated-profile")],
+            stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,encoding="utf-8",
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+        responses = queue.Queue()
+        def reader():
+            for line in controller.stdout: responses.put(line)
+        threading.Thread(target=reader,daemon=True).start()
+        def request(**args):
+            controller.stdin.write(json.dumps(args) + "\n");controller.stdin.flush()
+            response = json.loads(responses.get(timeout=30))
+            self.assertTrue(response["ok"],response)
+            return response["result"]
+        real_bridge = self.browser._bridge
+        def routed_bridge(value):
+            if value["operation"] == "restore_session": request(op="attach",endpoint=value["endpoint"])
+            return real_bridge(value)
+        generation = self.browser.account_generation()
+        try:
+            with patch.object(self.browser,"_bridge",side_effect=routed_bridge):
+                known = request(op="failed_inactive_window_creation",unknown=False)
+                self.assertEqual(known["first"],"INACTIVE_BROWSER_WINDOW_UNAVAILABLE")
+                self.assertEqual(known["closed"],["owned-fixture"])
+                self.assertEqual(known["remaining"],["unrelated-fixture"])
+                unknown = request(op="failed_inactive_window_creation",unknown=True)
+                self.assertEqual(unknown["first"],"INACTIVE_BROWSER_WINDOW_PENDING")
+                self.assertEqual(unknown["retry"],"INACTIVE_BROWSER_WINDOW_PENDING")
+                self.assertEqual(unknown["created"],1)
+                self.browser._open(generation,"background")
+                request(op="seed")
+                self.assertTrue(request(op="evidence")["headless"])
+                for cross_origin in (False,True):
+                    request(op="embedded_challenge",crossOrigin=cross_origin)
+                    status = self.browser.account_status()
+                    self.assertTrue(status["human_input_required"],status)
+                    self.assertFalse(status["authenticated_page_ready"],status)
+                    request(op="hide_embedded_challenge")
+                    self.assertTrue(self.browser.account_status()["authenticated_page_ready"])
+                    request(op="remove_embedded_challenge")
+                request(op="empty_owned_pages")
+                self.assertTrue(self.browser.account_status()["page_recovery_required"])
+                self.assertTrue(self.browser.login("student")["authenticated_page_ready"])
+                request(op="resolve_challenge_inactive")
+                profile = self.browser.accounts.profile(generation)
+                marker = profile / "synthetic-profile-marker"
+                marker.write_text("preserve profile",encoding="utf-8")
+                state = self.browser._mode_state()
+                state["generations"][generation].update(mode="visible",purpose="authentication")
+                self.browser._save_modes(state)
+                self.assertEqual(self.browser.account_status()["browser_mode"],"background")
+                endpoint = self.browser._endpoint(generation)
+                process = self.browser._bridge({"role":"student","operation":"browser_process","args":{},"endpoint":endpoint})
+                self.assertFalse(self.browser._process_exited(process["pid"]))
+                # A visible launch may activate Windows. Stop after actual CDP
+                # close/process exit, retaining the real pending request.
+                with patch.object(self.browser,"_open",side_effect=ValueError("visible startup intentionally withheld")):
+                    with self.assertRaisesRegex(ValueError,"intentionally withheld"):
+                        self.browser.set_browser_mode("student","visible","headless-mode-proof",purpose="manual")
+                self.assertTrue(self.browser._process_exited(process["pid"]))
+                state = self.browser._mode_state()
+                self.assertEqual(state["requests"]["headless-mode-proof"]["phase"],"opening")
+                self.assertEqual(self.browser.account_generation(),generation)
+                self.assertEqual(marker.read_text(encoding="utf-8"),"preserve profile")
+                self.assertFalse(self.browser.account_status()["browser_running"])
+                # Independently exercise the same restore and authentication
+                # bridge in headless mode with the fixture's intercepted URLs.
+                self.browser._open(generation,"background")
+                evidence = request(op="evidence")
+                self.assertTrue(evidence["headless"])
+                self.assertTrue(evidence["session_storage_restored"])
+                endpoint = self.browser._endpoint(generation)
+                result = self.browser._bridge({"role":"student","operation":"ensure_authentication_page","args":{},"endpoint":endpoint})
+                self.assertEqual(result,{"authentication_page_ready":True,"login_state":"login_required"})
+                self.assertTrue(self.browser.account_status()["human_input_required"])
+                self.assertTrue(request(op="unrelated")["preserved"])
+        finally:
+            try: request(op="finish")
+            finally:
+                controller.stdin.close()
+                controller.wait(timeout=15)
+                controller.stdout.close()
+                for child in self.browser.children.values():
+                    child.wait(timeout=15)
+
+    @unittest.skipUnless(os.name == "nt" and os.environ.get("CHAOXING_INACTIVE_BROWSER_TEST") == "1",
+                         "Inactive visible Chrome acceptance needs a Windows desktop; enable explicitly")
+    def test_real_inactive_authentication_window_and_automatic_background(self):
+        import ctypes
+        from ctypes import wintypes
+        try:
+            node,exe = self.browser.node(),self.browser.browser_path()
+        except ValueError as error:
+            self.skipTest(str(error))
+        user = ctypes.WinDLL("user32",use_last_error=True)
+        user.GetForegroundWindow.restype = wintypes.HWND
+        user.GetWindowThreadProcessId.argtypes = [wintypes.HWND,ctypes.POINTER(wintypes.DWORD)]
+        foreground_pids = []
+        stop = threading.Event()
+        def watch_foreground():
+            while not stop.wait(.01):
+                pid = wintypes.DWORD()
+                user.GetWindowThreadProcessId(user.GetForegroundWindow(),ctypes.byref(pid))
+                foreground_pids.append(pid.value)
+        watcher = threading.Thread(target=watch_foreground,daemon=True)
+        watcher.start()
+        controller = subprocess.Popen([node,str(ROOT / "tests/fixtures/chaoxing-background.cjs"),
+            str(self.browser.package()),exe,str(self.data / "unrelated-profile")],
+            stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,encoding="utf-8",
+            creationflags=subprocess.CREATE_NO_WINDOW)
+        responses = queue.Queue()
+        def reader():
+            for line in controller.stdout: responses.put(line)
+        threading.Thread(target=reader,daemon=True).start()
+        def request(**args):
+            controller.stdin.write(json.dumps(args) + "\n");controller.stdin.flush()
+            response = json.loads(responses.get(timeout=30))
+            self.assertTrue(response["ok"],response)
+            return response["result"]
+        real_bridge = self.browser._bridge
+        def routed_bridge(value):
+            if value["operation"] == "restore_session": request(op="attach",endpoint=value["endpoint"])
+            return real_bridge(value)
+        generation = self.browser.account_generation()
+        try:
+            with patch.object(self.browser,"_bridge",side_effect=routed_bridge):
+                self.browser._open(generation,"background")
+                request(op="seed")
+                request(op="expire")
+                request(op="empty_owned_pages")  # Stale UID alone must not bypass the provider challenge.
+                self.assertTrue(self.browser.account_status()["page_recovery_required"])
+                state = self.browser._mode_state()
+                state["generations"][generation].update(mode="visible",purpose="authentication")
+                self.browser._save_modes(state)
+                result = self.browser.login("student")
+                self.assertTrue(result["opened"],result)
+                self.assertTrue(result["window_verified"],result)
+                self.assertTrue(result["authentication_page_ready"],result)
+                self.assertEqual(result["browser_mode"],"visible")
+                pid = self.browser._browser_pid(self.browser._endpoint(generation))
+                self.assertNotIn(pid,foreground_pids)
+                self.assertTrue(self.browser.account_status()["human_input_required"])
+                self.assertFalse(self.browser.maintain_background()["changed"])
+                request(op="resolve_challenge_inactive")  # No window activation.
+                self.assertTrue(self.browser.account_status()["authenticated_page_ready"])
+                service.background_tick(SimpleNamespace(lock=threading.RLock(),browser=self.browser))
+                self.assertTrue(self.browser._process_exited(pid))
+                self.assertEqual(self.browser.account_status()["browser_mode"],"background")
+                self.assertEqual(self.browser.account_generation(),generation)
+                self.assertTrue(request(op="evidence")["session_storage_restored"])
+                self.assertTrue(request(op="unrelated")["preserved"])
+                self.assertNotIn(pid,foreground_pids)
+        finally:
+            try: request(op="finish")
+            finally:
+                stop.set();watcher.join(1)
+                controller.stdin.close()
+                controller.wait(timeout=15)
+                controller.stdout.close()
+                for child in self.browser.children.values():
+                    child.wait(timeout=15)
 
     @unittest.skipUnless(os.environ.get("CHAOXING_VISIBLE_BROWSER_TEST") == "1",
                          "Visible Chromium test needs explicitly authorized display or a supported non-activating GUI path; set CHAOXING_VISIBLE_BROWSER_TEST=1 there")

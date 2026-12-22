@@ -1,4 +1,127 @@
 {
+  "release_0_1_13": {
+    "version": "0.1.13",
+    "issues": [
+      23,
+      40
+    ],
+    "worker_start": {
+      "reproduction": "Existing completed first round; same-task second worker exits before running when old task lock is held beyond original 2s startup wait. Historical exact trigger is unknown.",
+      "fix": "Claim within existing 60s queue deadline; fixed startup phase/error/exit receipts, registered worker ownership and no replay.",
+      "tests": {
+        "total": 56,
+        "passed": 55,
+        "skipped": 1,
+        "failures": 0
+      },
+      "real_official_cli": {
+        "synthetic": true,
+        "same_task_context_reuse": true,
+        "model_omitted": true,
+        "quota_queries": 0,
+        "automatic_retry": false,
+        "rounds": [
+          {
+            "state": "completed",
+            "turn": 1,
+            "elapsed_seconds": 64.485,
+            "response_chars": 2248,
+            "completed_visual_read_events": 5,
+            "mcp_or_shell_events": 0,
+            "no_grants": true,
+            "model_omitted": true,
+            "artifacts_count": 0
+          },
+          {
+            "state": "completed",
+            "turn": 2,
+            "elapsed_seconds": 52.985,
+            "response_chars": 2628,
+            "completed_visual_read_events": 2,
+            "mcp_or_shell_events": 0,
+            "no_grants": true,
+            "model_omitted": true,
+            "artifacts_count": 0
+          }
+        ],
+        "second_round_png_markers_correct": true,
+        "final_assessment": "satisfied",
+        "no_progress": 0,
+        "validation_refinement": "After the frozen worker/model acceptance only login busy presentation and release metadata were integrated; worker/CLI/state/process-job runtime remained identical."
+      }
+    },
+    "shared_login": {
+      "issue": 40,
+      "reproduction": "Deterministic real cross-process verification barrier: original query waited 8.047s then INTERACTION_STATE_BUSY while another verification still waited.",
+      "after_fix": "Original unknown credential result returned in 0.016s; closed window read back within 1.844s while second verification remained blocked. Repeated request reused original interaction, launch_app once.",
+      "scope": "Four identical shared launchers; verification outside registry lock with locked recheck/reservation, separate UI commit-outcome evidence retained. Busy reports only timestamped last observation, no duplicate login hint.",
+      "tests": "16 native launcher tests plus persistent worker receipt, bridge allowlist, owner ready/reauth/busy and AGY busy/ready regressions passed.",
+      "real_credentials_or_production_user_window_used": false,
+      "historical_random_occurrence_uniquely_explained": false
+    },
+    "baseline_commit": "ad148466edfbf784e4d8764fa89831ab537a5b5d",
+    "repository_regression_status": "complete_runtime_coverage_with_legacy_fixture_corrected_and_affected_suite_passed",
+    "manual_approval_gates_added": 0,
+    "unresolved_checkpoint_ids": [],
+    "runtime_skills_implicit_invocation_preserved": true,
+    "repository_agents_review": {
+      "AGENTS.md": "reviewed; no capability/authorization change required",
+      "docs/templates/AGENTS.md": "reviewed; existing preferences retained, no change required"
+    },
+    "local_plugin_install_modified_during_validation": false,
+    "development_regression": {
+      "state": "intentionally_aborted_before_boundary_fixes",
+      "full_result_claimed": false,
+      "reason": "Read-only cross-review found three authentication boundaries; uniquely identified owned test process tree stopped before source edits. Partial log preserved."
+    },
+    "repository_regression": {
+      "tests": 823,
+      "passed": 814,
+      "skipped": 8,
+      "failures": 0,
+      "errors": 1,
+      "seconds": 723.654,
+      "error_scope": "Only legacy quiet-browser mock returned a plain endpoint string instead of BrowserEndpoint with observed mode.",
+      "runtime_code_unchanged_after_full": true,
+      "test_fixture_updated_after_full": [
+        "tests/test_quiet_browser.py",
+        "tests/test_git_publisher.py",
+        "tests/test_login_integration_regressions.py"
+      ],
+      "assertions_or_thresholds_relaxed": false,
+      "complete_suite_repeated_after_fixture_only_change": false,
+      "affected_suite_after_fix": {
+        "tests": 8,
+        "passed": 8,
+        "failures": 0,
+        "errors": 0,
+        "seconds": 0.248
+      },
+      "initial_recheck_class_name_mistake_log_retained": true,
+      "original_full_log_retained": true,
+      "inactive_authentication_window_integration_enabled": true,
+      "original_focusing_test_enabled": false,
+      "git_diagnostic_fixture_after_scan": {
+        "tests": 2,
+        "passed": 2,
+        "seconds": 0.021,
+        "credential_style_url_removed": true,
+        "redaction_and_no_retry_assertions_retained": true
+      },
+      "bridge_placeholder_recheck": {
+        "tests": 7,
+        "passed": 7,
+        "seconds": 0.086,
+        "change": "Clearly synthetic marker in excluded nested token field; exact field/value exclusion assertions retained."
+      }
+    },
+    "source_scan_all_changed_text": {
+      "files": 58,
+      "findings": 0,
+      "saved_account_secret_check": true,
+      "gate_rules_changed": false
+    }
+  },
   "release_0_1_12": {
     "version": "0.1.12",
     "baseline_commit": "01b22ee1d83c14cc2abbf096d8b8a512af3659fd",

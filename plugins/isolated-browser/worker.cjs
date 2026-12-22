@@ -201,7 +201,7 @@ async function operation(s,p,fn) {
   const journal=path.join(s.dir,'operation-'+hash(key)+'.json');
   if(fs.existsSync(journal))throw Error('OPERATION_UNKNOWN: inspect the original result before retrying');
   const promise=s.queue.then(async()=>{
-    if(s.closed)throw Error('SESSION_CLOSED');
+    if(s.closed||s.closePromise)throw Error('SESSION_CLOSED');
     if(s.uncertain)throw Error('SESSION_OPERATION_UNCERTAIN: inspect state or close this session; no blind replay');
     atomic(journal,{state:'executing',signature});
     let timer;
@@ -290,10 +290,27 @@ async function call(name,p){
   const s=checked(null,p);
   if(name==='close_session'){
     if(s.closed)return {closed:true,output_dir:s.dir,har_path:path.join(s.dir,'network.har')};
-    for(const d of s.downloads.values())if(d.abort)d.abort();
-    try{await Promise.race([s.browser.close(),new Promise(resolve=>setTimeout(resolve,5000))]);}finally{await s.server.kill();s.closed=true;writeHar(s);}
-    return {closed:true,output_dir:s.dir,har_path:path.join(s.dir,'network.har')};
+    if(!s.closePromise){
+      s.closePromise=(async()=>{
+        for(const d of s.downloads.values())if(d.abort)d.abort();
+        let timer;
+        try{
+          if(s.extensionCapable){
+            await Promise.race([s.browser.close(),new Promise(resolve=>{timer=setTimeout(resolve,5000);})]);
+            await s.server.kill();
+          }else{
+            const graceful=await Promise.race([s.server.close().then(()=>true,()=>false),new Promise(resolve=>{timer=setTimeout(()=>resolve(false),5000);})]);
+            if(!graceful)await s.server.kill();
+          }
+          writeHar(s);s.closed=true;
+          return {closed:true,output_dir:s.dir,har_path:path.join(s.dir,'network.har')};
+        }finally{clearTimeout(timer);}
+      })();
+      s.closePromise.catch(()=>{s.closePromise=null;});
+    }
+    return s.closePromise;
   }
+  if(s.closePromise && !s.closed && name!=='session_status' && name!=='downloads')throw Error('SESSION_CLOSING');
   if(s.closed && name!=='session_status' && name!=='downloads')throw Error('SESSION_CLOSED');
   if(name==='media_streams')return media.inspect(s,PYTHON,p);
   if(name==='list_addons')return addons.list(s);

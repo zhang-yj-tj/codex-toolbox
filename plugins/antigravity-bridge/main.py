@@ -93,6 +93,10 @@ def open_window(home, start_login=False, *, account=None, request_id=None):
         launcher = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(launcher)
         result.update(launcher.launch(purpose='login', home=home, request_id=request_id))
+        if result.get('error_code') == 'INTERACTION_STATE_BUSY':
+            result.pop('manual_entry', None)
+            result.pop('manual_args', None)
+            result['notice'] = 'Login interaction state is busy; check the existing interaction before requesting another window.'
     return result
 
 
@@ -201,7 +205,7 @@ def main():
     if args.worker:
         if args.worker_turn is None or args.worker_turn < 1:
             raise ValueError('WORKER_TURN_REQUIRED: preserve existing task state')
-        return Engine(args.home).run(args.worker, args.worker_turn)
+        return Engine(args.home).run_worker(args.worker, args.worker_turn)
     if args.request or args.request_stdin:
         raw = sys.stdin.buffer.read(1024 * 1024 + 1) if args.request_stdin else args.request.read_bytes()
         if len(raw) > 1024 * 1024:

@@ -24,6 +24,13 @@ _session_spec.loader.exec_module(_sessions)
 ROOT = Path(__file__).resolve().parent
 
 
+class BrowserEndpoint(str):
+    def __new__(cls, url, mode):
+        value = super().__new__(cls, url)
+        value.mode = mode
+        return value
+
+
 class Browser:
     def __init__(self, data_dir):
         self.data = Path(data_dir)
@@ -116,7 +123,14 @@ class Browser:
                 version = json.load(response)
             if version["webSocketDebuggerUrl"] != f"ws://127.0.0.1:{port}{lines[1]}":
                 raise ValueError()
-            return url
+            agent = version.get("User-Agent", "")
+            if "HeadlessChrome/" in agent:
+                mode = "background"
+            elif "Chrome/" in agent:
+                mode = "visible"
+            else:
+                mode = "unknown"
+            return BrowserEndpoint(url, mode)
         except (OSError, ValueError, KeyError, IndexError):
             raise ValueError("Shared browser is not running; call login from either role") from None
 
@@ -133,18 +147,28 @@ class Browser:
             if self.accounts.profile(generation).exists() and not self._mode_state()["generations"].get(generation,{}).get("pending"):
                 self._open(generation,"background")
                 endpoint = self._endpoint(generation)
-        if endpoint:
-            details = self._bridge({"role":role,"operation":"account_status","args":{},"endpoint":endpoint})
-            if details.get("login_state") == "session_present" and not self._mode_state()["generations"].get(generation,{}).get("pending"):
-                self.maintain_background()
-                mode = self._mode_state()["generations"].get(generation,{})
-                return {"opened":False,"account_scope":"shared","account_generation":generation,
-                        "browser_mode":mode.get("mode","unknown"),"login_state":"session_present",
-                        "message":"Existing shared login reused without opening an authentication window"}
         pending = self._mode_state()["generations"].get(generation,{}).get("pending")
+        if endpoint and not pending:
+            details = self._authentication_status(role,endpoint)
+            if details.get("login_state") == "session_present" and details.get("authenticated_page_ready"):
+                self.maintain_background()
+                endpoint = self._endpoint(generation)
+                return {"opened":False,"account_scope":"shared","account_generation":generation,
+                        "browser_mode":endpoint.mode,"login_state":"session_present",
+                        "authenticated_page_ready":bool(details.get("authenticated_page_ready")),
+                        "message":"Existing shared login reused without opening an authentication window"}
         request_id = pending if pending and pending.startswith("login-") else "login-" + uuid.uuid4().hex
         result = self.set_browser_mode(role,"visible",request_id)
-        return {**result,"login_state":"login_required","interaction_required":True,"login_tool":"login"}
+        return {**result,"login_state":result.get("login_state","login_required"),
+                "interaction_required":result.get("login_state") != "session_present","login_tool":"login"}
+
+    def _authentication_status(self, role, endpoint):
+        details = self._bridge({"role":role,"operation":"account_status","args":{},"endpoint":endpoint})
+        if endpoint.mode == "background" and details.get("login_state") == "session_present" and not details.get("authenticated_page_ready"):
+            details = self._bridge({"role":role,"operation":"verify_authentication","args":{},"endpoint":endpoint,"browser_mode":"background"})
+            if details.get("login_state") != "login_required" and not details.get("authenticated_page_ready"):
+                raise ValueError("AUTHENTICATION_UNVERIFIED: background read did not verify the active account; no login window opened")
+        return details
 
     def _mode_state(self):
         path = self.data / "browser-modes.json"
@@ -172,9 +196,88 @@ class Browser:
 
     def _checkpoint(self, generation, endpoint, page_id=None):
         session = self._bridge({"role":"student","operation":"capture_session","args":{"page_id":page_id} if page_id else {},"endpoint":endpoint})
-        _sessions.SessionStore(self.data,generation).save(session)
+        store = _sessions.SessionStore(self.data,generation)
+        if not session.get("tabs"):
+            previous = store.load()
+            if previous and previous.get("tabs"):
+                session["tabs"] = previous["tabs"]
+        store.save(session)
 
-    def _wait_closed(self, generation):
+    def _process_exited(self, pid):
+        if not pid:
+            return True
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            kernel.OpenProcess.restype = wintypes.HANDLE
+            kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+            kernel.WaitForSingleObject.restype = wintypes.DWORD
+            kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+            handle = kernel.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE only.
+            if not handle:
+                return ctypes.get_last_error() == 87  # Invalid PID; already gone.
+            try:
+                return kernel.WaitForSingleObject(handle, 0) == 0
+            finally:
+                kernel.CloseHandle(handle)
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            pass
+        return False
+
+    def _browser_pid(self, endpoint, role="student"):
+        process = self._bridge({"role":role,"operation":"browser_process","args":{},"endpoint":endpoint})
+        pid = process.get("pid")
+        if not isinstance(pid,int) or pid <= 0:
+            raise ValueError("BROWSER_MODE_PENDING: owned browser process could not be verified; retry the same request_id")
+        return pid
+
+    def _visible_window_exists(self, pid):
+        if os.name != "nt":
+            return None  # CDP confirms the window, without Win32 taskbar evidence.
+        import ctypes
+        from ctypes import wintypes
+        user = ctypes.WinDLL("user32", use_last_error=True)
+        callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL,wintypes.HWND,wintypes.LPARAM)
+        user.EnumWindows.argtypes = [callback_type,wintypes.LPARAM]
+        user.GetWindow.argtypes = [wintypes.HWND,wintypes.UINT]
+        user.GetWindow.restype = wintypes.HWND
+        user.GetWindowLongW.argtypes = [wintypes.HWND,ctypes.c_int]
+        user.GetWindowThreadProcessId.argtypes = [wintypes.HWND,ctypes.POINTER(wintypes.DWORD)]
+        user.IsWindowVisible.argtypes = [wintypes.HWND]
+        user.GetClassNameW.argtypes = [wintypes.HWND,wintypes.LPWSTR,ctypes.c_int]
+        found = False
+        @callback_type
+        def visit(hwnd, _):
+            nonlocal found
+            owner_pid = wintypes.DWORD()
+            user.GetWindowThreadProcessId(hwnd,ctypes.byref(owner_pid))
+            if owner_pid.value == pid and user.IsWindowVisible(hwnd) and not user.GetWindow(hwnd,4):
+                name = ctypes.create_unicode_buffer(256)
+                user.GetClassNameW(hwnd,name,len(name))
+                # An owned Chrome frame with no tool-window or topmost flag is
+                # eligible for a normal taskbar entry. Never activate it.
+                if name.value == "Chrome_WidgetWin_1" and not (user.GetWindowLongW(hwnd,-20) & 0x88):
+                    found = True
+                    return False
+            return True
+        user.EnumWindows(visit,0)
+        return found
+
+    def _confirm_window(self, pid):
+        for _ in range(20):
+            verified = self._visible_window_exists(pid)
+            if verified is not False:
+                return verified
+            time.sleep(.1)
+        raise ValueError("INACTIVE_BROWSER_WINDOW_UNAVAILABLE: no visible owned browser window was verified; retry the same request")
+
+    def _wait_closed(self, generation, pid=None):
         for _ in range(80):
             try:
                 self._endpoint(generation)
@@ -185,7 +288,8 @@ class Browser:
                         child.wait(timeout=10)
                     except subprocess.TimeoutExpired:
                         raise ValueError("BROWSER_MODE_PENDING: browser has not exited; retry the same request_id") from None
-                return
+                if self._process_exited(pid):
+                    return
             time.sleep(.1)
         raise ValueError("BROWSER_MODE_PENDING: browser has not closed; retry the same request_id")
 
@@ -201,14 +305,17 @@ class Browser:
             if pending.startswith("auto-background-"):
                 return self.set_browser_mode("student","background",pending)
             return {"changed":False}
-        if current.get("mode") != "visible" or current.get("purpose","authentication") == "manual":
+        if current.get("purpose","authentication") == "manual":
             return {"changed":False}
         try:
             endpoint = self._endpoint(generation)
         except ValueError:
             return {"changed":False}
+        if getattr(endpoint,"mode","unknown") != "visible":
+            return {"changed":False}
         details = self._bridge({"role":"student","operation":"account_status","args":{},"endpoint":endpoint})
-        if details.get("login_state") != "session_present" or details.get("human_input_required"):
+        if (details.get("login_state") != "session_present" or details.get("human_input_required")
+                or details.get("page_recovery_required") or not details.get("authenticated_page_ready")):
             return {"changed":False}
         return self.set_browser_mode("student","background","auto-background-" + uuid.uuid4().hex)
 
@@ -238,8 +345,9 @@ class Browser:
             except ValueError:
                 active = None
             if active:
-                details = self._bridge({"role":role,"operation":"account_status","args":{},"endpoint":active})
-                if details.get("login_state") == "session_present" and not details.get("human_input_required"):
+                details = self._authentication_status(role,active)
+                if (details.get("login_state") == "session_present" and not details.get("human_input_required")
+                        and details.get("authenticated_page_ready")):
                     raise ValueError("AUTHENTICATION_NOT_REQUIRED: reuse the background session; visible manual interaction requires an explicit user request and purpose=manual")
         record = previous or {"generation":generation,"mode":mode,"purpose":purpose,"phase":"prepare","result":None}
         state["requests"][request_id] = record
@@ -250,24 +358,30 @@ class Browser:
             endpoint = self._endpoint(generation)
         except ValueError:
             endpoint = None
-        if endpoint and record["phase"] == "prepare" and current["mode"] != mode:
+        if endpoint and record["phase"] != "closing" and endpoint.mode != mode:
+            if endpoint.mode == "unknown":
+                raise ValueError("BROWSER_MODE_PENDING: actual browser mode could not be verified; retry the same request_id")
             # Persist even session-only cookies BEFORE closing the same profile.
+            pid = self._browser_pid(endpoint,role)
             self._checkpoint(generation,endpoint)
             record["phase"] = "closing"
+            record["closing_pid"] = pid
             self._save_modes(state)
         if record["phase"] == "closing":
             if endpoint:
                 self._bridge({"role":role,"operation":"suspend_shared_browser","args":{},"endpoint":endpoint})
-            self._wait_closed(generation)
+            self._wait_closed(generation,record.get("closing_pid"))
             record["phase"] = "opening"
             self._save_modes(state)
         opened = self._open(generation,mode)
+        if mode == "visible" and purpose == "authentication":
+            opened.update(self._prepare_authentication(generation,role))
         # _open updates the actual mode; reload instead of overwriting it.
         state = self._mode_state()
         state["generations"][generation]["pending"] = None
-        result = {**opened,"browser_mode":mode,"request_id":request_id,"replayed":False}
+        result = {**opened,"request_id":request_id,"replayed":False}
         if mode == "visible":
-            result["window_activation"] = "The system browser may activate on launch; no explicit focus request is made."
+            result["window_activation"] = "The browser uses inactive target creation; no activation is requested."
         state["requests"][request_id]["result"] = result
         self._save_modes(state)
         return result
@@ -283,11 +397,19 @@ class Browser:
         state = self._mode_state()
         current = state["generations"].setdefault(generation,{"mode":"unknown","pending":None})
         if endpoint:
-            if current.get("ready") is False:
+            if endpoint.mode != mode:
+                raise ValueError("BROWSER_MODE_PENDING: requested browser mode was not verified; retry the same request_id")
+            current["mode"] = endpoint.mode
+            self._save_modes(state)
+            pid = self._browser_pid(endpoint) if mode == "visible" else None
+            if current.get("ready") is False or (mode == "visible" and self._visible_window_exists(pid) is False):
                 self._restore(generation,endpoint)
-            return {"opened":False,"account_scope":"shared","account_generation":generation,
-                    "browser_mode":current["mode"],
+            result = {"opened":False,"account_scope":"shared","account_generation":generation,
+                    "browser_mode":endpoint.mode,
                     "message":"Existing shared browser available to teacher and student tools"}
+            if mode == "visible":
+                result["window_verified"] = self._confirm_window(pid)
+            return result
         profile = self.accounts.profile(generation).resolve()
         profile.mkdir(parents=True, exist_ok=True)
         recovery = _sessions.SessionStore(self.data,generation).load()
@@ -298,8 +420,7 @@ class Browser:
             self.children[generation] = subprocess.Popen([self.browser_path(), "--remote-debugging-port=0",
                 "--remote-debugging-address=127.0.0.1", "--user-data-dir=" + str(profile),
                 "--no-first-run", "--no-default-browser-check", "--disable-session-crashed-bubble",
-                *(["--headless=new","--window-size=1440,1000"] if mode == "background" else []),
-                "about:blank"],
+                *(["--headless=new","--window-size=1440,1000","about:blank"] if mode == "background" else ["--no-startup-window"])],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
         for _ in range(80):
@@ -308,15 +429,48 @@ class Browser:
             except ValueError:
                 time.sleep(.1)
                 continue
+            if endpoint.mode != mode:
+                raise ValueError("BROWSER_MODE_PENDING: requested browser mode was not verified; retry the same request_id")
             self._restore(generation,endpoint,recovery)
-            return {"opened":True,"account_scope":"shared","account_generation":generation,
-                    "browser_mode":mode,"message":"Shared account browser ready; complete authentication in visible mode when required"}
+            result = {"opened":True,"account_scope":"shared","account_generation":generation,
+                    "browser_mode":endpoint.mode,"message":"Shared account browser ready; complete authentication in visible mode when required"}
+            if mode == "visible":
+                result["window_verified"] = self._confirm_window(self._browser_pid(endpoint))
+            return result
         raise ValueError("Isolated browser did not expose its loopback debugging endpoint")
+
+    def _prepare_authentication(self, generation, role):
+        return self._window_bridge(generation,role,"ensure_authentication_page",self._endpoint(generation),{})
+
+    def _window_bridge(self, generation, role, operation, endpoint, args):
+        request = {"role":role,"operation":operation,"args":args,"endpoint":endpoint,"browser_mode":endpoint.mode}
+        if endpoint.mode != "visible":
+            return self._bridge(request)
+        pid = self._browser_pid(endpoint,role)
+        state = self._mode_state()
+        current = state["generations"].setdefault(generation,{"mode":"visible","pending":None})
+        attempts = current.setdefault("inactive_windows",{})
+        previous = attempts.get(operation)
+        retry = bool(previous and previous["pid"] == pid)
+        key = previous["key"] if retry else uuid.uuid4().hex
+        attempts[operation] = {"key":key,"pid":pid}
+        self._save_modes(state)
+        request["args"] = {**args,"window_key":key,"window_retry":retry}
+        try:
+            result = self._bridge(request)
+        except ValueError as error:
+            if not str(error).startswith(("INACTIVE_BROWSER_WINDOW_UNAVAILABLE:","AUTHENTICATION_PAGE_RETRYABLE:")):
+                raise  # Unknown result: preserve the marker and original request.
+            attempts.pop(operation,None)  # Explicit protocol rejection or verified owned-target cleanup.
+            self._save_modes(state)
+            raise
+        attempts.pop(operation,None)
+        self._save_modes(state)
+        return result
 
     def _restore(self, generation, endpoint, recovery=None):
         recovery = recovery if recovery is not None else _sessions.SessionStore(self.data,generation).load()
-        self._bridge({"role":"student","operation":"restore_session",
-                      "args":{"session":recovery or {}},"endpoint":endpoint})
+        self._window_bridge(generation,"student","restore_session",endpoint,{"session":recovery or {}})
         state = self._mode_state()
         state["generations"][generation]["ready"] = True
         self._save_modes(state)
@@ -355,7 +509,7 @@ class Browser:
                 result["session_checkpoint_saved"] = True
             except (OSError,ValueError):
                 result["session_checkpoint_saved"] = False
-        return {**result,**details,"browser_running":True}
+        return {**result,**details,"browser_mode":getattr(endpoint,"mode","unknown"),"browser_running":True}
 
     def account_action(self, role, action, request_id):
         if role not in {"teacher","student"}:
@@ -385,8 +539,9 @@ class Browser:
             old_session.save({"cookies":[],"tabs":[]})  # Keep the receipt, revoke its recovery payload.
         if action == "relogin":
             result.update(self._open(record["generation"],"visible"))
+            result.update(self._prepare_authentication(record["generation"],role))
             result.update(login_state="login_required",interaction_required=True,login_tool="login",
-                          window_activation="The system browser may activate on launch; no explicit focus request is made.")
+                          window_activation="The browser uses inactive target creation; no activation is requested.")
         return self.accounts.finish(request_id,result)
 
     def call(self, role, operation, args):
@@ -394,7 +549,8 @@ class Browser:
         self.maintain_background()
         endpoint = self.endpoint(role)
         mode = self._mode_state()["generations"].get(generation,{})
-        request = {"role":role,"operation":operation,"args":args,"endpoint":endpoint,"browser_mode":mode.get("mode")}
+        request = {"role":role,"operation":operation,"args":args,"endpoint":endpoint,
+                   "browser_mode":getattr(endpoint,"mode",mode.get("mode"))}
         result = self._bridge(request)
         if isinstance(result,dict):
             result["account_generation"] = generation
@@ -430,6 +586,11 @@ class Browser:
                 "PAGE_RECOVERY_FAILED":"The shared background browser could not create a read page; check account_status and list_pages",
                 "BROWSER_CONNECTION_FAILED":"Could not connect to the owned browser; check account_status before retrying",
                 "BROWSER_CONTEXT_UNAVAILABLE":"The owned browser has no accessible shared context; check account_status",
+                "AUTHENTICATION_PAGE_NOT_READY":"Could not verify the official authentication page; check account_status and retry login",
+                "AUTHENTICATION_UNVERIFIED":"Background read did not verify the active account or a provider authentication challenge; no login window opened",
+                "INACTIVE_BROWSER_WINDOW_UNAVAILABLE":"Chrome or Edge did not verify inactive window creation; retry with a browser supporting inactive targets",
+                "INACTIVE_BROWSER_WINDOW_PENDING":"The original inactive window outcome is unverified; retry the same request_id to recover its existing target",
+                "AUTHENTICATION_PAGE_RETRYABLE":"Official authentication page could not be verified; retry the same request after the failed owned page was closed",
                 "RENDER_TIMEOUT":"Selected page rendering timed out; fonts or renderer may be pending, login expiry is not assumed",
                 "IMAGE_NOT_LOADED":"Observed image has not loaded; no image content was invented",
                 "IMAGE_FORMAT_UNSUPPORTED":"Source bytes are not a supported image; no potentially occluded page crop was substituted",

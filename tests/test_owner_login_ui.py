@@ -222,6 +222,25 @@ class OwnerLoginTests(unittest.TestCase):
         self.assertEqual(self.store.values['first-ssh'], self.old)
         self.assertEqual(self.store.saves, [])
 
+    def test_busy_login_receipt_does_not_recommend_manual_retry(self):
+        observed = {'state': 'unknown', 'error_code': 'COMMIT_OUTCOME_UNKNOWN', 'window_opened': True, 'updated': 123.5}
+        launch = Mock(return_value={'state': 'unknown', 'error_code': 'INTERACTION_STATE_BUSY',
+                                    'window_opened': False, 'window_requested': True,
+                                    'automatic_retry': False, 'last_observed': observed})
+        launcher = SimpleNamespace(launch=launch)
+        spec = SimpleNamespace(loader=Mock())
+        with patch.object(setup_ui.runtime, 'status', return_value={'prepared': True}), patch.object(setup_ui, 'Store', return_value=self.store), \
+                patch.object(importlib.util, 'spec_from_file_location', return_value=spec), patch.object(importlib.util, 'module_from_spec', return_value=launcher):
+            result = entry.login_request(self.home, 'first', 'stable-request', reauthenticate=True)
+        self.assertEqual(result['state'], 'unknown')
+        self.assertEqual(result['last_observed'], observed)
+        self.assertFalse(result['window_opened'])
+        self.assertFalse(result['automatic_retry'])
+        self.assertNotIn('manual_entry', result)
+        self.assertNotIn('manual_args', result)
+        self.assertEqual(self.store.values['first-ssh'], self.old)
+        self.assertEqual(self.store.saves, [])
+
     def test_known_auth_rejection_opens_exact_device_window_but_network_and_host_failures_do_not(self):
         error = ValueError('AUTHENTICATION_FAILED: saved credential retained; explicitly reauthenticate first')
         with patch.object(setup_ui.transport, 'ssh', side_effect=error), \

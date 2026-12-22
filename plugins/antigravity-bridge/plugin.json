@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "antigravity-bridge",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "description": "Official Antigravity CLI access: visual OAuth setup, shared files, messages, plugin management, quota checks and bounded sessions. Task scope is chosen by the user.",
   "author": {
     "name": "zhang-yj"

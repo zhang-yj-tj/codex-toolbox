@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "owner-ops",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Personal infrastructure operations with shared encrypted credentials, pinned SSH, router and paired proxy plans, and approved iframe maintenance.",
   "author": {
     "name": "zhang-yj"

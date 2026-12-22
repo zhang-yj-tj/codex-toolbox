@@ -49,7 +49,13 @@ def open_importer_login(home=None, request_id=None):
         if not isinstance(value,dict) or not isinstance(value.get('window_opened'),bool):
             return {**unavailable,'state':'unknown','error_code':'IMPORTER_LOGIN_RESPONSE_UNKNOWN'}
         keys={'state','window_opened','window_requested','interaction_id','configured','reused','error_code'}
-        return {**{key:value[key] for key in keys if key in value},
+        public={key:value[key] for key in keys if key in value}
+        if value.get('automatic_retry') is False:
+            public['automatic_retry']=False
+        observed=value.get('last_observed')
+        if value.get('error_code')=='INTERACTION_STATE_BUSY' and isinstance(observed,dict):
+            public['last_observed']={key:observed[key] for key in ('state','window_opened','updated','error_code') if key in observed}
+        return {**public,
                 'authentication_required':value.get('configured') is not True,'business_replayed':False,
                 'login_plugin':'plugin-importer'}
     except subprocess.TimeoutExpired:

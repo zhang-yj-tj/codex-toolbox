@@ -1,3 +1,13 @@
+# git-publisher 0.3.4：开放Issue维护审查
+
+Git 失败提供固定操作阶段、错误类别及退出码，不返回原始stderr、URL或凭据。真实Git失败分类和GitHub ref/API读取已验收；历史间歇网络故障根因未知，不据此触发重登或重试写操作。共享登录校验移出注册表锁，保留未知提交与带时间戳的最后观察，避免重复开窗。
+
+检查最终运行入口、修改后的脚本/桥接和相关测试，并逐项复核下方既有完整断点表。官方认证、明确任务范围、凭据保护、未知写入不重放及宿主强制机制均保留；本次只有传输、进程或登录状态的技术修复，没有新增、删除或尚未决定的人工审批断点。依据为所有者本次修复全部开放Issue及既有授权、静默启动和幂等约定。运行Skill继续允许自动选择。
+
+仓库根AGENTS.md与docs/templates/AGENTS.md分别复核：无需变更。现有能力触发、协作、文件和账号权限规则继续适用；此次不改变使用范围或人工决定，只修实现与诊断。没有自动应用本机全局指令。实际验收和限制记录于本包VALIDATION.json；历史验证不冒充本版新验收。
+
+## 既有完整审查与决定
+
 # git-publisher 0.3.3：首装及业务认证的本机交互
 
 重新审阅 manifest、MCP、运行 Skill、引用、`main.py` 的 stdio/JSON CLI、`publisher/ui.py`、`background_ui.py`、包内 `interaction_launcher.py`、共享导入器登录适配、当前 `publisher/state.py`；核对原 engine/marketplace/forge/remote/policy 调用边界与实际回执。依据所有者本次明确要求，首装通过工具库管理器实际调用 `login`。已存在有效身份时通过对应 Provider 验证并直接复用，不要求用户重复输入；显式新增账号或真实授权业务缺失/Token 认证明确被拒绝时使用经核验的后台轻量遮罩窗。固定市场共享 Gogs 凭据缺失或 Basic 验证明确拒绝时交给验证安装的 plugin-importer 登录入口，原共享密码文件格式与引用继续复用。若配套入口不可用，返回真实限制及手工入口。`accounts(probe=true)` 等普通状态查询仍保持安静。

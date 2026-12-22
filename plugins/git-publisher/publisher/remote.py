@@ -109,12 +109,39 @@ class Client:
         return 'description-and-readme'
     def git_url(self,owner,name):return self.origin+'/'+quote(slug(owner))+'/'+quote(slug(name))+'.git'
 
+def _git_stage(args):
+    # Some callers prepend fixed, per-invocation Git configuration options.
+    while args[:1] == ('-c',) and len(args) >= 3:
+        args = args[2:]
+    command = args[0] if args else ''
+    if command == 'push':
+        return 'push-dry-run' if '--dry-run' in args else 'push'
+    return command if command in ('ls-remote', 'fetch') else 'local'
+
+def _git_category(stderr):
+    # Git/curl messages can contain URLs, authorization data and attacker-
+    # controlled remote text. Classify bounded bytes, never return their text.
+    message = (stderr or b'')[-65536:].lower()
+    patterns = (
+        ('DNS', rb'could not resolve host|could not resolve proxy|name or service not known|no such host is known'),
+        ('PROXY', rb'proxy authentication required|proxy connect aborted|connect tunnel failed|returned error: 407\b'),
+        ('TLS', rb'ssl certificate|certificate verification|ssl connect|schannel|tls connect|tls handshake|certificate problem'),
+        ('AUTHENTICATION', rb'authentication failed|could not read username|terminal prompts disabled|returned error: 401\b'),
+        ('PERMISSION', rb'permission denied|access denied|returned error: 403\b'),
+        ('TIMEOUT', rb'timed out|timeout was reached|operation too slow'),
+        ('CONNECTION', rb'failed to connect|could not connect|connection reset|connection was reset|recv failure|send failure|empty reply|connection refused'),
+        ('PROTOCOL', rb'http/2|http2|rpc failed|unexpected disconnect|invalid packet|bad line length|early eof'),
+        ('REMOTE_REJECTED', rb'non-fast-forward|remote rejected|failed to push some refs'),
+        ('HTTP', rb'returned error: [45][0-9]{2}\b'),
+    )
+    return next((category for category, pattern in patterns if re.search(pattern, message)), 'UNCLASSIFIED')
+
 def git(repo,*args,account=None,remote=None,timeout=60,input_data=None,index=None,anonymous=False):
     executable=shutil.which('git')
     if not executable:raise ValueError('GIT_REQUIRED: install Git for Windows; no browser fallback')
     if anonymous and account:raise ValueError('Anonymous Git cannot carry saved credentials')
     env={k:v for k,v in os.environ.items() if not k.upper().startswith(('GIT_','GCM_','GH_','GITHUB_'))}
-    env.update(GIT_CONFIG_NOSYSTEM='1',GIT_CONFIG_GLOBAL=os.devnull,GIT_TERMINAL_PROMPT='0',GCM_INTERACTIVE='Never',GIT_ASKPASS=os.devnull)
+    env.update(GIT_CONFIG_NOSYSTEM='1',GIT_CONFIG_GLOBAL=os.devnull,GIT_TERMINAL_PROMPT='0',GCM_INTERACTIVE='Never',GIT_ASKPASS=os.devnull,LC_ALL='C')
     configs=[('credential.helper',''),('http.followRedirects','false'),('core.fsmonitor','false'),('core.autocrlf','false'),('commit.gpgsign','false'),('core.logAllRefUpdates','false'),('gc.auto','0')]
     if index:env['GIT_INDEX_FILE']=str(Path(index).resolve())
     if account:
@@ -130,10 +157,18 @@ def git(repo,*args,account=None,remote=None,timeout=60,input_data=None,index=Non
             # Git credential helper disabled. Isolate only this child process.
             env.update(HOME=hooks,USERPROFILE=hooks,NETRC=str(Path(hooks)/'empty-netrc'))
         argv=[executable,'-c','safe.directory='+Path(repo).resolve().as_posix(),'-c','core.hooksPath='+hooks,*args]
+        stage = _git_stage(args)
         try:result=subprocess.run(argv,cwd=repo,env=env,capture_output=True,input=input_data,timeout=timeout,
                                   creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
-        except subprocess.TimeoutExpired:raise ValueError('GIT_TIMEOUT: read the target ref before retrying; the push may have succeeded') from None
-    if result.returncode:raise ValueError('GIT_FAILED: check network, permission, or conflicting remote commits; no force push or browser fallback')
+        except subprocess.TimeoutExpired:
+            guidance = '; read the target ref before retrying because the push may have succeeded' if stage == 'push' else ''
+            raise ValueError(f'GIT_TIMEOUT: stage={stage}; category=TIMEOUT{guidance}') from None
+        except OSError:
+            raise ValueError(f'GIT_FAILED: stage={stage}; category=PROCESS_START') from None
+    if result.returncode:
+        category = _git_category(result.stderr) if stage != 'local' else 'UNCLASSIFIED'
+        guidance = '; read the target ref before retrying; no force push or browser fallback' if stage == 'push' else ''
+        raise ValueError(f'GIT_FAILED: stage={stage}; category={category}; exit_code={result.returncode}{guidance}')
     return result.stdout
 
 class Transport:

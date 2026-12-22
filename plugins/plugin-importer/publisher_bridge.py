@@ -13,8 +13,14 @@ class PublisherAuthenticationRequired(ValueError):
         super().__init__(code)
         incoming=value.get('login') if isinstance(value.get('login'),dict) else {}
         fields={'state','window_opened','window_requested','interaction_id','error_code','configured','reused','signed_in','login_plugin','authentication_required','business_replayed'}
+        public={key:incoming[key] for key in fields if key in incoming}
+        if incoming.get('automatic_retry') is False:
+            public['automatic_retry']=False
+        observed=incoming.get('last_observed')
+        if incoming.get('error_code')=='INTERACTION_STATE_BUSY' and isinstance(observed,dict):
+            public['last_observed']={key:observed[key] for key in ('state','window_opened','updated','error_code') if key in observed}
         self.result={'state':'authentication_required','error':code,
-                     'login':{key:incoming[key] for key in fields if key in incoming},
+                     'login':public,
                      'operation_replayed':False,
                      'operation_state':value.get('operation_state','inspect_existing_receipt')}
 
