@@ -670,6 +670,43 @@ class ArtifactTests(unittest.TestCase):
             for name in ["../outside", "/outside", "C:/outside", "a\\b"]:
                 with self.subTest(name=name), self.assertRaises(ToolboxError): inside(root, name)
 
+    def test_managed_root_alias_uses_directory_identity(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            root = base / "redirected-root"
+            root.mkdir()
+            child = root / "packages" / "item"
+            child.parent.mkdir()
+            child.write_text("fixture", encoding="utf-8")
+            outside = base / "outside"
+            outside.mkdir()
+            fake_alias = base / "alias-root"
+            original_resolve = Path.resolve
+            original_samefile = os.path.samefile
+
+            def simulated_resolve(path, *args, **kwargs):
+                if path == fake_alias / "untrusted":
+                    return outside
+                if path.is_relative_to(fake_alias):
+                    return original_resolve(root / path.relative_to(fake_alias), *args, **kwargs)
+                result = original_resolve(path, *args, **kwargs)
+                if result == root:
+                    return fake_alias
+                return result
+
+            def simulated_samefile(left, right):
+                if Path(left) == fake_alias:
+                    return original_samefile(root, right)
+                return original_samefile(left, right)
+
+            with patch.object(Path, "resolve", simulated_resolve), patch(
+                "toolbox.storage.os.path.samefile", side_effect=simulated_samefile
+            ):
+                self.assertEqual(inside(root, "packages/item"), child)
+                self.assertEqual(inside(root, "packages/new"), child.parent / "new")
+                with self.assertRaises(ToolboxError):
+                    inside(root, "untrusted")
+
     def test_zip_traversal_link_reserved_name_and_duplicates(self):
         for names in [["../outside"], ["CON.txt"], ["name", "NAME"], ["a/file", "a/./file"], ["trailing. "], ["link"]]:
             with self.subTest(names=names), tempfile.TemporaryDirectory() as root:

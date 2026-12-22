@@ -41,9 +41,20 @@ def inside(root, relative):
     if part.is_absolute() or ".." in part.parts:
         raise ToolboxError("Path escapes its managed root")
     target = root.joinpath(*part.parts).resolve()
-    if not target.is_relative_to(root) or target == root:
+    if target == root:
         raise ToolboxError("Path escapes its managed root")
-    return target
+    if target.is_relative_to(root):
+        return target
+    # Windows app-container redirection can resolve a child to its physical
+    # LocalCache path while leaving the root spelled as its redirected alias.
+    # Compare directory identities instead of trusting either path spelling.
+    for parent in target.parents:
+        try:
+            if os.path.samefile(root, parent):
+                return target
+        except OSError:
+            continue
+    raise ToolboxError("Path escapes its managed root")
 
 
 def read_json(path, default=None):
