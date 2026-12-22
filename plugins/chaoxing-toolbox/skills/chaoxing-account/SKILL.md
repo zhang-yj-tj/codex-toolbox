@@ -7,6 +7,14 @@ description: Manage the single shared Chaoxing/Xuexitong account used by teacher
 
 本包全部超星组件共用 chaoxing-browser 的同一账号会话。教师/学生 MCP 是操作范围不同的入口，不是两套登录；任一端登录一次，另一端直接复用。自动选择本 Skill 不授权自动退出或切换账号。
 
+## 官方站点与登录来源
+
+支持 `chaoxing.com` 与 `xuexitong.com` 两个官方域族（服务0.4.6+，`health.official_site_families` 列出两者）。用户登录其中一站，不代表另一域已经认证；先核对实际页面和账号会话，课程入口沿用实际已认证站点。Cookie 保持其原域，不改域复制，也不把旧域没有 UID 当作用户没有登录。确认问题时分别说明浏览器来源快照、目标域、真实课程读取结果，不能只报总 Cookie 数。
+
+同一官方主域下，账号身份按去重后的真实 UID 归组，不把子域、UID 别名/大小写重复或各子域 Token 的差异当作多个登录。当前明确页面的身份不因另一官方主域增删 Cookie 而改变；两个主域的凭据不强行合并或改域。发现同一主域存在多个真实 UID 时返回 `SESSION_UID_CONFLICT`，保留资料并核对账号，不自动退出、重登或掩盖冲突。Cookie 分区和实际访问范围继续由浏览器执行，分组不替代业务认证。
+
+用户明确要求复用选定浏览器登录时，可在该授权范围内使用已有浏览器插件的官方扩展快照；只转交当前任务需要的官方站点凭据，保留其他站点隔离。不读取日常浏览器 Cookie/密码数据库，不要求用户在聊天粘贴凭据；没有受支持的导入入口就准确说明能力边界，不编造 MCP 工具。普通登录仍使用下方统一账号入口，不自动接管任意浏览器或旧角色配置。
+
 ## 状态与首次使用
 
 1. 使用当前可用的 chaoxing-teacher 或 chaoxing-student MCP 调用 health，再调用 account_status。服务需 0.4.4+、health.page_resources=true、source_images=true、native_teacher_review=true、quiet_browser=true 与 empty_page_recovery=true，health.account_scope 必须为 shared、background_browser 与 automatic_background 均为 true；旧服务不支持时由管理器按已授权更新任务更新并重启。

@@ -248,7 +248,8 @@ if(readCount!==1)throw Error('cookies were read for a non-loopback pairing');con
             result = subprocess.run([sys.executable, '-B', str(PLUGIN / 'main.py'), '--home', str(home), '--stdio'], input='\n'.join(json.dumps(m) for m in messages) + '\n', capture_output=True, text=True, timeout=10, encoding='utf-8')
             self.assertEqual(result.returncode, 0, result.stderr)
             rows = {r['id']: r['result'] for r in map(json.loads, result.stdout.splitlines())}
-            self.assertEqual(len(rows[2]['tools']), 34)
+            self.assertEqual(len(rows[2]['tools']), 35)
+            self.assertIn('cookie_scope', {tool['name'] for tool in rows[2]['tools']})
             expected = json.loads((PLUGIN / 'plugin.json').read_text(encoding='utf-8'))['version']
             self.assertEqual(json.loads(rows[3]['content'][0]['text'])['version'], expected)
             self.assertEqual(rows[1]['serverInfo']['version'], expected)

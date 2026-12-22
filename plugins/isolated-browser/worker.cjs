@@ -6,6 +6,8 @@ const crypto = require('crypto');
 const http = require('http');
 const https = require('https');
 const readline = require('readline');
+const {isIP}=require('net');
+const {domainToASCII}=require('url');
 const {pipeline} = require('stream/promises');
 const {chromium} = require(process.argv[2]);
 const media=require('./media.cjs');
@@ -16,6 +18,7 @@ const PYTHON=process.argv[5],FFMPEG=process.argv[6]||null;
 const sessions = new Map();
 const creations = new Map();
 const tickets = new Map();
+let suffixRules;
 let pendingCreates=0;
 const id = () => crypto.randomBytes(16).toString('hex');
 const hash = v => crypto.createHash('sha256').update(JSON.stringify(v)).digest('hex');
@@ -57,7 +60,9 @@ async function importCookies(context, rows, snapshot) {
     received_count:snapshot.received_cookie_count,
     snapshot_valid_count:rows.length,
     snapshot_skipped_counts:snapshot.skipped_cookie_counts,
-    imported_count:0,expired_count:0,duplicate_count:0,browser_rejected_count:0,browser_adjusted_count:0
+    imported_count:0,expired_count:0,duplicate_count:0,browser_rejected_count:0,browser_adjusted_count:0,
+    scope_verified_count:0,scope_verified_host_only_count:0,scope_verified_domain_count:0,
+    scope_verified_partitioned_count:0,scope_verified_unpartitioned_count:0
   };
   const candidates=new Map(),now=Date.now()/1000;
   for(const r of rows){
@@ -99,13 +104,117 @@ async function importCookies(context, rows, snapshot) {
        (c.sameSite&&got.sameSite!==c.sameSite)||
        Math.abs(got.expires-(c.expires??-1))>1){
       diagnostics.browser_adjusted_count++;
-    }else diagnostics.imported_count++;
+    }else{
+      // The readback identity includes the exact domain (with host-only marker),
+      // path, and partition key including its cross-site ancestor flag.
+      diagnostics.imported_count++;
+      diagnostics.scope_verified_count++;
+      diagnostics[c.domain.startsWith('.')?'scope_verified_domain_count':'scope_verified_host_only_count']++;
+      diagnostics[c.partitionKey?'scope_verified_partitioned_count':'scope_verified_unpartitioned_count']++;
+    }
   }
   diagnostics.browser_rejected_count=missing;
   diagnostics.state=diagnostics.received_count===0?'empty_snapshot':
     diagnostics.imported_count===diagnostics.received_count?'complete':
     diagnostics.imported_count?'partial':'no_cookies_imported';
   return diagnostics;
+}
+function cookieHostScope(cookie, hostname) {
+  const domain=cookie.domain.toLowerCase();
+  if(!domain.startsWith('.'))return domain===hostname?'exact_host_only':null;
+  if(domain.slice(1)===hostname)return 'exact_domain';
+  return hostname.endsWith(domain)?'parent_domain':null;
+}
+function publicSuffixRules() {
+  if(suffixRules)return suffixRules;
+  const exact=new Set(),wildcard=new Set(),exception=new Set();
+  try{
+    const vendor=path.join(__dirname,'vendor');
+    const meta=JSON.parse(fs.readFileSync(path.join(vendor,'public-suffix.json'),'utf8'));
+    const data=fs.readFileSync(path.join(vendor,'public-suffix-list.txt'));
+    if(data.length!==meta.bytes||crypto.createHash('sha256').update(data).digest('hex')!==meta.sha256)throw Error('Public suffix digest mismatch');
+    for(const line of data.toString('utf8').split(/\r?\n/)){
+      const rule=line.trim();
+      if(!rule||rule.startsWith('//'))continue;
+      const target=rule.startsWith('!')?exception:rule.startsWith('*.')?wildcard:exact;
+      const domain=domainToASCII(rule.replace(/^(?:!|\*\.)/,'')).toLowerCase();
+      if(!domain)throw Error('Invalid public suffix');
+      target.add(domain);
+    }
+    if(!exact.has('com')||!exact.has('co.uk')||!wildcard.size||!exception.size)throw Error('Incomplete public suffix list');
+  }catch{throw Error('COOKIE_SCOPE_PSL_UNAVAILABLE');}
+  suffixRules={exact,wildcard,exception};
+  return suffixRules;
+}
+function mainDomain(domain, rules) {
+  const raw=domain.replace(/^\./,'').replace(/\.$/,'').toLowerCase();
+  if(isIP(raw.replace(/^\[|\]$/g,'')))return raw;
+  const normalized=domainToASCII(raw).toLowerCase();
+  if(!normalized)return raw;
+  const labels=normalized.split('.');
+  let suffixLength=1;
+  // The PSL's default rule is '*'; exceptions take priority over exact and wildcard matches.
+  for(let index=0;index<labels.length;index++){
+    const suffix=labels.slice(index).join('.'),length=labels.length-index;
+    if(rules.exception.has(suffix))return suffix;
+    if(rules.exact.has(suffix))suffixLength=Math.max(suffixLength,length);
+    if(index>0&&rules.wildcard.has(suffix))suffixLength=Math.max(suffixLength,length+1);
+  }
+  return labels.slice(-Math.min(labels.length,suffixLength+1)).join('.');
+}
+function cookiePathMatches(cookiePath, requestPath) {
+  return requestPath===cookiePath || (requestPath.startsWith(cookiePath) &&
+    (cookiePath.endsWith('/') || requestPath[cookiePath.length]==='/'));
+}
+async function cookieScope(s, p) {
+  const page=pageOf(s,p),currentUrl=page.url();
+  let url;
+  try{url=webUrl(currentUrl);}catch{throw Error('COOKIE_SCOPE_HTTP_PAGE_REQUIRED');}
+  let all, forUrl;
+  try{[all,forUrl]=await Promise.all([s.context.cookies(),s.context.cookies([url.href])]);}
+  catch{throw Error('COOKIE_SCOPE_READ_FAILED');}
+  if(page.isClosed()||page.url()!==currentUrl)throw Error('COOKIE_SCOPE_PAGE_CHANGED');
+  const hostname=url.hostname.toLowerCase();
+  const rules=publicSuffixRules(),main=mainDomain(hostname,rules),groups=new Map();
+  const actual=new Map(forUrl.map(cookie=>[cookieIdentity(cookie),cookie]));
+  const localHost=hostname==='localhost'||hostname.endsWith('.localhost')||hostname==='[::1]'||/^127\.\d+\.\d+\.\d+$/.test(hostname);
+  const result={hostname,main_domain:main,main_domain_cookie_count:0,main_domain_other_host_count:0,
+    host_match_count:0,url_match_count:forUrl.length,
+    host_scope:{exact_host_only:0,exact_domain:0,parent_domain:0},
+    url_scope:{exact_host_only:0,exact_domain:0,parent_domain:0},
+    host_match_without_url_count:0,path_excluded_count:0,secure_excluded_count:0,
+    other_url_excluded_count:0,partitioned_host_match_count:0,partitioned_url_match_count:0,
+    partitioned_url_excluded_count:0,partition_transport_verified:false};
+  for(const cookie of all){
+    const scope=cookieHostScope(cookie,hostname);
+    if(!groups.has(cookie.domain))groups.set(cookie.domain,mainDomain(cookie.domain,rules));
+    if(groups.get(cookie.domain)===main){
+      result.main_domain_cookie_count++;
+      if(!scope)result.main_domain_other_host_count++;
+    }
+    if(!scope)continue;
+    result.host_match_count++;
+    result.host_scope[scope]++;
+    const partitioned=!!cookie.partitionKey;
+    if(partitioned)result.partitioned_host_match_count++;
+    const key=cookieIdentity(cookie),got=actual.get(key);
+    if(got){
+      if(got.value!==cookie.value)throw Error('COOKIE_SCOPE_CHANGED_RETRY');
+      actual.delete(key);
+      result.url_scope[scope]++;
+      if(partitioned)result.partitioned_url_match_count++;
+      continue;
+    }
+    result.host_match_without_url_count++;
+    if(partitioned)result.partitioned_url_excluded_count++;
+    const pathMismatch=!cookiePathMatches(cookie.path,url.pathname);
+    const secureMismatch=cookie.secure&&url.protocol!=='https:'&&!localHost;
+    if(pathMismatch)result.path_excluded_count++;
+    if(secureMismatch)result.secure_excluded_count++;
+    if(!pathMismatch&&!secureMismatch)result.other_url_excluded_count++;
+  }
+  if(actual.size)throw Error('COOKIE_SCOPE_CHANGED_RETRY');
+  return result;
 }
 function attachPage(s, page) {
   if(s.attachments.has(page))return s.attachments.get(page);
@@ -315,6 +424,7 @@ async function call(name,p){
   if(name==='media_streams')return media.inspect(s,PYTHON,p);
   if(name==='list_addons')return addons.list(s);
   if(name==='session_status')return {...summary(s),cookie_snapshot_time:s.cookieSnapshotTime,cookie_import:s.cookieImport||null,downloads:[...s.downloads.values()].map(({abort,...v})=>redact(v)),capture:{requests:s.requests.size,dropped:s.droppedRequests,body_bytes:s.bodyBytes,body_limit_bytes:s.bodyLimit},pending_dialogs:[...s.dialogs].map(([page_id,d])=>({page_id,type:d.type(),message:redact(d.message())}))};
+  if(name==='cookie_scope')return cookieScope(s,p);
   if(name==='network'){
       if(p.network_id){const e=s.requests.get(p.network_id);if(!e)throw Error('REQUEST_NOT_OWNED');const value={...e.row,body_base64:e.body?.toString('base64')};return p.raw?{private_capture:value}:redact({...e.row,body_preview:e.body?.subarray(0,12000).toString('utf8')});}
     const start=p.offset||0;return {requests:[...s.requests.values()].slice(start,start+100).map(e=>redact(e.row)),total:s.requests.size,offset:start,dropped:s.droppedRequests,log:path.join(s.dir,'network.jsonl')};

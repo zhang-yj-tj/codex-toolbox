@@ -11,12 +11,15 @@ class BridgeError extends Error {
 }
 const transientFrame = error => /Execution context was destroyed|Frame was detached|frame has been detached|Cannot find context/i.test(String(error?.message));
 async function bounded(promise,ms,code){let timer;try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new BridgeError(code,'Native response did not complete within its read limit')),ms);})]);}finally{clearTimeout(timer);}}
-function loginPage(page) {
+function authenticationURL(raw, pattern) {
   try {
-    const url = new URL(page.url());
-    return /^(?:passport2?|sso)\./.test(url.hostname) && /login|fanyalogin/i.test(url.pathname);
+    if (!allowed(raw)) return false;
+    const url = new URL(raw);
+    const labels=url.hostname.split('.').slice(0,-2);
+    return labels.some(label=>/^(?:passport2?|sso)$/i.test(label)) && pattern.test(url.pathname);
   } catch { return false; }
 }
+function loginPage(page) { return authenticationURL(page.url(),/login|fanyalogin/i); }
 async function humanAuthentication(page, conservative = true) {
   if (!page) return false;
   try {
@@ -38,10 +41,7 @@ async function humanAuthentication(page, conservative = true) {
       }
       if (!visible) continue;
       const raw = frame.url();
-      if (allowed(raw)) {
-        const url = new URL(raw);
-        if (/^(?:passport2?|sso)\./.test(url.hostname) && /login|verify|captcha|auth|check/i.test(url.pathname)) return true;
-      }
+      if (authenticationURL(raw,/login|verify|captcha|auth|check/i)) return true;
       if (await frame.evaluate(() => [...document.querySelectorAll(
         'input[type="password"],input[autocomplete="one-time-code"],input[name*="captcha" i],input[name*="verifycode" i],input[name*="verification" i]'
       )].some(el => !!el.getClientRects().length && getComputedStyle(el).visibility === 'visible' &&
@@ -56,9 +56,11 @@ async function humanAuthentication(page, conservative = true) {
   }
 }
 async function verifyAuthentication(context) {
+  const pages=context.pages().filter(page=>allowed(page.url()));
+  const family=await preferredFamily(context,(await selectPage(pages,context)).page,pages);
   const page = await context.newPage();
   try {
-    const response = await page.goto('https://i.chaoxing.com/base?t=course',{waitUntil:'domcontentloaded',timeout:15000});
+    const response = await page.goto(courseURL(family),{waitUntil:'domcontentloaded',timeout:15000});
     if (!allowed(page.url()) || (response && response.status() >= 400)) throw new Error('Account verification page unavailable');
     const deadline = Date.now() + 6000;
     while (Date.now() < deadline) {
@@ -66,10 +68,16 @@ async function verifyAuthentication(context) {
         return {login_state:'login_required',human_input_required:true,authenticated_page_ready:false};
       }
       const details = await accountDetails(context,[page]);
+      if (details.account_identity_conflict) throw new BridgeError('SESSION_UID_CONFLICT','Multiple different UID values in the selected official site family');
       if (details.authenticated_page_ready) return details;
       await new Promise(resolve => setTimeout(resolve,200));
     }
-  } catch {}
+  } catch(error) {
+    if(error.code==='SESSION_UID_CONFLICT') {
+      await page.close().catch(()=>{});
+      throw error;
+    }
+  }
   await page.close().catch(() => {});  // Only the unsuccessful background read we created.
   throw new BridgeError('AUTHENTICATION_UNVERIFIED','Background account verification did not establish a valid course page or authentication challenge');
 }
@@ -101,12 +109,24 @@ async function selectPage(pages, context) {
   if (pages.length === 1) return {page:pages[0],ambiguous:false};
   return {page:null,ambiguous:pages.length > 1};
 }
-function allowed(raw) {
-  try {
-    const u = new URL(raw);
-    return u.protocol === 'https:' && !u.username && !u.password &&
-      (u.hostname === 'chaoxing.com' || u.hostname.endsWith('.chaoxing.com')) && (!u.port || u.port === '443');
-  } catch { return false; }
+const allowed=readers.owned;
+const familyOf=raw=>allowed(raw)?readers.platformFamily(new URL(raw).hostname):null;
+const courseURL=(family,folder=false)=>'https://i.'+family+'/base?t=course'+(folder?'&folder=0':'');
+async function preferredFamily(context,page,pages=[],explicit=false) {
+  const bound=page&&familyOf(page.url());
+  const cookies=await context.cookies();
+  const uidFamilies=new Set(readers.uidCookies(cookies).map(cookie=>readers.platformFamily(cookie.domain)));
+  const choose=family=>{
+    if(readers.accountIdentity(cookies,family).conflict)throw new BridgeError('SESSION_UID_CONFLICT','Multiple different UID values in the selected official site family');
+    return family;
+  };
+  if (bound&&(explicit||!uidFamilies.size||uidFamilies.has(bound))) return choose(bound);
+  if (uidFamilies.size===1) return choose([...uidFamilies][0]);
+  if (bound) return choose(bound);
+  const pageFamilies=new Set(pages.map(p=>familyOf(p.url())).filter(Boolean));
+  if (pageFamilies.size===1) return choose([...pageFamilies][0]);
+  if (uidFamilies.size>1||pageFamilies.size>1) throw new BridgeError('PAGE_SELECTION_REQUIRED','Multiple official site families are available; select an owned page before navigating');
+  return 'chaoxing.com';
 }
 function readURL(raw) {
   if (!allowed(raw)) return false;
@@ -116,23 +136,30 @@ function readURL(raw) {
   if (/^\/mooc2-ans\/work\/library\/(?:view-work|review-work)\/?$/.test(u.pathname)) return true;
   return /^\/(?:base|course\/isNewCourse|visit\/stucoursemiddle|mycourse\/|mooc2-ans\/(?:visit\/|mycourse\/|coursedata\/)|mooc2\/work\/|work\/|workmark\/)/.test(u.pathname);
 }
-async function session(context) {
-  const cookies = (await context.cookies()).filter(c => /^_?uid$/i.test(c.name) && /(^|\.)chaoxing\.com$/i.test(c.domain));
-  // Public tool results contain only this fingerprint. Private recovery stays
-  // inside the local service and is sealed before being persisted.
-  return cookies.length ? hash(cookies.map(c => [c.domain, c.name, c.value]).sort()) : null;
-}
+// Session and resource identities use exactly the same page-family binding.
+const session=(context,page)=>readers.pageSession(page,context);
 async function accountDetails(context,pages) {
   const selected = await selectPage(pages,context);
   const current = selected.page;
-  const present = !!await session(context);
+  const cookies=await context.cookies();
+  const uidFamilies = new Set(readers.uidCookies(cookies).map(cookie=>readers.platformFamily(cookie.domain)));
+  const identities=new Map([...uidFamilies].map(family=>[family,readers.accountIdentity(cookies,family)]));
+  const conflictingFamilies=[...identities].filter(([,identity])=>identity.conflict).map(([family])=>family).sort();
+  const pageFamilies=new Set(pages.map(page=>familyOf(page.url())).filter(Boolean));
+  const activeFamily=(current&&familyOf(current.url()))||
+    (uidFamilies.size===1?[...uidFamilies][0]:pageFamilies.size===1?[...pageFamilies][0]:null);
+  const currentIdentity=identities.get(activeFamily)||
+    (uidFamilies.size===1?identities.values().next().value:null);
+  const identityConflict=!!currentIdentity?.conflict;
+  const present = uidFamilies.size>0;
   const authentication = await Promise.all(pages.map(page => humanAuthentication(page)));
   const authenticationTab = authentication.some(Boolean);
   const humanInput = !present || (selected.ambiguous ? authenticationTab : !!authentication[pages.indexOf(current)]);
-  const verifiedPages = selected.ambiguous ? pages : current ? [current] : [];
-  const authenticatedPage = present && !authenticationTab && (await Promise.all(verifiedPages.map(async page => {
+  const verifiedPages = selected.ambiguous ? pages.filter(page=>familyOf(page.url())===activeFamily) : current ? [current] : [];
+  const authenticatedPage = present && (await Promise.all(verifiedPages.map(async page => {
     try {
-      if (!readURL(page.url())) return false;
+      const family=familyOf(page.url());
+      if (!readURL(page.url())||!identities.get(family)?.session||pages.some((p,index)=>authentication[index]&&familyOf(p.url())===family)) return false;
       const documentReady = await page.evaluate(() => location.protocol === 'https:' &&
         document.readyState !== 'loading' && !!document.body?.innerText.trim());
       return documentReady && await readViewReady(page,'courses');
@@ -143,9 +170,13 @@ async function accountDetails(context,pages) {
     page_selection_required:selected.ambiguous && present && !humanInput,
     page_recovery_required:pages.length === 0 && present,
     authentication_tab_present:authenticationTab,
+    authentication_family_mismatch:uidFamilies.size===1&&authenticationTab&&
+      !pages.some((p,index)=>authentication[index]&&uidFamilies.has(familyOf(p.url()))),
+    account_identity_conflict:identityConflict,
+    conflicting_site_families:conflictingFamilies,
     authenticated_page_ready:authenticatedPage,
     human_input_required:humanInput,
-    login_state:present && !humanInput ? 'session_present' : 'login_required'};
+    login_state:identityConflict?'identity_conflict':present && !humanInput ? 'session_present' : 'login_required'};
 }
 async function inactivePage(browser,context,args) {
   if (!/^[a-f0-9]{32}$/.test(args.window_key || '')) throw new BridgeError('INACTIVE_BROWSER_WINDOW_UNAVAILABLE','Missing stable owned window key');
@@ -200,8 +231,16 @@ async function navigationPage(context, pages, request) {
   if (request.operation === 'browse') validateBrowse(request.role,args);
   const selected = Object.hasOwn(args,'page_id') ? {page:await readers.selectById(pages,args.page_id),ambiguous:false} : await selectPage(pages,context);
   if (selected.ambiguous) throw new BridgeError('PAGE_SELECTION_REQUIRED','List owned pages and pass its page_id; no operation was dispatched');
-  if (selected.page) return selected.page;
-  if (!await session(context)) throw new BridgeError('LOGIN_REQUIRED','No shared Chaoxing session was detected');
+  if (selected.page) {
+    // A stale login tab in the other official family must not block an
+    // authenticated, explicitly unbound course-list read in the background.
+    if (request.browser_mode==='background'&&request.operation==='browse'&&args.view==='courses'&&!args.url&&!args.page_id&&
+        !readURL(selected.page.url())&&familyOf(selected.page.url())!==await preferredFamily(context,selected.page,pages)) {
+      return context.newPage();
+    }
+    return selected.page;
+  }
+  if (!readers.uidCookies(await context.cookies()).length) throw new BridgeError('LOGIN_REQUIRED','No shared Chaoxing session was detected');
   // Only an explicit read navigation has a destination on an empty browser.
   // Do not guess a page for inspect, resources, existing plans or a manual UI.
   if (request.browser_mode !== 'background' || request.operation !== 'browse' || !(args.url || args.view === 'courses')) {
@@ -321,9 +360,9 @@ async function inspectOnce(page, context, role) {
       JSON.stringify(originalURLs) !== JSON.stringify(page.frames().map(frame => frame.url()))) {
     throw new BridgeError('PAGE_NOT_READY', 'Frames changed while reading; no write was attempted');
   }
-  const identity = await session(context);
+  const identity = await session(context,page);
   const result = {url: page.url(), page_id:await readers.pageId(page), role, session: identity, frames,
-    resources:readers.publicResources(await readers.resources(page,role))};
+    resources:readers.publicResources(await readers.resources(page,role,identity))};
   // Exclude signed URLs and navigation text that can include unrelated dynamic notices.
   // Include visible text and exact writable/action structure: stale evidence must fail closed.
   result.fingerprint = hash({url: result.url, page_id:result.page_id, session: identity,
@@ -400,14 +439,17 @@ async function browse(page, role, args) {
     await gotoReadPage(page,args.url);
   }
   if (args.view === 'courses') {
-    if (new URL(page.url()).hostname !== 'i.chaoxing.com') {
-      await gotoReadPage(page,'https://i.chaoxing.com/base?t=course&folder=0');
+    const family=await preferredFamily(page.context(),page,[],!!(args.url||args.page_id));
+    if (familyOf(page.url())===family&&await readViewReady(page,'courses')) return;
+    const currentURL=new URL(page.url());
+    if (currentURL.hostname !== 'i.'+family && !(familyOf(page.url())===family&&currentURL.pathname==='/base')) {
+      await gotoReadPage(page,courseURL(family,true));
     }
     if (loginPage(page)) throw new BridgeError('LOGIN_REQUIRED', 'Course navigation reached a login page; complete login in the role browser');
     if (await readViewReady(page,'courses')) return;
     let clicked = await clickNavigation(page,'课程');
     if (!clicked) {
-      await gotoReadPage(page,'https://i.chaoxing.com/base?t=course&folder=0');
+      await gotoReadPage(page,courseURL(family,true));
       // Some tenants ignore t=course until the native menu loads and is clicked.
       const deadline = Date.now()+5000;
       do {
@@ -482,7 +524,13 @@ async function setFields(page, plan) {
   }
 }
 async function verify(page, context, role, plan) {
-  if (await session(context) !== plan.session) return {verified:false,reason:'Session changed'};
+  let identity;
+  try { identity=await session(context,page); }
+  catch(error) {
+    if(error.code==='SESSION_UID_CONFLICT')return {verified:false,reason:'Conflicting UID identities in the bound official site family'};
+    throw error;
+  }
+  if (identity !== plan.session) return {verified:false,reason:'Session changed'};
   await page.goto(plan.url, {waitUntil:'domcontentloaded'});
   await page.waitForTimeout(1200);
   const current = await inspect(page, context, role);
@@ -611,7 +659,7 @@ async function main() {
     process.exit(0);
   }
   if (request.operation === 'capture_session') {
-    const cookies = (await context.cookies()).filter(c => /(^|\.)chaoxing\.com$/.test(c.domain));
+    const cookies = readers.providerCookies(await context.cookies());
     const tabs = [];
     const selected = request.args?.page_id ? {page:await readers.selectById(pages,request.args.page_id)} : await selectPage(pages,context);
     const reads = pages.filter(p => readURL(p.url()));
@@ -643,9 +691,11 @@ async function main() {
       throw new BridgeError('INACTIVE_BROWSER_WINDOW_PENDING','Previous restoration page is not yet verifiable');
     }
     const saved = request.args.session || {};
-    const cookies = (saved.cookies || []).filter(c => /(^|\.)chaoxing\.com$/.test(c.domain));
+    const cookies = readers.providerCookies(saved.cookies || []);
     if (cookies.length) await context.addCookies(cookies);
     const tabs = (saved.tabs || []).filter(t => readURL(t.url) && Array.isArray(t.storage));
+    const savedPage=tabs.length?{url:()=>tabs.at(-1).url}:null;
+    const family=await preferredFamily(context,(await selectPage(pages,context)).page||savedPage,pages);
     await context.addInitScript(tabs => {
       const tab = tabs.findLast(t => new URL(t.url).origin === location.origin);
       if (tab) for (const [key,value] of tab.storage) {
@@ -655,7 +705,7 @@ async function main() {
     // A restored native tab may carry stale sessionStorage from another tab.
     // Restore into a fresh owned tab and leave existing tabs/data untouched.
     const page = request.browser_mode === 'visible' ? await inactivePage(browser,context,request.args) : await context.newPage();
-    await page.goto(tabs.at(-1)?.url || 'https://i.chaoxing.com/base?t=course', {waitUntil:'domcontentloaded'});
+    await page.goto(tabs.findLast(tab=>familyOf(tab.url)===family)?.url || courseURL(family), {waitUntil:'domcontentloaded'});
     process.stdout.write(JSON.stringify({ok:true,result:{restored:true}}));
     process.exit(0);
   }
@@ -681,9 +731,10 @@ async function main() {
       process.stdout.write(JSON.stringify({ok:true,result:{authentication_page_ready:false,login_state:'session_present'}}));
       process.exit(0);
     }
+    const family=await preferredFamily(context,(await selectPage(pages,context)).page,pages);
     const page = request.browser_mode === 'visible' ? await inactivePage(browser,context,request.args) : await context.newPage();
     try {
-      const response = await page.goto('https://passport2.chaoxing.com/login',{waitUntil:'domcontentloaded',timeout:20000});
+      const response = await page.goto('https://passport2.'+family+'/login',{waitUntil:'domcontentloaded',timeout:20000});
       if (!allowed(page.url()) || (response && response.status() >= 400)) throw new Error('Login navigation unavailable');
       if (await verifiedAuthenticationPage(page)) {
         process.stdout.write(JSON.stringify({ok:true,result:{authentication_page_ready:true,login_state:'login_required'}}));

@@ -43,6 +43,14 @@ export_capture输出脱敏JSON/HAR；需要准确敏感协议数据时raw=true�
 
 ## 登录与故障
 
+### 主域归组和子域 Cookie
+
+登录来源仍按用户选定的浏览器配置及其扩展 UUID 登记，不按网页子域重复创建来源。0.1.12 的 `cookie_scope(session_id, session_key, page_id可选)` 只读核对当前受管页面：`main_domain` 使用固定离线 Public Suffix List（含 PRIVATE 规则）计算可注册主域，避免把同主域的 `i`、`passport2` 等子域当成不同登录，也避免把不同 `*.github.io` 租户合并。主域归组只用于诊断，不把任意 Cookie/Token 变化推断为账号切换或认证失效。
+
+Cookie 本身保留原始 domain、hostOnly、path、Secure 和分区键，不为了共用登录而改域、放宽路径或删除分区。`cookie_import.scope_verified_count` 只统计实际导入且原属性读回匹配的记录，并区分 host-only/domain、分区/非分区数量；未匹配的记录仍保留原拒绝/调整计数。导航后用 `cookie_scope` 查看同主域各子域的 Cookie 汇总，以及对当前 host/URL 的精确主机、父域和路径/协议适用数量。结果不含 Cookie 名称、值、路径或全站域名列表，不发额外 HTTP 请求。
+
+同主域登录归组不改变浏览器发送规则：主域的 host-only Cookie 不会自动发给子域，兄弟子域的 host-only Cookie 也不互用。`partition_transport_verified=false` 表示本次仅核对浏览器 Cookie 记录的范围，不能把 URL 匹配当成真实请求已发送所有 CHIPS Cookie。Cookie 数量和范围均不能证明网站已登录，最终仍以实际业务页读取为准。
+
 来源是已授权配置的Cookie快照。不同浏览器配置中的扩展分别完成自动接入并独立登记，既有旧配对继续使用。`onboarding.state=ready` 表示有首次认证同步的来源，另一个 `verification` 字段报告逐来源导入验收。安装后 `verify_sources` 让每一个待验来源独立完成新快照导入和浏览器记录读回，退出对应无头测试会话，并报告已验证、部分导入、失败、空或待接入。真实站点登录仍需当前任务中的实际访问结果。带 source_id 的新会话在创建前启动或检查本机接收端，等待所选扩展提交的新认证快照。扩展通常在Cookie变化后或30秒周期同步，已接入来源最多等待40秒，首次待认证快照时很快给出配置提示。未接入、停用或刷新超时会明确报错，旧快照保留。扩展暂停后需在对应配置的扩展状态页主动恢复，服务端停用后按用户明确要求用 `set_source_enabled` 启用。同一票据和request_id重试已创建的会话直接返回原结果。
 
 0.1.9 在 `auth_sources` 增加来源 `last_success_age_seconds`、`pending_age_seconds` 及已选 Chrome 的 `extension_load.chrome`。`health` 的选定 Chrome 行也返回 `extension_load`。`persistent_path_present` 与 `cached_path_present` 表示静态登记及文件存在，`missing_cached_extension` 表示已登记的版本缓存扩展缺失，`unknown` 表示无法可靠判断。若实际刷新超时并附 `CHROME_DEFAULT_EXTENSION_PATH_MISSING`，按 [登录来源管理](../manage-browser-auth/SKILL.md) 检查用户选定的配置及实际扩展登记；不要用准备状态、历史 `verification` 或静态登记判断当前来源在线，也不要推断标准 Chrome 配置与某个来源 UUID 的绑定。仍需通过新认证快照实际验证。

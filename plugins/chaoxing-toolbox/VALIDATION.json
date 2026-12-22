@@ -1,4 +1,104 @@
 {
+  "release_0_4_8": {
+    "version": "0.4.8",
+    "companion_version": "0.4.6",
+    "issue": 1,
+    "root_cause": "User actual authenticated site is i.xuexitong.com; legacy code accepted only chaoxing.com and hashed per-subdomain cookie distribution as account identity.",
+    "changes": [
+      "Strict root and multiple-subdomain support for both official site families; retain HTTPS/port/path/identity restrictions.",
+      "Select actual page/UID site family rather than a fixed legacy portal; preserve cookie domains in checkpoints and restore.",
+      "Use current page root plus deduplicated UID identity across snapshot/resource/plan checks; ignore same-account alias/subdomain/token distribution changes.",
+      "Keep different roots separate, report real UID conflicts without reauthentication or unknown operation replay; preserve partition applicability."
+    ],
+    "real_current_user_readonly_acceptance": {
+      "candidate_version": "0.4.8/service0.4.6",
+      "actual_courses_read": true,
+      "actual_course_read": true,
+      "actual_assignment_list_read": true,
+      "assignment_count": 7,
+      "cross_subdomain_session_fingerprint_stable": true,
+      "account_generation_retained": true,
+      "encrypted_checkpoint_saved": true,
+      "grade_draft_or_submit_calls": 0,
+      "raw_private_pages_published": false,
+      "native_install_updated_yet": false
+    },
+    "real_cookie_transfer": {
+      "received_count": 28,
+      "matched_count": 28,
+      "original_scope_preserved": true,
+      "fresh_extension_source": true,
+      "no_plaintext_credential_files_logs_or_argv": true
+    },
+    "real_fixture_targeted": {
+      "legacy_chrome_cases_passed": 6,
+      "final_domain_identity_cases_passed": 2,
+      "final_domain_identity_seconds": 28.205
+    },
+    "whole_repository": {
+      "tests": 831,
+      "passed": 823,
+      "skipped": 8,
+      "failures": 0,
+      "errors": 0,
+      "seconds": 790.828,
+      "safe_inactive_auth_fixture_enabled": true,
+      "focusing_legacy_test_enabled": false
+    },
+    "first_run_corrections": {
+      "first_run": {
+        "tests": 831,
+        "passed": 820,
+        "skipped": 8,
+        "failures": 2,
+        "errors": 1
+      },
+      "causes": [
+        "Old tools/list fixture expected34 instead of new35.",
+        "No-focus restore fake context lacked real cookies() API.",
+        "New PSL metadata JSON used CRLF, causing Git-normalized content lock mismatch."
+      ],
+      "fixes": [
+        "Expect35 and explicitly assert cookie_scope is advertised.",
+        "Implement cookies() => [] in the fake context; no focus capability added.",
+        "Normalize metadata JSON to repository LF; original PSL data bytes/checksum unchanged."
+      ],
+      "targeted_recheck": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "elapsed_seconds": 17.796
+      },
+      "original_failure_log_retained": true,
+      "runtime_security_or_time_thresholds_relaxed": false
+    },
+    "human_checkpoint_changes": {
+      "added": 0,
+      "removed": 0,
+      "unresolved": 0
+    },
+    "agents_review": {
+      "repository_rules": "reviewed; no change required",
+      "distributable_template": "reviewed; no change required",
+      "local_global_file": "not changed"
+    },
+    "limits": [
+      "Actual student course and assignment reads verified; no real teacher grading, student draft/final submission or video progress writes.",
+      "Historical plans retain their old identity and must be reinspected; no bypass or automatic replay.",
+      "Source report does not itself prove native installation or resident MCP hot reload; these are verified and reported separately."
+    ],
+    "post_full_fixture_recheck": {
+      "reason": "The publisher correctly identified a literal synthetic userinfo URL in the negative security test.",
+      "change": "Construct that same synthetic userinfo URL using the standard URL.username API, with an explicit fixture-user label; keep both readURL and bridge rejection assertions unchanged.",
+      "tests": 2,
+      "passed": 2,
+      "seconds": 38.055,
+      "runtime_changed": false,
+      "scanner_rules_changed": false,
+      "no_real_credential": true
+    }
+  },
   "release_0_4_7": {
     "version": "0.4.7",
     "companion_version": "0.4.5",

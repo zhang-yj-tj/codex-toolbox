@@ -1,0 +1,12 @@
+{
+  "source": "https://publicsuffix.org/list/public_suffix_list.dat",
+  "sha256": "13ade912c43f488e6a3fdddbf897d9af1e0818575cb3af2fdce6d2781e03c350",
+  "bytes": 355272,
+  "license": "MPL-2.0",
+  "license_file": "public-suffix-LICENSE.txt",
+  "includes_private_domains": true,
+  "automatic_network_updates": false,
+  "purpose": "Local registrable-domain grouping only; not a DNS validity or authentication decision",
+  "version": "2026-12-21_22-43-41_UTC",
+  "commit": "d729554e29b6cf14f822b83daea8bcfd79b81df3"
+}

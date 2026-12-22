@@ -169,7 +169,7 @@ class QuietBrowserTests(unittest.TestCase):
 const page = {goto: async (url) => {
   if (url !== 'https://i.chaoxing.com/base?t=course') throw Error('Unexpected navigation');
 }};
-const context = {pages: () => [], addInitScript: async () => {}, newPage: async () => page};
+const context = {pages: () => [], cookies: async () => [], addInitScript: async () => {}, newPage: async () => page};
 module.exports = {chromium: {connectOverCDP: async () => ({contexts: () => [context]})}};
 """
         with tempfile.TemporaryDirectory() as directory:

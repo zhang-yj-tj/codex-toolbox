@@ -7,7 +7,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VERSION = "0.4.7"
+VERSION = "0.4.8"
 VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 
 
@@ -61,6 +61,8 @@ def call(home, role, operation, arguments):
         raise ValueError("Update chaoxing-browser to 0.4.3+ and restart it; this MCP requires quiet browser process startup and no explicit window activation during recovery")
     if health.get("empty_page_recovery") is not True:
         raise ValueError("Update chaoxing-browser to 0.4.4+ and restart it; this MCP requires shared background page recovery")
+    if health.get("official_site_families") != ["chaoxing.com", "xuexitong.com"]:
+        raise ValueError("Update chaoxing-browser to 0.4.6+ and restart it; this MCP requires both official Chaoxing/Xuexitong site families")
     if operation == "health":
         return health
     return request("/call",{"role":role,"operation":operation,"arguments":arguments})["result"]

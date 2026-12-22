@@ -1,4 +1,137 @@
 {
+  "release_0_1_12": {
+    "version": "0.1.12",
+    "issue": 28,
+    "requested_behavior": "Group site login diagnostics by registrable main domain; do not classify different subdomain cookie/token values as separate login sources.",
+    "changes": [
+      "Keep browser-profile/extension UUID source isolation and original cookie domain/hostOnly/path/Secure/SameSite/partition attributes.",
+      "Add verified scope classification counts only for imported records whose actual values and attributes match.",
+      "Add readonly owned-page cookie_scope: current main-domain grouping and actual browser host/URL scope counts, no cookie names/values/paths/all-site domain list or extra HTTP.",
+      "Use pinned offline official PSL including PRIVATE rules, wildcard/exception/IDNA handling; never use it as DNS/auth authority."
+    ],
+    "psl": {
+      "source": "https://publicsuffix.org/list/public_suffix_list.dat",
+      "sha256": "13ade912c43f488e6a3fdddbf897d9af1e0818575cb3af2fdce6d2781e03c350",
+      "bytes": 355272,
+      "license": "MPL-2.0",
+      "license_file": "public-suffix-LICENSE.txt",
+      "includes_private_domains": true,
+      "automatic_network_updates": false,
+      "purpose": "Local registrable-domain grouping only; not a DNS validity or authentication decision",
+      "version": "2026-12-21_22-43-41_UTC",
+      "commit": "d729554e29b6cf14f822b83daea8bcfd79b81df3"
+    },
+    "real_synthetic_chrome": {
+      "tests": 2,
+      "passed": 2,
+      "seconds": 6.194,
+      "cookie_records": 22,
+      "personal_browser_accessed": false,
+      "external_http_requests": false
+    },
+    "real_current_chrome_acceptance": {
+      "cookie_import": {
+        "snapshot_revision": 12093,
+        "received_count": 629,
+        "snapshot_valid_count": 629,
+        "snapshot_skipped_counts": {},
+        "imported_count": 629,
+        "expired_count": 0,
+        "duplicate_count": 0,
+        "browser_rejected_count": 0,
+        "browser_adjusted_count": 0,
+        "scope_verified_count": 629,
+        "scope_verified_host_only_count": 225,
+        "scope_verified_domain_count": 404,
+        "scope_verified_partitioned_count": 44,
+        "scope_verified_unpartitioned_count": 585,
+        "state": "complete"
+      },
+      "portal_main_domain": "xuexitong.com",
+      "course_main_domain": "xuexitong.com",
+      "same_group_across_real_subdomains": true,
+      "portal_login_form_present": false,
+      "portal_url_scope": {
+        "exact_host_only": 4,
+        "exact_domain": 0,
+        "parent_domain": 17
+      },
+      "course_url_scope": {
+        "exact_host_only": 4,
+        "exact_domain": 0,
+        "parent_domain": 17
+      },
+      "course_path_excluded_count": 1,
+      "owned_test_session_closed": true
+    },
+    "scope_metadata_validation_tests": 2,
+    "whole_repository": {
+      "tests": 831,
+      "passed": 823,
+      "skipped": 8,
+      "failures": 0,
+      "errors": 0,
+      "seconds": 790.828,
+      "safe_inactive_auth_fixture_enabled": true,
+      "focusing_legacy_test_enabled": false
+    },
+    "first_run_corrections": {
+      "first_run": {
+        "tests": 831,
+        "passed": 820,
+        "skipped": 8,
+        "failures": 2,
+        "errors": 1
+      },
+      "causes": [
+        "Old tools/list fixture expected34 instead of new35.",
+        "No-focus restore fake context lacked real cookies() API.",
+        "New PSL metadata JSON used CRLF, causing Git-normalized content lock mismatch."
+      ],
+      "fixes": [
+        "Expect35 and explicitly assert cookie_scope is advertised.",
+        "Implement cookies() => [] in the fake context; no focus capability added.",
+        "Normalize metadata JSON to repository LF; original PSL data bytes/checksum unchanged."
+      ],
+      "targeted_recheck": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "elapsed_seconds": 17.796
+      },
+      "original_failure_log_retained": true,
+      "runtime_security_or_time_thresholds_relaxed": false
+    },
+    "extension_capture_changed": false,
+    "browser_profile_permissions_changed": false,
+    "human_checkpoint_changes": {
+      "added": 0,
+      "removed": 0,
+      "unresolved": 0
+    },
+    "agents_review": {
+      "repository_rules": "reviewed; no change required",
+      "distributable_template": "reviewed; no change required",
+      "local_global_file": "not changed"
+    },
+    "limits": [
+      "Cookie scope is not authentication or an account-switch verdict.",
+      "CHIPS records and URL match are not proof of actual partitioned-cookie network transmission.",
+      "Another computer personal Edge first connection remains unverified and Issue28 remains open.",
+      "Source validation does not claim current resident MCP hot reload."
+    ],
+    "post_full_packaging": {
+      "reason": "Strict publisher refuses an unknown .dat extension before reading it.",
+      "change": "Keep the original UTF-8 PSL bytes under public-suffix-list.txt; update only the asset filename references and notice. No publisher scan rule changed.",
+      "actual_scope_tests": {
+        "tests": 2,
+        "passed": 2,
+        "seconds": 6.14
+      },
+      "full_regression_scope": "Full 831 cases passed before this asset filename-only change; focused real Chrome cases and exact staged archive rechecked afterwards."
+    }
+  },
   "release_0_1_11": {
     "version": "0.1.11",
     "issues": [

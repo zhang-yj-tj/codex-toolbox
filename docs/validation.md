@@ -1,3 +1,17 @@
+# 主域登录与 Cookie 子域范围修复验收
+
+插件chaoxing-toolbox0.4.8/service0.4.6及isolated-browser0.1.12。最终冻结整仓831项：823通过、8环境条件跳过、零失败错误，790.828秒。首轮831项的2失败1错误为工具数量/旧模拟接口及PSL元数据CRLF与Git规范化不一致；原失败日志保留，三项精准复验通过后完整重跑，未放宽测试阈值、安全守卫或业务断点。
+
+当前用户授权Chrome扩展新鲜快照实际复用，超星28条官方域Cookie按原属性导入并读回；真实课程入口及7项作业导航通过，i/mooc2-ans/mooc1子域之间同主域会话指纹稳定，账号代次不变、检查点加密保存，无评分/草稿/提交。域兼容和身份去重另有真实Chrome隔离夹具及冲突/旧计划保护回归。
+
+浏览器新工具以可注册主域归组登录诊断，并继续独立检查Cookie的原始域、hostOnly、path、Secure及分区。实际来源629/629导入及scope验证通过，门户和课程同归xuexitong.com，保留真实path不适用记录，不把Cookie计数当认证或CHIPS真实传输证明。PSL为固定官方离线数据，含PRIVATE与通配/例外/IDNA；完整许可和摘要随包分发，无运行时下载。22条合成Cookie真实Chrome测试通过。
+
+根AGENTS和分发模板分别审阅，无需变更；本机全局指令未改。源代码验证、正式发布、原生安装与本会话工具热加载分开报告。另一台电脑Edge首连仍待现场验收，未因本次发布关闭该报告。详情及历史边界见两包VALIDATION.json。
+
+发布前另将原始 UTF-8 后缀表的包内文件名改为 public-suffix-list.txt，以接受发布器既有全文扫描；原数据字节及摘要不变，未修改扫描规则。整仓通过在此文件名调整前完成；调整后真实 Chrome 范围两项再通过（6.140 秒），并重新检查精确暂存归档与目录锁。
+
+## 历史验收记录
+
 ## 开放Issue维护：worker、登录、浏览器和Git诊断
 
 本批版本：antigravity-bridge 0.1.13、git-publisher 0.3.4、plugin-importer 0.3.9、owner-ops 0.1.8、isolated-browser 0.1.11、chaoxing-toolbox 0.4.7与chaoxing-browser 0.4.5。

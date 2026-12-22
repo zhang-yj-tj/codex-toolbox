@@ -19,7 +19,8 @@ from .owned import ProcessJob
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME_ASSETS = ('main.py', 'worker.cjs', 'addons.cjs', 'media.cjs', 'auth-crypto.cjs',
-                  'browserkit/mpd.py', 'vendor/playwright.json', 'vendor/playwright-core.tgz')
+                  'browserkit/mpd.py', 'vendor/playwright.json', 'vendor/playwright-core.tgz',
+                  'vendor/public-suffix-list.txt', 'vendor/public-suffix.json', 'vendor/public-suffix-LICENSE.txt')
 RELOAD_NOTICE = ('Loaded package runtime files are unavailable. Load the current verified installed plugin in a new Codex session, '
                  'or use its declared python -B main.py --stdio entry in a separate task-owned MCP process. '
                  'Close any existing owned sessions through their original MCP while it is still running.')

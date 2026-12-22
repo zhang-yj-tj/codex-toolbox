@@ -164,7 +164,10 @@ class Browser:
 
     def _authentication_status(self, role, endpoint):
         details = self._bridge({"role":role,"operation":"account_status","args":{},"endpoint":endpoint})
-        if endpoint.mode == "background" and details.get("login_state") == "session_present" and not details.get("authenticated_page_ready"):
+        if details.get("account_identity_conflict"):
+            raise ValueError("SESSION_UID_CONFLICT: multiple different UID values in the selected official site family; no login window opened")
+        if endpoint.mode == "background" and not details.get("authenticated_page_ready") and (
+                details.get("authentication_family_mismatch") or details.get("login_state") == "session_present"):
             details = self._bridge({"role":role,"operation":"verify_authentication","args":{},"endpoint":endpoint,"browser_mode":"background"})
             if details.get("login_state") != "login_required" and not details.get("authenticated_page_ready"):
                 raise ValueError("AUTHENTICATION_UNVERIFIED: background read did not verify the active account; no login window opened")
@@ -315,7 +318,8 @@ class Browser:
             return {"changed":False}
         details = self._bridge({"role":"student","operation":"account_status","args":{},"endpoint":endpoint})
         if (details.get("login_state") != "session_present" or details.get("human_input_required")
-                or details.get("page_recovery_required") or not details.get("authenticated_page_ready")):
+                or details.get("page_recovery_required") or details.get("authentication_tab_present")
+                or not details.get("authenticated_page_ready")):
             return {"changed":False}
         return self.set_browser_mode("student","background","auto-background-" + uuid.uuid4().hex)
 
@@ -588,6 +592,7 @@ class Browser:
                 "BROWSER_CONTEXT_UNAVAILABLE":"The owned browser has no accessible shared context; check account_status",
                 "AUTHENTICATION_PAGE_NOT_READY":"Could not verify the official authentication page; check account_status and retry login",
                 "AUTHENTICATION_UNVERIFIED":"Background read did not verify the active account or a provider authentication challenge; no login window opened",
+                "SESSION_UID_CONFLICT":"Multiple different UID values were detected in the selected official site family; no account change or write was attempted",
                 "INACTIVE_BROWSER_WINDOW_UNAVAILABLE":"Chrome or Edge did not verify inactive window creation; retry with a browser supporting inactive targets",
                 "INACTIVE_BROWSER_WINDOW_PENDING":"The original inactive window outcome is unverified; retry the same request_id to recover its existing target",
                 "AUTHENTICATION_PAGE_RETRYABLE":"Official authentication page could not be verified; retry the same request after the failed owned page was closed",

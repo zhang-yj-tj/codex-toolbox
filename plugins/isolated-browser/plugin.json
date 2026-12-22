@@ -1,13 +1,13 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "isolated-browser",
-  "version": "0.1.11",
+  "version": "0.1.12",
   "description": "普通网页导航、阅读、填表和截图优先入口；多聊天隔离、选定登录复用、网络调试、视频流及指定扩展脚本。",
   "author": {
     "name": "zhang-yj"
   },
   "repository": "https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox",
-  "license": "MIT",
+  "license": "MIT AND Apache-2.0 AND MPL-2.0",
   "extensions": {
     "com.openai": {
       "requires_local_executor": true,

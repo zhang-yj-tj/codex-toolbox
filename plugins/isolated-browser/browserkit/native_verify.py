@@ -17,6 +17,8 @@ CLEANUP_RESERVE = 24
 MIN_START_TIME = 45
 COUNT_FIELDS = ('received_count', 'snapshot_valid_count', 'imported_count', 'expired_count',
                 'duplicate_count', 'browser_rejected_count', 'browser_adjusted_count')
+SCOPE_FIELDS = ('scope_verified_count', 'scope_verified_host_only_count', 'scope_verified_domain_count',
+                'scope_verified_partitioned_count', 'scope_verified_unpartitioned_count')
 SKIP_REASONS = {'invalid_record', 'invalid_attributes', 'invalid_flags', 'invalid_expiry', 'invalid_same_site',
                 'unsupported_first_party_domain', 'unsupported_partition_key'}
 ERROR_CODES = {'LOGIN_SOURCE_NOT_READY', 'LOGIN_SOURCE_DISABLED', 'LOGIN_SOURCE_PAIRING_INCOMPLETE',
@@ -49,6 +51,18 @@ def clean_counts(value):
     if (counts['received_count'] != counts['snapshot_valid_count'] + sum(skips.values()) or
             counts['snapshot_valid_count'] != sum(counts[key] for key in COUNT_FIELDS[2:])):
         raise ValueError('VERIFICATION_READBACK_MISMATCH')
+    # Older receipts have no scope group. A new partial or inconsistent group
+    # must never be presented as verification of the original cookie scope.
+    if any(key in value for key in SCOPE_FIELDS):
+        if any(type(value.get(key)) is not int or value[key] < 0 for key in SCOPE_FIELDS):
+            raise ValueError('VERIFICATION_READBACK_MISMATCH')
+        scope = {key:value[key] for key in SCOPE_FIELDS}
+        verified = scope['scope_verified_count']
+        if (verified != counts['imported_count'] or
+                scope['scope_verified_host_only_count'] + scope['scope_verified_domain_count'] != verified or
+                scope['scope_verified_partitioned_count'] + scope['scope_verified_unpartitioned_count'] != verified):
+            raise ValueError('VERIFICATION_READBACK_MISMATCH')
+        counts.update(scope)
     return counts
 
 

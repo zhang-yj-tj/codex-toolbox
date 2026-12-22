@@ -6,7 +6,34 @@ const dns=require('node:dns');
 const LIMIT=4*1024*1024;
 class ReadError extends Error {constructor(code,message){super(message);this.code=code;}}
 const hash=v=>crypto.createHash('sha256').update(JSON.stringify(v)).digest('hex');
-const owned=raw=>{try{const u=new URL(raw);return u.protocol==='https:'&&!u.username&&!u.password&&(!u.port||u.port==='443')&&(u.hostname==='chaoxing.com'||u.hostname.endsWith('.chaoxing.com'));}catch{return false;}};
+const families=['chaoxing.com','xuexitong.com'];
+function platformFamily(host){
+ const domain=String(host||'').toLowerCase().replace(/^\./,'');
+ if(domain.length>253||!domain.split('.').every(label=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)))return null;
+ return families.find(family=>domain===family||domain.endsWith('.'+family))||null;
+}
+const owned=raw=>{try{const u=new URL(raw);return u.protocol==='https:'&&!u.username&&!u.password&&(!u.port||u.port==='443')&&!u.hostname.startsWith('.')&&!!platformFamily(u.hostname);}catch{return false;}};
+const providerCookies=cookies=>cookies.filter(cookie=>platformFamily(cookie.domain));
+function uidApplies(cookie){
+ if(cookie.partitionKeyOpaque)return false;
+ if(!cookie.partitionKey)return true;
+ // A cookie partition used under another top-level site is not an account
+ // identity for this site's own page. Preserve it in the raw checkpoint.
+ return typeof cookie.partitionKey==='string'&&owned(cookie.partitionKey)&&
+   platformFamily(new URL(cookie.partitionKey).hostname)===platformFamily(cookie.domain);
+}
+const uidCookies=cookies=>providerCookies(cookies).filter(cookie=>/^_?uid$/i.test(cookie.name)&&typeof cookie.value==='string'&&cookie.value.length>0&&uidApplies(cookie));
+function accountIdentity(cookies,family){
+ const root=platformFamily(family);
+ const values=[...new Set(uidCookies(cookies).filter(cookie=>platformFamily(cookie.domain)===root).map(cookie=>cookie.value))].sort();
+ return {session:values.length===1?hash([root,values]):null,present:values.length>0,conflict:values.length>1};
+}
+async function pageSession(page,context=page.context()){
+ const family=owned(page.url())?platformFamily(new URL(page.url()).hostname):null;
+ const identity=accountIdentity(await context.cookies(),family);
+ if(identity.conflict)throw new ReadError('SESSION_UID_CONFLICT','Multiple different UID values were found in the selected official site family');
+ return identity.session;
+}
 const publicURL=raw=>{const u=new URL(raw);return u.origin+u.pathname;};
 function directFileURL(raw){
  if(!owned(raw))return false;
@@ -27,9 +54,9 @@ async function selectById(pages,id){
 async function listPages(pages,active){
  return {pages:await Promise.all(pages.map(async p=>({page_id:await pageId(p),url:publicURL(p.url()),title:(await p.title()).slice(0,300),active:p===active}))),selection_required:!active&&pages.length>1};
 }
-async function resources(page,role){
- const pid=await pageId(page);const cookies=(await page.context().cookies()).filter(c=>/^_?uid$/i.test(c.name));
- const identity=hash(cookies.map(c=>[c.domain,c.name,c.value]).sort());const result=[];
+async function resources(page,role,expectedIdentity){
+ const pid=await pageId(page);const identity=await pageSession(page);const result=[];
+ if(expectedIdentity!==undefined&&identity!==expectedIdentity)throw new ReadError('PAGE_NOT_READY','Account identity changed while reading the page');
  for(const [frame_index,frame] of page.frames().entries()){
   if(!owned(frame.url()))continue;
   const rows=await frame.evaluate(()=>{
@@ -89,26 +116,27 @@ async function sameOriginGet(frame,raw,limit=LIMIT){
 function cdnURL(raw){
  const u=new URL(raw);
  if(u.protocol==='http:'&&u.hostname==='d0.cldisk.com')u.protocol='https:';
- if(u.protocol!=='https:'||u.username||u.password||(u.port&&u.port!=='443')||!(u.hostname==='d0.cldisk.com'||u.hostname==='chaoxing.com'||u.hostname.endsWith('.chaoxing.com')))throw new ReadError('RESOURCE_ORIGIN_UNSUPPORTED','The download origin is not an inspected HTTPS Chaoxing resource provider');
+ if(u.protocol!=='https:'||u.username||u.password||(u.port&&u.port!=='443')||u.hostname.startsWith('.')||!(u.hostname==='d0.cldisk.com'||platformFamily(u.hostname)))throw new ReadError('RESOURCE_ORIGIN_UNSUPPORTED','The download origin is not an inspected HTTPS Chaoxing resource provider');
  return u;
 }
 function privateAddress(address){
  return /^(?:127\.|10\.|0\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(address)||/^(?:::1$|::$|f[cd]|fe[89ab]|::ffff:(?:127\.|10\.|192\.168\.))/i.test(address);
 }
-function anonymousGet(raw,limit=LIMIT,redirects=0){
+function anonymousGet(raw,limit=LIMIT,redirects=0,family){
  const u=cdnURL(raw);
+ family=platformFamily(family)||platformFamily(u.hostname)||'chaoxing.com';
  return new Promise((resolve,reject)=>{
   const fail=code=>reject(new ReadError(code,'The observed HTTPS download failed; credentials and signed URLs were not exposed'));
   // The observed CDN enforces browser-compatible UA/origin hotlink checks.
   // Send only a public platform origin, never account cookies or signed Referer.
-  const request=https.get(u,{headers:{'User-Agent':'Mozilla/5.0','Referer':'https://mooc1.chaoxing.com/'},lookup:(name,options,callback)=>dns.lookup(name,{all:true},(error,addresses)=>{
+  const request=https.get(u,{headers:{'User-Agent':'Mozilla/5.0','Referer':'https://mooc1.'+family+'/'},lookup:(name,options,callback)=>dns.lookup(name,{all:true},(error,addresses)=>{
    if(error)return callback(error);
    if(!addresses.length||addresses.some(a=>privateAddress(a.address)))return callback(new Error('Private resource address refused'));
    if(options.all)callback(null,addresses);else callback(null,addresses[0].address,addresses[0].family);
   })},response=>{
    if([301,302,303,307,308].includes(response.statusCode)){
     response.resume();if(redirects>=3)return fail('RESOURCE_HTTP_ERROR');
-    try{const next=cdnURL(new URL(response.headers.location,u).href);anonymousGet(next.href,limit,redirects+1).then(resolve,reject);}catch(error){reject(error);}return;
+    try{const next=cdnURL(new URL(response.headers.location,u).href);anonymousGet(next.href,limit,redirects+1,family).then(resolve,reject);}catch(error){reject(error);}return;
    }
    if(response.statusCode!==200){response.resume();return fail('RESOURCE_HTTP_ERROR');}
    if(Number(response.headers['content-length'])>limit){response.destroy();return fail('RESOURCE_TOO_LARGE');}
@@ -124,6 +152,7 @@ function anonymousGet(raw,limit=LIMIT,redirects=0){
 async function readResource(page,role,id,download=anonymousGet){
  const item=(await resources(page,role)).find(r=>r.resource_id===id);
  if(!item)throw new ReadError('RESOURCE_NOT_FOUND','The resource is not on this page/account anymore; inspect again');
+ const family=platformFamily(new URL(item.frame.url()).hostname);
  if(item.kind==='image'){
   if(!item.loaded)throw new ReadError('IMAGE_NOT_LOADED','The image has not loaded; inspect the page network/template rather than inventing its content');
   if(!Number.isSafeInteger(item.width)||!Number.isSafeInteger(item.height)||item.width<1||item.height<1||item.width*item.height>16000000)throw new ReadError('RESOURCE_TOO_LARGE','Source image dimensions exceed the bounded read limit');
@@ -135,7 +164,7 @@ async function readResource(page,role,id,download=anonymousGet){
    result={bytes:Buffer.from(match[1],'base64')};
   }else{
    const u=new URL(item.source);
-   result=u.origin===new URL(item.frame.url()).origin?await sameOriginGet(item.frame,item.source):await download(cdnURL(item.source).href,LIMIT);
+   result=u.origin===new URL(item.frame.url()).origin?await sameOriginGet(item.frame,item.source):await download(cdnURL(item.source).href,LIMIT,0,family);
   }
   if(!Buffer.isBuffer(result.bytes)||!result.bytes.length||result.bytes.length>LIMIT)throw new ReadError('RESOURCE_TOO_LARGE','Image exceeds the bounded source-byte read limit');
   const bytes=result.bytes;
@@ -158,7 +187,7 @@ async function readResource(page,role,id,download=anonymousGet){
   if(data.objectid!==item.object_id||typeof data.download!=='string')throw new ReadError('RESOURCE_METADATA_INVALID','Native attachment metadata did not match the observed object');
   if(Number(data.length)>LIMIT)throw new ReadError('RESOURCE_TOO_LARGE','Attachment exceeds the four MiB read limit');
   label=String(data.filename||label).slice(0,250);
-  result=await download(cdnURL(data.download).href,LIMIT);
+  result=await download(cdnURL(data.download).href,LIMIT,0,family);
  }else result=await sameOriginGet(item.frame,item.source);
  if(/text\/html|javascript/i.test(result.mime))throw new ReadError('RESOURCE_HTTP_ERROR','The file endpoint returned an HTML or script page instead of an attachment');
  const base={page_id:item.page_id,resource_id:id,label,bytes:result.bytes.length,sha256:crypto.createHash('sha256').update(result.bytes).digest('hex'),mimeType:result.mime.split(';')[0].trim()};
@@ -168,4 +197,4 @@ async function readResource(page,role,id,download=anonymousGet){
  }
  return {...base,data:result.bytes.toString('base64')};
 }
-module.exports={ReadError,pageId,selectById,listPages,resources,publicResources,capture,readResource,cdnURL,privateAddress,anonymousGet};
+module.exports={ReadError,pageId,selectById,listPages,resources,publicResources,capture,readResource,cdnURL,privateAddress,anonymousGet,platformFamily,owned,providerCookies,uidCookies,accountIdentity,pageSession};
