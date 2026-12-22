@@ -21,7 +21,21 @@ ACTIVE = {'queued', 'running'}
 ROUND_PATHS = {'response_path': 'response.txt', 'artifacts_path': 'artifacts.json', 'capability_requests_path': 'capability-requests.json'}
 ROUND_FIELDS = (*ROUND_PATHS, 'error', 'response', 'response_transport_truncated', 'artifacts', 'artifacts_unverified',
                 'events', 'stderr_notice', 'failed_command_requests', 'capability_requests', 'capability_status',
-                'available_tools', 'usage', 'worker_pid', 'started_at', 'heartbeat', 'finished_at')
+                'available_tools', 'usage', 'worker_pid', 'started_at', 'heartbeat', 'finished_at', 'cli_progress', 'transport_diagnostics')
+
+TRANSPORT_DIAGNOSTICS = {
+    'stdout_bytes', 'stderr_bytes', 'stdout_lines', 'stderr_lines', 'init_events', 'step_update_events',
+    'user_input_done_events', 'result_events', 'error_message_done_events', 'agent_response_error_events',
+    'other_events', 'elapsed_seconds', 'first_stdout_seconds', 'first_stderr_seconds', 'last_byte_seconds',
+    'first_event_seconds', 'accepted_seconds', 'result_seconds', 'exit_code',
+}
+
+
+def transport_diagnostics(value):
+    if not isinstance(value, dict):
+        return {}
+    return {key: number for key, number in value.items()
+            if key in TRANSPORT_DIAGNOSTICS and type(number) in (int, float) and -2147483648 <= number <= 2147483648}
 
 MCP_HEADLESS_ERROR = ('MCP_HEADLESS_AUTHORIZATION_UNAVAILABLE: AGY headless mode cannot prompt for MCP permission. '
                       'No exact MCP authorization request is available in this receipt. Inspect existing artifacts; '
@@ -113,7 +127,7 @@ class Engine:
         row = {'turn': value['turn'], 'state': value['state'], 'response': response, 'artifacts': artifacts,
                'automatic_no_progress': same, 'normalized_response': signature,
                'signature': digest({'response': signature, 'artifacts': artifacts})}
-        for field in (*ROUND_PATHS, 'error', 'response_transport_truncated', 'artifacts_unverified', 'usage', 'finished_at'):
+        for field in (*ROUND_PATHS, 'error', 'response_transport_truncated', 'artifacts_unverified', 'usage', 'finished_at', 'cli_progress', 'transport_diagnostics'):
             if field in value:
                 row[field] = value[field]
         return row
@@ -482,6 +496,8 @@ class Engine:
             folder = output = None
             runner_returned = False
             public_events, result, requested_commands = [], {}, {}
+            value['cli_progress'] = {'phase': 'initializing', 'events_received': 0,
+                                     'input_accepted': False, 'result_received': False}
 
             def cancelled():
                 latest = self.task(task_id)
@@ -489,6 +505,20 @@ class Engine:
 
             def emit(event):
                 nonlocal result
+                # Metadata only: tools[] intentionally excludes non-tool events.
+                # Do not persist streamed text, reasoning or arbitrary names.
+                progress = value['cli_progress']
+                previous_phase = progress['phase']
+                progress['events_received'] += 1
+                kind = event.get('event')
+                if kind == 'init':
+                    progress['phase'] = 'initialized'
+                elif kind == 'step_update':
+                    step = event.get('step_update', {})
+                    if step.get('step_type') == 'user_input' and step.get('state') == 'DONE':
+                        progress.update(phase='awaiting_result', input_accepted=True)
+                elif kind == 'result':
+                    progress.update(phase='result_received', result_received=True)
                 if event.get('event') == 'init':
                     value['conversation_id'] = event.get('conversation_id')
                     value['available_tools'] = [name for name in event.get('init', {}).get('tools', []) if isinstance(name, str)][:250]
@@ -509,7 +539,7 @@ class Engine:
                                 if request not in value.setdefault('capability_requests',[]) and len(value['capability_requests'])<16:
                                     value['capability_requests'].append(request)
                                     value.setdefault('failed_command_requests', []).append(request['command'])
-                if time.time() - value['heartbeat'] > 1:
+                if progress['phase'] != previous_phase or time.time() - value['heartbeat'] > 1:
                     value['heartbeat'] = time.time()
                     with lock(self.home, 'state-' + task_id, timeout=2):
                         latest = self.task(task_id)
@@ -558,8 +588,9 @@ class Engine:
                     raise ValueError('CANCELLED: stopped this bridge task')
                 wire = self.runner.run(session_args(folder, settings, value.get('model'), value.get('conversation_id')),
                                        cwd=folder, input_text=json.dumps({'event': 'user', 'message': {'content': prompt}}, ensure_ascii=False) + '\n',
-                                       timeout=620, idle=120, event=emit, cancelled=cancelled)
+                                       timeout=620, idle=120, event=emit, cancelled=cancelled, await_result=True)
                 runner_returned = True
+                value['transport_diagnostics'] = transport_diagnostics(wire.get('transport_diagnostics'))
                 if any(file_digest(row['path']) != row['sha256'] for row in value['inputs']):
                     raise ValueError('SHARED_INPUT_CHANGED: original host files remain untouched; inspect this handoff')
                 value['stderr_notice'] = re.sub(r'Alternatively,[^\n]*dangerously[^\n]*', '', wire['stderr'])[:4000]
@@ -583,6 +614,9 @@ class Engine:
                 else:
                     value['state'] = 'completed'
             except Exception as error:
+                diagnostics = transport_diagnostics(getattr(error, 'transport_diagnostics', None))
+                if diagnostics:
+                    value['transport_diagnostics'] = diagnostics
                 if isinstance(error, subprocess.TimeoutExpired):
                     message = 'TURN_TIMEOUT: worker response deadline exceeded'
                 elif isinstance(error, OSError):

@@ -1,4 +1,127 @@
 {
+  "release_0_1_12": {
+    "version": "0.1.12",
+    "baseline_commit": "01b22ee1d83c14cc2abbf096d8b8a512af3659fd",
+    "changes": [
+      "byte-based activity and bounded UTF-8 NDJSON framing",
+      "only confirmed stream-json user_input DONE uses existing absolute result deadline",
+      "startup and post-result idle, cancellation, output limits and no-progress stop preserved",
+      "content-free per-turn progress and numeric transport diagnostics; significant phases persist immediately"
+    ],
+    "targeted_regression": {
+      "tests": 83,
+      "passed": 82,
+      "skipped": 1,
+      "failures": 0,
+      "errors": 0,
+      "duration_seconds": 41.706,
+      "scope": "test_antigravity*.py before final progress persistence refinement; final refinement two tests passed and included in complete regression"
+    },
+    "real_official_cli": {
+      "model_calls": 2,
+      "quota_queries": 0,
+      "material": "same synthetic Chinese two-piece objective 2731 characters; no original user materials or task replay",
+      "plugins": [
+        "humanizer-zh"
+      ],
+      "text_only": true,
+      "command_grants": 0,
+      "mcp_grants": 0,
+      "model_omitted": true,
+      "diagnostic": {
+        "reader": "independent byte-counting diagnostic",
+        "state": "completed",
+        "elapsed_seconds": 222.437,
+        "response_chars": 1889,
+        "article_chars": [
+          905,
+          923
+        ],
+        "observed_upstream_connection_errors_and_cli_internal_recovery": true,
+        "bridge_retries": 0
+      },
+      "candidate_worker": {
+        "state": "completed",
+        "response_chars": 1910,
+        "article_chars": {
+          "article_one": 914,
+          "article_two": 941
+        },
+        "complete_json_two_articles": true,
+        "elapsed_seconds": 103.234,
+        "tool_event_count": 0,
+        "real_async_worker": true,
+        "cli_progress": {
+          "phase": "result_received",
+          "events_received": 157,
+          "input_accepted": true,
+          "result_received": true
+        },
+        "transport_diagnostics": {
+          "stdout_bytes": 39992,
+          "stderr_bytes": 0,
+          "stdout_lines": 157,
+          "stderr_lines": 0,
+          "init_events": 1,
+          "step_update_events": 155,
+          "user_input_done_events": 1,
+          "result_events": 1,
+          "error_message_done_events": 0,
+          "agent_response_error_events": 0,
+          "other_events": 0,
+          "first_stdout_seconds": 17.90600000001723,
+          "last_byte_seconds": 101.70299999997951,
+          "first_event_seconds": 17.90600000001723,
+          "accepted_seconds": 18.0,
+          "result_seconds": 101.70299999997951,
+          "elapsed_seconds": 103.01600000000326,
+          "exit_code": 0
+        }
+      },
+      "acceptance_transport_sha256": "43332a7aae576688aee2be51e5b6deb952d502b8c96344cdfb887a69f22f7fab",
+      "after_acceptance_refinement": "Only immediate persistence of significant public progress phases changed after the real worker result; directly fixture-verified and covered in complete regression. Transport and waiting policy unchanged."
+    },
+    "original_failure_evidence": "Legacy receipt proves init and heartbeat but does not preserve input-accepted event. Matching official log contains a connection timeout. New instrumented synthetic call proves accepted input, error event and later recovery; no claim that all upstream network failures are fixed.",
+    "original_business_task_modified": false,
+    "manual_approval_gates_added": 0,
+    "unresolved_checkpoint_ids": [],
+    "repository_agents_review": "root and distributable template reviewed; no capability/trigger/authorization/collaboration impact, no change required",
+    "repository_regression_status": "complete_first_run_has_unrelated_login_subtest_failures_original_test_independently_passed",
+    "runtime_and_test_pins": {
+      "plugins/antigravity-bridge/main.py": "e5694be9a23cb2da475dab4fb009b45d92b2e44aeb28b0a5e42fcaed48c20143",
+      "plugins/antigravity-bridge/bridge/engine.py": "f129856df6c5a9c3348bb7f5219c3974bd7699ad50015c9887e230b268196b61",
+      "plugins/antigravity-bridge/bridge/cli.py": "43332a7aae576688aee2be51e5b6deb952d502b8c96344cdfb887a69f22f7fab",
+      "plugins/antigravity-bridge/bridge/state.py": "3cc91a0cd4dd628711262f70a2392e619144f4feff22992da092b1d6bc717fce",
+      "plugins/antigravity-bridge/plugin.json": "c74a3063ef9dccd7e8fdf1cf31974610078c208fcb911ec4edfa8b4efa7d6d8c",
+      "plugins/antigravity-bridge/mcp.json": "27838405672cb89af43713c94618df49e29d5b746a60902b9618239b15443026",
+      "tests/test_antigravity_bridge.py": "7c1068ef687f3f12881f88013c2dcabef49685063985ac2cd91746691dd459c0",
+      "tests/test_antigravity_progress.py": "623993dc8cf5956a0e96a81647c27a972a777da0c03649b547f185ec10b80137"
+    },
+    "repository_regression": {
+      "tests": 802,
+      "skipped": 8,
+      "failure_records": 2,
+      "failing_test_methods": 1,
+      "errors": 0,
+      "duration_seconds": 697.539,
+      "failed_test": "test_ambiguous_credential_commit_survives_ui_exit_and_blocks_replay",
+      "subtests": [
+        "process",
+        "window"
+      ],
+      "observed": "INTERACTION_STATE_BUSY / interaction_required rather than expected window state",
+      "independent_original_test_recheck": {
+        "tests": 1,
+        "both_subtests_passed": true,
+        "failures": 0,
+        "duration_seconds": 11.069
+      },
+      "failure_log_retained": true,
+      "unrelated_runtime_or_test_changes": false
+    },
+    "runtime_and_test_pins_unchanged_after_regression": true,
+    "local_plugin_install_modified_during_validation": false
+  },
   "release_0_1_11": {
     "version": "0.1.11",
     "baseline_commit": "24fd8735fa485057c845123e35d6c68aebf8fe3b",

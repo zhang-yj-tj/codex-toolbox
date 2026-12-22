@@ -1211,6 +1211,113 @@ print(json.dumps({'event':'result','result':{'status':'SUCCESS','response':'合�
             runner.run([], input_text='x' * 200000, timeout=1, idle=1)
         self.assertLess(time.monotonic() - start, 8)
 
+    def test_real_runner_counts_partial_pipe_bytes_and_reassembles_utf8_lines(self):
+        script = self.base / 'fragmented-cli.py'
+        script.write_text('''import json,sys,time
+if sys.argv[1]=='stdout':
+ data='中文😀'.encode('utf-8')
+ parts=[b'{"event":"step_update","text":"',data[:1],data[1:2],data[2:4],data[4:7],data[7:],b'"}']
+ for part in parts:
+  sys.stdout.buffer.write(part);sys.stdout.buffer.flush();time.sleep(.25)
+ sys.stdout.buffer.write(b'\\n');sys.stdout.buffer.flush()
+else:
+ for _ in range(7):
+  sys.stderr.buffer.write(b'progress\\r');sys.stderr.buffer.flush();time.sleep(.25)
+ sys.stderr.buffer.write(b'x'*15000);sys.stderr.buffer.flush()
+sys.stdout.buffer.write(json.dumps({'event':'result','result':{'status':'SUCCESS','response':'完成😀'}},ensure_ascii=False).encode('utf-8'))
+sys.stdout.buffer.flush()
+''', encoding='utf-8')
+        runner = Runner([sys.executable, str(script)])
+        for source in ('stdout', 'stderr'):
+            with self.subTest(source=source):
+                events = []
+                wire = runner.run([source], timeout=6, idle=1, event=events.append)
+                self.assertEqual(wire['exit_code'], 0)
+                self.assertEqual(events[-1]['result']['response'], '完成😀')
+                self.assertEqual(json.loads(wire['stdout'].splitlines()[-1]), events[-1])
+                if source == 'stdout':
+                    self.assertEqual(events[0], {'event': 'step_update', 'text': '中文😀'})
+                else:
+                    self.assertEqual(len(wire['stderr']), 12000)
+                    self.assertTrue(wire['stderr'].startswith('progress\r' * 7))
+
+    def test_real_runner_partial_bytes_do_not_extend_turn_deadline(self):
+        script = self.base / 'continuous-pipe.py'
+        script.write_text('''import sys,time
+for _ in range(100):
+ sys.stdout.buffer.write(b'x');sys.stdout.buffer.flush();time.sleep(.1)
+''', encoding='utf-8')
+        runner = Runner([sys.executable, str(script)])
+        start = time.monotonic()
+        with self.assertRaisesRegex(ValueError, '^TURN_TIMEOUT'):
+            runner.run([], timeout=1.4, idle=.7)
+        self.assertLess(time.monotonic() - start, 5)
+
+    def test_real_runner_awaits_accepted_stream_result_through_silence_and_recovery(self):
+        script = self.base / 'recovering-stream.py'
+        script.write_text('''import json,sys,time
+def emit(row):
+ print(json.dumps(row),flush=True)
+emit({'event':'init','conversation_id':'private-fixture-id'})
+emit({'event':'step_update','step_update':{'step_type':'user_input',sys.argv[1]:'DONE'}})
+time.sleep(1.4)
+emit({'event':'step_update','step_update':{'step_type':'agent_response','state':'ERROR'}})
+emit({'event':'step_update','step_update':{'step_type':'error_message','state':'DONE','text':'private diagnostic'}})
+time.sleep(1.4)
+emit({'event':'result','result':{'status':'SUCCESS','response':'private response'}})
+''', encoding='utf-8')
+        runner = Runner([sys.executable, str(script)])
+        flags = ['--input-format', 'stream-json', '--output-format=stream-json']
+        for state_key in ('state', 'status'):
+            with self.subTest(state_key=state_key):
+                events = []
+                wire = runner.run([state_key, *flags], timeout=6, idle=1, event=events.append, await_result=True)
+                self.assertEqual(wire['exit_code'], 0)
+                self.assertEqual(events[-1]['result']['status'], 'SUCCESS')
+                diagnostics = wire['transport_diagnostics']
+                self.assertEqual(diagnostics['init_events'], 1)
+                self.assertEqual(diagnostics['user_input_done_events'], 1)
+                self.assertEqual(diagnostics['agent_response_error_events'], 1)
+                self.assertEqual(diagnostics['error_message_done_events'], 1)
+                self.assertEqual(diagnostics['result_events'], 1)
+                self.assertEqual(diagnostics['stdout_bytes'], len(wire['stdout'].encode('utf-8')))
+                self.assertEqual(diagnostics['stdout_lines'], 5)
+                self.assertGreater(diagnostics['result_seconds'] - diagnostics['accepted_seconds'], 2)
+                self.assertTrue(all(type(value) in (int, float) for value in diagnostics.values()))
+
+    def test_real_runner_await_result_preserves_startup_exit_and_absolute_watchdogs(self):
+        script = self.base / 'stalled-stream.py'
+        script.write_text('''import json,sys,time
+def emit(row):
+ print(json.dumps(row),flush=True)
+mode=sys.argv[1]
+emit({'event':'init'})
+if mode!='init':
+ emit({'event':'step_update','step_update':{'step_type':'user_input','state':'ACTIVE' if mode=='not-accepted' else 'DONE'}})
+if mode=='result':
+ emit({'event':'result','result':{'status':'SUCCESS'}})
+time.sleep(10)
+''', encoding='utf-8')
+        runner = Runner([sys.executable, str(script)])
+        flags = ['--input-format', 'stream-json', '--output-format', 'stream-json']
+        cases = [('init', True, flags, 'IDLE_TIMEOUT'),
+                 ('not-accepted', True, flags, 'IDLE_TIMEOUT'),
+                 ('accepted', False, flags, 'IDLE_TIMEOUT'),
+                 ('accepted', True, [], 'IDLE_TIMEOUT'),
+                 ('accepted', True, [*flags, '--output-format', 'json'], 'IDLE_TIMEOUT'),
+                 ('result', True, flags, 'IDLE_TIMEOUT'),
+                 ('accepted', True, flags, 'TURN_TIMEOUT')]
+        for mode, await_result, args, expected in cases:
+            with self.subTest(mode=mode, await_result=await_result, args=args):
+                with self.assertRaisesRegex(ValueError, '^' + expected) as failure:
+                    runner.run([mode, *args], timeout=2.5, idle=1, event=lambda row: None, await_result=await_result)
+                diagnostics = failure.exception.transport_diagnostics
+                self.assertEqual(diagnostics['init_events'], 1)
+                self.assertEqual(diagnostics['user_input_done_events'], int(mode not in ('init', 'not-accepted')))
+                self.assertEqual(diagnostics['result_events'], int(mode == 'result'))
+                self.assertGreater(diagnostics['stdout_bytes'], 0)
+                self.assertTrue(all(type(value) in (int, float) for value in diagnostics.values()))
+
     def test_real_runner_official_quota_shape_and_filtered_environment(self):
         script = self.base / 'cli.py'
         script.write_text('import json,os\nprint(json.dumps({"command":{"data":{"groups":[{"name":"Gemini","buckets":[{"remaining_fraction":0.29}]}]}},"env_leaked": "OPENAI_API_KEY" in os.environ}))\n')

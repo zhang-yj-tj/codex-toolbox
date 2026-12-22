@@ -42,11 +42,11 @@
     },
     {
       "id": "antigravity-bridge",
-      "version": "0.1.11",
+      "version": "0.1.12",
       "title": "反重力协作中枢",
       "description": "官方反重力CLI登录、消息与共享文件、插件管理、额度和防卡死；复用用户全信任交接授权，不重复审批；保留真实无头权限限制，使用范围由用户决定。",
       "path": "plugins/antigravity-bridge",
-      "sha256": "2a3ff40b0bcd8fe2db33b8b257e6c062b6aac240bbe233ca5bbe0af766c79a3f",
+      "sha256": "a9d063b327ceb1cbc6e6dc343b243eaf7d4d75cb65b1017b387b70a192d3b7ef",
       "platforms": [
         "windows"
       ],

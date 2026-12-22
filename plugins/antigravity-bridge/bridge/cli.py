@@ -46,27 +46,46 @@ class Runner:
     def __init__(self, command=None):
         self.command = command or ([shutil.which('agy')] if shutil.which('agy') else [])
 
-    def run(self, args, cwd=None, input_text=None, timeout=30, idle=30, event=None, cancelled=None, own_tree=True):
+    def run(self, args, cwd=None, input_text=None, timeout=30, idle=30, event=None, cancelled=None, own_tree=True,
+            await_result=False):
         if not self.command:
             raise ValueError('AGY_NOT_FOUND: install the official Antigravity CLI, then reopen setup')
+
+        def option_value(name):
+            value = None
+            for index, arg in enumerate(args):
+                if arg == name:
+                    value = args[index + 1] if index + 1 < len(args) else None
+                elif arg.startswith(name + '='):
+                    value = arg[len(name) + 1:]
+            return value
+
+        await_result = await_result and all(option_value(name) == 'stream-json' for name in ('--input-format', '--output-format'))
         flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0
         process = subprocess.Popen([*self.command, *args], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, creationflags=flags, start_new_session=os.name != 'nt',
                                    env=cli_environment())
         job = ProcessJob(process) if own_tree else None
         messages = queue.Queue(maxsize=512)
+        stopping = threading.Event()
+
+        def publish(source, chunk):
+            while not stopping.is_set():
+                try:
+                    messages.put((source, chunk), timeout=.2)
+                    return True
+                except queue.Full:
+                    continue
+            return False
+
         def read(stream, source):
             try:
-                while True:
-                    chunk = stream.readline(1024 * 1024 + 1)
-                    if not chunk:
+                while not stopping.is_set():
+                    chunk = stream.read1(16 * 1024)
+                    if not chunk or not publish(source, chunk):
                         break
-                    if len(chunk) > 1024 * 1024:
-                        messages.put(('overflow', b''))
-                        break
-                    messages.put((source, chunk))
             finally:
-                messages.put((source, None))
+                publish(source, None)
         readers = [threading.Thread(target=read, args=(stream, source), daemon=True)
                    for stream, source in [(process.stdout, 'out'), (process.stderr, 'err')]]
         for reader in readers:
@@ -85,6 +104,67 @@ class Runner:
         writer = threading.Thread(target=write_input, daemon=True)
         writer.start()
         output, errors, finished, total = [], [], set(), 0
+        buffers = {'out': bytearray(), 'err': bytearray()}
+        remaining_stderr = 12000
+        line_limit = 1024 * 1024
+        awaiting_result = False
+        diagnostics = dict.fromkeys(('stdout_bytes', 'stderr_bytes', 'stdout_lines', 'stderr_lines', 'init_events',
+                                     'step_update_events', 'user_input_done_events', 'result_events',
+                                     'error_message_done_events', 'agent_response_error_events', 'other_events'), 0)
+
+        def record_event(row):
+            nonlocal awaiting_result
+            if not isinstance(row, dict) or not isinstance(row.get('event'), str):
+                return
+            diagnostics.setdefault('first_event_seconds', time.monotonic() - start)
+            name = row['event']
+            if name == 'init':
+                diagnostics['init_events'] += 1
+            elif name == 'step_update':
+                diagnostics['step_update_events'] += 1
+                step = row.get('step_update')
+                if not isinstance(step, dict):
+                    return
+                kind = step.get('step_type')
+                state = step.get('state') or step.get('status')
+                if kind == 'user_input' and state == 'DONE':
+                    diagnostics['user_input_done_events'] += 1
+                    diagnostics.setdefault('accepted_seconds', time.monotonic() - start)
+                    awaiting_result = await_result
+                elif kind == 'agent_response' and state == 'ERROR':
+                    diagnostics['agent_response_error_events'] += 1
+                elif kind == 'error_message' and state == 'DONE':
+                    diagnostics['error_message_done_events'] += 1
+            elif name == 'result':
+                diagnostics['result_events'] += 1
+                diagnostics['result_seconds'] = time.monotonic() - start
+                awaiting_result = False
+            else:
+                diagnostics['other_events'] += 1
+
+        def receive_line(source, line):
+            nonlocal remaining_stderr
+            if len(line) > line_limit:
+                raise ValueError('CLI_LINE_TOO_LARGE')
+            text = line.decode('utf-8', errors='replace')
+            if source == 'out':
+                diagnostics['stdout_lines'] += 1
+                output.append(text)
+                if event or await_result:
+                    try:
+                        row = json.loads(text)
+                        record_event(row)
+                        if event:
+                            event(row)
+                    except json.JSONDecodeError:
+                        pass
+            else:
+                diagnostics['stderr_lines'] += 1
+                if remaining_stderr:
+                    captured = text[:remaining_stderr]
+                    errors.append(captured)
+                    remaining_stderr -= len(captured)
+
         start = last = time.monotonic()
         try:
             while len(finished) != 2:
@@ -93,34 +173,46 @@ class Runner:
                 now = time.monotonic()
                 if now - start > timeout:
                     raise ValueError('TURN_TIMEOUT: task stopped; inspect artifacts before any new task')
-                if now - last > idle:
+                # An accepted AGY turn has no guaranteed heartbeat. Let its
+                # existing absolute deadline bound model work and CLI recovery.
+                if not awaiting_result and now - last > idle:
                     raise ValueError('IDLE_TIMEOUT: no CLI progress; no automatic retry')
                 try:
-                    source, line = messages.get(timeout=.2)
+                    source, chunk = messages.get(timeout=.2)
                 except queue.Empty:
                     continue
-                if line is None:
+                buffer = buffers[source]
+                if chunk is None:
+                    if buffer:
+                        receive_line(source, buffer)
+                        buffer.clear()
                     finished.add(source)
                     continue
-                if source == 'overflow':
-                    raise ValueError('CLI_LINE_TOO_LARGE')
-                last = now
-                total += len(line)
+                # A pipe may deliver pieces of one NDJSON line or a diagnostic
+                # without LF. Real bytes are progress, even before a full line.
+                last = time.monotonic()
+                stream = 'stdout' if source == 'out' else 'stderr'
+                diagnostics.setdefault('first_' + stream + '_seconds', last - start)
+                diagnostics['last_byte_seconds'] = last - start
+                diagnostics[stream + '_bytes'] += len(chunk)
+                total += len(chunk)
                 if total > 8 * 1024 * 1024:
                     raise ValueError('CLI_OUTPUT_LIMIT: task stopped')
-                text = line.decode('utf-8', errors='replace')
-                if source == 'out':
-                    output.append(text)
-                    if event:
-                        try:
-                            event(json.loads(text))
-                        except json.JSONDecodeError:
-                            pass
-                elif sum(map(len, errors)) < 12000:
-                    errors.append(text)
+                buffer.extend(chunk)
+                while (end := buffer.find(b'\n')) != -1:
+                    receive_line(source, buffer[:end + 1])
+                    del buffer[:end + 1]
+                if len(buffer) > line_limit:
+                    raise ValueError('CLI_LINE_TOO_LARGE')
             process.wait(timeout=5)
-            return {'exit_code': process.returncode, 'stdout': ''.join(output), 'stderr': clean(''.join(errors))}
+            return {'exit_code': process.returncode, 'stdout': ''.join(output), 'stderr': clean(''.join(errors)),
+                    'transport_diagnostics': diagnostics}
+        except Exception as error:
+            error.transport_diagnostics = diagnostics
+            raise
         finally:
+            diagnostics['elapsed_seconds'] = time.monotonic() - start
+            stopping.set()
             if job:
                 job.close()
             stop_process(process, own_tree=own_tree)
@@ -129,6 +221,8 @@ class Runner:
             for reader in readers:
                 reader.join(timeout=1)
             writer.join(timeout=1)
+            if process.returncode is not None:
+                diagnostics['exit_code'] = process.returncode
 
     def data(self, args, timeout=25):
         result = self.run(args, timeout=timeout, idle=timeout)
