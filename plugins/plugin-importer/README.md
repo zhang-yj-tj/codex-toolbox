@@ -1,4 +1,4 @@
-# plugin-importer 0.3.9
+# plugin-importer 0.3.10
 
 共享登录控制器的完整校验移出注册表锁，再持锁复核并原子预留交互。锁忙仅报告unknown及明确标为历史的观察，不推荐另开登录窗；跨桥接保留安全字段。COMMIT_OUTCOME_UNKNOWN在窗口或worker退出后仍保持，禁止凭据提交重放。
 

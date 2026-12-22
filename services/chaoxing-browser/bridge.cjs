@@ -128,11 +128,18 @@ async function preferredFamily(context,page,pages=[],explicit=false) {
   if (uidFamilies.size>1||pageFamilies.size>1) throw new BridgeError('PAGE_SELECTION_REQUIRED','Multiple official site families are available; select an owned page before navigating');
   return 'chaoxing.com';
 }
+function taskURL(u) {
+  const fields = ['courseId','classId','cpi','workId','answerId','enc'];
+  return u.hostname === 'mooc1.'+familyOf(u.href) && u.pathname === '/mooc-ans/mooc2/work/task' &&
+    !u.hash && u.searchParams.size === fields.length && fields.every(key =>
+      (key === 'enc' ? /^[a-f0-9]{32}$/i : /^\d{1,20}$/).test(u.searchParams.get(key) || ''));
+}
 function readURL(raw) {
   if (!allowed(raw)) return false;
   const u = new URL(raw);
   if (/delete|remove|submit|save|update|logout|markscore|returnwork|publish/i.test(u.pathname + u.search)) return false;
   if (/^\/visit\/courses\/list\/?$/.test(u.pathname)) return true;
+  if (taskURL(u)) return true;
   if (/^\/mooc2-ans\/work\/library\/(?:view-work|review-work)\/?$/.test(u.pathname)) return true;
   return /^\/(?:base|course\/isNewCourse|visit\/stucoursemiddle|mycourse\/|mooc2-ans\/(?:visit\/|mycourse\/|coursedata\/)|mooc2\/work\/|work\/|workmark\/)/.test(u.pathname);
 }
@@ -261,6 +268,35 @@ async function gotoReadPage(page, url) {
   if (!allowed(page.url())) throw new BridgeError('NAVIGATION_TARGET_UNSUPPORTED','Navigation left the supported Chaoxing HTTPS pages');
   if (response && response.status() >= 400) throw new BridgeError('NAVIGATION_HTTP_ERROR','The provider rejected the requested read page');
 }
+// Read only the two known student row templates. Never execute a row handler,
+// dispatch a click, or pass an arbitrary data attribute through as a URL.
+function studentLinks(frameURL, rows) {
+  const frame = new URL(frameURL), params = frame.searchParams, result = [];
+  const host = 'mooc1.' + familyOf(frameURL);
+  for (const row of rows) {
+    if (!row.label) continue;
+    if (frame.pathname === '/mooc2/work/list' && frame.hostname === host) {
+      let target;
+      try { target = new URL(row.data,frame); } catch { continue; }
+      if (target.origin === frame.origin && readURL(target.href) && taskURL(target) &&
+          ['courseId','classId','cpi'].every(key=>target.searchParams.get(key) === params.get(key))) {
+        result.push({label:row.label,url:target.href});
+      }
+    } else if (frame.pathname === '/mooc2-ans/mycourse/studentcourse' &&
+               frame.hostname === 'mooc2-ans.' + familyOf(frameURL)) {
+      const match = /^toOld\(\s*'(\d{1,20})',\s*'(\d{1,20})',\s*'(\d{1,20})',\s*([01])\s*\)\s*;?$/.exec(row.handler);
+      if (!match || row.origin !== 'https://'+host || !/^[a-f0-9]{32}$/i.test(row.enc || '') ||
+          !/^\d{1,20}$/.test(row.cpi || '') || row.cpi !== params.get('cpi') ||
+          match[1] !== params.get('courseid') || match[3] !== params.get('clazzid')) continue;
+      // Use the actual fixed study destination, never a caller-controlled transfer redirect.
+      const target = new URL('/mycourse/studentstudy',row.origin);
+      target.search = new URLSearchParams({chapterId:match[2],courseId:match[1],clazzid:match[3],
+        cpi:row.cpi,enc:row.enc,mooc2:'1',hidetype:match[4],fanyaVersion:'0'});
+      result.push({label:row.label,url:target.href});
+    }
+  }
+  return result;
+}
 async function inspectOnce(page, context, role) {
   if (loginPage(page)) throw new BridgeError('LOGIN_REQUIRED', 'The role browser is on a login page; complete login there');
   const frames = [];
@@ -269,7 +305,7 @@ async function inspectOnce(page, context, role) {
   for (const [index, frame] of originalFrames.entries()) {
     if (!allowed(frame.url())) continue;
     await frame.waitForLoadState('domcontentloaded', {timeout:3000});
-    const data = await frame.evaluate(({index, role}) => {
+    const data = readers.frameData(await frame.evaluate(({index, role}) => {
       const text = s => String(s || '').replace(/\s+/g, ' ').trim();
       const visible = el => !!el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
       const teacherReview = role === 'teacher' && /^\/mooc2-ans\/work\/library\/review-work\/?$/.test(location.pathname);
@@ -342,17 +378,40 @@ async function inspectOnce(page, context, role) {
       const images = [...document.querySelectorAll('.questionLi img,.TiMu img,.singleQuesId img')]
         .filter(visible).map(i => ({alt: i.alt, url: i.src})).slice(0, 200);
       const code_blocks=[...document.querySelectorAll('pre,code')].filter(el=>visible(el)&&!(el.tagName==='CODE'&&el.closest('pre'))).map(el=>(el.innerText||el.textContent||'').slice(0,50000)).slice(0,100);
-      return {index, title: document.title, text: text(document.body?.innerText).slice(0,120000), code_blocks, controls, actions, links, images,
+      let rows = [];
+      if (role === 'student' && location.pathname === '/mooc2/work/list') {
+        rows = [...document.querySelectorAll('li[data][onclick]')].filter(el=>visible(el) &&
+          /^goTask\(\s*this\s*\)\s*;?$/.test(el.getAttribute('onclick').trim())).slice(0,1000)
+          .map(el=>({label:text(el.querySelector('.right-content .overHidden2')?.innerText || el.innerText),
+            data:el.getAttribute('data')}));
+      }
+      if (role === 'student' && location.pathname === '/mooc2-ans/mycourse/studentcourse' &&
+          typeof window.toOld === 'function') {
+        const source = Function.prototype.toString.call(window.toOld);
+        if (source.includes('/mycourse/studentstudy?chapterId=') && /\bvar fanyaVersion\s*=\s*0\s*;/.test(source)) {
+          const enc = /\bvar enc\s*=\s*"([a-f0-9]{32})"\s*;/i.exec(source)?.[1];
+          const cpi = /\bvar cpi\s*=\s*(\d{1,20})\s*;/.exec(source)?.[1];
+          const origin = window.ServerHost?.mooc1Domain;
+          rows = [...document.querySelectorAll('div.chapter_item[onclick]')].filter(visible).slice(0,1000)
+            .map(el=>({label:text(el.title || el.innerText),handler:el.getAttribute('onclick').trim(),enc,cpi,origin}));
+        }
+      }
+      return JSON.stringify({index, title: document.title, text: text(document.body?.innerText).slice(0,120000), code_blocks, controls, actions, links, images, rows,
         ...(teacherReview ? {review_limits:{full_score:numeric(document.getElementById('fullScore')?.value),passing_score:numeric(document.getElementById('passingStandard')?.value),total_score:document.getElementById('tmpscore')?.value,
           total_terms:[...document.querySelectorAll('.totalScore input[type="text"]')].map(el=>({id:el.id,name:el.name,value:el.value})),
-          required_scores:[...document.querySelectorAll('.mark_answer_score .questionScore')].map(el=>({id:el.id,name:el.name,value:el.value}))},review_status:document.getElementById('status')?.value || null} : {})};
-    }, {index, role});
+          required_scores:[...document.querySelectorAll('.mark_answer_score .questionScore')].map(el=>({id:el.id,name:el.name,value:el.value}))},review_status:document.getElementById('status')?.value || null} : {})});
+    }, {index, role}), value=>value.index===index && ['links','images','rows','controls','actions'].every(k=>Array.isArray(value[k])));
     data.url = frame.url();
-    data.links = data.links.filter(l => readURL(l.url));
+    // Task links require the row's course, class, cpi and origin checks below.
+    // A generic anchor is not proof of that binding, even on an official host.
+    data.links = data.links.filter(l => readURL(l.url) && !taskURL(new URL(l.url)));
+    if (role === 'student') data.links.push(...studentLinks(data.url,data.rows));
+    delete data.rows;
     data.images = data.images.map(image => {try {const u=new URL(image.url);return {...image,url:u.origin+u.pathname};}catch{return {alt:image.alt};}});
     if (role === 'student') {
       const source = fs.readFileSync(__dirname + '/upstream/extract_questions.js', 'utf8');
-      data.questions = await frame.evaluate(new Function('return (' + source + ')')());
+      data.questions = readers.frameData(await frame.evaluate(new Function('return JSON.stringify((' + source + ')())')),
+        value=>Array.isArray(value.questions));
     }
     frames.push(data);
   }
@@ -385,13 +444,16 @@ async function readViewReady(page, view) {
     if (!allowed(frame.url())) continue;
     const path = new URL(frame.url()).pathname;
     try {
-      const state = await frame.evaluate(() => ({
+      const state = readers.frameData(await frame.evaluate(() => JSON.stringify({
         text: String(document.body?.innerText || '').replace(/\s+/g,' '),
+        chapterRows: [...document.querySelectorAll('.chapter_item')].some(el=>el.getClientRects().length),
         links: [...document.querySelectorAll('a[href]')].filter(a => a.getClientRects().length)
           .map(a => a.href).slice(0,1000)
-      }));
+      })),value=>typeof value.text==='string' && Array.isArray(value.links));
       if (view === 'courses' && (state.links.some(url => readURL(url) && /\/visit\/stucoursemiddle|\/mycourse\/(?:studentcourse|teachercourse)(?:\/|$)|\/course\/isNewCourse/i.test(new URL(url).pathname)) ||
           /暂无课程|还没有课程|没有加入任何课程|课程列表为空/.test(state.text))) return true;
+      if (view === 'chapters' && path === '/mooc2-ans/mycourse/studentcourse' &&
+          (state.chapterRows || /暂无章节|没有章节|章节列表为空/.test(state.text))) return true;
       if (view === 'assignments' && (/\/(?:work|workmark)\/(?:list|stuwork|worklist|mywork)(?:\/|$)/i.test(path) ||
           /暂无作业|没有作业|作业列表为空|作业名称|作业截止时间/.test(state.text))) return true;
     } catch (error) { if (!transientFrame(error)) throw error; }
@@ -413,7 +475,18 @@ async function clickNavigation(page, label) {
           const candidate = candidates.nth(index);
           if (!await candidate.isVisible()) continue;
           if (!exact.test(await candidate.innerText())) continue;
-          const href = await candidate.getAttribute('href');
+          // A lesson, assignment or submit control may have the same visible
+          // name as a menu. Reject nested targets as well as the row itself.
+          const href = await candidate.evaluate(el => {
+            if (el.closest('.chapter_item,li[data][onclick],[onclick*="goTask"],[onclick*="toOld"],.questionLi,.TiMu,.singleQuesId')) return null;
+            const button = el.closest('button,input');
+            if (button && (button.type === 'image' || (button.type === 'submit' &&
+                (button.form || button.hasAttribute('type'))))) return null;
+            const anchor = el.closest('a[href]');
+            if (anchor && /^\/(?:mooc-ans\/mooc2\/work\/task|mycourse\/studentstudy)\/?$/.test(anchor.pathname)) return null;
+            return anchor?.getAttribute('href') || el.getAttribute('href') || '';
+          });
+          if (typeof href !== 'string') continue;
           if (href && !/^(?:#|javascript:)/i.test(href) && !readURL(new URL(href,frame.url()).href)) continue;
           visible.push(candidate);
         }
@@ -431,7 +504,7 @@ async function waitReadView(page, view) {
     if (await readViewReady(page,view)) return;
     await page.waitForTimeout(150);
   }
-  throw new BridgeError('NAVIGATION_NOT_READY', 'The requested course or assignment list did not become readable; login expiry is not assumed');
+  throw new BridgeError('NAVIGATION_NOT_READY', 'The requested list did not become readable; login expiry is not assumed');
 }
 async function browse(page, role, args) {
   validateBrowse(role,args);
@@ -464,18 +537,19 @@ async function browse(page, role, args) {
     await waitReadView(page,'courses');
   } else if (args.view) {
     const label = navigationLabels[args.view];
-    if (args.view === 'assignments' && await readViewReady(page,'assignments')) return;
+    const waitForList = args.view === 'assignments' || (role === 'student' && args.view === 'chapters' &&
+      new URL(page.url()).pathname === '/mooc2-ans/mycourse/stu');
     let clicked = false;
     const deadline = Date.now()+7000;
     do {
       if (loginPage(page)) throw new BridgeError('LOGIN_REQUIRED', 'Navigation reached a login page; complete login in the role browser');
-      if (args.view === 'assignments' && await readViewReady(page,'assignments')) return;
+      if (waitForList && await readViewReady(page,args.view)) return;
       clicked = await clickNavigation(page,label);
       if (clicked) break;
       await page.waitForTimeout(150);
     } while (Date.now() < deadline);
     if (!clicked) throw new BridgeError('NAVIGATION_NOT_FOUND', 'The requested native course navigation control was not found; provide its read-page URL or inspect the page');
-    if (args.view === 'assignments') await waitReadView(page,'assignments');
+    if (waitForList) await waitReadView(page,args.view);
     else await page.waitForLoadState('domcontentloaded');
   }
 }

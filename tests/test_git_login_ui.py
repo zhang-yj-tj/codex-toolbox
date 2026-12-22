@@ -219,6 +219,60 @@ class GitLoginTests(unittest.TestCase):
         self.assertEqual(self.store.accounts()['active'],original['active'])
         self.assertIn(result['id'],self.store.accounts()['accounts'])
 
+    def test_closing_before_unknown_commit_is_reported_uses_same_failure(self):
+        completed_attempt = threading.Event()
+        original_accounts = state.Store.accounts
+        unknown_token = SECRET + '-unknown'
+        reports = []
+        attempts = []
+
+        class TrackedAttempt(ui.LoginAttempt):
+            def __init__(self):
+                super().__init__()
+                attempts.append(self)
+
+            def _run(self, operation):
+                try:
+                    super()._run(operation)
+                finally:
+                    completed_attempt.set()
+
+        def accounts(store):
+            value = original_accounts(store)
+            if any(account['token'] == unknown_token for account in value['accounts'].values()):
+                raise OSError('Synthetic failure reading committed accounts')
+            return value
+
+        def scenario(window):
+            token, status = window.variables[-2:]
+            token.set(SECRET)
+            window.buttons['验证并保存'].click()
+            self.assertTrue(completed_attempt.wait(2))
+            window.pump(lambda: 'prior-owner 已验证并保存' in status.get())
+
+            completed_attempt.clear()
+            token.set(unknown_token)
+            window.buttons['验证并保存'].click()
+            self.assertTrue(completed_attempt.wait(2))
+            # The worker has exited, but the window has yet to handle the queued result.
+            window.bindings['WM_DELETE_WINDOW']()
+            if not window.destroyed:
+                self.assertFalse(attempts[0].begin(lambda commit: self.fail('Repeated save')))
+            window.pump(lambda: window.destroyed)
+
+        window = FakeWindow(scenario)
+        with patch.dict(sys.modules, {'tkinter': FAKE_TK}), \
+                patch.object(ui, 'LoginAttempt', TrackedAttempt), \
+                patch.object(state.Store, 'accounts', accounts), \
+                patch.object(ui, 'Client', side_effect=lambda account: SimpleNamespace(
+                    identity=lambda: 'unknown-owner' if account['token'] == unknown_token else 'prior-owner')):
+            result = ui.gui(self.home, root_factory=lambda: window, on_state=reports.append)
+
+        self.assertEqual(result, {'state': 'failed', 'configured': False, 'error_code': 'COMMIT_OUTCOME_UNKNOWN'})
+        self.assertEqual(reports[-1], result)
+        self.assertEqual({account['login'] for account in self.store.accounts()['accounts'].values()},
+                         {'prior-owner', 'unknown-owner'})
+
     def test_business_401_opens_required_target_fallback_once_and_preserves_original_identity(self):
         self.saved()
         args={'account_id':'existing-gogs','owner':'gogs-owner','repository':'sample','state':'all'}
@@ -314,6 +368,169 @@ class GitLoginTests(unittest.TestCase):
         self.assertNotIn(SECRET,repr(result))
         self.assertNotIn(SECRET,repr(run.call_args.args))
         self.assertEqual(result['login'],'github-account')
+
+    def test_browser_login_uses_isolated_dpapi_and_saves_only_verified_account(self):
+        old = self.saved()
+        token_with_padding = SECRET + '=fixture='
+        calls = []
+
+        def gcm(executable, arguments, directory, env, cancelled, **options):
+            self.assertEqual(executable, 'git-credential-manager.exe')
+            self.assertEqual(env['GCM_CREDENTIAL_STORE'], 'dpapi')
+            self.assertEqual(Path(env['GCM_DPAPI_STORE_PATH']).parent, Path(directory))
+            self.assertNotIn('GCM_TRACE', env)
+            self.assertNotIn('GCM_GITHUB_OAUTH_CLIENTSECRET', env)
+            self.assertNotIn('GIT_CONFIG_PARAMETERS', env)
+            self.assertNotIn(SECRET, repr((arguments, env, options)))
+            calls.append((arguments, directory, env['GCM_INTERACTIVE']))
+            if arguments[:2] == ['github', 'list']:
+                return 'new-owner\r\n'
+            if arguments == ['get']:
+                self.assertEqual(options['request'], b'protocol=https\nhost=github.com\nusername=new-owner\n\n')
+                return f'username=new-owner\r\npassword={token_with_padding}\r\n'
+
+        environment = {**os.environ, 'GCM_TRACE': '1', 'GCM_GITHUB_OAUTH_CLIENTSECRET': 'ignored',
+                       'GIT_CONFIG_PARAMETERS': 'ignored'}
+        with patch.object(ui.os, 'environ', environment), \
+                patch.object(ui, '_find_credential_manager', return_value='git-credential-manager.exe'), \
+                patch.object(ui, '_run_credential_manager', side_effect=gcm), \
+                patch.object(ui, 'Client', return_value=SimpleNamespace(identity=lambda: 'new-owner')) as client:
+            result = ui.github_browser_login(self.home, threading.Event())
+        self.assertEqual(calls[0][0], ['github', 'login', '--url', 'https://github.com', '--browser'])
+        self.assertEqual([interactive for _, _, interactive in calls], ['1', '0', '0'])
+        self.assertEqual(len({directory for _, directory, _ in calls}), 1)
+        self.assertFalse(Path(calls[0][1]).exists())
+        self.assertEqual(client.call_args.args[0]['token'], token_with_padding)
+        self.assertNotIn(SECRET, repr(result))
+        self.assertEqual(result['login'], 'new-owner')
+        value = self.store.accounts()
+        self.assertEqual(value['active'], old['active'])
+        self.assertEqual(value['accounts']['existing-github'], old['accounts']['existing-github'])
+        self.assertEqual(value['accounts'][result['id']]['token'], token_with_padding)
+        self.assertNotIn(SECRET.encode(), (self.home/'accounts.dpapi').read_bytes())
+
+    def test_browser_login_requires_one_exact_nonempty_password_field(self):
+        replies = {
+            'field absent': f'username=new-owner\npassword_hint={SECRET}\n',
+            'separator absent': 'password\n',
+            'value empty': 'password=\n',
+            'duplicate': f'password={SECRET}\npassword={SECRET}-duplicate\n',
+        }
+        for case, reply in replies.items():
+            with self.subTest(case=case), \
+                    patch.object(ui, '_find_credential_manager', return_value='git-credential-manager.exe'), \
+                    patch.object(ui, '_run_credential_manager', side_effect=[None, 'new-owner\n', reply]), \
+                    patch.object(ui, 'Client') as client:
+                with self.assertRaisesRegex(ui.LoginError, 'GITHUB_BROWSER_AUTH_FAILED'):
+                    ui.github_browser_login(self.home, threading.Event())
+                client.assert_not_called()
+        self.assertEqual(self.store.accounts()['accounts'], {})
+
+    def test_browser_login_never_imports_different_or_ambiguous_account(self):
+        old = self.saved()
+        for reply, code in [('wrong-owner\n', 'ACCOUNT_IDENTITY_MISMATCH'),
+                            ('existing-owner\nwrong-owner\n', 'GITHUB_BROWSER_AUTH_FAILED'),
+                            ('', 'GITHUB_BROWSER_AUTH_FAILED')]:
+            with self.subTest(reply=reply), \
+                    patch.object(ui, '_find_credential_manager', return_value='git-credential-manager.exe'), \
+                    patch.object(ui, '_run_credential_manager', side_effect=[None, reply]) as command, \
+                    patch.object(ui, 'Client') as client:
+                with self.assertRaisesRegex(ui.LoginError, code):
+                    ui.github_browser_login(self.home, threading.Event(), 'existing-owner')
+                self.assertEqual(command.call_count, 2)
+                self.assertEqual(command.call_args_list[0].args[1][-2:], ['--username', 'existing-owner'])
+                client.assert_not_called()
+            self.assertEqual(self.store.accounts(), old)
+
+    def test_credential_manager_browser_wait_can_be_cancelled(self):
+        cancelled = threading.Event()
+        child = Mock(returncode=None)
+        child.poll.return_value = None
+
+        def wait_for_browser(**kwargs):
+            cancelled.set()
+            raise ui.subprocess.TimeoutExpired('gcm', kwargs['timeout'])
+
+        child.communicate.side_effect = wait_for_browser
+        with patch.object(ui.subprocess, 'Popen') as process:
+            process.return_value.__enter__.return_value = child
+            with self.assertRaises(ui.LoginCancelled):
+                ui._run_credential_manager(
+                    'git-credential-manager.exe', ['github', 'login', '--browser'],
+                    self.home, {}, cancelled, timeout=300)
+        child.kill.assert_called_once()
+        self.assertEqual(process.call_args.args[0][-2:], ['--browser', '--no-ui'])
+        self.assertEqual(process.call_args.kwargs['stderr'], ui.subprocess.DEVNULL)
+        self.assertEqual(process.call_args.kwargs['stdout'], ui.subprocess.DEVNULL)
+
+    def test_cancel_after_browser_authorization_prevents_publisher_save(self):
+        previous = self.saved()
+        entered, release, done = threading.Event(), threading.Event(), threading.Event()
+
+        def verify():
+            entered.set()
+            if not release.wait(3):
+                raise AssertionError('Verification was not released')
+            return 'new-owner'
+
+        class TrackedAttempt(ui.LoginAttempt):
+            def _run(self, operation):
+                try:
+                    super()._run(operation)
+                finally:
+                    done.set()
+
+        attempt = TrackedAttempt()
+        with patch.object(ui, '_find_credential_manager', return_value='git-credential-manager.exe'), \
+                patch.object(ui, '_run_credential_manager',
+                             side_effect=[None, 'new-owner\n', f'password={SECRET}\n']) as gcm, \
+                patch.object(ui, 'Client', return_value=SimpleNamespace(identity=verify)):
+            self.assertTrue(attempt.begin(
+                lambda commit: ui.github_browser_login(self.home, attempt.cancelled, commit=commit),
+                wait_on_cancel=True))
+            try:
+                self.assertTrue(entered.wait(2))
+                self.assertFalse(Path(gcm.call_args.args[2]).exists())
+                self.assertTrue(attempt.cancel())
+            finally:
+                release.set()
+            self.assertTrue(done.wait(2))
+        self.assertEqual(self.store.accounts(), previous)
+        self.assertTrue(attempt.events.empty())
+
+    def test_browser_button_runs_one_attempt_and_reports_verified_saved_state(self):
+        reports = []
+        started, authorized = threading.Event(), threading.Event()
+
+        def sign_in(home, cancelled, expected_login, *, commit):
+            self.assertFalse(cancelled.is_set())
+            self.assertIsNone(expected_login)
+            started.set()
+            if not authorized.wait(3):
+                raise AssertionError('Browser test did not finish')
+            return ui.save_login(home, 'github', 'https://github.com', SECRET, commit=commit)
+
+        def scenario(window):
+            button = window.buttons['在浏览器授权 GitHub']
+            status = window.variables[-1]
+            button.click()
+            self.assertTrue(started.wait(2))
+            self.assertIn('请留意默认浏览器', status.get())
+            self.assertEqual(button.settings['state'], 'disabled')
+            button.click()
+            authorized.set()
+            window.pump(lambda: 'browser-owner 已验证并保存' in status.get())
+            window.buttons['取消'].click()
+
+        window = FakeWindow(scenario)
+        with patch.dict(sys.modules, {'tkinter': FAKE_TK}), \
+                patch.object(ui, 'github_browser_login', side_effect=sign_in) as login, \
+                patch.object(ui, 'Client', return_value=SimpleNamespace(identity=lambda: 'browser-owner')):
+            result = ui.gui(self.home, root_factory=lambda: window, on_state=reports.append)
+        login.assert_called_once()
+        self.assertEqual(result, {'state':'completed', 'configured':True})
+        self.assertEqual(reports[-1], result)
+        self.assertNotIn(SECRET, repr(reports))
 
     def test_absolute_launcher_is_not_a_different_plugins_module(self):
         marker=SimpleNamespace(_plugin=lambda:'another-plugin')

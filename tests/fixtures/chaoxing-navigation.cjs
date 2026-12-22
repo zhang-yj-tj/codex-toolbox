@@ -8,6 +8,16 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     executablePath:process.argv[3],headless:true});
   let posts = 0;
   let loggedIn = true;
+  const task = '/mooc-ans/mooc2/work/task?courseId=1&classId=2&cpi=3&workId=4&answerId=0&enc='+'a'.repeat(32);
+  const list = '/mooc2/work/list?courseId=1&classId=2&cpi=3';
+  const decoys = label => `
+    <ul><li data="${task}" onclick="window.wrong=true"><span role="tab">${label}</span></li></ul>
+    <div class="chapter_item" onclick="window.wrong=true"><span onclick="window.wrong=true">${label}</span></div>
+    <a href="https://mooc1.chaoxing.com${task}" onclick="window.wrong=true">${label}</a>
+    <form id="danger" method="post" action="/submit">
+      <button onclick="window.wrong=true"><span role="link">${label}</span></button>
+    </form>
+    <button form="danger" type="submit" onclick="window.wrong=true">${label}</button>`;
   try {
     // Chrome is running but has no managed Chaoxing tab. The blank/unrelated
     // tab must survive and cannot stand in for the requested native page.
@@ -28,10 +38,39 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
       if (url.hostname.startsWith('passport')) html = '<input type="password"><button>登录</button>';
       else if (url.pathname === '/base') html = `
         <a href="#" onclick="document.body.dataset.clicked='yes';setTimeout(()=>document.querySelector('iframe').src='https://mooc1.chaoxing.com/visit/course-list',120);return false">课程</a>
-        <p>个人空间首页：t=course 参数不会自动进入课程列表</p><iframe style="width:100%;height:400px"></iframe>`;
+        <p>个人空间首页：t=course 参数不会自动进入课程列表</p><iframe src="/res/pc/curriculum/schedule.html" style="width:100%;height:400px"></iframe>`;
+      else if (url.pathname === '/res/pc/curriculum/schedule.html') html = '<p>课表</p>';
+      else if (url.pathname === '/mooc2/work/list' && url.searchParams.has('classId')) html = `
+        <a href="${task.replace('courseId=1','courseId=99')}">错课原生链接</a>
+        <a href="${task.replace('classId=2','classId=99')}">错班原生链接</a>
+        <a href="https://mooc1.xuexitong.com${task}">跨域原生链接</a>
+        <a href="${task}">无行绑定的详情</a>
+        <ul><li data="${task}" onclick="goTask(this);"><div class="right-content"><p class="overHidden2">练习</p><p>待做</p></div></li>
+        <li data="${task}" onclick="goTask(this);submit()">不可执行</li>
+        <li data="${task.replace('courseId=1','courseId=99')}" onclick="goTask(this)">错课</li>
+        <li data="${task}" onclick="goTask(this)" hidden>隐藏</li>
+        <li data="https://mooc1.xuexitong.com${task}" onclick="goTask(this)">跨域</li>
+        <li data="${task}&amp;action=save" onclick="goTask(this)">写入</li></ul>
+        <script>function goTask(){fetch('/submit',{method:'POST'})}</script>`;
+      else if (url.pathname === '/mooc2-ans/mycourse/studentcourse') html = `
+        <div class="chapter_item" title="第一节" onclick="toOld('1', '4', '2',0)">打开</div>
+        <div class="chapter_item" onclick="toOld('1', '5', '3',0)">错班</div>
+        <div class="chapter_item" onclick="toOld('1', '6', '2',0);submit()">不可执行</div>
+        <script>window.ServerHost={mooc1Domain:'https://mooc1.chaoxing.com'};
+        function toOld(courseid,knowledgeId,clazzid,hidetype){
+          var enc="${'b'.repeat(32)}";var cpi=3;var fanyaVersion=0;
+          var referUrl="/mycourse/studentstudy?chapterId="+knowledgeId;
+          fetch('/submit',{method:'POST'});
+        }</script>`;
+      else if (url.pathname === '/mooc2-ans/mycourse/stu' && url.search === '?fixture') html = `
+        ${decoys('章节')}
+        <div onclick="setTimeout(()=>document.querySelector('iframe').src='/mooc2-ans/mycourse/studentcourse?courseid=1&clazzid=2&cpi=3',140)">章节</div>
+        <iframe></iframe>`;
+      else if (url.pathname === '/mooc-ans/mooc2/work/task' || url.pathname === '/mycourse/studentstudy') html = '<p>详情</p>';
       else if (['/visit/course-list','/visit/courses/list'].includes(url.pathname)) html = '<a href="https://mooc1.chaoxing.com/visit/stucoursemiddle?courseid=fixture">Fixture course</a>';
       else if (url.pathname === '/visit/stucoursemiddle') html = `<p>Course redirect in progress</p><script>setTimeout(()=>location.href='/mooc2-ans/mycourse/stu',120)</script>`;
       else if (url.pathname === '/mooc2-ans/mycourse/stu') html = `
+        ${decoys('作业')}
         <h1>Fixture course</h1><div onclick="setTimeout(()=>document.querySelector('iframe').src='/mooc2/work/list',100)">作业 (2)<span style="display:none">作业</span></div>
         <iframe style="width:100%;height:400px"></iframe>`;
       else if (url.pathname === '/mooc2/work/list') html = '<h2>作业名称</h2><a href="/mooc2/work/view?workId=fixture">Fixture assignment</a><p>待做</p>';
@@ -63,6 +102,18 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     const page = await bridge.navigationPage(context,[],request('browse',{view:'courses'}));
     assert.equal(context.pages().length,count+1);
     assert.equal(await bridge.readViewReady(page,'courses'),false);
+    await page.goto('https://i.chaoxing.com/base');
+    const schedule = page.frames().find(f=>f.url().includes('/schedule.html'));
+    const original = schedule.evaluate.bind(schedule);
+    // Reproduce the portal's transport failure: objects and arrays disappear,
+    // while scalars (including serialized JSON) still arrive intact.
+    schedule.evaluate = async (...args)=>{
+      const result = await original(...args);
+      return typeof result === 'object' ? undefined : result;
+    };
+    assert.equal(await schedule.evaluate(()=>({links:[]})),undefined);
+    assert.equal((await bridge.inspect(page,context,'student')).frames[1].text,'课表');
+    assert.equal(await bridge.readViewReady(page,'courses'),false);
     await bridge.browse(page,'student',{view:'courses'});
     assert.equal(await page.locator('body').getAttribute('data-clicked'),'yes');
     let snap = await bridge.inspect(page,context,'student');
@@ -86,6 +137,7 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     const course = snap.frames.flatMap(f => f.links).find(l => l.label === 'Fixture course');
     assert.ok(course);
     await bridge.browse(page,'student',{url:course.url,view:'assignments'});
+    assert.equal(await page.evaluate(()=>window.wrong),undefined);
     assert.equal(await bridge.readViewReady(page,'assignments'),true);
     snap = await bridge.inspect(page,context,'student');
     assert.ok(snap.frames.some(f => f.text.includes('Fixture assignment')));
@@ -101,6 +153,29 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     assert.ok(calls > 1);
     assert.ok(snap.frames.some(f => f.text.includes('Fixture assignment')));
     frame.evaluate = evaluate;
+    await bridge.browse(page,'student',{url:'https://mooc1.chaoxing.com'+list});
+    const work = (await bridge.inspect(page,context,'student')).frames[0];
+    assert.deepEqual(work.links,[{label:'练习',url:'https://mooc1.chaoxing.com'+task}]);
+    assert.deepEqual(work.actions,[]);
+    assert.equal((await bridge.inspect(page,context,'teacher')).frames[0].links.length,0);
+    for (const invalid of [task+'&action=delete',task+'&extra=1',task.replace('cpi=3','classId=2'),
+        task.replace('workId=4','workId=save'),task.replace('/task','/task/delete'),task+'#target']) {
+      assert.equal(bridge.readURL('https://mooc1.chaoxing.com'+invalid),false);
+    }
+    await bridge.browse(page,'student',{url:work.links[0].url});
+    assert.equal((await bridge.inspect(page,context,'student')).frames[0].text,'详情');
+    await bridge.browse(page,'student',{url:'https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/stu?fixture',view:'chapters'});
+    assert.equal(await page.evaluate(()=>window.wrong),undefined);
+    const chapters = (await bridge.inspect(page,context,'student')).frames[1];
+    assert.equal(chapters.links.length,1);
+    assert.equal(chapters.links[0].label,'第一节');
+    const target = new URL(chapters.links[0].url);
+    assert.equal(target.origin+target.pathname,'https://mooc1.chaoxing.com/mycourse/studentstudy');
+    assert.equal(target.searchParams.get('chapterId'),'4');
+    await page.frames()[1].evaluate(()=>{window.ServerHost.mooc1Domain='https://wrong.invalid';});
+    assert.deepEqual((await bridge.inspect(page,context,'student')).frames[1].links,[]);
+    await bridge.browse(page,'student',{url:target.href});
+    assert.equal((await bridge.inspect(page,context,'student')).frames[0].text,'详情');
     await assert.rejects(bridge.browse(page,'student',{url:'https://mooc1.chaoxing.com/mycourse/no-menu',view:'assignments'}),
       e => e.code === 'NAVIGATION_NOT_FOUND');
     await assert.rejects(bridge.browse(page,'student',{url:'https://mooc1.chaoxing.com/mycourse/ambiguous',view:'assignments'}),

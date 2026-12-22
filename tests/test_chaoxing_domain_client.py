@@ -38,6 +38,20 @@ class OfficialSiteClientTests(unittest.TestCase):
                 'background_browser':True,'automatic_background':True,'page_resources':True,
                 'source_images':True,'native_teacher_review':True,'quiet_browser':True,'empty_page_recovery':True,
                 'official_site_families':['chaoxing.com','xuexitong.com']}
+            for action in ('list_courses','inspect_page','browse'):
+                with self.subTest(action=action), patch.object(client.urllib.request,'build_opener') as build:
+                    build.return_value.open.return_value=io.BytesIO(json.dumps(health).encode())
+                    with self.assertRaisesRegex(ValueError,'student portal'):
+                        client.dispatch(home,'student',action,{})
+                    build.return_value.open.assert_called_once()
+            with patch.object(client.urllib.request,'build_opener') as build:
+                build.return_value.open.return_value=io.BytesIO(json.dumps(health).encode())
+                self.assertEqual(client.dispatch(home,'student','health',{}),health)
+            for role,action in [('student','account_status'),('teacher','list_courses')]:
+                with self.subTest(role=role,action=action), patch.object(client.urllib.request,'build_opener') as build:
+                    build.return_value.open.side_effect=[io.BytesIO(json.dumps(health).encode()),io.BytesIO(b'{"result":{"read":true}}')]
+                    self.assertEqual(client.dispatch(home,role,action,{}),{'read':True})
+            health['student_list_navigation']=True
             with patch.object(client.urllib.request,'build_opener') as build:
                 build.return_value.open.side_effect=[io.BytesIO(json.dumps(health).encode()),io.BytesIO(b'{"result":{"read":true}}')]
                 self.assertEqual(client.dispatch(home,'student','browse',{'url':'https://i.xuexitong.com/base?t=course'}),{'read':True})

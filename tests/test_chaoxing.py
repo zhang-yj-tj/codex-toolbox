@@ -254,6 +254,7 @@ class ChaoxingServiceTests(unittest.TestCase):
                 actual_health=client.call(home,"teacher","health",{})
                 self.assertEqual(actual_health["service"],"chaoxing-browser")
                 self.assertEqual(actual_health["official_site_families"],["chaoxing.com","xuexitong.com"])
+                self.assertIs(actual_health["student_list_navigation"],True)
                 teacher = client.dispatch(home,"teacher","account_status",{})
                 student = client.dispatch(home,"student","account_status",{})
                 self.assertEqual(teacher["account_generation"],student["account_generation"])

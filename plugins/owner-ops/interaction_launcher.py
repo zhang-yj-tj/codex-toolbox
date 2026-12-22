@@ -46,6 +46,7 @@ UI_ERRORS = {
     "DPAPI_UNAVAILABLE", "PRIVATE_INVENTORY_REQUIRED", "RUNTIME_REQUIRED", "HOST_IDENTITY_CHANGED",
     "SSH_UNAVAILABLE_OR_UNTRUSTED",
 }
+GIT_UI_ERRORS = {"GITHUB_BROWSER_UNAVAILABLE", "GITHUB_BROWSER_AUTH_FAILED", "GITHUB_BROWSER_TIMEOUT"}
 ERROR_CODES = UI_ERRORS | {
     "WORKER_OUTCOME_UNKNOWN", "WORKER_START_FAILED", "WORKER_START_TIMEOUT",
     "CONTROLLER_STARTUP_FAILED", "CONTROLLER_HEALTH_UNAVAILABLE", "CONTROLLER_NOT_INSTALLED",
@@ -295,8 +296,12 @@ def _registry(root):
     records, requests = value["records"], value["requests"]
     if not isinstance(records, dict) or not isinstance(requests, dict) or len(records) > MAX_RECORDS or len(requests) > MAX_REQUESTS:
         raise InteractionError("INTERACTION_STATE_INVALID")
+    is_git_publisher = _plugin() == "git-publisher"
+    optional = {"foreground_verified"} if is_git_publisher else set()
+    errors = (ERROR_CODES | GIT_UI_ERRORS if is_git_publisher else ERROR_CODES) | {""}
     for ident, row in records.items():
-        if (not ID.fullmatch(ident) or not isinstance(row, dict) or set(row) != RECORD_KEYS
+        if (not ID.fullmatch(ident) or not isinstance(row, dict) or set(row) - optional != RECORD_KEYS
+                or type(row.get("foreground_verified", False)) is not bool
                 or not isinstance(row["target"], str) or not Path(row["target"]).is_absolute()
                 or len(row["target"]) > 8192 or not isinstance(row["scope"], str) or not DIGEST.fullmatch(row["scope"])
                 or (row["device"] is not None and (_plugin() != "owner-ops" or not isinstance(row["device"], str)
@@ -305,7 +310,7 @@ def _registry(root):
                 or type(row["window_opened"]) is not bool
                 or any(type(row[k]) not in (int, float) or not 0 < row[k] < 10**12 for k in ("created", "updated"))
                 or any(type(row[k]) is not int or not 0 <= row[k] < 2**64 for k in ("worker_pid", "worker_start"))
-                or row["error_code"] not in ERROR_CODES | {""}
+                or row["error_code"] not in errors
                 or row["ticket_outcome"] not in {"", "not_created", "unknown", "created"}
                 or type(row["check_state_access"]) is not bool):
             raise InteractionError("INTERACTION_STATE_INVALID")
@@ -351,6 +356,21 @@ def validate_ui_result(path, interaction_id):
     return path
 
 
+def user_foreground_ready(path, interaction_id):
+    """Permit this UI to present itself after the worker has claimed its window."""
+    if _plugin() != "git-publisher":
+        raise InteractionError("WINDOW_UNAVAILABLE")
+    path = _ui_path(path, interaction_id)
+    with _locked(path.parent):
+        row = _registry(path.parent)["records"].get(interaction_id)
+        if not row or row["state"] != "starting" or row["phase"] not in {"launching", "monitoring"}:
+            raise InteractionError("WINDOW_UNAVAILABLE")
+        phase, worker_pid, worker_start = row["phase"], row["worker_pid"], row["worker_start"]
+    if _process(worker_pid, worker_start)[0] != "alive":
+        raise InteractionError("WINDOW_UNAVAILABLE")
+    return phase == "monitoring"
+
+
 def _ui_result(root, ident):
     path = _result_path(root, ident)
     # The AGY writer publishes its first receipt using a short-lived hard link.
@@ -364,9 +384,15 @@ def _ui_result(root, ident):
     if value == {}:
         return None
     flag = "signed_in" if _plugin() == "antigravity-bridge" else "configured"
-    if (not isinstance(value, dict) or set(value) - {"interaction_id", "state", "error_code", flag}
+    allowed = {"interaction_id", "state", "error_code", flag}
+    errors = UI_ERRORS
+    if _plugin() == "git-publisher":
+        allowed.add("foreground_verified")
+        errors = UI_ERRORS | GIT_UI_ERRORS
+    if (not isinstance(value, dict) or set(value) - allowed
             or value.get("interaction_id") != ident or value.get("state") not in UI_STATES
-            or ("error_code" in value and value["error_code"] not in UI_ERRORS)
+            or ("error_code" in value and value["error_code"] not in errors)
+            or type(value.get("foreground_verified", False)) is not bool
             or (flag in value and type(value[flag]) is not bool)
             or (value["state"] == "completed") != (value.get(flag) is True)):
         raise InteractionError("UI_RECEIPT_INVALID")
@@ -382,16 +408,23 @@ def _commit_outcome_unknown(root, ident):
         return False
 
 
-def write_ui_result(path, interaction_id, state, error_code=None, *, configured=False, signed_in=False):
+def write_ui_result(path, interaction_id, state, error_code=None, *, configured=False, signed_in=False,
+                    foreground_verified=None):
     path = _ui_path(path, interaction_id)
-    flag = "signed_in" if _plugin() == "antigravity-bridge" else "configured"
+    plugin = _plugin()
+    flag = "signed_in" if plugin == "antigravity-bridge" else "configured"
+    errors = UI_ERRORS | GIT_UI_ERRORS if plugin == "git-publisher" else UI_ERRORS
     confirmed = signed_in if flag == "signed_in" else configured
     if (state not in UI_STATES or type(confirmed) is not bool or (state == "completed") != confirmed
-            or (error_code is not None and error_code not in UI_ERRORS)):
+            or (error_code is not None and error_code not in errors)):
         raise InteractionError("UI_RECEIPT_INVALID")
     value = {"interaction_id": interaction_id, "state": state, flag: confirmed}
     if error_code is not None:
         value["error_code"] = error_code
+    if foreground_verified is not None:
+        if plugin != "git-publisher" or type(foreground_verified) is not bool:
+            raise InteractionError("UI_RECEIPT_INVALID")
+        value["foreground_verified"] = foreground_verified
     with _locked(path.parent):
         old = _reserved_ui_result(path.parent, interaction_id)
         if old and old["state"] in {"completed", "cancelled", "failed"}:
@@ -478,6 +511,8 @@ def _public(ident, row, *, reused=False):
         result.update(ticket_outcome=row["ticket_outcome"], check_state_access=row["check_state_access"], automatic_retry=False)
     if row["device"]:
         result["device"] = row["device"]
+    if row["window_opened"] and "foreground_verified" in row:
+        result["foreground_verified"] = row["foreground_verified"]
     if row["state"] in {"failed", "unknown", "cancelled"}:
         result.update(_manual(row["target"], row["device"]))
     return result
@@ -530,7 +565,7 @@ def _worker_args(root, ident):
 
 
 def launch(purpose="login", *, home=None, credential_file=None, device=None, request_id=None, toolbox_home=None, wait_seconds=12):
-    """Request at most one background login window per target; never replay unknown actions."""
+    """Request at most one login window per target; never replay unknown actions."""
     target = None
     requested_id = None
     try:
@@ -701,9 +736,10 @@ def _gui_args(root, ident, cache, target, device=None):
         _, options = _target(home=target, device=device)
     else:
         _, options = _target(credential_file=target)
+    presentation = ["--user-foreground"] if _plugin() == "git-publisher" else []
     return ["-B", "-E", "-I", "-S", "-X", "pycache_prefix=" + str(root / (".bytecode-" + ident)),
             str(_file(ROOT / "background_ui.py")), "--cowork-root", str(cache), *options,
-            "--interaction-result", str(_result_path(root, ident)), "--interaction-id", ident]
+            "--interaction-result", str(_result_path(root, ident)), "--interaction-id", ident, *presentation]
 
 
 def _receipt_state(result):
@@ -720,6 +756,7 @@ def _monitor(root, ident, engine, cap, pid, started):
     identity = None
     checked = renewed = 0.0
     mapped = False
+    user_foreground = _plugin() == "git-publisher"
     deadline = time.monotonic() + UI_TIMEOUT
     previous = None
     try:
@@ -733,7 +770,9 @@ def _monitor(root, ident, engine, cap, pid, started):
                     return _receipt_state(result)
                 return "unknown", "UI_EXIT_OUTCOME_UNKNOWN"
             now = time.monotonic()
-            if not mapped or now - checked >= (5 if result and result["state"] != "shown" else 15):
+            foreground = result.get("foreground_verified") if result else None
+            presenting = user_foreground and mapped and foreground is None and (not result or result["state"] == "shown")
+            if not mapped or (not presenting and now - checked >= (5 if result and result["state"] != "shown" else 15)):
                 window = _window(engine, cap, pid, started)
                 checked = now
                 if window:
@@ -747,17 +786,24 @@ def _monitor(root, ident, engine, cap, pid, started):
                         if claimed.get("window", {}).get("identity") != window["identity"] or not isinstance(candidate, str) or not candidate:
                             raise InteractionError("WINDOW_LEASE_UNVERIFIED")
                         renewed = now
+                    if user_foreground and not mapped:
+                        # launch_app has finished lowering this window and the
+                        # controller has verified and leased the exact identity.
+                        _replace_row(root, ident, phase="monitoring")
                     identity, mapped = window["identity"], True
                 elif mapped:
                     result = _ui_result(root, ident) or result
                     if result and result["state"] in {"completed", "cancelled", "failed"}:
                         return _receipt_state(result)
                     return "unknown", "WINDOW_CLOSED_WITHOUT_RECEIPT"
-            if mapped and result:
+            if mapped and result and (not user_foreground or result["state"] != "shown" or foreground is not None):
                 state, code = _receipt_state(result)
-                if previous != (state, code):
-                    _replace_row(root, ident, phase="monitoring", state=state, window_opened=True, error_code=code)
-                    previous = state, code
+                observation = state, code, foreground
+                if previous != observation:
+                    presentation = {} if foreground is None else {"foreground_verified": foreground}
+                    _replace_row(root, ident, phase="monitoring", state=state, window_opened=True, error_code=code,
+                                 **presentation)
+                    previous = observation
             elif now >= deadline:
                 _replace_row(root, ident, phase="monitoring", state="unknown", window_opened=mapped, error_code="WINDOW_OR_RECEIPT_UNVERIFIED")
                 # This launch may have created a window. Keep its capability alive

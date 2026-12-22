@@ -30,11 +30,11 @@
     },
     {
       "id": "git-publisher",
-      "version": "0.3.4",
+      "version": "0.3.5",
       "title": "我的 Git 发布器",
       "description": "独立GitHub/Gogs发布与仓库查重，Issue、PR、分支与Release；维护项目默认关闭独立CI自动触发，保留手动校验。",
       "path": "plugins/git-publisher",
-      "sha256": "f8db4051cc24b37d5837a80a38eb5a5a75554a07e9e47fc12ec6cef87f085fe7",
+      "sha256": "60291c0fe3b38b50250768595343cd03112fde9c39e9a4add07bda3274bf7a20",
       "platforms": [
         "windows"
       ],
@@ -42,11 +42,11 @@
     },
     {
       "id": "antigravity-bridge",
-      "version": "0.1.13",
+      "version": "0.1.14",
       "title": "反重力协作中枢",
       "description": "官方反重力CLI登录、消息与共享文件、插件管理、额度和防卡死；复用用户全信任交接授权，不重复审批；保留真实无头权限限制，使用范围由用户决定。",
       "path": "plugins/antigravity-bridge",
-      "sha256": "3bbb6b8f3faf70d884f83083f120533d8f56fa059754e3d16a999a34ba0a8e7c",
+      "sha256": "27f07d818b5c8e5e90872d52c841ef2e8a41665feaa82ea9abf1b7dd3895249a",
       "platforms": [
         "windows"
       ],
@@ -68,11 +68,11 @@
     },
     {
       "id": "plugin-importer",
-      "version": "0.3.9",
+      "version": "0.3.10",
       "title": "插件导入与改造",
       "description": "审查导入及修复插件，每次检查并同步仓库AGENTS.md；复用Git发布器维护详细Issue，原场景验证后关闭。",
       "path": "plugins/plugin-importer",
-      "sha256": "41983a5f3108d0ff56b9ca740d1fb2ccba7692ef880f6dc4f7844f94fe9fa258",
+      "sha256": "2b457a4f4370611dbbbc85b90ea20ff357be9ac31b3083baa09c885600e77f9b",
       "platforms": [
         "windows",
         "linux",
@@ -140,11 +140,11 @@
     },
     {
       "id": "chaoxing-toolbox",
-      "version": "0.4.8",
+      "version": "0.4.9",
       "title": "超星融合工具箱（实验版）",
       "description": "教师/学生共享账号；仅必要认证前台，完成后服务自动无头；课程作业批阅、草稿和确认后提交，手动退出换号。",
       "path": "plugins/chaoxing-toolbox",
-      "sha256": "1836be03370c0a9652b4c2473adcfd2d3e5d03ecaa0e637c09b508f217423038",
+      "sha256": "e775feeb11dbbfba555d4f7543a0414d2ca68e8f8c8d625ff15c543425c0c2a1",
       "platforms": [
         "windows",
         "linux",
@@ -228,11 +228,11 @@
     },
     {
       "id": "owner-ops",
-      "version": "0.1.8",
+      "version": "0.1.9",
       "title": "我的运维工具箱（实验版）",
       "description": "个人设备与服务盘点、共享加密凭据、SSH 运维、原生分流监控/转发、双入口代理、SSO 及 iframe 维护。",
       "path": "plugins/owner-ops",
-      "sha256": "c1966d15f7a26f4edc28d50b3f48ff8f3869a85adcece447502b0b57450113d6",
+      "sha256": "58dab460f36fe8514fa2664b42e40afb64125070a78d1dd686f7a241c2922b31",
       "platforms": [
         "windows"
       ],
@@ -296,7 +296,7 @@
     },
     {
       "id": "chaoxing-browser",
-      "version": "0.4.6",
+      "version": "0.4.7",
       "description": "超星共享账号桥接；默认无头，明确交互认证才提供可见入口，普通读取与恢复不弹窗；Python3.11、Node20、Chrome/Edge。",
       "runner": "python-http",
       "entrypoint": "main.py",
@@ -304,7 +304,7 @@
         "type": "bundled",
         "path": "services/chaoxing-browser"
       },
-      "sha256": "8a9de11151912284fdc5281284e237af6246c8959fc39d6e7975a1d7fbe51982",
+      "sha256": "b95cea97536ee29792a1812239c268fd4fdb115e67596f6176eb6c4bbbae2baa",
       "depends_on": [],
       "platforms": [
         "windows",

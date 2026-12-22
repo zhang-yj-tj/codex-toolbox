@@ -5,6 +5,14 @@ const https=require('node:https');
 const dns=require('node:dns');
 const LIMIT=4*1024*1024;
 class ReadError extends Error {constructor(code,message){super(message);this.code=code;}}
+// In the portal's schedule frame Playwright can return undefined for objects
+// and arrays, even when evaluating a scalar works. Only transport JSON text.
+function frameData(raw, valid){
+ let data;
+ try{if(typeof raw==='string')data=JSON.parse(raw);}catch{}
+ if(!data||!valid(data))throw new ReadError('PAGE_NOT_READY','The page did not return a complete read snapshot');
+ return data;
+}
 const hash=v=>crypto.createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const families=['chaoxing.com','xuexitong.com'];
 function platformFamily(host){
@@ -59,15 +67,15 @@ async function resources(page,role,expectedIdentity){
  if(expectedIdentity!==undefined&&identity!==expectedIdentity)throw new ReadError('PAGE_NOT_READY','Account identity changed while reading the page');
  for(const [frame_index,frame] of page.frames().entries()){
   if(!owned(frame.url()))continue;
-  const rows=await frame.evaluate(()=>{
+  const rows=frameData(await frame.evaluate(()=>{
    const visible=el=>!!el.getClientRects().length&&getComputedStyle(el).visibility!=='hidden';const out=[];
    [...document.images].forEach((el,index)=>{const r=el.getBoundingClientRect();if(visible(el)&&r.width>=32&&r.height>=20)out.push({kind:'image',index,source:el.currentSrc||el.src,label:el.alt||'图片',loaded:el.complete&&el.naturalWidth>0,width:el.naturalWidth,height:el.naturalHeight});});
    [...document.querySelectorAll('.attach[data],.attachNew span[data],.attachment-generate-div .attach-item[data]')].forEach((el,index)=>{
     const object_id=el.getAttribute('data');if(visible(el)&&/^[a-zA-Z0-9_-]{8,128}$/.test(object_id||''))out.push({kind:'attachment',index,object_id,label:(el.innerText||el.textContent||el.getAttribute('title')||'附件').trim().slice(0,250)});
    });
    [...document.querySelectorAll('a[href]')].forEach((el,index)=>{if(visible(el)&&(el.hasAttribute('download')||/\.(txt|csv|json|pdf|docx?|xlsx?|pptx?|zip)(?:$|[?#])/i.test(el.textContent||'')||/attachment|download/i.test(el.className)))out.push({kind:'file',index,source:el.href,label:(el.innerText||el.getAttribute('download')||'附件').trim().slice(0,250)});});
-   return out.slice(0,200);
-  });
+   return JSON.stringify(out.slice(0,200));
+  }),Array.isArray);
   for(const row of rows){
    if(row.kind==='image'&&new URL(frame.url()).pathname.startsWith('/ananas/common-modules/attachment/'))continue;
    if(row.kind==='file'&&!directFileURL(row.source))continue;
@@ -197,4 +205,4 @@ async function readResource(page,role,id,download=anonymousGet){
  }
  return {...base,data:result.bytes.toString('base64')};
 }
-module.exports={ReadError,pageId,selectById,listPages,resources,publicResources,capture,readResource,cdnURL,privateAddress,anonymousGet,platformFamily,owned,providerCookies,uidCookies,accountIdentity,pageSession};
+module.exports={ReadError,frameData,pageId,selectById,listPages,resources,publicResources,capture,readResource,cdnURL,privateAddress,anonymousGet,platformFamily,owned,providerCookies,uidCookies,accountIdentity,pageSession};

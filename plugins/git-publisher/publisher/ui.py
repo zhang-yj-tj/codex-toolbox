@@ -3,8 +3,10 @@ from pathlib import Path
 import importlib.util
 import os
 import queue
+import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
@@ -22,6 +24,118 @@ class LoginError(ValueError):
 class LoginCancelled(LoginError):
     def __init__(self):
         super().__init__('CANCELLED')
+
+
+GITHUB_ORIGIN = 'https://github.com'
+GCM_ERROR = 'GITHUB_BROWSER_AUTH_FAILED'
+
+
+def _github_login_name(value):
+    return re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9-]{0,38}', value) is not None
+
+
+def _find_credential_manager(directory, env):
+    if os.name != 'nt':
+        raise LoginError('GITHUB_BROWSER_UNAVAILABLE')
+    executable = shutil.which('git-credential-manager')
+    if executable:
+        return executable
+    # Git for Windows may ship GCM beside git.exe's internal binaries, outside PATH.
+    git = shutil.which('git')
+    if git:
+        try:
+            result = subprocess.run([git, '--exec-path'], cwd=directory, env=env,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, timeout=5,
+                                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0), check=True)
+            git_core = Path(result.stdout.decode('utf-8').strip())
+            if git_core.is_absolute() and len(git_core.parents) >= 2:
+                for folder in (git_core, git_core.parents[1] / 'bin'):
+                    candidate = folder / 'git-credential-manager.exe'
+                    if candidate.is_file():
+                        return str(candidate)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    raise LoginError('GITHUB_BROWSER_UNAVAILABLE')
+
+
+def _run_credential_manager(executable, arguments, directory, env, cancelled, *,
+                            timeout=15, request=None, read_output=False):
+    if cancelled.is_set():
+        raise LoginCancelled()
+    deadline = time.monotonic() + timeout
+    try:
+        with subprocess.Popen(
+            [executable, *arguments, '--no-ui'], cwd=directory, env=env,
+            stdin=subprocess.PIPE if request is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE if read_output else subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+        ) as child:
+            try:
+                while not cancelled.is_set():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise LoginError('GITHUB_BROWSER_TIMEOUT')
+                    try:
+                        output, _ = child.communicate(input=request, timeout=min(remaining, .2))
+                    except subprocess.TimeoutExpired:
+                        request = None  # communicate() has already started writing this input.
+                        continue
+                    if child.returncode:
+                        raise LoginError(GCM_ERROR)
+                    return output.decode('utf-8') if read_output else None
+                raise LoginCancelled()
+            finally:
+                if child.poll() is None:
+                    child.kill()
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        raise LoginError(GCM_ERROR) from None
+
+
+def github_browser_login(home, cancelled, expected_login=None, *, commit=None):
+    """Authorize in the official browser flow, then import from an isolated DPAPI store."""
+    if expected_login is not None and not _github_login_name(expected_login):
+        raise LoginError('AUTH_FAILED')
+    with tempfile.TemporaryDirectory(prefix='git-publisher-github-') as directory:
+        # Suppress inherited tracing and helper/site overrides. GCM keeps its
+        # one-time handoff in a new, Windows-user-encrypted directory.
+        env = {key: value for key, value in os.environ.items()
+               if not key.upper().startswith(('GCM_', 'GIT_', 'GH_', 'GITHUB_'))}
+        env.update(GCM_CREDENTIAL_STORE='dpapi',
+                   GCM_DPAPI_STORE_PATH=str(Path(directory) / 'credentials'),
+                   GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
+                   GIT_TERMINAL_PROMPT='0', GCM_INTERACTIVE='1')
+        executable = _find_credential_manager(directory, env)
+        arguments = ['github', 'login', '--url', GITHUB_ORIGIN, '--browser']
+        if expected_login:
+            arguments.extend(['--username', expected_login])
+        _run_credential_manager(executable, arguments, directory, env, cancelled, timeout=300)
+        env['GCM_INTERACTIVE'] = '0'
+        output = _run_credential_manager(
+            executable, ['github', 'list', '--url', GITHUB_ORIGIN], directory, env, cancelled,
+            read_output=True)
+        accounts = output.splitlines()
+        if len(accounts) != 1 or not _github_login_name(accounts[0]):
+            raise LoginError(GCM_ERROR)
+        login = accounts[0]
+        if expected_login is not None and login != expected_login:
+            raise LoginError('ACCOUNT_IDENTITY_MISMATCH')
+        output = _run_credential_manager(
+            executable, ['get'], directory, env, cancelled,
+            request=f'protocol=https\nhost=github.com\nusername={login}\n\n'.encode('ascii'),
+            read_output=True)
+        tokens = []
+        for line in output.splitlines():
+            field, separator, value = line.partition('=')
+            if separator and field == 'password':
+                tokens.append(value)
+        if len(tokens) != 1 or not tokens[0]:
+            raise LoginError(GCM_ERROR)
+        token = tokens[0]
+    if cancelled.is_set():
+        raise LoginCancelled()
+    return save_login(home, 'github', GITHUB_ORIGIN, token, expected_login or login,
+                      select=False, commit=commit)
 
 
 def save_login(home, provider, server, token, expected_login=None, select=True, *, commit=None):
@@ -183,22 +297,24 @@ class LoginAttempt:
 
     def __init__(self):
         self.events = queue.SimpleQueue()
+        self.cancelled = threading.Event()
         self.lock = threading.Lock()
         self.phase = 'idle'
 
-    def begin(self, operation):
+    def begin(self, operation, *, wait_on_cancel=False):
         with self.lock:
             if self.phase != 'idle':
                 return False
             self.phase = 'verifying'
-        threading.Thread(target=self._run, args=(operation,), daemon=True).start()
+        threading.Thread(target=self._run, args=(operation,), daemon=not wait_on_cancel).start()
         return True
 
     def cancel(self):
         with self.lock:
-            if self.phase in ('committing', 'saved'):
+            if self.phase in ('committing', 'saved', 'commit_unknown'):
                 return False
             self.phase = 'cancelled'
+            self.cancelled.set()
             return True
 
     def ready_for_next(self):
@@ -225,7 +341,8 @@ class LoginAttempt:
             code = str(exc).split(':', 1)[0] if isinstance(exc, ValueError) else ''
             if code in ('AUTH_EXPIRED', 'ACCOUNT_IDENTITY_MISMATCH'):
                 code = 'AUTHENTICATION_REJECTED'
-            elif code in ('AUTH_FAILED', 'CREDENTIAL_SAVE_FAILED', 'COMMIT_OUTCOME_UNKNOWN'):
+            elif code in ('AUTH_FAILED', 'CREDENTIAL_SAVE_FAILED', 'COMMIT_OUTCOME_UNKNOWN',
+                          'GITHUB_BROWSER_UNAVAILABLE', GCM_ERROR, 'GITHUB_BROWSER_TIMEOUT'):
                 pass
             elif code in ('DPAPI_UNAVAILABLE', 'BUSY'):
                 code = 'CREDENTIAL_SAVE_FAILED'
@@ -233,7 +350,8 @@ class LoginAttempt:
                 code = 'COMMIT_OUTCOME_UNKNOWN' if self.phase == 'committing' else 'AUTHENTICATION_CHECK_UNAVAILABLE'
             with self.lock:
                 if self.phase != 'cancelled':
-                    self.phase = 'idle'
+                    # A close request may arrive before the window reads this event.
+                    self.phase = 'commit_unknown' if code == 'COMMIT_OUTCOME_UNKNOWN' else 'idle'
                     self.events.put(('error', code))
             return
         with self.lock:
@@ -273,7 +391,9 @@ def gui(home, *, root_factory=None, on_state=None):
         provider = tk.StringVar(root, value='github')
         server = tk.StringVar(root, value='https://github.com')
         token = tk.StringVar(root)
-        status = tk.StringVar(root, value='个人访问令牌仅在本机验证并加密保存。')
+        github_hint = '可在默认浏览器中授权 GitHub，也可使用个人访问令牌。'
+        token_hint = '个人访问令牌仅在本机验证并加密保存。'
+        status = tk.StringVar(root, value=github_hint)
         profile = ttk.Combobox(frame, textvariable=selection, values=[new_account, *profiles], state='readonly')
         provider_box = ttk.Combobox(frame, textvariable=provider, values=['github', 'gogs', 'gitea'], state='readonly')
         server_box = ttk.Entry(frame, textvariable=server)
@@ -294,7 +414,9 @@ def gui(home, *, root_factory=None, on_state=None):
             server_box.configure(state='disabled' if busy or account else 'normal')
             token_box.configure(state='disabled' if busy or legacy else 'normal')
             save_button.configure(state='disabled' if busy or legacy else 'normal')
-            gh_button.configure(state='normal' if not busy and not legacy and provider.get() == 'github' and server.get().rstrip('/') == 'https://github.com' else 'disabled')
+            github = provider.get() == 'github' and server.get().rstrip('/') == GITHUB_ORIGIN
+            for button in (browser_button, gh_button):
+                button.configure(state='normal' if not busy and github else 'disabled')
 
         def choose_profile(event=None):
             if busy:
@@ -309,17 +431,19 @@ def gui(home, *, root_factory=None, on_state=None):
                 else:
                     status.set('将验证并更新该账号的令牌。')
             else:
-                status.set('个人访问令牌仅在本机验证并加密保存。')
+                status.set(github_hint if provider.get() == 'github' else token_hint)
             update_controls()
 
         def choose_provider(event=None):
             if busy:
                 return
             token.set('')
-            server.set('https://github.com' if provider.get() == 'github' else '')
+            github = provider.get() == 'github'
+            server.set(GITHUB_ORIGIN if github else '')
+            status.set(github_hint if github else token_hint)
             update_controls()
 
-        def start(official=False):
+        def start(method='token'):
             nonlocal busy
             if busy:
                 return
@@ -327,19 +451,23 @@ def gui(home, *, root_factory=None, on_state=None):
             if account and account.get('credential_source') == 'plugin-importer-gogs':
                 return
             expected = account['login'] if account else None
-            if official:
-                if provider.get() != 'github' or server.get().rstrip('/') != 'https://github.com':
+            if method != 'token':
+                if provider.get() != 'github' or server.get().rstrip('/') != GITHUB_ORIGIN:
                     return
-                operation = lambda commit: reuse_github_cli_login(home, expected, select=False, commit=commit)
+                if method == 'browser':
+                    operation = lambda commit: github_browser_login(home, attempt.cancelled, expected, commit=commit)
+                else:
+                    operation = lambda commit: reuse_github_cli_login(home, expected, select=False, commit=commit)
             else:
                 p, s, t = provider.get(), server.get(), token.get()
                 if not s or not t:
                     status.set('请填写 HTTPS 地址及个人访问令牌。')
                     return
                 operation = lambda commit: save_login(home, p, s, t, expected, select=False, commit=commit)
-            if attempt.begin(operation):
+            if attempt.begin(operation, wait_on_cancel=method == 'browser'):
                 busy = True
-                status.set('正在验证账号，请稍候…')
+                status.set('正在请求打开 GitHub 授权页面，请留意默认浏览器…'
+                           if method == 'browser' else '正在验证账号，请稍候…')
                 update_controls()
 
         def finish(state, code=None):
@@ -379,9 +507,12 @@ def gui(home, *, root_factory=None, on_state=None):
             poll_id = None
             messages = {
                 'AUTH_FAILED': '请检查 HTTPS 地址和令牌格式。',
-                'AUTHENTICATION_REJECTED': '令牌或账号身份验证失败，请检查账号后重试。',
+                'AUTHENTICATION_REJECTED': '账号身份验证失败，请核对 GitHub 所选账号或访问令牌后重试。',
                 'AUTHENTICATION_CHECK_UNAVAILABLE': '暂时无法验证，请检查网络、权限或本机 GitHub CLI，再重试。',
                 'CREDENTIAL_SAVE_FAILED': '加密保存失败，原有账号已保留，请重试。',
+                'GITHUB_BROWSER_UNAVAILABLE': '找不到 Git Credential Manager，可使用令牌或现有 GitHub CLI 登录。',
+                GCM_ERROR: 'GitHub 浏览器授权或凭据交接失败，请检查浏览器中的授权结果后重试。',
+                'GITHUB_BROWSER_TIMEOUT': '等待 GitHub 浏览器授权超时，原有账号已保留，可重新打开授权页面。',
             }
             while True:
                 try:
@@ -424,8 +555,10 @@ def gui(home, *, root_factory=None, on_state=None):
             poll_id = root.after(50, drain)
 
         save_button = ttk.Button(buttons, text='验证并保存', command=start)
-        gh_button = ttk.Button(buttons, text='复用 GitHub CLI 登录', command=lambda: start(True))
+        browser_button = ttk.Button(buttons, text='在浏览器授权 GitHub', command=lambda: start('browser'))
+        gh_button = ttk.Button(buttons, text='复用 GitHub CLI 登录', command=lambda: start('cli'))
         close_button = ttk.Button(buttons, text='取消', command=close)
+        browser_button.pack(side='left', padx=(0, 8))
         save_button.pack(side='left', padx=(0, 8))
         gh_button.pack(side='left')
         close_button.pack(side='right')

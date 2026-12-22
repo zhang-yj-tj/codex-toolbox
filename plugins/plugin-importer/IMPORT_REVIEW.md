@@ -1,3 +1,9 @@
+# plugin-importer 0.3.10：共享启动器协议同步
+
+复核 manifest、两份运行 Skill、登录及发布桥接入口和 `interaction_launcher.py`。四个包的共用启动器同步可选 Git 前台回执协议；本包仍使用原来的登录窗口行为，不启用 Git 专用的前台请求。Gogs 凭据引用、登录复用、发布及 Issue 流程不变。真实用户上下文原导入器测试含 DPAPI 通过，不能将 Git 窗口观察当作本包前台验收。
+
+下方 IMPORT-CHECKPOINT-01、IMPORT-VISIBILITY-01、IMPORT-AGENTS-REVIEW-01、IMPORT-GIT-BOOTSTRAP-01、IMPORT-AUTH-01、IMPORT-AUTH-LIFECYCLE-01、IMPORT-OS-01、IMPORT-PUBLISH-01 及 FEEDBACK 条目原决定保留；新增、删除及未决人工审批均为 0，运行 Skill 仍可自动选择。根 `AGENTS.md` 与 `docs/templates/AGENTS.md` 同批同步多仓库安全更新和交互前台原则；本包登录窗尚未适配新前台偏好，本次不自动应用本机全局指令。
+
 # plugin-importer 0.3.9：开放Issue维护审查
 
 共享登录控制器的完整校验移出注册表锁，再持锁复核并原子预留交互。锁忙仅报告unknown及明确标为历史的观察，不推荐另开登录窗；跨桥接保留安全字段。COMMIT_OUTCOME_UNKNOWN在窗口或worker退出后仍保持，禁止凭据提交重放。

@@ -5,6 +5,7 @@ windows. Production Windows CoWork state and real credentials are never used.
 """
 import importlib.util
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -14,8 +15,9 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -85,6 +87,8 @@ class Engine:
         ident = args[args.index("--interaction-id") + 1]
         receipt = {"interaction_id": ident, "state": "shown"}
         result.write_text(json.dumps(receipt), encoding="utf-8")
+        if "--user-foreground" in args:
+            self.foreground_receipt = result, receipt
         return {"state": "completed", "result": {"pid": self.pid, "process_start": creation(self.pid),
                  "started": True, "interaction": safe, "window_not_yet_verified": True}}
     def list_windows(self, **cap):
@@ -101,6 +105,11 @@ class Engine:
         return {"mode": "shared", "interaction": safe, "windows": windows}
     def claim_window(self, **cap):
         log("claim_window")
+        if hasattr(self, "foreground_receipt") and mode() != "foreground_denied":
+            result, receipt = self.foreground_receipt
+            receipt.update(foreground_verified=True)
+            result.write_text(json.dumps(receipt), encoding="utf-8")
+            del self.foreground_receipt
         return {"window_lease": "test-private-lease", "window": {"identity": "our-window"}}
     def release_window(self, **cap): log("release_window")
     def close_session(self, **cap): log("close_session")
@@ -530,9 +539,122 @@ print(json.dumps(value))
                 key = "--credential-file" if plugin == "plugin-importer" else "--home"
                 self.assertEqual(args[args.index(key) + 1], str(target))
                 self.assertIn(str(PLUGINS / plugin / "background_ui.py"), args)
+                self.assertEqual("--user-foreground" in args, plugin == "git-publisher")
+                if plugin == "git-publisher":
+                    self.assertIs(result["foreground_verified"], True)
                 if plugin == "owner-ops":
                     self.assertEqual(args[args.index("--device") + 1], "test-router")
                     self.assertEqual(args[args.index("--purpose") + 1], "login")
+
+    def test_foreground_denied_keeps_verified_window_and_same_request(self):
+        launcher = LAUNCHERS["git-publisher"]
+        self.mode("foreground_denied")
+        request = launcher.launch(request_id="present", wait_seconds=0)
+        self.assertEqual(request["state"], "starting")
+        ident = request["interaction_id"]
+        path = self.result_file(request, "git-publisher")
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            try:
+                if launcher.user_foreground_ready(path, ident):
+                    break
+            except launcher.InteractionError:
+                pass
+            time.sleep(.1)
+        else:
+            self.fail("Controller did not claim the login window")
+        self.assertEqual(launcher.status("present")["state"], "starting")
+        launcher.write_ui_result(path, ident, "shown", error_code="GITHUB_BROWSER_TIMEOUT", foreground_verified=False)
+        result = self.wait_state("present", "window_opened", launcher=launcher)
+        self.assertEqual(result["state"], "window_opened")
+        self.assertTrue(result["window_opened"])
+        self.assertIs(result["foreground_verified"], False)
+        self.assertEqual(result["error_code"], "GITHUB_BROWSER_TIMEOUT")
+        reused = launcher.launch(request_id="present", wait_seconds=0)
+        self.assertEqual(reused["interaction_id"], result["interaction_id"])
+        self.assertIs(reused["foreground_verified"], False)
+        self.assertEqual(self.methods().count("launch_app"), 1)
+
+    def test_foreground_requires_live_worker_to_finish_window_claim(self):
+        launcher = LAUNCHERS["git-publisher"]
+        ident = "b" * 32
+        root = launcher._root()
+        root.mkdir(parents=True)
+        target, _ = launcher._target()
+        row = {"target": str(target), "scope": launcher._scope(target), "created": time.time(),
+               "updated": time.time(), "state": "starting", "phase": "launching", "window_opened": False,
+               "worker_pid": 1, "worker_start": 1, "error_code": "", "ticket_outcome": "",
+               "check_state_access": False, "device": None}
+        registry = {"records": {ident: row}, "requests": {}}
+        launcher._save(root, registry)
+        path = root / (ident + ".json")
+        with patch.object(launcher, "_process", return_value=("alive", 1)):
+            self.assertFalse(launcher.user_foreground_ready(path, ident))
+
+        lock = launcher._locked
+        read = launcher._registry
+        waiting = threading.Event()
+        reading = threading.Event()
+
+        @contextmanager
+        def observed_lock(directory):
+            waiting.set()
+            with lock(directory):
+                yield
+
+        def observed_read(directory):
+            reading.set()
+            return read(directory)
+
+        def check_worker(pid, started):
+            self.assertEqual((pid, started), (1, 1))
+            # A second acquisition by this thread succeeds only after the
+            # foreground reader releases its registry lock.
+            with lock(root):
+                return "alive", started
+
+        with (patch.object(launcher, "_locked", observed_lock),
+              patch.object(launcher, "_registry", side_effect=observed_read),
+              patch.object(launcher, "_process", side_effect=check_worker),
+              ThreadPoolExecutor(max_workers=1) as pool):
+            with lock(root):
+                pending = pool.submit(launcher.user_foreground_ready, path, ident)
+                self.assertTrue(waiting.wait(3))
+                self.assertFalse(reading.is_set())
+                row["phase"] = "monitoring"
+                launcher._save(root, registry)
+            self.assertTrue(pending.result(timeout=5))
+        with patch.object(launcher, "_process", return_value=("gone", 0)):
+            with self.assertRaisesRegex(launcher.InteractionError, "WINDOW_UNAVAILABLE"):
+                launcher.user_foreground_ready(path, ident)
+            self.assertEqual(launcher.status(interaction_id=ident)["state"], "unknown")
+
+    def test_native_foreground_only_uses_owned_visible_window_and_reads_it_back(self):
+        ui = load("test_git_user_foreground", PLUGINS / "git-publisher/background_ui.py")
+        for pid, foreground, expected_request, verified in (
+            (os.getpid(), (30, 20), True, True),
+            (os.getpid(), (30, 30), True, False),
+            (os.getpid(), (20, 20), False, True),
+            (os.getpid() + 1, (), False, False),
+        ):
+            with self.subTest(pid=pid, foreground=foreground):
+                api = Mock()
+                api.GetAncestor.return_value = 20
+                api.IsWindowVisible.return_value = True
+                api.GetForegroundWindow.side_effect = foreground
+
+                def window_owner(hwnd, owner):
+                    self.assertEqual(hwnd, 20)
+                    owner._obj.value = pid
+                    return threading.get_native_id()
+
+                api.GetWindowThreadProcessId.side_effect = window_owner
+                with patch.object(ui.ctypes, "WinDLL", return_value=api, create=True):
+                    self.assertIs(ui._present_for_user(SimpleNamespace(winfo_id=lambda: 10)), verified)
+                if expected_request:
+                    api.SetForegroundWindow.assert_called_once_with(20)
+                else:
+                    api.SetForegroundWindow.assert_not_called()
 
     def test_receipt_path_and_schema_reject_unreserved_files(self):
         ident = "a" * 32

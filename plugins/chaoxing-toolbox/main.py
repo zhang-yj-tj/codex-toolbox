@@ -7,7 +7,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VERSION = "0.4.8"
+VERSION = "0.4.9"
 VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 
 
@@ -65,6 +65,8 @@ def call(home, role, operation, arguments):
         raise ValueError("Update chaoxing-browser to 0.4.6+ and restart it; this MCP requires both official Chaoxing/Xuexitong site families")
     if operation == "health":
         return health
+    if role == "student" and operation in {"browse","inspect"} and health.get("student_list_navigation") is not True:
+        raise ValueError("Update chaoxing-browser to 0.4.7+ and restart it for student portal, assignment and chapter navigation")
     return request("/call",{"role":role,"operation":operation,"arguments":arguments})["result"]
 
 

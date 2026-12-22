@@ -1,5 +1,6 @@
 """First-login interaction using an isolated fake CLI and main-thread widgets."""
 from pathlib import Path
+import importlib.util
 import json
 import os
 import sys
@@ -8,7 +9,7 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 PLUGIN = Path(__file__).resolve().parents[1] / 'plugins/antigravity-bridge'
 sys.path.insert(0, str(PLUGIN))
@@ -16,6 +17,10 @@ from bridge.cli import Runner
 from bridge.engine import Engine
 from bridge.login import InteractionResult, attempt_login, probe_account
 import interaction_launcher
+
+spec = importlib.util.spec_from_file_location('agy_login_entry', PLUGIN / 'main.py')
+entry = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(entry)
 
 
 def reserve_result(root, ident):
@@ -88,6 +93,46 @@ if mode == 'hang':
         self.runner.command = []
         self.assertEqual(probe_account(self.runner)['state'], 'cli_unavailable')
         self.assertIsNone(probe_account(self.runner)['signed_in'])
+
+    def test_setup_waits_for_known_status_but_explicit_login_can_show_status(self):
+        self.mode.write_text('unknown')
+        engine = Engine(self.root / 'state', runner=self.runner)
+        launcher = SimpleNamespace(launch=Mock(return_value={'state': 'window_opened', 'window_opened': True}))
+        fake_spec = SimpleNamespace(loader=SimpleNamespace(exec_module=lambda module: None))
+        args = {'request_id': 'setup-status', 'shared_dir': str(self.root / 'shared')}
+        with patch.object(entry, 'Engine', return_value=engine), \
+                patch.object(importlib.util, 'spec_from_file_location', return_value=fake_spec), \
+                patch.object(importlib.util, 'module_from_spec', return_value=launcher):
+            result = entry.dispatch(engine.home, 'setup', args)
+            self.assertTrue(result['configured'])
+            self.assertTrue((self.root / 'shared').is_dir())
+            self.assertEqual(result['state'], 'authentication_unknown')
+            self.assertEqual(result['error_code'], 'AUTH_STATUS_UNAVAILABLE')
+            self.assertEqual(result['request_id'], args['request_id'])
+            self.assertIsNone(result['signed_in'])
+            self.assertFalse(result['window_requested'])
+            self.assertFalse(result['window_opened'])
+            self.assertNotIn('manual_entry', result)
+            launcher.launch.assert_not_called()
+
+            result = entry.dispatch(engine.home, 'login', {'request_id': 'explicit-login'})
+            self.assertEqual(result['account_state'], 'unknown')
+            launcher.launch.assert_called_once_with(purpose='login', home=engine.home, request_id='explicit-login')
+            launcher.launch.reset_mock()
+            self.mode.write_text('success')
+            entry.dispatch(engine.home, 'setup', args)
+            launcher.launch.assert_called_once_with(purpose='login', home=engine.home, request_id=args['request_id'])
+        self.assertEqual(self.calls_so_far(), ['login --status'] * 3)
+
+    def test_login_click_waits_for_confirmed_sign_out(self):
+        self.mode.write_text('unknown')
+        result = attempt_login(self.runner, lambda: False)
+        self.assertIsNone(result['signed_in'])
+        self.assertEqual(result['error_code'], 'AUTH_STATUS_UNAVAILABLE')
+        self.assertEqual(self.calls_so_far(), ['login --status'])
+        self.mode.write_text('success')
+        self.assertTrue(attempt_login(self.runner, lambda: False)['signed_in'])
+        self.assertEqual(self.calls_so_far(), ['login --status', 'login --status', 'login', 'login --status'])
 
     def test_auth_readback_is_required_and_retry_can_succeed(self):
         self.mode.write_text('no-readback')

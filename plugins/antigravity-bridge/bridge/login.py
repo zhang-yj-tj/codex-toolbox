@@ -26,7 +26,7 @@ def attempt_login(runner, cancelled, timeout=240):
     before = probe_account(runner)
     if before['signed_in'] is True:
         return {**before, 'reused': True}
-    if not before['cli_available']:
+    if before['state'] != 'signed_out':
         return before
     if cancelled():
         return {**before, 'error_code': 'LOGIN_CANCELLED'}

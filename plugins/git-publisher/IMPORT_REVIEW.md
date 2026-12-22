@@ -1,3 +1,15 @@
+# git-publisher 0.3.5：GitHub 浏览器授权
+
+重新检查 manifest、MCP、运行 Skill、登录 UI、认证与凭据存储、共用启动器、市场发布及测试。GitHub.com 新增由用户点击的 Git Credential Manager 官方浏览器授权，读取专用临时 DPAPI 凭据库并调用 `/user` 核验，原子加密保存和身份读回。现有默认账号与已确认平台清单保持；找不到 GCM 时保留令牌和 GitHub CLI 入口。GCM v2.9.1 请求 `repo`、`gist`、`workflow`；OAuth 与平台批准属于外部机制。取消本地保存不撤销用户已在 GitHub 授予的 OAuth 权限。非 GitHub.com 使用原有令牌路径。
+
+发布前扫描曾将 Git 凭据协议的字段前缀误判为字面密码；核实该行不含真实凭据后，改为按第一个等号解析字段名和值，拒绝重复或空的密码字段，并保留值中的等号。原敏感信息检查规则没有放宽；通用扫描误判仍作为独立问题记录。
+
+用户交互窗经控制器领取租约后由自身请求一次前台并读回 `foreground_verified`；系统拒绝时保留任务栏，不冒称前台成功。候选源码已在真实 Windows 桌面返回 `window_opened=true`、`foreground_verified=true`，这一时点观察不保证窗口长期前台。凭据、授权码和原始响应不进入回执。四份共用启动器保持字节一致，其它包不会因此请求前台。正常 Windows 用户上下文测试已覆盖合成凭据的真实 GCM DPAPI 交接；真实 GitHub OAuth 的验收状态以本次最终验证为准，不能用合成结果代替。
+
+逐项沿用下方完整决定表：GIT-PLATFORMS-01、GIT-CREATE-01、GIT-ACCOUNT-01、GIT-UPDATE-01、GIT-HISTORY-01、GIT-DATA-01、GIT-MIRROR-01、GIT-CI-01、FEEDBACK-OPEN-01、FEEDBACK-CLOSE-01、GIT-PR-01 保留；GIT-AUTH-01 修改登录入口和可选官方 OAuth，依据所有者明确要求 GitHub 浏览器授权及交互窗前台。保留两类既有包内人工审批（首次平台清单、首次发布或新目标），新增 0、删除 0、未决 0。Skill 自动选择仍开启；没有扩大平台、切换账号或重放未知写入。
+
+仓库根 `AGENTS.md` 与 `docs/templates/AGENTS.md` 均需修改，已同步核实版本后安全合并的原则及用户交互窗前台、自动任务后台的区分；模板未自动应用本机。其他共用启动器包的当前登录窗口行为仍需分别适配，不能由此宣称全部插件已前台显示。
+
 # git-publisher 0.3.4：开放Issue维护审查
 
 Git 失败提供固定操作阶段、错误类别及退出码，不返回原始stderr、URL或凭据。真实Git失败分类和GitHub ref/API读取已验收；历史间歇网络故障根因未知，不据此触发重登或重试写操作。共享登录校验移出注册表锁，保留未知提交与带时间戳的最后观察，避免重复开窗。

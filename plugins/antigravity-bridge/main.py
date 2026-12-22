@@ -69,6 +69,14 @@ def open_window(home, start_login=False, *, account=None, request_id=None):
     # A hidden console does not prevent a normal Tk root from taking focus.
     # The caller uses the verified cooperative entry through windows-cowork.
     account = account or {'state': 'unknown', 'signed_in': None, 'cli_available': True}
+    # Only an explicit login request may show a status window after a failed probe.
+    if not start_login and account['cli_available'] and account['signed_in'] is None:
+        result = {'state': 'authentication_unknown', 'error_code': 'AUTH_STATUS_UNAVAILABLE',
+                  'account_state': account['state'], 'signed_in': None, 'cli_available': True,
+                  'window_requested': False, 'window_opened': False}
+        if request_id is not None:
+            result['request_id'] = request_id
+        return result
     state = 'ready' if account['signed_in'] is True else 'cli_unavailable' if not account['cli_available'] else 'interaction_required'
     result = {'window_requested': state == 'interaction_required', 'window_opened': False,
             'state': state, 'account_state': account['state'], 'signed_in': account['signed_in'],

@@ -1,3 +1,9 @@
+# owner-ops 0.1.9：共享启动器协议同步
+
+复核 manifest、四份运行 Skill、SSH 登录入口及 `interaction_launcher.py`。四个包的共用启动器同步可选 Git 前台回执协议；本包不启用 Git 专用前台请求，原设备、凭据、登录和未知回执处理保持。共享启动器回归通过不代表已验收本包窗口前台或真实 SSH 登录。
+
+下方 OPS-PUBLIC-SSO-01、OPS-DATA-01、OPS-AUTH-INPUT-01、OPS-DPAPI-01、OPS-MISSING-INPUT-01、OPS-IFRAME-01、OPS-SETUP-01、OPS-STDIN-01、OPS-STATUS-01 逐项决定保留；新增、删除及未决人工审批均为 0，运行 Skill 仍允许自动选择。根 `AGENTS.md` 与 `docs/templates/AGENTS.md` 同批同步多仓库安全更新和交互前台原则；本包登录窗尚未适配新前台偏好，本次不自动应用本机全局指令。
+
 # owner-ops 0.1.8：开放Issue维护审查
 
 同步共享登录注册表锁竞争修复。耗时校验不阻塞其他已有交互查询，锁忙不误报需要重新登录，不附重复手动窗口入口；历史观察不冒称当前窗口状态，未知凭据提交继续禁止重放。原设备、SSH账号、私有清单与授权规则不变。

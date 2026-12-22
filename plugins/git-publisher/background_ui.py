@@ -1,8 +1,40 @@
 """Cooperative single-root GUI. Launch only through verified windows-cowork."""
 from pathlib import Path
 import argparse
+import ctypes
+from ctypes import wintypes
 import json
+import os
 import sys
+import threading
+import time
+
+
+def _present_for_user(root):
+    """Request normal activation of this process's own visible Tk frame once."""
+    user32 = ctypes.WinDLL('user32')
+    for name, restype, argtypes in (
+        ('GetAncestor', wintypes.HWND, [wintypes.HWND, wintypes.UINT]),
+        ('GetWindowThreadProcessId', wintypes.DWORD, [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]),
+        ('IsWindowVisible', wintypes.BOOL, [wintypes.HWND]),
+        ('GetForegroundWindow', wintypes.HWND, []),
+        ('SetForegroundWindow', wintypes.BOOL, [wintypes.HWND]),
+    ):
+        fn = getattr(user32, name)
+        fn.argtypes, fn.restype = argtypes, restype
+    widget = root.winfo_id()
+    frame = user32.GetAncestor(widget, 2)  # GA_ROOT
+    if not frame or frame == widget or not user32.IsWindowVisible(frame):
+        return False
+    owner = wintypes.DWORD()
+    if (user32.GetWindowThreadProcessId(frame, ctypes.byref(owner)) != threading.get_native_id()
+            or owner.value != os.getpid()):
+        return False
+    if user32.GetForegroundWindow() != frame:
+        # Windows may decline this request. Keep the ordinary taskbar window.
+        user32.SetForegroundWindow(frame)
+    return user32.GetForegroundWindow() == frame
+
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
@@ -10,9 +42,12 @@ def main(argv=None):
     parser.add_argument('--home', type=Path)
     parser.add_argument('--interaction-result', type=Path)
     parser.add_argument('--interaction-id')
+    parser.add_argument('--user-foreground', action='store_true')
     args = parser.parse_args(argv)
     if bool(args.interaction_result) != bool(args.interaction_id):
         parser.error('--interaction-result and --interaction-id must be supplied together')
+    if args.user_foreground and not args.interaction_result:
+        parser.error('--user-foreground requires a reserved login interaction')
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from publisher.state import default_home
     from publisher.ui import LoginError, gui, load_launcher
@@ -23,12 +58,38 @@ def main(argv=None):
         except Exception:
             return 1
     terminal = None
+    root = None
+    shown = None
+    foreground_verified = None
+    presentation_deadline = time.monotonic() + 35
+
+    def present():
+        nonlocal foreground_verified
+        if terminal is not None:
+            return
+        try:
+            if time.monotonic() >= presentation_deadline:
+                foreground_verified = False
+            elif launcher.user_foreground_ready(args.interaction_result, args.interaction_id):
+                foreground_verified = _present_for_user(root)
+            else:
+                root.after(150, present)
+                return
+        except (OSError, ValueError, AttributeError):
+            foreground_verified = False
+        report(shown)
 
     def report(value):
-        nonlocal terminal
+        nonlocal shown, terminal
+        if value['state'] == 'shown' and args.user_foreground and foreground_verified is None:
+            if shown is None:
+                root.after(0, present)
+            shown = value
+            return
         if args.interaction_result:
             launcher.write_ui_result(args.interaction_result, args.interaction_id, value['state'],
-                                     error_code=value.get('error_code'), configured=value['configured'])
+                                     error_code=value.get('error_code'), configured=value['configured'],
+                                     foreground_verified=foreground_verified)
         elif value['state'] != 'shown':
             print(json.dumps(value, ensure_ascii=True))
         if value['state'] != 'shown':
@@ -42,7 +103,13 @@ def main(argv=None):
         # The caller must verify the actual enabled installation and digest.
         sys.path.insert(0, str(cowork))
         from cowork.tk_host import BackgroundTk
-        result = gui(args.home or default_home(), root_factory=BackgroundTk, on_state=report)
+
+        def make_root():
+            nonlocal root
+            root = BackgroundTk()
+            return root
+
+        result = gui(args.home or default_home(), root_factory=make_root, on_state=report)
     except LoginError as exc:
         result = {'state': 'failed', 'configured': False, 'error_code': exc.code}
     except Exception:
