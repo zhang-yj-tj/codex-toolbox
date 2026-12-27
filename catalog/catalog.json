@@ -10,7 +10,7 @@
       "title": "LHomeDesk 远程调试（实验版）",
       "description": "双激活入口内网优先；按当前聊天授权通过 SSH 调试、截图和点击或只读观看；三小时无真实消息自动断开。",
       "path": "plugins/lhomedesk-debug",
-      "sha256": "691e5d920535bfa0f47dec89b79a41c4d4282e1726b13ff13c2548a7a2088488",
+      "sha256": "3f7a6a6e1eea31326b497dafc6c25e3c3530d088ca7312c27aa9c14c84605537",
       "platforms": [
         "windows"
       ],
