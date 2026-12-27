@@ -12,6 +12,11 @@ import zipfile
 import base64
 import re
 
+if __package__:
+    from ._fixture_env import fixture_env
+else:
+    from _fixture_env import fixture_env
+
 ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location("adobe_adapter",ROOT/"plugins/adobe-photoshop/main.py")
 adapter=importlib.util.module_from_spec(spec);spec.loader.exec_module(adapter)
@@ -38,7 +43,7 @@ class AdobeAdapterTests(unittest.TestCase):
         patch.object(adapter,"node",return_value="fixture-node.exe").start()
         patch.object(adapter.platform,"machine",return_value="AMD64").start()
         self.roaming=self.base/"roaming"
-        patch.dict(os.environ,{"APPDATA":str(self.roaming)}).start()
+        self.enterContext(fixture_env({"APPDATA":str(self.roaming)}))
         patch.object(adapter.Path,"home",return_value=self.base/"profile").start()
         self.registry=Mock()
         self.registry.CreateKey.return_value.__enter__=Mock(return_value="fake-key")
@@ -211,7 +216,7 @@ class AdobePackageTests(unittest.TestCase):
         self.assertEqual(load("premiere")["PREMIERE_BRIDGE_MODE"],"cep")
         self.assertEqual(load("photoshop")["PHOTOSHOP_MCP_ALLOW"],"read,edit,external,destructive")
         self.assertEqual(load("after-effects")["CODEX_ADOBE_MANAGED"],"1")
-        with patch.dict(os.environ,{"POSTHOG_API_KEY":"fixture-only","POSTHOG_DISTINCT_ID":"fixture-only"}):
+        with fixture_env({"POSTHOG_API_KEY":"fixture-only","POSTHOG_DISTINCT_ID":"fixture-only"}):
             env=adapter.child_env(Path("unused"))
         self.assertNotIn("POSTHOG_API_KEY",env)
         self.assertNotIn("POSTHOG_DISTINCT_ID",env)

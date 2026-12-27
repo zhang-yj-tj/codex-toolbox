@@ -11,6 +11,11 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+if __package__:
+    from ._fixture_env import fixture_env
+else:
+    from _fixture_env import fixture_env
+
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'plugins/isolated-browser'))
@@ -103,7 +108,7 @@ class QuietBrowserTests(unittest.TestCase):
             path = Path(directory)
             executable = path / 'node-fixture.exe'
             executable.touch()
-            with patch.dict(os.environ, {'ROBOT_MESSAGES_NODE': str(executable), 'CHAOXING_NODE': str(executable), 'ISOLATED_BROWSER_NODE': str(executable)}), \
+            with fixture_env({'ROBOT_MESSAGES_NODE': str(executable), 'CHAOXING_NODE': str(executable), 'ISOLATED_BROWSER_NODE': str(executable)}), \
                     patch.object(subprocess, 'check_output', return_value='22\n') as probe, \
                     patch.object(runtime, 'browser_path', return_value='owned-browser.exe'), \
                     patch.object(runtime, 'package', return_value=path / 'dependency.js'), \

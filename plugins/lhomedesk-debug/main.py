@@ -13,7 +13,7 @@ import uuid
 
 from remotedebug import VERSION
 from remotedebug.activation import ActivationManager, Bridge, activation_settings
-from remotedebug.approval import ApprovalManager, thread_id_from_metadata
+from remotedebug.approval import ApprovalError, ApprovalManager, thread_id_from_metadata
 from remotedebug.runtime import BrowserWorker, locate_browser
 from remotedebug.login import AuthenticatedFetcher, public_login_url, run_login
 from remotedebug.state import PrivateConfig, default_home
@@ -36,7 +36,8 @@ def tools():
             'annotations': {'readOnlyHint': read, 'destructiveHint': name in ('activate', 'send_ssh'),
                             'idempotentHint': name == 'disconnect'}}
     return [
-        item('health', 'Read static prerequisites and safe activation state. Does not activate, launch a browser or connect.', read=True),
+        item('health', 'Read prerequisites and activation state. Optionally check this host thread, message activity source and approval form support. Does not activate, approve or connect.',
+             {'check_connection_context': {'type': 'boolean', 'default': False}}, read=True),
         item('activate', 'Activate using the configured or default LAN/public HTTPS /api/activation pair. Try the LAN first and use public SSO if the LAN is unreachable. Supply both lan_url and public_url to change the pair. The legacy url is accepted only for the built-in addresses. Preserve valid configuration on failure.',
              {'lan_url': text, 'public_url': text, 'url': text}),
         item('list_devices', 'List devices through the verified local full client after activation. Listing is not approval to connect.', read=True),
@@ -183,12 +184,26 @@ class Engine:
             raise DebugError('INVALID_ARGUMENTS')
         self.sweep()
         if name == 'health':
+            check = args.get('check_connection_context', False)
+            if type(check) is not bool:
+                raise DebugError('INVALID_ARGUMENTS')
             status = self.activation.status()
-            return {'plugin': 'lhomedesk-debug', 'version': VERSION, 'activation': status,
+            result = {'plugin': 'lhomedesk-debug', 'version': VERSION, 'activation': status,
                 'activation_configured': status['configured'],
                 'browser_available': bool(locate_browser(self.config)), 'idle_seconds': 10800,
                 'modes': ['ssh', 'watch'], 'connection_approval': 'host_user_elicitation',
                 'activity_source': 'verified_exact_codex_thread_events', 'window_opened': False}
+            if check:
+                context = {'host_thread': False, 'form_elicitation': False}
+                try:
+                    thread = thread_id_from_metadata(params)
+                    context['host_thread'] = True
+                    self.approvals.check_activity(thread)
+                    context['activity'] = 'verified'
+                except ApprovalError as error:
+                    context['activity'] = error.code
+                result['connection_context'] = context
+            return result
         if name == 'activate':
             if any(not isinstance(value, str) for value in args.values()):
                 raise DebugError('INVALID_ARGUMENTS')
@@ -304,9 +319,13 @@ class Stdio:
             sys.stdout.buffer.write(raw)
             sys.stdout.buffer.flush()
 
+    def supports_form(self):
+        capabilities = self.client.get('capabilities')
+        methods = capabilities.get('elicitation') if isinstance(capabilities, dict) else None
+        return isinstance(methods, dict) and (not methods or isinstance(methods.get('form'), dict))
+
     def approve(self, prompt, cancelled):
-        capabilities = self.client.get('capabilities', {}).get('elicitation')
-        if not isinstance(capabilities, dict) or (capabilities and 'form' not in capabilities):
+        if not self.supports_form():
             raise DebugError('HOST_ELICITATION_REQUIRED')
         ident, result = 'approval-' + uuid.uuid4().hex, queue.Queue()
         with self.pending_lock:
@@ -346,6 +365,8 @@ class Stdio:
             try:
                 cancellation = self.cancelled[ident]
                 value = self.engine.dispatch(request.get('params', {}), lambda prompt: self.approve(prompt, cancellation), cancellation)
+                if request.get('params', {}).get('name') == 'health' and 'connection_context' in value:
+                    value['connection_context']['form_elicitation'] = self.supports_form()
                 if request.get('params', {}).get('name') == 'capture_screen':
                     content = [{'type': 'image', 'data': value['data'], 'mimeType': value['mime_type']}]
                 else:
@@ -468,6 +489,8 @@ def main():
         return Stdio(engine).run()
     try:
         result = engine.dispatch({'name': 'health'}, lambda _: False)
+        result['chat_binding'] = 'unverified_outside_host'
+        result['next_check'] = 'Use health(check_connection_context=true) in the affected chat. If tools are missing, check that thread and server together in the owning client.'
         sys.stdout.buffer.write((json.dumps(result, ensure_ascii=False) + '\n').encode('utf-8'))
     finally:
         engine.close()

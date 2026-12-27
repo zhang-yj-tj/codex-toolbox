@@ -3,7 +3,7 @@ from pathlib import Path
 import hashlib,json,os,secrets,struct,subprocess,time,uuid
 from .state import State,home,digest
 from . import VERSION
-from .backend import Backend,BackendError,plain
+from .backend import Backend,BackendError,plain,stop_observed
 from .tk_preflight import check_shared_tk
 
 class Engine:
@@ -26,11 +26,18 @@ class Engine:
   return {'windows':self.state.discover(session_id,session_key,result['windows']),'interaction':result.get('interaction',{}),'mode':session['mode']}
  def claim_window(self,session_id,session_key,window_ref):return self.state.claim(session_id,session_key,window_ref)
  def inspect_window(self,session_id,session_key,window_lease,backend='auto',max_nodes=150,request_elevation=False):
-  if backend not in ('auto','uia','native') or type(max_nodes)is not int or not 1<=max_nodes<=300 or type(request_elevation)is not bool:raise ValueError('INVALID_INSPECTION_OPTIONS')
+  if backend not in ('auto','uia','native','browser') or type(max_nodes)is not int or not 1<=max_nodes<=300 or type(request_elevation)is not bool:raise ValueError('INVALID_INSPECTION_OPTIONS')
   session=self.session(session_id,session_key);target=self.state.window(session_id,session_key,window_lease)
   if request_elevation and (backend!='native' or session['mode']!='shared'):raise ValueError('ELEVATION_NATIVE_SHARED_ONLY')
   elevation={'request_elevation':True,'dispatch_deadline':int((time.time()+35)*1000)} if request_elevation else {}
-  result=self.backend.call(session,'snapshot',target=target,backend=backend,max_nodes=max_nodes,**elevation)
+  try:result=self.backend.call(session,'snapshot',target=target,backend=backend,max_nodes=max_nodes,**elevation)
+  except BackendError as error:
+   if stop_observed(error.details):self.state.stop_inspection(session_id,session_key,window_lease)
+   raise
+  if stop_observed(result.get('interaction',{})):
+   self.state.stop_inspection(session_id,session_key,window_lease)
+   return {'interaction':result['interaction'],'elements':[],'snapshot_id':None,'stopped':True,
+           'notice':'Possible interference during inspection. Stop using this window and release its lease.'}
   if session['mode']=='shared':
    for node in result['nodes']:
     if node['locator']['kind']=='windows-mcp-uia':
@@ -77,10 +84,16 @@ class Engine:
   session=self.session(session_id,session_key);target=self.state.window(session_id,session_key,window_lease)
   return self.perform(session_id,session_key,request_id,session,'close',{'operation':'close','target':target['identity']},window_lease,target=target,**({'request_elevation':True} if request_elevation else {}))
  def release_window(self,session_id,session_key,window_lease):return self.state.release(session_id,session_key,window_lease)
- def launch_app(self,session_id,session_key,request_id,executable,arguments=None,working_directory=None,independent_instance=False):
+ def launch_app(self,session_id,session_key,request_id,executable,arguments=None,working_directory=None,independent_instance=False,browser_url=None):
   session=self.session(session_id,session_key)
   path=plain(executable)
   if not path.is_file() or path.suffix.lower()!='.exe' or str(path).startswith('\\\\'):raise ValueError('LOCAL_EXE_REQUIRED')
+  if browser_url is not None:
+   from .chromium import validate_launch
+   validate_launch(path,browser_url,session['mode'],arguments,working_directory)
+   intent={'operation':'browser_launch','executable':str(path),'url_digest':digest(browser_url)}
+   reserve=lambda group:self.state.reserve_browser(session_id,session_key,group)
+   return self.perform(session_id,session_key,request_id,session,'browser_launch',intent,executable=str(path),url=browser_url,reserve=reserve)
   arguments=arguments or []
   if not isinstance(arguments,list) or len(arguments)>100 or any(not isinstance(arg,str) or '\0' in arg or len(arg)>8192 for arg in arguments):raise ValueError('BOUNDED_ARGUMENTS_REQUIRED')
   directory=plain(working_directory or path.parent)
@@ -98,5 +111,13 @@ class Engine:
   if session['mode']=='private':
    windows=self.backend.call(session,'list')['windows']
    if windows:raise ValueError('PRIVATE_WINDOWS_REMAIN: finish/save and explicitly close task windows first; no application was killed')
-  result=self.state.close(session_id,session_key);self.backend.desktops.release(session['desktop']);return result
+  groups=self.state.browser_groups(session_id,session_key)
+  if groups:
+   observed=self.backend.call(session,'list')
+   windows=observed['windows']
+   if stop_observed(observed.get('interaction',{})) or len(windows)>=256:
+    raise ValueError('BROWSER_CLOSURE_UNVERIFIED')
+   if any(row.get('group_identity') in groups for row in windows):
+    raise ValueError('BROWSER_WINDOWS_REMAIN: finish and close task browser windows first')
+  result=self.state.close(session_id,session_key,groups);self.backend.desktops.release(session['desktop']);return result
  def shutdown(self):self.backend.close()

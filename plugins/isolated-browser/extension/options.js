@@ -2,7 +2,7 @@
 const isFirefox=(globalThis.browser||globalThis.chrome).runtime.getURL('').startsWith('moz-extension://');
 const api=isFirefox?(globalThis.browser||globalThis.chrome):(globalThis.chrome||globalThis.browser);
 const status=document.getElementById('status'),sync=document.getElementById('sync'),pause=document.getElementById('pause');
-let pending=false;
+let pending=false,revision=0,syncAction='sync';
 function diagnostic(code,attempts){
   const safe=value=>typeof value==='string'&&/^[A-Z_]{1,64}$/.test(value);
   if(!safe(code))return '';
@@ -18,28 +18,49 @@ function describe(result){
 }
 async function savedStatus(){
   const {pairing,paused,lastSync,lastReport,lastError,lastErrorCode,nativeAttempts}=await api.storage.local.get(['pairing','paused','lastSync','lastReport','lastError','lastErrorCode','nativeAttempts']);
-  sync.textContent=paused?'恢复并同步':'立即同步';
-  pause.disabled=!!paused||pending;
   const previous=lastSync&&lastReport?'\n上次成功：'+new Date(lastSync).toLocaleString()+'\n'+describe(lastReport):'';
-  if(paused)return '当前配置的同步已停用。'+previous;
-  if(lastError)return lastError+diagnostic(lastErrorCode,nativeAttempts)+previous;
-  if(!pairing)return '尚未连接，请在隔离浏览器的 Codex 对话中准备当前浏览器，扩展会自动重试。';
-  return previous?'已自动连接。'+previous:'已连接，等待首次认证快照。';
+  let text;
+  if(paused)text='同步已停用。点击“恢复并同步”可重新连接。'+previous;
+  else if(lastError)text=lastError+diagnostic(lastErrorCode,nativeAttempts)+previous;
+  else if(!pairing)text='尚未连接。请先在隔离浏览器中准备当前浏览器，再点击“立即同步”。';
+  else text=previous?'已配对。'+previous:'已配对，等待首次同步。';
+  return {text,paused:!!paused};
 }
-async function refresh(){
-  try{const value=await savedStatus();if(!pending)status.textContent=value;}catch{if(!pending)status.textContent='读取扩展状态失败，请重新打开此页面。';}
+async function refresh(notice=''){
+  const current=++revision;
+  try{
+    const {text,paused}=await savedStatus();
+    if(pending||current!==revision)return;
+    status.textContent=notice||text;
+    syncAction=paused?'resume':'sync';
+    sync.textContent=paused?'恢复并同步':'立即同步';
+    sync.disabled=false;
+    pause.disabled=paused;
+  }catch{
+    if(pending||current!==revision)return;
+    status.textContent='读取扩展状态失败，请重新打开此页面。';
+    sync.disabled=pause.disabled=true;
+  }
 }
 async function run(type){
   if(pending)return;
-  pending=true;sync.disabled=true;pause.disabled=true;status.textContent='正在处理…';
-  try{const result=await api.runtime.sendMessage({type});status.textContent=describe(result);}
-  catch{status.textContent='本地操作未完成，请在隔离浏览器的 Codex 对话中检查接入状态。';}
-  finally{pending=false;sync.disabled=false;await refresh();}
+  pending=true;++revision;sync.disabled=true;pause.disabled=true;
+  status.textContent=type==='pause'?'正在停用同步…':'正在连接本机并同步…';
+  let timer,notice='';
+  try{
+    const result=await Promise.race([api.runtime.sendMessage({type}),new Promise((_,reject)=>{
+      timer=setTimeout(()=>reject(Error('timeout')),45000);
+    })]);
+    if(typeof result?.synced!=='boolean')throw Error('missing reply');
+    if(result.synced)notice=describe(result);
+  }catch{
+    notice='没有收到扩展后台的处理结果。请重新打开弹窗查看状态。';
+  }finally{
+    clearTimeout(timer);pending=false;await refresh(notice);
+  }
 }
-sync.onclick=async()=>{
-  const {paused}=await api.storage.local.get('paused');
-  run(paused?'resume':'sync');
-};
+// Never resume from an old click if another window has since paused sync.
+sync.onclick=()=>run(syncAction);
 pause.onclick=()=>run('pause');
 api.storage.onChanged.addListener((changes,area)=>{if(area==='local'&&!pending)refresh();});
 refresh();

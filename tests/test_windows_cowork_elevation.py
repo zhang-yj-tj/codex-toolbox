@@ -267,6 +267,31 @@ class RealHelperTests(unittest.TestCase):
   self.assertEqual(result.returncode,0,result.stdout+result.stderr)
   self.assertIn('checkbox state readback',result.stdout)
 
+ def test_capture_quality_rejects_blank_center_with_colored_border(self):
+  env={**os.environ,'COWORK_TEST_HELPER':str(self.exe)}
+  result=subprocess.run([powershell(),'-NoProfile','-NonInteractive','-Command',CAPTURE_PS],env=env,capture_output=True,text=True,timeout=20,creationflags=subprocess.CREATE_NO_WINDOW)
+  self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+  self.assertIn('capture classification',result.stdout)
+
+CAPTURE_PS=r"""
+$ErrorActionPreference='Stop'
+Add-Type -AssemblyName System.Drawing
+$type=[Reflection.Assembly]::LoadFrom($env:COWORK_TEST_HELPER).GetType('CoWorkNative')
+$image=New-Object Drawing.Bitmap 100,100
+$graphics=[Drawing.Graphics]::FromImage($image)
+try {
+ $graphics.Clear([Drawing.Color]::Black);$graphics.DrawRectangle([Drawing.Pens]::Magenta,0,0,99,99)
+ $blank=[CoWorkNative]::AnalyzeCapture($image,$true)
+ if($blank['capture_quality'] -ne 'uniform_or_unavailable_do_not_claim_visual_verification'){exit 1}
+ $graphics.FillRectangle([Drawing.Brushes]::White,40,40,20,20)
+ $rendered=[CoWorkNative]::AnalyzeCapture($image,$true)
+ if($rendered['capture_quality'] -ne 'rendered_verify_visually'){exit 2}
+ $failed=[CoWorkNative]::AnalyzeCapture($image,$false)
+ if($failed['capture_quality'] -ne 'uniform_or_unavailable_do_not_claim_visual_verification'){exit 3}
+ 'capture classification'
+} finally {$graphics.Dispose();$image.Dispose()}
+"""
+
 CHECKBOX_SMOKE=r"""
 using System;
 using System.Collections.Generic;

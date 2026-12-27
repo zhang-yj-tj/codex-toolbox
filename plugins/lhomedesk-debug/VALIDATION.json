@@ -1,21 +1,35 @@
 {
+  "candidate_0_1_5": {
+    "scope": "Upstream 0.1.5 isolated diagnostics before integration with 0.1.6.",
+    "version": "0.1.5",
+    "native_app_server": "codex-cli 0.180.0-alpha.5",
+    "fixture": "Disposable CODEX_HOME, local test Git marketplace, persistent test thread and loopback response provider.",
+    "same_thread_missing_reproduced": true,
+    "tools_after_repair": 9,
+    "next_turn_connect_exposed": true,
+    "health_verified_host_thread_form_and_activity": true,
+    "isolated_approval_test": {
+      "scope": "Real host protocol and approval code with synthetic controller, activation and blocked device worker.",
+      "default_allow": false,
+      "decline": "APPROVAL_DENIED",
+      "cancel": "APPROVAL_DENIED",
+      "timeout_seconds": 120,
+      "timeout": "APPROVAL_DENIED",
+      "device_calls": 0
+    },
+    "user_desktop_form_verified": false,
+    "real_remote_connection_attempted": false
+  },
   "status": "validated-for-experimental-marketplace",
   "version": "0.1.6",
-  "full_repository_suite": {
+  "pre_merge_full_repository_suite": {
     "total": 851,
     "passed": 842,
     "skipped": 8,
     "failures": 0,
     "errors": 1,
     "duration_seconds": 771.636,
-    "isolated_rerun": "Unrelated isolated-browser fixture read protected before it was available. The same test passed on a standalone rerun. No changes to browser code."
-  },
-  "focused_plugin_suite": {
-    "total": 101,
-    "passed": 101,
-    "skipped": 0,
-    "errors": 0,
-    "scope": "Includes synthetic DPAPI, SSH and watch fixtures, local session ownership, input rejection and expiration."
+    "isolated_rerun": "Unrelated isolated-browser test raised KeyError for the protected field. The same test passed on a standalone rerun. No changes to browser code."
   },
   "local_entry": {
     "signed_parent_verified": true,
@@ -302,5 +316,19 @@
         "final_full_suite_after_all_references_updated": true
       }
     }
+  },
+  "pre_merge_focused_plugin_suite": {
+    "total": 101,
+    "passed": 101,
+    "skipped": 0,
+    "errors": 0,
+    "scope": "Includes synthetic DPAPI, SSH and watch fixtures, local session ownership, input rejection and expiration."
+  },
+  "post_merge_checks": {
+    "base": "f90837d",
+    "remote_debug_passed": 105,
+    "chat_binding_passed": 7,
+    "template_passed": 1,
+    "source": "Local Windows fixtures, no connection to a real device."
   }
 }

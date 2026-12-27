@@ -9,6 +9,9 @@ BUILD=r'''$ErrorActionPreference='Stop';[Console]::InputEncoding=[Text.UTF8Encod
 class BackendError(ValueError):
  def __init__(self,code,may_have_run=False,details=None):super().__init__(code);self.may_have_run=may_have_run;self.details=details or {}
 
+def stop_observed(flags):
+ return bool(flags.get('possible_interference') or flags.get('desktop_changed'))
+
 def plain(value):
  p=Path(value).absolute()
  for x in (p,*p.parents):
@@ -105,12 +108,22 @@ class Desktops:
   for name in list(self.handles):self.release(name)
 
 class Backend:
- def __init__(self,folder):self.home=plain(folder);self.desktops=Desktops();self.workers=threading.BoundedSemaphore(4)
+ def __init__(self,folder):
+  self.home=plain(folder);self.desktops=Desktops();self.workers=threading.BoundedSemaphore(4)
+  self.browsers={};self.browser_lock=threading.RLock();self.browser_starts=0
  def health(self):return {'windows':os.name=='nt','powershell_available':bool(powershell()),'framework':'Windows .NET Framework/UI Automation','downloads_required':False,'physical_input_supported':False,'desktop_switch_supported':False,'single_native_elevation_supported':os.name=='nt'}
  def helper(self,with_digest=False):
   shell=powershell()
   if not shell:raise ValueError('WINDOWS_POWERSHELL_REQUIRED: no dependency was installed')
-  sources=[ROOT/'NativeWorker.cs',ROOT/'Elevation.cs'];source_hash=hashlib.sha256(b''.join(source.read_bytes() for source in sources)+BUILD.encode()).hexdigest();folder=plain(self.home/'runtime'/source_hash);exe=folder/'CoworkWorker.exe';receipt=folder/'ready.json'
+  sources=[ROOT/'NativeWorker.cs',ROOT/'Elevation.cs']
+  source_hash=hashlib.sha256(b''.join(source.read_bytes() for source in sources)+BUILD.encode()).hexdigest()
+  # Framework also probes <exe>.config at startup. Keep headroom on long
+  # paths. Only the cache name is shortened; both full digests stay pinned.
+  folder=plain(self.home/'runtime'/source_hash)
+  def units(path):return len(str(path).encode('utf-16-le'))//2
+  if units(folder/'CoworkWorker.exe')>240:folder=plain(self.home/'runtime'/source_hash[:32])
+  exe=folder/'CoworkWorker.exe';receipt=folder/'ready.json'
+  if units(exe)>250:raise ValueError('HELPER_PATH_TOO_LONG: no worker was launched')
   with build_lock(folder):
    if exe.exists():
     if not receipt.is_file():raise ValueError('HELPER_PARTIAL_BUILD: preserve the runtime for inspection')
@@ -118,29 +131,112 @@ class Backend:
     if saved['source']!=source_hash or saved['sha256']!=hashlib.sha256(exe.read_bytes()).hexdigest():raise ValueError('HELPER_CHANGED: no unverified code was executed')
     return (exe,saved['sha256']) if with_digest else exe
    if receipt.exists():raise ValueError('HELPER_MISSING: preserve the runtime for inspection')
-   request=json.dumps({'sources':[str(source) for source in sources],'output':str(exe)}).encode()
-   p=subprocess.run([shell,'-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',base64.b64encode(BUILD.encode('utf-16-le')).decode()],input=request,capture_output=True,timeout=45,creationflags=subprocess.CREATE_NO_WINDOW)
-   if p.returncode or not exe.is_file():raise BackendError('HELPER_COMPILE_FAILED',details={'diagnostic':p.stderr.decode('utf-8','replace')[-1800:]})
-   expected=hashlib.sha256(exe.read_bytes()).hexdigest()
+   # Framework Add-Type cannot create its temporary output beside a deeply
+   # nested assembly. Compile in a private short-lived folder, then publish
+   # under the original build lock, even when TEMP is on another volume.
+   with tempfile.TemporaryDirectory(prefix='wc-') as scratch:
+    built=plain(Path(scratch)/'worker.exe')
+    request=json.dumps({'sources':[str(source) for source in sources],'output':str(built)}).encode()
+    p=subprocess.run([shell,'-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',base64.b64encode(BUILD.encode('utf-16-le')).decode()],input=request,capture_output=True,timeout=45,creationflags=subprocess.CREATE_NO_WINDOW)
+    if p.returncode or not built.is_file():raise BackendError('HELPER_COMPILE_FAILED',details={'diagnostic':p.stderr.decode('utf-8','replace')[-1800:]})
+    data=plain(built).read_bytes()
+    expected=hashlib.sha256(data).hexdigest()
+    fd,temporary=tempfile.mkstemp(dir=folder,prefix='.build-')
+    try:
+     with os.fdopen(fd,'wb') as stream:stream.write(data)
+     os.rename(temporary,exe)
+    finally:
+     Path(temporary).unlink(missing_ok=True)
+   if hashlib.sha256(plain(exe).read_bytes()).hexdigest()!=expected:raise ValueError('HELPER_CHANGED: no unverified code was executed')
    receipt.write_bytes((json.dumps({'source':source_hash,'sha256':expected})+'\n').encode())
   return (exe,expected) if with_digest else exe
  def call(self,session,op,timeout=20,**args):
   if args.get('request_elevation'):
    allowed=op=='close' or (op=='action' and args['node']['locator']['kind']=='native') or (op=='snapshot' and args.get('backend')=='native')
    if session['mode']!='shared' or not allowed:raise BackendError('ELEVATION_NATIVE_SHARED_ONLY')
+  if op=='browser_launch':return self.open_browser(session,**args)
+  if op=='capture' or (op=='snapshot' and args.get('backend','auto')=='auto'):
+   with self.browser_lock:owned=(session.get('id'),args.get('target',{}).get('identity')) in self.browsers
+   if owned:return self.browser_call(session,op,**args)
+  if (op=='snapshot' and args.get('backend')=='browser') or (op=='action' and args['node']['locator']['kind']=='chromium-page'):
+   return self.browser_call(session,op,**args)
   if op=='action' and args['node']['locator']['kind']=='windows-mcp-uia':
    if session['mode']=='shared':raise BackendError('SHARED_UIA_WRITE_UNSAFE: use a background-capable application adapter; private desktop only when explicitly chosen')
    self.native_call(session,'validate',target=args['target'],write='yes')
    return self.uia_call(session,op,timeout,**args)
   if op=='snapshot' and args.get('backend','auto')!='native':
    native=self.native_call(session,op,timeout=8,**{**args,'backend':'native'})
+   if stop_observed(native.get('interaction',{})):return native
    try:result=self.uia_call(session,op,timeout,**args)
    except BackendError as error:
-    if args.get('backend','auto')=='uia':raise
+    if args.get('backend','auto')=='uia' or stop_observed(error.details):raise
     native['uia_unavailable']=True;native['uia_diagnostic']=str(error);return native
    result['nodes']=(native['nodes']+result['nodes'])[:args.get('max_nodes',150)]
    result['window']=native['window'];return result
   return self.native_call(session,op,timeout,**args)
+ def open_browser(self,session,executable,url,reserve):
+  from .chromium import BrowserWindow,browser_target,validate_launch
+  validate_launch(executable,url,session['mode'],None,None)
+  self.desktops.ensure(session)
+  with self.browser_lock:
+   self.browsers={key:v for key,v in self.browsers.items() if v.process.poll() is None}
+   if len(self.browsers)+self.browser_starts>=8:raise BackendError('BROWSER_WINDOW_LIMIT')
+   self.browser_starts+=1
+  window=None
+  registered=False
+  try:
+   window=BrowserWindow(executable)
+   with window.lock:
+    result=window.request('launch')
+    if stop_observed(result['interaction']):return result
+    rows=self.native_call(session,'list')
+    if stop_observed(rows['interaction']):return {**result,'interaction':rows['interaction']}
+    matches=[w for w in rows['windows'] if w['pid']==result['pid'] and browser_target(w) and Path(w['executable'])==Path(executable)]
+    if len(matches)!=1:raise BackendError('BROWSER_WINDOW_AMBIGUOUS',True)
+    target=matches[0]
+    reserve(target['group_identity'])
+    current=self.native_call(session,'validate',target=target,write='yes')
+    if stop_observed(current['interaction']):return {**result,'interaction':current['interaction']}
+    if not browser_target(current) or current['minimized'] or current['identity']!=target['identity']:
+     raise BackendError('BROWSER_WINDOW_CHANGED',True)
+    window.identity=target['identity']
+    with self.browser_lock:
+     self.browsers[session['id'],window.identity]=window
+     registered=True
+    try:navigation=window.request('navigate',url=url)
+    except BackendError as error:
+     raise BackendError(str(error),True,{**error.details,'pid':result['pid']}) from None
+    return {**result,**navigation}
+  finally:
+   with self.browser_lock:self.browser_starts-=1
+   if window is not None and not registered:window.disconnect()
+ def browser_call(self,session,op,**args):
+  from .chromium import browser_target
+  target=args['target']
+  if session['mode']!='shared' or not browser_target(target):raise BackendError('BROWSER_TARGET_UNSUPPORTED')
+  if op=='action' and args.get('action')!='invoke':raise BackendError('BROWSER_ACTION_UNSUPPORTED')
+  with self.browser_lock:window=self.browsers.get((session['id'],target['identity']))
+  if window is None:raise BackendError('BROWSER_WINDOW_NOT_OWNED: use launch_app with browser_url for an independent page')
+  with window.lock:
+   if window.blocked:raise BackendError('BROWSER_BRIDGE_UNAVAILABLE')
+   current=self.native_call(session,'validate',target=target,write='yes' if op=='action' else 'no')
+   if stop_observed(current.get('interaction',{})):
+    window.blocked=True
+    raise BackendError('WINDOW_INTERFERENCE',details=current['interaction'])
+   if not browser_target(current) or current['identity']!=window.identity:raise BackendError('WINDOW_CHANGED')
+   if op=='capture':
+    if current['minimized']:raise BackendError('CAPTURE_MINIMIZED_UNSUPPORTED')
+    output=plain(args['output'])
+    if output.parent!=plain(self.home/'sessions'/session['id']/'output') or output.suffix!='.png':
+     raise BackendError('BROWSER_OUTPUT_INVALID')
+    return window.request('capture',path=str(output))
+   if op=='action':
+    if current['minimized']:raise BackendError('BROWSER_WINDOW_MINIMIZED')
+    return window.request('invoke',locator=args['node']['locator'])
+   result=window.request('snapshot',maximum=args['max_nodes'])
+   if window.writes_blocked:
+    for node in result['nodes']:node.update(patterns=[],write_limitation='BROWSER_RESULT_UNKNOWN')
+   return result
  def uia_call(self,session,op,timeout=20,**args):
   desktop=self.desktops.ensure(session)
   cache=plain(self.home/'runtime'/('com-cache-'+str(sys.version_info.major)+str(sys.version_info.minor)))
@@ -152,7 +248,9 @@ class Backend:
     p.kill();p.communicate(timeout=3);raise BackendError('WINDOWS_MCP_UIA_TIMEOUT',op=='action') from None
   try:value=json.loads(out)
   except (ValueError,UnicodeDecodeError):raise BackendError('WINDOWS_MCP_UIA_INVALID_RESPONSE',op=='action') from None
-  if not value.get('ok'):raise BackendError(value.get('error','WINDOWS_MCP_UIA_PROVIDER_ERROR'),value.get('mutation_may_have_run',False))
+  if not value.get('ok'):
+   flags={k:value[k] for k in ('desktop_changed','foreground_changed','cursor_changed','input_activity_observed','possible_interference') if k in value}
+   raise BackendError(value.get('error','WINDOWS_MCP_UIA_PROVIDER_ERROR'),value.get('mutation_may_have_run',False),flags)
   result=value['data'];result['interaction']={k:value[k] for k in ('desktop_changed','foreground_changed','cursor_changed','input_activity_observed','possible_interference')};return result
  def native_call(self,session,op,timeout=20,**args):
   desktop=self.desktops.ensure(session);payload={'op':op,'desktop':desktop,'mode':session['mode'],**args}
@@ -192,4 +290,9 @@ class Backend:
   if not value.get('ok'):raise BackendError(value.get('error','BACKGROUND_PROVIDER_ERROR'),value.get('mutation_may_have_run',False),value)
   result=value['data'];result['interaction']={k:value[k] for k in ('desktop_changed','foreground_changed','cursor_changed','input_activity_observed','possible_interference')}
   return result
- def close(self):self.desktops.shutdown()
+ def close(self):
+  with self.browser_lock:
+   windows=list(self.browsers.values())
+   self.browsers.clear()
+  for window in windows:window.disconnect()
+  self.desktops.shutdown()

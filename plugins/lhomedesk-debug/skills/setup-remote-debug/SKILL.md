@@ -5,6 +5,8 @@ description: Configure the user's chosen LHomeDesk activation API and verify pre
 
 # 激活与准备远程调试
 
+先确认当前聊天能实际调用工具。安装后仍缺少 `connect` 时，按 [使用条件](../../README.md) 核对原聊天的服务绑定。静态 `--health` 无法验证宿主是否为当前聊天提供身份、活动记录或审批表单。恢复后调用 `health` 并传入 `check_connection_context=true`，再逐项核对。诊断不会取得连接批准。
+
 使用本插件 `health` 检查实际能力。需要 Windows、Python 3.11+、Node 20+、已安装的 Chrome 或 Edge、已运行的 LHomeDesk **完整版** 本机控制台。Lite 不能作为主控。不因缺少这些前提而自行安装或启动软件。
 
 本插件自 0.1.1 起提供所有者明确要求的内外网两个默认激活入口，可直接调用无参数 `activate` 使用默认地址对，后续沿用当前用户加密保存的成对选择。需要自定义时收集 `lan_url` 与 `public_url`，二者均为可信 HTTPS `/api/activation`，不能用一个地址暗中补入另一个站点。公开包没有密码或设备密钥；激活接口是短期运行配置，并非设备连接批准或永久许可证。

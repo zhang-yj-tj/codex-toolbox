@@ -154,6 +154,12 @@ class ApprovalManager:
             self._lose_source(thread_id)
             raise ApprovalError("NO_ACTIVITY_SOURCE", str(error)) from None
 
+    def check_activity(self, thread_id: str) -> None:
+        """Check the same source and timestamps without consuming any live reader or grant."""
+        probe = ApprovalManager(self._home, monotonic=self._monotonic, wall=self._wall,
+                                reader_factory=self._reader_factory)
+        probe._refresh(thread_id)
+
     def ensure(
         self,
         thread_id: str,

@@ -10,6 +10,11 @@ import unittest
 import venv
 from unittest.mock import patch
 
+if __package__:
+    from ._fixture_env import fixture_env
+else:
+    from _fixture_env import fixture_env
+
 ROOT = Path(__file__).resolve().parents[1] / "plugins"
 ADOBE = ("adobe-after-effects", "adobe-animate", "adobe-illustrator",
          "adobe-photoshop", "adobe-premiere")
@@ -44,7 +49,7 @@ class QuietWrapperTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary) / "venv"
             for entry in entries:
-                with self.subTest(entry=entry.__file__), patch.dict(os.environ, {
+                with self.subTest(entry=entry.__file__), fixture_env({
                     "PYTHONPATH": "ignored", "PYTHONHOME": "ignored", "FIXTURE_VALUE": "included",
                 }), patch.object(entry.venv, "EnvBuilder") as builder, patch.object(
                     entry.subprocess, "check_output"
@@ -71,7 +76,7 @@ class QuietWrapperTests(unittest.TestCase):
             executable.touch()
             for name in ADOBE:
                 entry = load_entry(name)
-                with self.subTest(name=name), patch.dict(os.environ, {"ADOBE_MCP_NODE": str(executable)}), patch.object(
+                with self.subTest(name=name), fixture_env({"ADOBE_MCP_NODE": str(executable)}), patch.object(
                     entry.subprocess, "check_output", return_value="22.12.0"
                 ) as check:
                     self.assertEqual(entry.node(), str(executable))
@@ -115,8 +120,7 @@ class QuietWrapperTests(unittest.TestCase):
         home = ROOT / "unused-test-home"
         executable = home / "venv/Scripts/python.exe"
         for args in (["--home", str(home), "mcp"], ["--home", str(home), "setup"]):
-            with self.subTest(args=args), patch.object(sys, "argv", ["main.py", *args]), patch.dict(
-                os.environ, {"PYTHONPATH": "ignored", "PYTHONHOME": "ignored"}
+            with self.subTest(args=args), patch.object(sys, "argv", ["main.py", *args]), fixture_env({"PYTHONPATH": "ignored", "PYTHONHOME": "ignored"}
             ), patch.object(entry.runtime, "interpreter", return_value=executable), patch.object(
                 entry.runtime, "status", return_value={"prepared": True}
             ), patch.object(entry.subprocess, "call", return_value=9) as call:

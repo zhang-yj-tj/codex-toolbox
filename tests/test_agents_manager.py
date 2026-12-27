@@ -8,6 +8,11 @@ import sys
 import tempfile
 import unittest
 
+if __package__:
+    from ._fixture_env import fixture_env
+else:
+    from _fixture_env import fixture_env
+
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "plugins/toolbox-manager"
 sys.path.insert(0, str(PACKAGE))
@@ -31,9 +36,7 @@ class AgentsManagerTests(unittest.TestCase):
         self.codex = self.base / "codex-home"
         self.local = self.codex / "AGENTS.md"
         self.manager_home = self.base / "toolbox-home"
-        env = patch.dict(os.environ, {"CODEX_HOME": str(self.codex), "TOOLBOX_HOME": str(self.manager_home)})
-        env.start()
-        self.addCleanup(env.stop)
+        self.enterContext(fixture_env({"CODEX_HOME": str(self.codex), "TOOLBOX_HOME": str(self.manager_home)}))
         self.manager = AgentsManager(self.repo)
 
     def set_local(self, content):
@@ -237,7 +240,7 @@ class AgentsManagerTests(unittest.TestCase):
         self.assertEqual(list(outside.iterdir()), [])
 
     def test_global_path_inside_repo_is_never_modified(self):
-        with patch.dict(os.environ, {"CODEX_HOME": str(self.repo)}):
+        with fixture_env({"CODEX_HOME": str(self.repo)}):
             manager = AgentsManager(self.repo)
             self.assertEqual(manager.status()["local"]["state"], "invalid")
             with self.assertRaises(ToolboxError):

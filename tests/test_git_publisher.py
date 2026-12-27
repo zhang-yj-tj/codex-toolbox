@@ -132,7 +132,13 @@ class PublisherTests(unittest.TestCase):
     self.assertTrue(all(widget.winfo_parent()==str(widget.grid_info()['in']) for widget in fields),'Each login field must belong to the real form layout')
     self.assertEqual(sum(widget.winfo_class()=='TCombobox' for widget in fields),2)
     self.assertEqual(sum(widget.winfo_class()=='TEntry' and widget.cget('show')=='*' for widget in fields),1)
-    self.assertLessEqual(root._explicit_size[0],560);self.assertLessEqual(root._explicit_size[1],400)
+    # BackgroundTk uses the effective requested size when no explicit geometry
+    # is set. The login form must grow with the real Windows font metrics.
+    required=(root.winfo_reqwidth(),root.winfo_reqheight())
+    size=root._explicit_size or required
+    self.assertGreaterEqual(size[0],required[0]);self.assertGreaterEqual(size[1],required[1])
+    scale=max(1.0,float(root.tk.call('tk','scaling'))/(96/72))
+    self.assertLessEqual(size[0],560*scale);self.assertLessEqual(size[1],400*scale)
    finally:root.destroy()
   # Construct the real widgets without raw Tk's first-wrapper activation or
   # showing a test settings window on the user's input desktop.
@@ -297,6 +303,21 @@ class MarketplacePublicationTests(unittest.TestCase):
  def publish(self,platforms=None):
   from publisher.marketplace import publish
   return publish(self.repo,self.home,platforms,self.host.client,self.host)
+ def test_protocol_parser_publishes_to_local_git_but_an_assignment_stops_both_updates(self):
+  field='password'+'='
+  parser=f"def read_field(row):\n    if row.startswith({field!r}): return row.partition('=')[2]\n"
+  safe=self.commit('Read only the protocol field',parser)
+  report=self.publish()
+  self.assertTrue(report['published'])
+  self.assertEqual([r['remote_head'] for r in report['results'].values()],[safe,safe])
+  before=self.host.pushes
+  sample=hashlib.sha256(b'private scanner test payload').hexdigest()[:20]
+  self.commit('Refuse embedded credential',parser+f"if row.startswith({field!r}): password = {sample!r}\n")
+  with self.assertRaisesRegex(ValueError,'MARKETPLACE_SCAN_REVIEW_REQUIRED: .*literal-password'):
+   self.publish()
+  self.assertEqual(self.host.pushes,before)
+  for name in ('dogs','github'):
+   self.assertEqual(self.host.head(self.repo,self.accounts[name],self.urls[name],'main'),safe)
  def test_existing_current_gogs_does_not_skip_github_and_repeat_is_noop(self):
   before=self.host.pushes;result=self.publish()
   self.assertTrue(result['published']);self.assertEqual(self.host.pushes,before+1)
@@ -338,6 +359,57 @@ class MarketplacePublicationTests(unittest.TestCase):
 
 
 class ScannerTests(unittest.TestCase):
+ def test_python_protocol_field_check_does_not_mask_actual_secrets(self):
+  field='password'+'='
+  check=f"if row.startswith({field!r}): "
+  code=check+"value = 'ordinary text'"
+  self.assertFalse(findings(code,'module.py'))
+  # Generate the negative fixture at runtime. Do not ship a hard-coded
+  # credential assignment that trips the repository's own source review.
+  sample=hashlib.sha256(b'local scanner regression fixture').hexdigest()[:16]
+  for source,kind in (
+      (f"password = {sample!r}",'literal-password'),
+      (check+f"password = {sample!r}",'literal-password'),
+      (f"data = '{field}{json.dumps(sample)}'",'literal-password'),
+      (check+f"token = {sample!r}",'literal-token'),
+      (f"row.startswith({field!r} + {sample!r})",'literal-password'),
+      (f"row.startswith({field!r} {sample!r})",'literal-password'),
+      (f"row.startswith({field!r}) and use({{'password': {sample!r}}})",'literal-password'),
+      (f"row.startswith({field!r}) and obj.password == 'token={json.dumps(sample)}'",'literal-token'),
+      ("# "+code,'literal-password'),
+      ("data = "+json.dumps(code),'literal-password'),
+      (code+"\n(", 'literal-password'),
+  ):
+   with self.subTest(source=source): self.assertEqual(findings(source,'module.py')[0]['kinds'],[kind])
+  for filename in ('module.txt','script.js','config.yml','message','config.json','example.go'):
+   self.assertTrue(findings(code,filename))
+  self.assertIn('saved-account-secret',findings(code,'module.py',['ordinary text'])[0]['kinds'])
+  self.assertIn('access-token',findings(check+"x = 'ghp_"+'a'*25+"'",'module.py')[0]['kinds'])
+ def test_python_protocol_delimiters_are_token_scoped(self):
+  for key in ('password','api_key','token','Authorization','client-secret','username'):
+   for method in ('startswith','endswith','removeprefix','removesuffix','partition','rpartition','split','rsplit'):
+    marker=key+'='
+    parser=f"parsed = row.{method}( {marker!r} ) or 'fallback'"
+    with self.subTest(method=method,key=key):
+     self.assertFalse(findings(parser,'adapter.py'))
+     self.assertFalse(findings(parser,'adapter.pyi'))
+  first='token'+'='
+  second='password'+'='
+  multiple=f"if row.startswith({first!r}) or row.startswith({second!r}): return_value = 'ordinary'"
+  self.assertFalse(findings(multiple,'multi.py'))
+  numeric=123456
+  self.assertTrue(findings(f"if row.startswith({first!r}): token = {numeric}",'multi.py'))
+ def test_protocol_checks_do_not_change_other_source_formats_or_assignments(self):
+  from publisher.sanitize import TEXT_SUFFIXES
+  field='password'+'='
+  parser=f"if row.startswith({field!r}): value = 'ordinary text'"
+  sample=hashlib.sha256(b'local text suffix assessment').hexdigest()[:18]
+  for suffix in TEXT_SUFFIXES:
+   with self.subTest(suffix=suffix):
+    path='example'+suffix
+    self.assertEqual(bool(findings(parser,path)), suffix not in ('.py','.pyi'))
+    self.assertEqual(findings(f"password = {sample!r}",path)[0]['kinds'],['literal-password'])
+    self.assertIn('saved-account-secret',findings(parser,path,['ordinary text'])[0]['kinds'])
  def test_git_credentials_use_only_scoped_ephemeral_environment(self):
   account={'origin':'https://github.com','login':'demo-owner','token':'synthetic-only-credential'}
   with tempfile.TemporaryDirectory() as temporary,patch('publisher.remote.subprocess.run',return_value=subprocess.CompletedProcess([],0,b'',b'')) as run:

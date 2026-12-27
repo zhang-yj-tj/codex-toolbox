@@ -15,10 +15,15 @@ from unittest.mock import patch
 from types import SimpleNamespace
 import uuid
 
+if __package__:
+    from ._fixture_env import fixture_env
+else:
+    from _fixture_env import fixture_env
+
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / 'plugins/isolated-browser'
 sys.path.insert(0, str(PLUGIN))
-from browserkit import native
+from browserkit import desktop_registry, native, native_verify
 from browserkit.auth import Sources
 
 
@@ -116,6 +121,30 @@ class NativeOnboardingTests(unittest.TestCase):
         self.assertEqual(self.compile_count, 1)
         self.assertEqual(self.registry.writes, 1)
 
+    def test_first_connection_distinguishes_registered_and_prepared_extension_versions(self):
+        prepared = self.prepare('edge')['extension_version']
+        diagnostic = {'state': 'persistent_path_present', 'path_kind': 'retained_persistent',
+                      'registered_extension_version': '0.1.4', 'source_binding_verified': False}
+        with patch.object(native, 'chromium_extension_load', return_value=diagnostic):
+            result = native.onboarding_status(self.home, registry=self.registry)
+            edge = next(row for row in result['detected_browsers'] if row['id'] == 'edge')
+            self.assertEqual(edge['prepared_extension_version'], prepared)
+            self.assertEqual(result['state'], 'awaiting_extension')
+            self.assertIn('edge://extensions', result['next_action'])
+            self.assertIn('0.1.4', result['next_action'])
+            self.assertIn(prepared, result['next_action'])
+            self.assertNotIn(str(self.home), result['next_action'])
+            existing = [{'browser': 'edge', 'enabled': True, 'synced_at': time.time()}]
+            with patch.object(native.Sources, 'list', return_value=existing), \
+                    patch.object(native_verify, 'verification_status', return_value={'verification_ready': False}):
+                result = native.onboarding_status(self.home, registry=self.registry)
+                self.assertEqual(result['state'], 'ready')
+                self.assertNotIn('edge://extensions', result['next_action'])
+            for version in (prepared, '1.0.0', None):
+                diagnostic['registered_extension_version'] = version
+                result = native.onboarding_status(self.home, registry=self.registry)
+                self.assertNotIn('edge://extensions', result['next_action'])
+
     def test_external_registration_is_not_replaced(self):
         key = native.registry_key('edge')
         self.registry.values[key] = [r'C:\other\native-host.json']
@@ -123,6 +152,93 @@ class NativeOnboardingTests(unittest.TestCase):
         self.assertEqual(result['results'][0]['error'], 'NATIVE_REGISTRATION_CONFLICT')
         self.assertEqual(self.registry.values[key], [r'C:\other\native-host.json'])
         self.assertEqual(self.registry.writes, 0)
+
+    def test_packaged_registration_detects_desktop_gap_and_repairs_once(self):
+        self.prepare('edge')
+        key = native.registry_key('edge')
+        state = {'value':'missing', 'writes':0}
+        def desktop(item, manifest, *, prepare=False):
+            self.assertEqual(item, key)
+            if prepare:
+                self.assertTrue(native.owned_manifest(manifest, 'edge', native.HOST_NAMESPACE))
+                state.update(value='registered', writes=state['writes']+1)
+            return state['value']
+        self.registry.desktop = desktop
+        status = native.onboarding_status(self.home, registry=self.registry)
+        edge = next(row for row in status['detected_browsers'] if row['id']=='edge')
+        self.assertEqual(edge['native_diagnostic'], 'desktop_registration_missing')
+        self.assertFalse(edge['native_ready'])
+        self.assertTrue(status['preparation_required'])
+        self.assertEqual(state['writes'], 0)
+        for _ in range(2):
+            fixed = self.prepare('edge')
+            self.assertEqual(fixed['ready_browsers'], ['edge'])
+            self.assertEqual(fixed['results'], [{'browser':'edge', 'registered':True}])
+        self.assertEqual(state['writes'], 1)
+        self.assertEqual(self.registry.writes, 1)
+        self.assertEqual(self.compile_count, 1)
+
+    def test_desktop_conflict_failure_and_unknown_do_not_claim_ready(self):
+        for status, code in [('conflict', 'NATIVE_REGISTRATION_CONFLICT'),
+                             ('unreadable', 'NATIVE_DESKTOP_REGISTRATION_UNREADABLE'),
+                             ('unexpected', 'NATIVE_DESKTOP_REGISTRATION_UNREADABLE')]:
+            self.registry.desktop = lambda *_, **kw: status
+            self.assertEqual(self.prepare('edge')['results'][0]['error'], code)
+            self.assertEqual(self.registry.writes, 0)
+            self.assertEqual(self.compile_count, 0)
+        self.registry.desktop = lambda *_, prepare=False: 'unreadable' if prepare else 'missing'
+        result = self.prepare('edge')
+        self.assertFalse(result['results'][0]['registered'])
+        self.assertFalse(result['ready_browsers'])
+        self.assertFalse(native.config(self.home)['browsers'])
+
+    def test_desktop_check_scopes_keys_and_never_interpolates_paths(self):
+        from pathlib import PureWindowsPath
+        local = PureWindowsPath('C:/fixture/profile/AppData/Local')
+        home = local / 'Packages/Example_123/LocalCache/Local/测试&name'
+        self.assertTrue(desktop_registry.package_home(home))
+        self.assertFalse(desktop_registry.package_home(local / 'Example'))
+        folder = home/'native-messaging'/native.HOST_NAMESPACE/'edge'
+        manifest = folder/'host-manifest.json'
+        key = native.registry_key('edge')
+        with patch.object(desktop_registry, 'system_shell', return_value='powershell.exe'), \
+                patch.object(subprocess, 'CREATE_NO_WINDOW', 0x08000000, create=True), \
+                patch.object(subprocess, 'run') as run:
+            for invalid in [key+'2', key.replace('Edge','Chrome'), r'Software\Other']:
+                with self.assertRaisesRegex(ValueError, 'REGISTRATION_INVALID'):
+                    desktop_registry.desktop_registration(invalid, manifest)
+            with self.assertRaisesRegex(ValueError, 'REGISTRATION_INVALID'):
+                desktop_registry.desktop_registration(key, folder/'other.json')
+            with patch.object(native, 'owned_manifest', return_value=False), self.assertRaisesRegex(ValueError,'CONFLICT'):
+                desktop_registry.desktop_registration(key, manifest, prepare=True)
+            run.assert_not_called()
+            run.return_value = SimpleNamespace(returncode=0, stdout=b'registered\r\n')
+            self.assertEqual(desktop_registry.desktop_registration(key, manifest), 'registered')
+            self.assertNotIn('测试&name', str(run.call_args.args))
+            data = json.loads(run.call_args.kwargs['input'])
+            self.assertEqual(data, {'key':key,'manifest':str(manifest),'prepare':False})
+            self.assertEqual(run.call_args.kwargs['creationflags'], 0x08000000)
+            run.side_effect = subprocess.TimeoutExpired('probe', 8)
+            self.assertEqual(desktop_registry.desktop_registration(key, manifest), 'unreadable')
+            self.assertEqual(run.call_count, 2)
+
+    def test_node_binding_is_pinned_and_status_does_not_use_the_probe_path(self):
+        self.prepare('edge')
+        record = native.config(self.home)['browsers']['edge']
+        self.assertTrue(Path(record['node']).is_absolute())
+        with patch.object(native.shutil, 'which', side_effect=AssertionError('PATH should not be probed')), \
+                patch.object(subprocess, 'run', side_effect=AssertionError('No execution during status')):
+            self.assertEqual(native.registration_diagnostic(self.home, 'edge', record, self.registry, native.HOST_NAMESPACE), 'ready')
+            missing = dict(record, node=str(self.home/'absent'/'node.exe'))
+            self.assertEqual(native.registration_diagnostic(self.home, 'edge', missing, self.registry, native.HOST_NAMESPACE), 'launcher_node_missing')
+            other = self.home/'node.exe'
+            other.write_bytes(b'untrusted alternate binary')
+            changed = dict(record, node=str(other))
+            self.assertEqual(native.registration_diagnostic(self.home, 'edge', changed, self.registry, native.HOST_NAMESPACE), 'launcher_binding_changed')
+        with patch.object(native.shutil,'which',return_value=None):
+            self.assertEqual(self.prepare('edge')['results'][0]['error'], 'NATIVE_NODE_MISSING')
+        self.assertEqual(record, native.config(self.home)['browsers']['edge'])
+        self.assertEqual(self.registry.writes, 1)
 
     def test_selected_edge_registration_diagnosis_keeps_original_selection(self):
         prepared = self.prepare('edge')
@@ -343,7 +459,7 @@ class NativeOnboardingTests(unittest.TestCase):
         for target in paths.values():
             target.parent.mkdir(parents=True, exist_ok=True)
             target.touch()
-        with patch.object(native, 'detected_browsers', self.detect_browsers), patch.dict(os.environ, {
+        with patch.object(native, 'detected_browsers', self.detect_browsers), fixture_env({
                 'APPDATA': str(base / 'Roaming'), 'LOCALAPPDATA': str(base / 'Local'),
                 'PROGRAMFILES': str(base), 'PROGRAMFILES(X86)': str(base), 'ISOLATED_BROWSER_EXECUTABLE': ''}), patch.object(
                 native, 'app_paths', side_effect=lambda name: [paths['360chromex']] if name.lower() == '360chromex.exe' else []):
@@ -614,6 +730,53 @@ async function run(firefox){
         self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
 
     @unittest.skipUnless(shutil.which('node'), 'JavaScript API fixture')
+    def test_popup_resume_double_click_and_lost_reply(self):
+        extension = PLUGIN / 'extension'
+        manifest = json.loads((extension / 'manifest.json').read_text(encoding='utf-8'))
+        self.assertEqual(manifest['action']['default_popup'], manifest['options_ui']['page'])
+        script = r"""
+const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
+const nodes={status:{},sync:{},pause:{}},state={paused:true},messages=[];
+let changed,deliver;
+const chrome={runtime:{getURL:()=> 'chrome-extension://'+'a'.repeat(32)+'/',
+  sendMessage:({type})=>{messages.push(type);return new Promise(resolve=>{deliver=resolve;});}},
+  storage:{local:{get:async()=>({...state})},onChanged:{addListener:f=>changed=f}}};
+vm.runInNewContext(fs.readFileSync(process.argv[1],'utf8'),
+  {chrome,document:{getElementById:id=>nodes[id]},setTimeout,clearTimeout});
+(async()=>{
+  await new Promise(setImmediate);
+  assert.equal(nodes.sync.textContent,'恢复并同步');
+  assert.equal(nodes.pause.disabled,true);
+  const first=nodes.sync.onclick();
+  nodes.sync.onclick();
+  assert.deepEqual(messages,['resume']);
+  assert.ok(nodes.sync.disabled && nodes.pause.disabled);
+  state.paused=false;
+  changed({},'local');
+  deliver({synced:true,cookie_count:1,received_cookie_count:1});
+  await first;
+  assert.match(nodes.status.textContent,/保存 1 条/);
+  assert.equal(nodes.sync.disabled,false);
+  const next=nodes.sync.onclick();
+  deliver(undefined);
+  await next;
+  assert.deepEqual(messages,['resume','sync']);
+  assert.match(nodes.status.textContent,/没有收到/);
+  assert.equal(nodes.sync.disabled,false);
+  const retry=nodes.sync.onclick();
+  state.lastError='连接未完成';state.lastErrorCode='NATIVE_HOST_NOT_FOUND';
+  state.nativeAttempts=[{browser:'edge',code:'NATIVE_HOST_NOT_FOUND'},{browser:'edge',code:'private/path'}];
+  deliver({synced:false,code:'NATIVE_HOST_NOT_FOUND'});
+  await retry;
+  assert.match(nodes.status.textContent,/edge · NATIVE_HOST_NOT_FOUND/);
+  assert.doesNotMatch(nodes.status.textContent,/private/);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+"""
+        result = subprocess.run(['node', '-e', script, str(extension / 'options.js')], capture_output=True, timeout=10,
+                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
+
+    @unittest.skipUnless(shutil.which('node'), 'JavaScript API fixture')
     def test_edge_native_error_survives_fallback_and_extension_update_keeps_pause(self):
         script = r'''
 const fs=require('fs'),vm=require('vm'),crypto=require('crypto');
@@ -645,6 +808,8 @@ async function run(edgeError,expected,previousVersion){
 }
 (async()=>{
   await run('Specified native messaging host not found.','NATIVE_HOST_NOT_FOUND','0.1.3');
+  await run('Specified native messaging host not found.','NATIVE_HOST_NOT_FOUND','0.1.4');
+  await run('Specified native messaging host not found.','NATIVE_HOST_NOT_FOUND','0.1.5');
   await run('Access to the specified native messaging host is forbidden.','NATIVE_HOST_FORBIDDEN');
   await run('Failed to start native messaging host.','NATIVE_HOST_START_FAILED');
   await run('Native host has exited.','NATIVE_HOST_DISCONNECTED');
@@ -673,7 +838,7 @@ class DiscoveryAndProtocolBoundaryTests(unittest.TestCase):
                 if path == invalid:
                     raise ValueError('Linked or junction paths are not supported')
                 return original_plain(path)
-            with patch.dict(os.environ, {key: str(root / 'absent') for key in
+            with fixture_env({key: str(root / 'absent') for key in
                     ('PROGRAMFILES', 'PROGRAMFILES(X86)', 'LOCALAPPDATA', 'APPDATA')}
                     | {'ISOLATED_BROWSER_EXECUTABLE': ''}), patch.object(native, 'app_paths',
                     side_effect=lambda executable: [unc, invalid, good] if executable == 'chrome.exe' else []), \

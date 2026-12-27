@@ -103,6 +103,14 @@ def registered_path(profile, extension_id):
 def path_result(path, state, **fields):
     exists = local_state(path, directory=True)
     manifest_exists = exists and local_state(path / 'manifest.json')
+    if manifest_exists and state == 'persistent_path_present' and PERSISTENT_RELEASE.fullmatch(path.parent.name):
+        # The registered directory can outlive several package upgrades.
+        # Report only a version that agrees with the retained manifest, never
+        # a path, an extension's private state, or a claim about its worker.
+        version = path.parent.name.partition('-')[0]
+        manifest = preferences(path / 'manifest.json')
+        if manifest and manifest.get('version') == version:
+            fields['registered_extension_version'] = version
     return {'state': state if exists and manifest_exists else MISSING,
             'directory_exists': exists, 'manifest_exists': manifest_exists, **fields}
 

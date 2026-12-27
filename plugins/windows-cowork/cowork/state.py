@@ -86,6 +86,7 @@ CREATE TABLE IF NOT EXISTS tickets(id TEXT PRIMARY KEY,owner TEXT,created REAL,s
 CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,key_hash TEXT,key_blob BLOB,ticket TEXT UNIQUE,request TEXT,mode TEXT,label TEXT,desktop TEXT,state TEXT,created REAL,touched REAL);
 CREATE TABLE IF NOT EXISTS discoveries(id TEXT PRIMARY KEY,session TEXT,payload BLOB,expires REAL);
 CREATE TABLE IF NOT EXISTS leases(id TEXT PRIMARY KEY,session TEXT,identity TEXT UNIQUE,payload BLOB,expires REAL);
+CREATE TABLE IF NOT EXISTS browser_owners(identity TEXT PRIMARY KEY,session TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS snapshots(id TEXT PRIMARY KEY,lease TEXT,session TEXT,payload BLOB,created REAL);
 CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY,session TEXT,request TEXT,intent TEXT,state TEXT,lease TEXT,identity TEXT,payload BLOB,touched REAL,UNIQUE(session,request));''')
    stage='lock'
@@ -157,11 +158,27 @@ CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY,session TEXT,request T
     ref=secrets.token_hex(16);db.execute('INSERT INTO discoveries VALUES(?,?,?,?)',(ref,sid,self.seal(row),self.clock()+120))
     result.append({**{k:v for k,v in row.items() if k not in ('hwnd','process_start')},'window_ref':ref})
   return result
+ def reserve_browser(self,sid,key,identity):
+  # Reserve the native owner group while the page is still blank. A lease
+  # can expire or be released during navigation without transferring the tab.
+  with self.db() as db:
+   self.auth(db,sid,key)
+   if db.execute('SELECT 1 FROM leases WHERE identity=? AND session<>?',(identity,sid)).fetchone():
+    raise ValueError('WINDOW_BUSY')
+   if db.execute('SELECT 1 FROM browser_owners WHERE identity=?',(identity,)).fetchone():
+    raise ValueError('BROWSER_ALREADY_RESERVED')
+   db.execute('INSERT INTO browser_owners VALUES(?,?)',(identity,sid))
+ def browser_groups(self,sid,key):
+  with self.db() as db:
+   self.auth(db,sid,key)
+   return {r[0] for r in db.execute('SELECT identity FROM browser_owners WHERE session=?',(sid,))}
  def claim(self,sid,key,reference):
   with self.db() as db:
    self.auth(db,sid,key);row=db.execute('SELECT * FROM discoveries WHERE id=? AND session=?',(reference,sid)).fetchone()
    if not row or row['expires']<self.clock():raise ValueError('STALE_WINDOW_LIST: list windows again')
    target=self.unseal(row['payload']);identity=target.get('group_identity',target['identity']);existing=db.execute('SELECT * FROM leases WHERE identity=?',(identity,)).fetchone()
+   if db.execute('SELECT 1 FROM browser_owners WHERE identity=? AND session<>?',(identity,sid)).fetchone():
+    raise ValueError('WINDOW_BUSY: browser belongs to another conversation')
    if existing and existing['session']!=sid and existing['expires']>self.clock():raise ValueError('WINDOW_BUSY: another conversation owns this window')
    if existing and db.execute("SELECT 1 FROM operations WHERE lease=? AND state='running'",(existing['id'],)).fetchone():raise ValueError('WINDOW_OPERATION_RUNNING')
    if existing:
@@ -171,7 +188,14 @@ CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY,session TEXT,request T
  def target(self,db,sid,key,lease):
   self.auth(db,sid,key);row=db.execute('SELECT * FROM leases WHERE id=? AND session=?',(lease,sid)).fetchone()
   if not row or row['expires']<self.clock():raise ValueError('WINDOW_LEASE_NOT_OWNED_OR_EXPIRED')
-  db.execute('UPDATE leases SET expires=? WHERE id=?',(self.clock()+LEASE_SECONDS,lease));return self.unseal(row['payload'])
+  target=self.unseal(row['payload'])
+  if target.get('_inspection_stopped'):raise ValueError('WINDOW_INTERFERENCE: release the stopped window lease')
+  db.execute('UPDATE leases SET expires=? WHERE id=?',(self.clock()+LEASE_SECONDS,lease));return target
+ def stop_inspection(self,sid,key,lease):
+  with self.db() as db:
+   target=self.target(db,sid,key,lease)
+   target['_inspection_stopped']=True
+   db.execute('UPDATE leases SET payload=? WHERE id=? AND session=?',(self.seal(target),lease,sid))
  def window(self,sid,key,lease):
   with self.db() as db:return self.target(db,sid,key,lease)
  def snapshot(self,sid,key,lease,nodes):
@@ -210,6 +234,12 @@ CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY,session TEXT,request T
   with self.db() as db:
    self.auth(db,sid,key);row=db.execute('SELECT * FROM operations WHERE id=? AND session=?',(operation,sid)).fetchone()
    if not row:raise ValueError('OPERATION_NOT_OWNED')
+   interaction=result.get('interaction') or {}
+   if row['lease'] and (interaction.get('possible_interference') or interaction.get('desktop_changed')):
+    held=db.execute('SELECT payload FROM leases WHERE id=? AND session=?',(row['lease'],sid)).fetchone()
+    if held:
+     stopped={**self.unseal(held['payload']),'_inspection_stopped':True}
+     db.execute('UPDATE leases SET payload=? WHERE id=? AND session=?',(self.seal(stopped),row['lease'],sid))
    db.execute('UPDATE operations SET state=?,payload=?,touched=? WHERE id=?',(state,self.seal(result),self.clock(),operation))
    return self.operation_row(db.execute('SELECT * FROM operations WHERE id=?',(operation,)).fetchone())
  def operation_row(self,row):return {'operation_id':row['id'],'state':row['state'],'result':self.unseal(row['payload'])}
@@ -228,11 +258,14 @@ CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY,session TEXT,request T
    if db.execute("SELECT 1 FROM operations WHERE lease=? AND state='running'",(lease,)).fetchone():raise ValueError('WINDOW_OPERATION_RUNNING')
    db.execute('DELETE FROM leases WHERE id=? AND session=?',(lease,sid))
   return {'released':True,'window_closed':False}
- def close(self,sid,key):
+ def close(self,sid,key,verified_closed=()):
   with self.db() as db:
    self.auth(db,sid,key,True)
    if db.execute('SELECT 1 FROM leases WHERE session=?',(sid,)).fetchone():raise ValueError('WINDOW_LEASES_REMAIN: explicitly release owned windows first')
    if db.execute("SELECT 1 FROM operations WHERE session=? AND state='running'",(sid,)).fetchone():raise ValueError('SESSION_OPERATION_RUNNING')
+   owned={r[0] for r in db.execute('SELECT identity FROM browser_owners WHERE session=?',(sid,))}
+   if owned-set(verified_closed):raise ValueError('BROWSER_WINDOWS_REMAIN')
+   db.execute('DELETE FROM browser_owners WHERE session=?',(sid,))
    db.execute("UPDATE sessions SET state='closed' WHERE id=?",(sid,))
   return {'closed':True,'applications_terminated':False}
 

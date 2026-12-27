@@ -276,15 +276,28 @@ public static partial class CoWorkNative {
   }
   return D("provider_returned",true,"value_matches",valueMatches,"protected_readback",password,"application_result_requires_readback",action!="set_value"||password);
  }
+ // A colored frame around an otherwise empty client area must not make an
+ // unavailable Chromium capture look rendered. A uniform center is only a
+ // conservative diagnostic: a genuinely flat window can also be uniform.
+ public static Dictionary<string,object> AnalyzeCapture(Bitmap image,bool printed){
+  int width=image.Width,height=image.Height;var all=new HashSet<int>();var center=new HashSet<int>();
+  int xstep=Math.Max(1,width/80),ystep=Math.Max(1,height/80);
+  for(int y=0;y<height;y+=ystep)for(int x=0;x<width;x+=xstep){
+   int color=image.GetPixel(x,y).ToArgb();all.Add(color);
+   if(x>=width/10&&x<width-width/10&&y>=height/10&&y<height-height/10)center.Add(color);
+  }
+  return D("sampled_colors",all.Count,"center_sampled_colors",center.Count,
+           "capture_quality",printed&&all.Count>1&&center.Count>1?"rendered_verify_visually":"uniform_or_unavailable_do_not_claim_visual_verification");
+ }
  static Dictionary<string,object> Capture(Dictionary<string,object> args,IntPtr target){
   if(IsIconic(target))throw new InvalidOperationException("CAPTURE_MINIMIZED_UNSUPPORTED: no restore was attempted");RECT rect;if(!GetWindowRect(target,out rect))throw new InvalidOperationException("CAPTURE_UNAVAILABLE");int width=rect.R-rect.L,height=rect.B-rect.T;
-  if(width<=0||height<=0||(long)width*height>16000000)throw new InvalidOperationException("CAPTURE_SIZE_LIMIT");string file=S(args,"output");bool printed;int colors=0;
+  if(width<=0||height<=0||(long)width*height>16000000)throw new InvalidOperationException("CAPTURE_SIZE_LIMIT");string file=S(args,"output");bool printed;Dictionary<string,object> quality;
   using(var image=new Bitmap(width,height))using(var graphics=Graphics.FromImage(image)){
    graphics.Clear(Color.Magenta);var dc=graphics.GetHdc();try{printed=PrintWindow(target,dc,0);}finally{graphics.ReleaseHdc(dc);}
-   var samples=new HashSet<int>();for(int y=0;y<height;y+=Math.Max(1,height/80))for(int x=0;x<width;x+=Math.Max(1,width/80))samples.Add(image.GetPixel(x,y).ToArgb());colors=samples.Count;
+   quality=AnalyzeCapture(image,printed);
    using(var stream=new FileStream(file,FileMode.CreateNew,FileAccess.Write,FileShare.None))image.Save(stream,ImageFormat.Png);
   }
-  return D("path",file,"width",width,"height",height,"printwindow_returned",printed,"sampled_colors",colors,"capture_quality",printed&&colors>1?"rendered_verify_visually":"uniform_or_unavailable_do_not_claim_visual_verification");
+  quality["path"]=file;quality["width"]=width;quality["height"]=height;quality["printwindow_returned"]=printed;return quality;
  }
  static Dictionary<string,object> Launch(Dictionary<string,object> args){
   var startup=new STARTUPINFO();startup.cb=Marshal.SizeOf(startup);startup.desktop="WinSta0\\"+S(args,"desktop");startup.flags=1;startup.show=4;

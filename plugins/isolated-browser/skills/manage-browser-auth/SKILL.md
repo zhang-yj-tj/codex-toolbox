@@ -5,6 +5,14 @@ description: Guide the user in conversation to select browsers on first installa
 
 # 选择和管理登录来源
 
+扩展 0.1.5 的工具栏图标直接显示同步弹窗，扩展选项页仍可用。升级或重新加载 0.1.4 及后续版本不再把未配对配置误设为停用。已保存停用状态的配置保留原选择，可在弹窗点“恢复并同步”。同一图标仍只打开旧选项页时，核对浏览器实际加载的持久目录和扩展版本。不要卸载或清空配对。使用全新快照和独立会话读回验收。
+
+用 `onboarding-status` 对照已选浏览器的 `extension_load.registered_extension_version` 和 `prepared_extension_version`。前者只说明登记目录与其清单版本一致，缺失表示无法确认。无来源且登记版本较旧时，告知用户通过浏览器支持的加载步骤选择新持久目录。只点重新加载会沿用旧目录。原来源工作正常时保留既有连接，不因静态版本差异要求降级或重配。
+
+已加载正确版本仍报 `NATIVE_HOST_NOT_FOUND` 时，检查 `native_diagnostic`。Windows 应用包内看到的登记可能与桌面浏览器不同。插件在应用包缓存目录下通过 Windows 的 StdRegProv 独立核对当前用户的桌面登记。遇到 `desktop_registration_missing`，在已授权的安装或修复范围内为原来选择的浏览器执行准备并读回。`desktop_registration_conflict` 或 `desktop_registration_unreadable` 需要检查登记归属或访问条件，不覆盖、不自行更改权限。
+
+若来源已登记但仍没有快照，另查接收器和 Node.js 运行时。准备时验证 Node.js 20+ 的本地路径和版本，启动器只向本次子进程提供 `ISOLATED_BROWSER_NODE`。发现 `launcher_node_missing`、`launcher_node_binding_invalid` 或旧启动器绑定变化时，核对当前安装入口和可用运行时后重新准备。接收器可能早于本次修复启动，按下文规则核实归属再交接。使用 `verify-sources --recheck` 验证新快照和独立读回，不输出凭据。
+
 安装引导入口为插件根 `main.py`（本文件相对路径 `../../main.py`）。所有本机引导都在对话中完成。需要 Python3.11+、Node20+及已有 Chrome/Edge 作为独立浏览环境，登录来源自动接入使用 Windows DPAPI 和本机 .NET Framework C# 编译工具。Playwright固定原包随插件提供，校验后解包，无需npm/pip安装。发布或开发不代表已安装，禁止为测试操作真实个人配置。
 
 ## 首次安装与更新

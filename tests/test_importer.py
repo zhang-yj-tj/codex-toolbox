@@ -3,6 +3,9 @@ import importlib.util
 import json
 import io
 import os
+import shutil
+import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -146,13 +149,40 @@ class ImporterTests(unittest.TestCase):
             self.assertEqual(len(list(Path(directory).iterdir())),1)
 
     def test_git_environment_is_scoped_and_trace_free(self):
-        with patch.dict(os.environ,{"GIT_TRACE":"1","GIT_CURL_VERBOSE":"1","GIT_CONFIG_PARAMETERS":"unsafe","GCM_TRACE":"1"}):
+        original = dict(os.environ)
+        synthetic = {**original,"GIT_TRACE":"1","GIT_CURL_VERBOSE":"1","GIT_CONFIG_PARAMETERS":"unsafe","GCM_TRACE":"1"}
+        # patch.dict clears and restores the native Windows environment; empty
+        # variables can disappear from child processes during that restore.
+        with patch.object(module.os,"environ",synthetic):
             env = module.safe_environment("synthetic-not-real")
+        self.assertEqual(dict(os.environ),original)
         for key in ["GIT_TRACE","GIT_CURL_VERBOSE","GIT_CONFIG_PARAMETERS","GCM_TRACE"]:
             self.assertNotIn(key,env)
         self.assertEqual(env["GIT_CONFIG_GLOBAL"],os.devnull)
         self.assertEqual(env["GIT_CONFIG_KEY_2"],"http." + module.SOURCE + ".extraHeader")
         self.assertNotIn("synthetic-not-real",json.dumps(env))
+
+    @unittest.skipUnless(os.name == "nt" and shutil.which("git"), "Windows and Git required")
+    def test_git_environment_test_preserves_empty_native_values(self):
+        environment = {k:v for k,v in os.environ.items() if not k.upper().startswith(("GIT_","GCM_"))}
+        environment.update(GIT_CONFIG_COUNT="1",GIT_CONFIG_KEY_0="credential.helper",GIT_CONFIG_VALUE_0="")
+        code = """
+import io, os, subprocess, sys, unittest
+sys.path.insert(0, 'tests')
+from _fixture_env import fixture_env
+from test_importer import ImporterTests
+before = dict(os.environ)
+with fixture_env({'CODEX_HOME': 'fixture'}):
+    subprocess.run([sys.executable, '-c', "import os; assert os.environ['CODEX_HOME']=='fixture'"], check=True)
+assert dict(os.environ) == before
+r = unittest.TextTestRunner(stream=io.StringIO()).run(
+    unittest.TestSuite([ImporterTests('test_git_environment_is_scoped_and_trace_free')]))
+g = subprocess.run(['git', 'config', '--list'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+sys.exit(0 if r.wasSuccessful() and g.returncode == 0 else 1)
+"""
+        result=subprocess.run([sys.executable,'-c',code],cwd=ROOT,env=environment,stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL,timeout=30,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+        self.assertEqual(result.returncode,0,'Empty inherited Git config must remain usable after the importer test')
 
     def test_publish_routes_default_and_explicit_scope_only_through_verified_git_plugin(self):
         import sys

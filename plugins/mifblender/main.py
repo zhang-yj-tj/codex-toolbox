@@ -123,6 +123,46 @@ def create_venv(directory):
     )
 
 
+def verified_wheels(directory, records):
+    """Only count complete, pinned artifacts. Leave unrelated files alone."""
+    complete = 0
+    for item in records:
+        wheel = directory / item["wheel"]
+        if wheel.is_file():
+            with wheel.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() == item["sha256"]:
+                    complete += 1
+    return complete
+
+
+def download_wheels(destination, pip):
+    import ensurepip
+    directory = destination / "wheels"
+    directory.mkdir(exist_ok=True)
+    records = json.loads((ROOT / "UPSTREAM.json").read_text(encoding="utf-8"))["wheel_records"]
+    total = len(records)
+    if verified_wheels(directory, records) == total:
+        return directory
+    command = [*pip, "--no-cache-dir", "download", "--only-binary=:all:", "--require-hashes",
+               "--index-url", "https://pypi.org/simple", "--dest", str(directory),
+               "--timeout", "45", "--retries", "6", "-r", str(LOCK)]
+    # Older Python 3.12 releases bundle pip without HTTP range retries.
+    if tuple(map(int, ensurepip.version().split(".")[:2])) >= (25, 1):
+        command += ["--resume-retries", "20"]
+    try:
+        result = subprocess.run(command, stdout=sys.stderr, env=child_env(), timeout=900, **venv_process_options())
+        failure = f"exit {result.returncode}" if result.returncode else ""
+    except subprocess.TimeoutExpired:
+        failure = "timeout"
+    count = verified_wheels(directory, records)
+    if failure or count != total:
+        reason = failure or "incomplete or mismatched hashes"
+        raise ValueError(f"Official wheel download failed ({reason}), {count}/{total} verified. "
+                         "Retry prepare-runtime with the same home to reuse complete wheels. "
+                         "Runtime is not marked ready")
+    return directory
+
+
 def _prepare_runtime(home, wheelhouse=None):
     check_platform()
     if status(home)["prepared"]:
@@ -132,15 +172,15 @@ def _prepare_runtime(home, wheelhouse=None):
     destination.mkdir(parents=True, exist_ok=True)
     # Keep the final path during creation: venv launchers embed their original path.
     create_venv(destination / "venv")
-    command = [str(interpreter(home)), "-I", "-B", "-m", "pip", "--isolated",
-               "--disable-pip-version-check", "install", "--only-binary=:all:",
-               "--require-hashes", "-r", str(LOCK)]
-    if wheelhouse:
-        command += ["--no-index", "--find-links", str(Path(wheelhouse).resolve())]
-    else:
-        command += ["--index-url", "https://pypi.org/simple"]
+    pip = [str(interpreter(home)), "-I", "-B", "-m", "pip", "--isolated", "--disable-pip-version-check"]
+    directory = Path(wheelhouse).resolve() if wheelhouse else download_wheels(destination, pip)
+    command = [*pip, "install", "--only-binary=:all:", "--require-hashes", "--no-index",
+               "--find-links", str(directory), "-r", str(LOCK)]
     # Installation diagnostics belong on stderr; stdout remains clean JSON / MCP.
-    result = subprocess.run(command, stdout=sys.stderr, env=child_env(), timeout=600, **venv_process_options())
+    try:
+        result = subprocess.run(command, stdout=sys.stderr, env=child_env(), timeout=600, **venv_process_options())
+    except subprocess.TimeoutExpired:
+        raise ValueError("Offline package installation timed out. Runtime is not marked ready") from None
     if result.returncode:
         raise ValueError("Official package installation failed; runtime is not marked ready")
     verify_runtime(home)

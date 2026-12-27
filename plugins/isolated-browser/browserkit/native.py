@@ -7,6 +7,7 @@ import json
 import ntpath
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -16,6 +17,7 @@ import uuid
 
 from .auth import Sources, SYNC_TIMEOUT, ensure
 from .chrome_load import MISSING, inspect_chrome_registration, inspect_chromium_registration, local_state, local_windows_path
+from .desktop_registry import desktop_registration, package_home
 from .state import atomic, lease, plain, read
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -198,6 +200,11 @@ class Registry:
             with self.reg.CreateKeyEx(self.reg.HKEY_CURRENT_USER, key, 0, self.reg.KEY_WRITE | view) as handle:
                 self.reg.SetValueEx(handle, None, 0, self.reg.REG_SZ, value)
 
+    def desktop(self, key, manifest, *, prepare=False):
+        if not package_home(manifest):
+            return 'local'
+        return desktop_registration(key, manifest, prepare=prepare)
+
 
 def registry_keys(browser, namespace=HOST_NAMESPACE):
     return tuple(root + '\\' + namespace + '.' + browser for root in BROWSERS[browser][2])
@@ -211,6 +218,20 @@ def registration_matches(registry, browser, namespace, manifest):
     return registry_diagnostic(registry, browser, namespace, manifest) == 'registered'
 
 
+def desktop_diagnostic(registry, browser, namespace, manifest, *, prepare=False):
+    # Explicit test namespaces use only their private registrations. Read
+    # every candidate before modifying any one of them.
+    if namespace != HOST_NAMESPACE or not hasattr(registry, 'desktop'):
+        return 'local'
+    checks = [registry.desktop(key, manifest, prepare=prepare) for key in registry_keys(browser, namespace)]
+    for status in ('conflict', 'unreadable', 'missing'):
+        if status in checks:
+            return status
+    if all(status == 'local' for status in checks):
+        return 'local'
+    return 'registered' if all(status == 'registered' for status in checks) else 'unreadable'
+
+
 def registry_diagnostic(registry, browser, namespace, manifest):
     try:
         values = [registry.get(key) for key in registry_keys(browser, namespace)]
@@ -220,6 +241,9 @@ def registry_diagnostic(registry, browser, namespace, manifest):
         return 'registration_conflict'
     if not values or any(not entries for entries in values):
         return 'registration_missing'
+    desktop = desktop_diagnostic(registry, browser, namespace, manifest)
+    if desktop not in ('registered', 'local'):
+        return 'desktop_registration_' + desktop
     return 'registered'
 
 
@@ -302,19 +326,46 @@ def python_binding(value):
     return str(path)
 
 
-def launcher_stamp(home, browser, namespace, executable, *, python=None):
+def node_binding(value=None):
+    # A browser-started native host does not inherit the Codex runtime PATH.
+    # Save a local, absolute executable during preparation. Never execute a
+    # saved path during a status check.
+    discover = value is None
+    if discover:
+        value = shutil.which(os.environ.get('ISOLATED_BROWSER_NODE') or 'node')
+    if not value:
+        raise ValueError('NATIVE_NODE_MISSING')
+    try:
+        node = python_binding(value)
+    except FileNotFoundError:
+        raise ValueError('NATIVE_NODE_MISSING') from None
+    except (ValueError, OSError):
+        raise ValueError('NATIVE_NODE_BINDING_INVALID') from None
+    if os.name == 'nt' and Path(node).name.lower() != 'node.exe':
+        raise ValueError('NATIVE_NODE_BINDING_INVALID')
+    if discover:
+        result = subprocess.run([node, '--version'], capture_output=True, timeout=5,
+                                env={k:v for k,v in os.environ.items() if k.upper() in {'SYSTEMROOT','WINDIR','TEMP','TMP'}},
+                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        version = re.fullmatch(rb'v([0-9]+)\.[0-9]+\.[0-9]+', result.stdout.strip())
+        if result.returncode or not version or int(version[1]) < 20:
+            raise ValueError('NATIVE_NODE_VERSION_UNSUPPORTED')
+    return node
+
+
+def launcher_stamp(home, browser, namespace, executable, *, python=None, node=None):
     interpreter = python if python is not None else python_binding(sys.executable)
-    inputs = [str(plain(home)), browser, namespace, str(ROOT), interpreter, executable,
+    inputs = [str(plain(home)), browser, namespace, str(ROOT), interpreter, executable, node,
               hashlib.sha256((ROOT / 'native-launcher.cs').read_bytes()).hexdigest()]
     return hashlib.sha256(json.dumps(inputs, ensure_ascii=False).encode()).hexdigest()
 
 
-def compile_launcher(path, *, home, browser, namespace, executable, stamp, python):
+def compile_launcher(path, *, home, browser, namespace, executable, stamp, python, node=None):
     compiler = compiler_path()
     if not compiler:
         raise ValueError('NATIVE_COMPILER_UNAVAILABLE: Windows .NET Framework csc.exe is missing')
     path.parent.mkdir(parents=True, exist_ok=True)
-    values = {'Python': python, 'Entry': str(ROOT / 'main.py'), 'Home': str(plain(home)),
+    values = {'Python': python, 'Node': node or node_binding(), 'Entry': str(ROOT / 'main.py'), 'Home': str(plain(home)),
               'Browser': browser, 'Namespace': namespace, 'BrowserExecutable': executable, 'Stamp': stamp}
     constants = 'static class LocalConfig {\n' + ''.join('    internal const string ' + name + ' = ' + json.dumps(value) + ';\n' for name, value in values.items()) + '}\n'
     # Legacy Framework csc uses MAX_PATH-limited compiler scratch files. Compile in a short
@@ -348,10 +399,15 @@ def prepare_native(home, browsers, *, registry=None, host_namespace=HOST_NAMESPA
                 manifest = manifest_path(home, browser, host_namespace)
                 keys = registry_keys(browser, host_namespace)
                 existing = [item for key in keys for item in registry.get(key)]
-                if (existing and any(not same_path(item, str(manifest)) for item in existing)) or ((existing or manifest.exists()) and not owned_manifest(manifest, browser, host_namespace)):
+                desktop = desktop_diagnostic(registry, browser, host_namespace, manifest)
+                if desktop == 'unreadable':
+                    raise ValueError('NATIVE_DESKTOP_REGISTRATION_UNREADABLE')
+                if (desktop == 'conflict' or any(not same_path(item, str(manifest)) for item in existing) or
+                        ((existing or desktop == 'registered' or manifest.exists()) and not owned_manifest(manifest, browser, host_namespace))):
                     raise ValueError('NATIVE_REGISTRATION_CONFLICT: existing native host must be inspected')
                 python = python_binding(sys.executable)
-                stamp = launcher_stamp(home, browser, host_namespace, executable, python=python)
+                node = node_binding()
+                stamp = launcher_stamp(home, browser, host_namespace, executable, python=python, node=node)
                 launcher = manifest.parent / ('host-' + stamp + '.exe')
                 previous = state['browsers'].get(browser, {})
                 old_launcher = plain(previous['launcher']) if previous.get('launcher') else launcher
@@ -365,11 +421,11 @@ def prepare_native(home, browsers, *, registry=None, host_namespace=HOST_NAMESPA
                     alternate = launcher.with_name('host-' + hashlib.sha256((stamp + uuid.uuid4().hex).encode()).hexdigest() + '.exe')
                     launcher = alternate
                 if not known:
-                    compile_launcher(launcher, home=home, browser=browser, namespace=host_namespace, executable=executable, stamp=stamp, python=python)
+                    compile_launcher(launcher, home=home, browser=browser, namespace=host_namespace, executable=executable, stamp=stamp, python=python, node=node)
                 extension = prepare_extension(home, browser)
                 record = {'stamp': stamp, 'namespace': host_namespace, 'manifest': str(manifest),
                           'launcher': str(launcher), 'launcher_sha256': hashlib.sha256(launcher.read_bytes()).hexdigest(),
-                          'executable': executable, 'python': python, 'entry': str(ROOT / 'main.py'), **extension}
+                          'executable': executable, 'python': python, 'node': node, 'entry': str(ROOT / 'main.py'), **extension}
                 new_state = state | {'browsers': state['browsers'] | {browser: record}}
                 previous_manifest = manifest.read_bytes() if manifest.is_file() else None
                 new_manifest = host_manifest(browser, host_namespace, launcher)
@@ -381,6 +437,10 @@ def prepare_native(home, browsers, *, registry=None, host_namespace=HOST_NAMESPA
                             raise ValueError('NATIVE_REGISTRATION_CONFLICT')
                         if not current:
                             registry.set(key, str(manifest))
+                    if desktop == 'missing':
+                        status = desktop_diagnostic(registry, browser, host_namespace, manifest, prepare=True)
+                        if status != 'registered':
+                            raise ValueError('NATIVE_DESKTOP_REGISTRATION_' + status.upper())
                     if not registration_matches(registry, browser, host_namespace, manifest):
                         raise ValueError('NATIVE_REGISTRATION_READBACK_FAILED')
                     atomic(config_path(home), new_state)
@@ -441,7 +501,13 @@ def registration_diagnostic(home, browser, record, registry, namespace):
                 return 'launcher_python_binding_invalid'
             if not same_path(record['python'], python):
                 return 'launcher_python_binding_mismatch'
-            stamp = launcher_stamp(home, browser, namespace, record['executable'], python=python)
+            if not record.get('node'):
+                return 'launcher_binding_changed'
+            try:
+                node = node_binding(record['node'])
+            except ValueError as error:
+                return 'launcher_node_missing' if str(error) == 'NATIVE_NODE_MISSING' else 'launcher_node_binding_invalid'
+            stamp = launcher_stamp(home, browser, namespace, record['executable'], python=python, node=node)
         else:
             stamp = launcher_stamp(home, browser, namespace, record['executable'])
         if record['stamp'] != stamp:
@@ -547,12 +613,15 @@ def onboarding_status(home, *, registry=None, host_namespace=HOST_NAMESPACE):
     else:
         status = 'ready'
     chrome_load = None
+    registration_hints = []
     for row in rows:
         row['selected'] = row['id'] in selected
         row['native_ready'] = row['id'] in ready
         row['native_diagnostic'] = diagnoses.get(row['id'], 'not_selected')
         if row['id'] in selected:
             row['extension_path'] = ready_extension(home, row['id'], records[row['id']])
+            if row['extension_path'] and records[row['id']].get('extension_version'):
+                row['prepared_extension_version'] = records[row['id']]['extension_version']
             if row['id'] == 'chrome' and host_namespace == HOST_NAMESPACE:
                 chrome_load = chrome_extension_load(home, record=records['chrome'], prepared_path=row['extension_path'])
                 row['extension_load'] = chrome_load
@@ -560,6 +629,15 @@ def onboarding_status(home, *, registry=None, host_namespace=HOST_NAMESPACE):
                 row['extension_load'] = chromium_extension_load(home, 'edge', record=records['edge'], prepared_path=row['extension_path'])
         row['connected_sources_count'] = sum(1 for source in connected if source['browser'] == row['id'])
         row['registered_sources_count'] = sum(1 for source in sources if source['browser'] == row['id'])
+        if row['native_ready'] and not row['registered_sources_count'] and row.get('extension_load'):
+            registered = row['extension_load'].get('registered_extension_version')
+            prepared = row.get('prepared_extension_version')
+            if registered and prepared and tuple(map(int, registered.split('.'))) < tuple(map(int, prepared.split('.'))):
+                name, _, _, page = BROWSERS[row['id']]
+                registration_hints.append(
+                    f'{name} 登记的扩展目录为 {registered}，已准备 {prepared}。'
+                    f'重新加载仍会使用原目录。请在 {page} 通过“加载解压缩的扩展”选择已准备的目录，'
+                    '保留原扩展和数据，再查看同步状态。')
     actions = {'browser_unavailable': '安装或检查支持的浏览器。', 'selection_required': '在对话中选择并准备常用浏览器。',
                'awaiting_extension': '在选定浏览器的目标配置安装/启用扩展，等待自动连接。', 'ready': '已有来源完成首次认证同步。新会话仍需实时刷新。'}
     advice = None
@@ -583,7 +661,7 @@ def onboarding_status(home, *, registry=None, host_namespace=HOST_NAMESPACE):
             'legacy_sources_count': sum(source['browser'] is None for source in connected),
             'manual_install_required': status == 'awaiting_extension', 'compiler_available': bool(compiler_path()),
             'verification_ready': verification['verification_ready'], 'verification': verification,
-            'next_action': action + (' ' + advice if advice else '')}
+            'next_action': ' '.join(filter(None, [action, advice, *registration_hints]))}
 
 
 def connection(home, browser, namespace, stamp, caller, request):

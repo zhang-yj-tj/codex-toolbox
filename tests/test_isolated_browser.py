@@ -48,13 +48,18 @@ def fixture_http_server(handler):
     for port in random.sample(FIXTURE_PORTS, FIXTURE_PORT_ATTEMPTS):
         server = ThreadingHTTPServer(('127.0.0.1', port), handler, bind_and_activate=False)
         server.allow_reuse_address = False
+        binding = True
         try:
             server.server_bind()
+            binding = False
             server.server_activate()
             return server
         except BaseException as error:
             server.server_close()
-            if not isinstance(error, OSError) or (error.errno != errno.EADDRINUSE and getattr(error, 'winerror', None) != 10048):
+            # Windows can reserve ranges of dynamic ports. WSAEACCES on bind
+            # is local to this candidate. Never retry a general access denial.
+            blocked_port = binding and getattr(error, 'winerror', None) == 10013
+            if not isinstance(error, OSError) or (not blocked_port and error.errno != errno.EADDRINUSE and getattr(error, 'winerror', None) != 10048):
                 raise
             last_collision = error
     raise last_collision
@@ -118,6 +123,22 @@ class IsolatedProtocolTests(unittest.TestCase):
         servers[1].server_close.assert_called_once_with()
         servers[2].server_close.assert_not_called()
         self.assertTrue(all(not server.allow_reuse_address for server in servers))
+
+    def test_windows_excluded_port_is_retried_only_at_bind(self):
+        excluded = PermissionError(errno.EACCES, 'synthetic Windows excluded port')
+        excluded.winerror = 10013
+        first, second = Mock(), Mock()
+        first.server_bind.side_effect = excluded
+        with patch(__name__ + '.ThreadingHTTPServer', side_effect=[first, second]):
+            self.assertIs(fixture_http_server(BaseHTTPRequestHandler), second)
+        first.server_close.assert_called_once_with()
+        first.server_activate.assert_not_called()
+        second.server_activate.side_effect = excluded
+        with patch(__name__ + '.ThreadingHTTPServer', return_value=second) as create:
+            with self.assertRaises(PermissionError):
+                fixture_http_server(BaseHTTPRequestHandler)
+        create.assert_called_once()
+        second.server_close.assert_called_once_with()
 
     def test_fixture_http_server_exhausts_unique_candidates_and_propagates_original_errors(self):
         ports = list(FIXTURE_PORTS)[:FIXTURE_PORT_ATTEMPTS]
@@ -937,8 +958,16 @@ class IsolatedBrowserTests(unittest.TestCase):
 
     def test_protected_stream_never_fetches_keys_or_claims_playable_video(self):
         s,info=self.media_session();before=self.key_requests
-        protected=next(v for v in info['streams'] if v['kind']=='hls' and '/protected.m3u8' in v['url'])
-        self.assertTrue(protected['protected'])
+        # Discovery of the other manifests does not mean the protected
+        # manifest response has already been parsed. Wait for that specific
+        # classification while preserving the no-key-fetch assertion.
+        protected=None
+        for _ in range(100):
+            info=self.call('media_streams',s)
+            protected=next((v for v in info['streams'] if v['kind']=='hls' and '/protected.m3u8' in v['url'] and v.get('protected') is True),None)
+            if protected:break
+            time.sleep(.05)
+        self.assertIsNotNone(protected, 'Protected manifest was not classified in time')
         capture=self.call('download_stream',s,request_id='protected',stream_id=protected['stream_id'])
         done=self.wait_download(s,capture['download_id']);self.assertEqual(done['state'],'failed',done)
         self.assertIn('PROTECTED',done['error']);self.assertEqual(self.key_requests,before)

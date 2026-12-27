@@ -1,4 +1,14 @@
-# mifblender 0.1.2：自动工具静默启动
+# mifblender 0.1.3 本机候选
+
+依赖准备先将官方 PyPI 的锁定 wheel 下载到当前运行版本的专用目录。支持续传的 pip 增加有限重试，失败时报告阶段和校验通过的数量。下载完成后逐个核对记录，再用相同锁文件离线安装。用户显式提供的 wheelhouse 仍只在离线安装阶段读取。版本验证成功后才写就绪回执。未改变官方包、写入范围、生成式开关和手动断点，根 AGENTS.md 和分发模板均无需调整。
+
+Windows x64、Python 3.12 空目录实测从官方 PyPI 下载并校验全部 31 项，安装后上游版本为 1.5.5。独立目录仅预置 30 项时，实际复用 30 项、补齐原先中断的 4 MB 依赖，复验通过，第二次准备直接复用。静帧成功和写出失败后均已读回原场景参数。未向线上发布，也未重新安装现有 Blender。
+
+## 动画格式下的静帧提示
+
+`skills/control-blender/SKILL.md` 增加 FFMPEG 静帧写出的前置检查、临时 PNG 切换、错误后的读回和原设置恢复说明，不修改官方上游包。通过已安装 MCP 连接隔离无界面 Blender 5.2.1 的临时场景，真实复现 FFMPEG 写静帧错误；切换 PNG 成功生成并查看 64×64 图片，再恢复 FFMPEG，格式、媒体类型、颜色、视频编码、分辨率和输出路径读回一致。没有更改已有场景或用户偏好。根 AGENTS.md 与分发模板已审阅，能力和授权边界不变，无需修改；人工断点未新增或移除。候选尚未发布和安装。
+
+# mifblender 0.1.2 自动工具静默启动
 
 复核最终 manifest、stdio MCP、控制 Skill 与 main.py。环境包版本探测、依赖准备、官方 add-on setup/--check 及 MCP 子进程通过下述首次隐藏的专用控制台启动；保持命令、MIF 禁用生成式环境、stdio、超时与结束码。CPython 3.12 的 Windows venv 重定向器启动真实 Python 时使用创建标志 0，并仅转交标准句柄相关 startup flags。给外层 venv 重定向器单独设置 CREATE_NO_WINDOW 不能保证真实 Python 及 ensurepip 的后代静默。venv 子进程采用 CREATE_NEW_CONSOLE 与 STARTF_USESHOWWINDOW/SW_HIDE，使专用控制台从创建起隐藏并由后代继承。先创建无 pip 的 venv，再显式运行原离线 ensurepip 参数，保持 VIRTUAL_ENV、工作目录、PYTHONHOME/PYTHONPATH 清理、输出捕获和异常。官方上游源与锁定依赖内容继续按原固定记录复用。
 

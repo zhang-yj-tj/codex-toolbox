@@ -5,6 +5,11 @@ from unittest.mock import patch
 import importlib.util,io,json,os,shutil,subprocess,sys,tempfile,threading,time,unittest,urllib.parse
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 
+if __package__:
+    from ._fixture_env import fixture_env
+else:
+    from _fixture_env import fixture_env
+
 ROOT=Path(__file__).resolve().parents[1];PLUGIN=ROOT/'plugins/robot-messages'
 sys.path.insert(0,str(PLUGIN))
 from messages import state,http,auth
@@ -237,7 +242,7 @@ class ProtocolTests(unittest.TestCase):
             if not executable and os.name!='nt':
                 executable=next((path for name in ('google-chrome','google-chrome-stable','chromium','chromium-browser','microsoft-edge') if (path:=shutil.which(name))),None)
             if executable:
-                with patch.dict(os.environ,{'ROBOT_MESSAGES_BROWSER':executable}):selected=auth.executable()
+                with fixture_env({'ROBOT_MESSAGES_BROWSER':executable}):selected=auth.executable()
             else:
                 try:selected=auth.executable()
                 except ValueError as error:self.skipTest(f'Real Chromium SSO fixture unavailable: {error}')

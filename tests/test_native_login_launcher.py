@@ -19,6 +19,11 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+if __package__:
+    from ._fixture_env import fixture_env
+else:
+    from _fixture_env import fixture_env
+
 
 REPO = Path(__file__).resolve().parents[1]
 PLUGINS = REPO / "plugins"
@@ -141,12 +146,10 @@ class NativeLoginLauncherTest(unittest.TestCase):
         self.control = folder / "controller-test"
         self.control.mkdir()
         (self.control / "mode").write_text("ready", encoding="utf-8")
-        self.env = patch.dict(os.environ, {"CODEX_HOME": str(self.codex), "TOOLBOX_HOME": str(self.toolbox),
+        self.enterContext(fixture_env({"CODEX_HOME": str(self.codex), "TOOLBOX_HOME": str(self.toolbox),
                                                "NATIVE_LOGIN_TEST_CONTROL": str(self.control), "LOCALAPPDATA": str(folder / "local"),
                                                "AGY_BRIDGE_HOME": str(folder / "反重力"), "GIT_PUBLISHER_HOME": str(folder / "发布器"),
-                                               "OWNER_OPS_HOME": str(folder / "维护工具")})
-        self.env.start()
-        self.addCleanup(self.env.stop)
+                                               "OWNER_OPS_HOME": str(folder / "维护工具")}))
         self.addCleanup(self.cleanup_worker)
         (self.cache / "main.py").write_text(FAKE, encoding="utf-8")
         (self.cache / "cowork/engine.py").write_text("# synthetic\n", encoding="utf-8")
@@ -655,6 +658,16 @@ print(json.dumps(value))
                     api.SetForegroundWindow.assert_called_once_with(20)
                 else:
                     api.SetForegroundWindow.assert_not_called()
+                if pid == os.getpid():
+                    api.SetWindowTextW.assert_called_once_with(20, 'Git 发布器 · 账号登录')
+                else:
+                    api.SetWindowTextW.assert_not_called()
+                if expected_request and not verified:
+                    api.FlashWindowEx.assert_called_once()
+                    info = api.FlashWindowEx.call_args.args[0]._obj
+                    self.assertEqual((info.hwnd, info.dwFlags, info.uCount), (20, 2, 3))
+                else:
+                    api.FlashWindowEx.assert_not_called()
 
     def test_receipt_path_and_schema_reject_unreserved_files(self):
         ident = "a" * 32

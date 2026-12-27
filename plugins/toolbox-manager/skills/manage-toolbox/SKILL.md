@@ -34,6 +34,8 @@ During an explicitly requested isolated-browser installation, follow the install
 
 During an authorized update or repair, reuse nonempty `selected_browsers` from that verified status to run the installed plugin's `prepare-native --browser ID` for each existing selection, as described in its Skill. Do not require another browser choice or add an unselected browser. This preparation is a separate authorized write, never an implicit side effect of status or verify. Recheck status afterward and distinguish local host refresh from any browser-required extension reload.
 
+For `lhomedesk-debug`, verify `health` in the affected chat and check that `connect` and `list_devices` are available. Require both `threadId` and `serverName` in the owning client's status request. If the service is missing and the user requested repair, an integrated client can use the same-version recovery in [the manager guide](../../README.md). Keep the same repair object across retries. A standalone CLI or new app-server cannot repair another client's active chat. If the client lacks this integration, explain the normal save, full exit and resume path. Never close live work automatically, reinstall on an unknown result or initiate device access for diagnosis.
+
 ## 全部更新：三类一起处理
 
 在本工具库的自然语言更新请求中，未明确限定平台时，**“更新全部插件”与“更新全部”完全等同**，默认范围是：已安装 Codex 插件、可管理的反重力原生插件、本机全局 AGENTS.md。不要因“插件”字样漏掉指令文件，或因当前 --platform 只处理一个平台。用户当前明确的包含、排除或单平台范围优先；单个插件更新不扩大成全部。仅查询、列出、比较或预览全部仍为只读，不能据此更新。
