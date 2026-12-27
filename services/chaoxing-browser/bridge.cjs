@@ -229,17 +229,28 @@ async function inactivePage(browser,context,args) {
 const navigationLabels = {courses:'课程',taught_courses:'我教的课',chapters:'章节',assignments:'作业',classes:'班级',submissions:'批阅',assignment_page:'作业分页'};
 // The generic legacy reader also handles entire menu prefixes. New tabs accept
 // only this native course-list link and its observed, identity-bound landing page.
-function courseEntry(raw) {
+function courseEntry(raw,role) {
   if (typeof raw!=='string' || !readURL(raw) || /[#\s\\]/.test(raw)) return false;
   const url=new URL(raw),params=url.searchParams;
+  if (role==='teacher' && teacherLanding(url)) return true;
   return url.hostname==='mooc1.'+familyOf(raw) && url.pathname==='/course/isNewCourse' &&
     params.size===6 && ['courseId','cpi'].every(k=>/^\d{1,20}$/.test(params.get(k)||'')) &&
     params.get('edit')==='true' && params.get('v')==='2' && params.get('pageHeader')==='-1' && params.get('single')==='0';
+}
+function teacherLanding(url) {
+  const p=url.searchParams;
+  return url.hostname==='mooc2-ans.'+familyOf(url.href) && url.pathname==='/mooc2-ans/mycourse/tch' &&
+    !url.hash && p.size===9 && ['courseid','cpi'].every(key=>/^\d{1,20}$/.test(p.get(key)||'')) &&
+    /^\d{9}$/.test(p.get('clazzid')||'') && /^[a-f0-9]{32}$/i.test(p.get('enc')||'') &&
+    /^\d{13}$/.test(p.get('t')||'') && p.get('pageHeader')==='-1' && p.get('v')==='2' &&
+    p.get('hideHead')==='0' && p.get('perspectiveType')==='';
 }
 function courseDestination(raw,entry,role) {
   if (!allowed(raw) || familyOf(raw)!==familyOf(entry.href)) return false;
   const url=new URL(raw),params=url.searchParams;
   if (url.href===entry.href) return true;
+  if (teacherLanding(entry)) return false;
+  if (role==='teacher' && !teacherLanding(url)) return false;
   const fields=['courseid','clazzid','cpi','enc','t','pageHeader','v','hideHead','perspectiveType'];
   return !url.hash && url.pathname==='/mooc2-ans/mycourse/'+(role==='teacher'?'tch':'stu') &&
     params.size===fields.length && fields.every(key=>params.has(key)) &&
@@ -247,7 +258,7 @@ function courseDestination(raw,entry,role) {
 }
 function validateBrowse(role, args) {
   if (Object.hasOwn(args,'new_page') && (args.new_page!==true || !['teacher','student'].includes(role) ||
-      Object.keys(args).some(key=>!['new_page','url'].includes(key)) || !courseEntry(args.url))) {
+      Object.keys(args).some(key=>!['new_page','url'].includes(key)) || !courseEntry(args.url,role))) {
     throw new BridgeError('UNSUPPORTED_URL','A new background course page accepts only its observed read link');
   }
   if (Object.hasOwn(args,'view') && (typeof args.view !== 'string' || !Object.hasOwn(navigationLabels,args.view) || (role === 'student' && ['taught_courses','classes','submissions','assignment_page'].includes(args.view)))) {
@@ -833,7 +844,7 @@ async function readNewCourse(page,role,args,mode) {
   if (!identity.session) throw new BridgeError(identity.conflict?'SESSION_UID_CONFLICT':'LOGIN_REQUIRED','The requested account could not be confirmed');
   // Tab-scoped interception only. Chrome pauses every HTTP redirect hop, too.
   const cdp=await context.newCDPSession(page);
-  let refused=false;
+  let refusal=null;
   const reads=route=>route.request().method()==='GET' ? route.fallback() : route.abort();
   try {
     await page.route('**/*',reads);
@@ -842,21 +853,29 @@ async function readNewCourse(page,role,args,mode) {
       const {request,requestId,frameId,resourceType}=event;
       const top=resourceType==='Document' && frameId===frameTree.frame.id;
       const permit=request.method==='GET' && (!top || courseDestination(request.url,entry,role));
-      if (top && !permit) refused=true;
+      if (top && !permit) refusal=authenticationURL(request.url,/login|auth|verify|captcha/i) &&
+        familyOf(request.url)===familyOf(entry.href) ? 'LOGIN_REQUIRED' : 'COURSE_REDIRECT_REFUSED';
       const result=permit ? cdp.send('Fetch.continueRequest',{requestId}) :
         cdp.send('Fetch.failRequest',{requestId,errorReason:'BlockedByClient'});
-      result.catch(()=>{refused=true;});
+      result.catch(()=>{refusal ||= 'COURSE_REQUEST_UNCONFIRMED';});
     });
     await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*',resourceType:'Document',requestStage:'Request'}]});
     try { await gotoReadPage(page,entry.href); }
     catch (error) {
-      if (refused) throw new BridgeError('NAVIGATION_TARGET_UNSUPPORTED','Unexpected course redirect');
+      if (refusal) throw new BridgeError(refusal,'Course navigation was blocked before readback');
+      if (teacherLanding(entry) && error.code==='NAVIGATION_HTTP_ERROR') {
+        throw new BridgeError('COURSE_LINK_UNCONFIRMED','The provider rejected the observed course link');
+      }
       throw error;
     }
     if (await humanAuthentication(page,false)) throw new BridgeError('LOGIN_REQUIRED','Authentication is required');
     const result=await inspect(page,context,role);
-    if (refused || !courseDestination(page.url(),entry,role) || result.url!==page.url() || result.session!==identity.session) {
-      throw new BridgeError('NAVIGATION_TARGET_UNSUPPORTED','Course, account or site family changed before readback');
+    if (refusal) throw new BridgeError(refusal,'Course navigation refused');
+    if (!courseDestination(page.url(),entry,role) || result.url!==page.url() || result.session!==identity.session) {
+      throw new BridgeError('COURSE_BINDING_CHANGED','Course, account or site family changed before readback');
+    }
+    if (teacherLanding(entry) && !result.frames.some(f=>f.index===0 && f.text.includes('作业') && f.text.includes('章节'))) {
+      throw new BridgeError('COURSE_LINK_UNCONFIRMED','The observed native link did not return a readable teacher course');
     }
     return result;
   } finally {

@@ -616,6 +616,10 @@ class Browser:
                 "NAVIGATION_FAILED":"Read-page navigation failed; inspect actual browser state, login expiry is not assumed",
                 "NAVIGATION_HTTP_ERROR":"The provider rejected the requested read page; login expiry is not assumed",
                 "NAVIGATION_TARGET_UNSUPPORTED":"Navigation left the supported Chaoxing HTTPS pages",
+                "COURSE_REDIRECT_REFUSED":"A course redirect did not match the verified URL, role, course or site family. Inspect owned pages before continuing",
+                "COURSE_REQUEST_UNCONFIRMED":"The background tab could not confirm the course request. Inspect owned pages before continuing",
+                "COURSE_BINDING_CHANGED":"Unexpected account, URL or course during readback. Inspect owned pages and confirm the account",
+                "COURSE_LINK_UNCONFIRMED":"The observed teacher link may have expired or its page is unreadable. Obtain a fresh native link from the course list",
                 "UNSUPPORTED_VIEW":"Unsupported view for this role",
                 "UNSUPPORTED_URL":"Only recognized read-page HTTPS Chaoxing URLs are accepted",
                 "UNSUPPORTED_PAGE":"Browser operation failed on the current page; inspect its template and role browser"

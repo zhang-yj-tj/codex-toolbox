@@ -143,13 +143,14 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
       await assert.rejects(open(fresh,'teacher','background','inspect'),e=>e.code==='PAGE_REQUIRED');
       await assert.rejects(open(fresh,'guest'),e=>e.code==='UNSUPPORTED_URL');
       assert.equal(context.pages().length,count+2);
-      const landing='https://mooc2-ans.xuexitong.com/mooc2-ans/mycourse/tch?courseid=100&clazzid=4&cpi=345&enc=fixture&t=1&pageHeader=-1&v=2&hideHead=0&perspectiveType=1';
+      const landing='https://mooc2-ans.xuexitong.com/mooc2-ans/mycourse/tch?courseid=100&clazzid=123456789&cpi=345&enc='+
+        'd'.repeat(32)+'&t=1000000000000&pageHeader=-1&v=2&hideHead=0&perspectiveType=';
       let destination=landing;
       let outsideHits=0;
       await context.route('https://mooc1.xuexitong.com/course/isNewCourse?*',route=>route.fulfill({contentType:'text/html; charset=utf-8',
         body:'<script>location.replace('+JSON.stringify(destination)+')</script>'}));
       await context.route('https://mooc2-ans.xuexitong.com/mooc2-ans/mycourse/tch?*',route=>route.fulfill({contentType:'text/html; charset=utf-8',
-        body:'<h1>测试课程</h1><p>Python 2班</p><script>fetch("/submit",{method:"POST"})</script>'}));
+        body:'<h1>测试课程</h1><p>Python 2班</p><nav>章节 作业</nav><script>fetch("/submit",{method:"POST"})</script>'}));
       await context.route('https://outside.invalid/**',route=>{outsideHits++;return route.abort();});
       const tab=await open(fresh);
       const snapshot=await bridge.browse(tab,'teacher',fresh,'background');
@@ -159,10 +160,34 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
       assert.equal(await bridge.navigationPage(context,[ownedA,ownedB,tab],request('inspect',{page_id:snapshot.page_id})),tab);
       assert.deepEqual([ownedA.url(),ownedB.url()],preserved);
       await tab.close();
+      const native={url:landing,new_page:true};
+      for (const url of [landing+'&submit=1',landing+'&courseid=100',landing.replace('hideHead=0','hideHead=1'),
+          landing.replace('perspectiveType=','perspectiveType=1'),landing.replace('enc=dd','enc=zz'),
+          landing.replace('/tch?','/tch/save?'),landing.replace('mooc2-ans.','other.'),landing.replace('courseid=100','courseid=x'),
+          landing.replace('clazzid=123456789','clazzid='),landing.replace('t=1000000000000','t=1')]) {
+        await assert.rejects(open({...native,url}),e=>e.code==='UNSUPPORTED_URL');
+      }
+      await assert.rejects(open(native,'student'),e=>e.code==='UNSUPPORTED_URL');
+      const direct=await open(native);
+      const answer=await bridge.browse(direct,'teacher',native,'background');
+      assert.equal(answer.url,landing);
+      assert.notEqual(answer.page_id,snapshot.page_id);
+      assert.deepEqual([ownedA.url(),ownedB.url()],preserved);
+      await direct.close();
+      const expired={...native,url:landing.replace('courseid=100','courseid=111')};
+      await context.route(expired.url,route=>route.fulfill({status:403,body:'expired'}));
+      const expiredTab=await open(expired);
+      await assert.rejects(bridge.browse(expiredTab,'teacher',expired,'background'),e=>e.code==='COURSE_LINK_UNCONFIRMED');
+      await expiredTab.close();
+      const different={...native,url:landing.replace('courseid=100','courseid=112')};
+      await context.route(different.url,route=>route.fulfill({contentType:'text/html',body:'<script>location.replace('+JSON.stringify(landing)+')</script>'}));
+      const redirected=await open(different);
+      await assert.rejects(bridge.browse(redirected,'teacher',different,'background'),e=>e.code==='COURSE_REDIRECT_REFUSED');
+      await redirected.close();
       for (destination of ['https://outside.invalid/logout',landing.replace('courseid=100','courseid=101'),
           landing.replace('cpi=345','cpi=346'),landing.replace('xuexitong.com','chaoxing.com')]) {
         const rejected=await open(fresh);
-        await assert.rejects(bridge.browse(rejected,'teacher',fresh,'background'),e=>e.code==='NAVIGATION_TARGET_UNSUPPORTED');
+        await assert.rejects(bridge.browse(rejected,'teacher',fresh,'background'),e=>e.code==='COURSE_REDIRECT_REFUSED');
         await rejected.close();
       }
       assert.equal(outsideHits,0); assert.equal(posts,0);
