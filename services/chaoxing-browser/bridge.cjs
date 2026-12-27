@@ -704,9 +704,11 @@ function pagerAssetPolicy(type,raw) {
 async function turnAssignmentPage(page,list,number) {
   const {frame,source,summary}=list;
   if (!summary.available_pages.includes(number)) throw new BridgeError('ASSIGNMENT_PAGE_INVALID','Choose an available page');
-  const pager=frame.locator('div.pageDiv:visible > ul:visible > li:visible');
+  // Floated controls can have positive area under a zero-height UL. Require
+  // the LI itself to be visible, and bind it to its own active sibling below.
+  const pager=frame.locator('div.pageDiv > ul > li:visible');
   const numeric=pager.filter({hasText:new RegExp('^\\s*'+number+'\\s*$')});
-  const target=await numeric.count() ? numeric : frame.locator('div.pageDiv:visible > ul:visible > li.xl-nextPage:visible');
+  const target=await numeric.count() ? numeric : frame.locator('div.pageDiv > ul > li.xl-nextPage:visible');
   if (await target.count()!==1 || !list.visibleKeys.length) throw new BridgeError('ASSIGNMENT_PAGE_INVALID','Page control is ambiguous');
   // The delegated pager may replace the frame document and rebuild its
   // controls from external CSS and JS. Scope this read to its original frame.
@@ -731,8 +733,15 @@ async function turnAssignmentPage(page,list,number) {
     await page.route('**/*',guard);
     await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Response'}]});
     const clicked=await target.evaluate((el,{number,current})=>{
+      const visible=node=>{
+        const box=node.getBoundingClientRect(),style=getComputedStyle(node);
+        return node.isConnected && box.width>0 && box.height>0 && style.visibility==='visible' &&
+          Number(style.opacity)>0 && !node.closest('[hidden],[inert],[aria-hidden="true"]') &&
+          (!node.checkVisibility || node.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}));
+      };
       const active=el.parentElement.querySelectorAll(':scope > li.xl-active');
-      if (active.length!==1 || active[0].innerText.trim()!==String(current) ||
+      if (!el.matches('div.pageDiv > ul > li') || !visible(el) || getComputedStyle(el).pointerEvents==='none' ||
+          active.length!==1 || !visible(active[0]) || active[0].innerText.trim()!==String(current) ||
           el.matches('.xl-disabled,[disabled],[aria-disabled="true"],[onclick],:has(a[href],button,input,[onclick])') ||
           !(el.innerText.trim()===String(number) || (el.classList.contains('xl-nextPage') && number===current+1))) return;
       el.click();

@@ -636,8 +636,8 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     assert.equal(report.pager_layout[0].list.positive_area,true);
     await workFrame.evaluate(()=>{
       const ul=document.querySelector('.pageDiv ul');
-      ul.style.height='0px';
-      ul.addEventListener('click',()=>window.unexpectedTurn=true);
+      ul.style.cssText='height:0px;width:59px';
+      ul.addEventListener('click',()=>window.turnCount=(window.turnCount||0)+1);
     });
     const clipped=(await bridge.inspect(page,context,'teacher')).frames[1].assignment_list;
     assert.equal(clipped.current_page,2);
@@ -648,8 +648,41 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     assert.equal(layout.list.positive_area,false);
     assert.equal(layout.controls[2].positive_area,true);
     assert.equal(layout.controls[2].numeric,true);
-    await assert.rejects(navigate({...turn,page_number:3,assignment_list_id:clipped.list_id}),e=>e.code==='ASSIGNMENT_PAGE_INVALID');
-    assert.equal(await workFrame.evaluate(()=>window.unexpectedTurn),undefined);
+    const toThird={...turn,page_number:3,assignment_list_id:clipped.list_id};
+    const controls='<li>1</li><li class="xl-active">2</li>';
+    for (const html of [controls+'<li hidden>3</li>',controls+'<li style="opacity:0">3</li>',
+        controls+'<li style="width:0">3</li>',controls+'<li style="pointer-events:none">3</li>',
+        controls+'<li aria-disabled="true">3</li>',controls+'<li>3</li><li>3</li>',
+        controls+'<li class="xl-active">2</li><li>3</li>',controls+'<li><a href="/submit">3</a></li>']) {
+      await workFrame.evaluate(markup=>{document.querySelector('.pageDiv ul').innerHTML=markup;},html);
+      const before=(await bridge.inspect(page,context,'teacher')).frames[1].assignment_list;
+      await assert.rejects(navigate({...toThird,assignment_list_id:before.list_id}),e=>e.code==='ASSIGNMENT_PAGE_INVALID');
+      assert.equal(await workFrame.evaluate(()=>window.turnCount),undefined);
+    }
+    const third=second.replace('pages=2','pages=3');
+    await context.route(third,route=>{
+      assert.equal(route.request().method(),'GET');
+      requested.push('third');
+      return route.fulfill({contentType:'text/html; charset=utf-8',body:listPage(62,'13 待批')+
+        '<div class="pageDiv"><ul style="height:0"><li>2</li><li class="xl-active">3</li><li>4</li></ul></div>'});
+    });
+    await workFrame.evaluate(({markup,third})=>{
+      const ul=document.querySelector('.pageDiv ul');
+      ul.innerHTML=markup;
+      ul.addEventListener('click',event=>{
+        if (window.turnCount!==1 || event.target.innerText!=='3') throw new Error('Unexpected pager click');
+        location.assign(third);
+      });
+    },{markup:controls+'<li>3</li>',third});
+    const thirdList=(await navigate(toThird)).frames[1].assignment_list;
+    assert.equal(thirdList.current_page,3);
+    assert.deepEqual(thirdList.available_pages,[2,4]);
+    assert.equal(thirdList.visible_rows[0].pending,13);
+    assert.deepEqual(thirdList.rows,[]);
+    assert.equal(requested.filter(v=>v==='third').length,1);
+    assert.deepEqual(escaped,[]);
+    assert.deepEqual(redirected,[]);
+    await assert.rejects(navigate(toThird),e=>e.code==='ASSIGNMENT_LIST_CHANGED');
     await context.pages().find(p=>p.url()===review).close();
     await page.goto('https://passport2.chaoxing.com/login');
     await assert.rejects(bridge.inspect(page,context,'student'),e => e.code === 'LOGIN_REQUIRED');
