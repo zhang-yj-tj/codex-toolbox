@@ -428,6 +428,24 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     const initial=await bridge.inspect(page,context,'teacher');
     const assignments=initial.frames[1].assignment_list;
     assert.equal(assignments.rows.length,2);
+    const diagnostic=assignments.diagnostics;
+    assert.equal(diagnostic.dom.identified,7);
+    assert.equal(diagnostic.dom.title_and_classes,7);
+    assert.equal(diagnostic.account_bound,true);
+    assert.equal(diagnostic.outer_same_origin,true);
+    assert.equal(diagnostic.outer_teacher_path,true);
+    assert.equal(diagnostic.links.parsed,7);
+    assert.equal(diagnostic.links.same_origin,6);
+    assert.equal(diagnostic.links.review_path,6);
+    assert.equal(diagnostic.links.extra_keys,1);
+    assert.equal(diagnostic.links.exact_keys,5);
+    assert.equal(diagnostic.bindings.frame_courseid.different,1);
+    assert.equal(diagnostic.bindings.outer_courseid.match,6);
+    assert.equal(diagnostic.bindings.frame_cpi.match,7);
+    assert.deepEqual(diagnostic.value_shapes.id,{safe_text:6,duplicate:1});
+    assert.equal(diagnostic.accepted,2);
+    assert.equal(diagnostic.distinct_targets,2);
+    assert.doesNotMatch(JSON.stringify(diagnostic),/foo1|foo2|acct-2|C01|C99|Python|https:|循环作业|action=save/);
     assert.deepEqual(assignments.rows[0].classes,['Python 1班','Python 2班']);
     assert.deepEqual(assignments.available_pages,[2]);
     const bind={page_id:initial.page_id,assignment_list_id:assignments.list_id};
@@ -461,8 +479,24 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     await assert.rejects(navigate(disabledTurn),e=>e.code==='ASSIGNMENT_PAGE_INVALID');
     await workFrame.evaluate(()=>document.querySelector('li[id]').insertAdjacentHTML('afterend',document.querySelector('li[id]').outerHTML));
     const duplicate=(await bridge.inspect(page,context,'teacher')).frames[1].assignment_list;
+    assert.equal(duplicate.diagnostics.duplicate_rows,1);
     await assert.rejects(navigate({...chosen,assignment_list_id:duplicate.list_id,assignment_id:duplicate.rows[0].assignment_id}),
       e=>e.code==='ASSIGNMENT_SELECTION_REQUIRED');
+    await workFrame.setContent('<ul>'+nativeRow(20,review,'Python 1班').replace('</li>','<div hidden></div></li>')+
+      nativeRow(21,review,'Python 1班').replace('list_li_content','private_content')+
+      nativeRow(22,review.replace('foo1','private%20value'),'Python 1班')+
+      nativeRow(23,review.replace('foo1',''),'Python 1班')+
+      nativeRow(24,review.replace('foo1','x'.repeat(257)),'Python 1班')+
+      nativeRow(25,review.replace('acct-2','hidden-account'),'Python 1班')+'</ul>');
+    const refused=(await bridge.inspect(page,context,'teacher')).frames[1].assignment_list;
+    assert.deepEqual(refused.rows,[]);
+    assert.equal(refused.diagnostics.dom.identified,6);
+    assert.equal(refused.diagnostics.dom.content,5);
+    assert.equal(refused.diagnostics.dom.any_review,5);
+    assert.equal(refused.diagnostics.dom.last_div_review,4);
+    assert.equal(refused.diagnostics.bindings.outer_cpi.different,1);
+    assert.deepEqual(refused.diagnostics.value_shapes.id,{unsupported:1,empty:1,over_limit:1,safe_text:1});
+    assert.doesNotMatch(JSON.stringify(refused.diagnostics),/private|hidden-account|acct-2|C01|Python|https:|循环作业/);
     await context.pages().find(p=>p.url()===review).close();
     await page.goto('https://passport2.chaoxing.com/login');
     await assert.rejects(bridge.inspect(page,context,'student'),e => e.code === 'LOGIN_REQUIRED');

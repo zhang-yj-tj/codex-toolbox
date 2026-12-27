@@ -470,12 +470,24 @@ function assignmentStructure() {
 function readAssignmentDOM() {
   const visible=el=>el.getClientRects().length && getComputedStyle(el).visibility==='visible' &&
     (!el.checkVisibility || el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}));
-  const rows=[];
+  const rows=[],stages={identified:0,visible:0,content:0,any_review:0,last_div_review:0,unique_review:0,
+    exact_label:0,title_and_classes:0};
   for (const row of document.querySelectorAll('ul > li[id]')) {
-    if (!visible(row) || !row.querySelector(':scope > div.list_li_content')) continue;
+    stages.identified++;
+    if (!visible(row)) continue;
+    stages.visible++;
+    if (!row.querySelector(':scope > div.list_li_content')) continue;
+    stages.content++;
+    if ([...row.querySelectorAll('a.jb_btn.piyueBtn[href]')].some(visible)) stages.any_review++;
     const links=[...row.querySelectorAll(':scope > div:last-child > a.jb_btn.piyueBtn[href]')].filter(visible);
+    if (links.length) stages.last_div_review++;
+    if (links.length!==1) continue;
+    stages.unique_review++;
+    if (links[0].innerText.trim()!=='批阅') continue;
+    stages.exact_label++;
     const [title,classes]=(row.innerText||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
-    if (!title || !classes || links.length!==1 || links[0].innerText.trim()!=='批阅') continue;
+    if (!title || !classes) continue;
+    stages.title_and_classes++;
     rows.push({title,classes:classes.split(/[,，、]/).map(v=>v.trim()).filter(Boolean),href:links[0].href});
   }
   const pagers=[...document.querySelectorAll('div.pageDiv > ul')].filter(visible);
@@ -486,34 +498,64 @@ function readAssignmentDOM() {
   const current=active.length===1 ? number(active[0]) : null;
   const pages=enabled.map(number).filter(n=>n && n!==current);
   if (current && !pages.includes(current+1) && enabled.filter(el=>el.matches('.xl-nextPage')).length===1) pages.push(current+1);
-  return JSON.stringify({source:location.href,rows,current,pages:current ? [...new Set(pages)] : []});
+  return JSON.stringify({source:location.href,rows,current,pages:current ? [...new Set(pages)] : [],stages});
 }
-function assignmentLink(source,outer,href) {
-  const url=new URL(href);
-  const keys=['courseid','clazzid','id','cpi','evaluation','from','v','prePageNum'];
-  if (outer.origin!==source.origin || outer.pathname!=='/mooc2-ans/mycourse/tch' ||
-      !allowed(href) || url.origin!==source.origin || url.pathname!=='/mooc2-ans/work/mark' ||
-      url.hash || url.searchParams.size!==keys.length || keys.some(key=>!url.searchParams.has(key))) return false;
-  for (const key of ['courseid','cpi']) {
-    const value=url.searchParams.get(key);
-    if (!value || [source,outer].some(u=>u.searchParams.getAll(key).length!==1 || u.searchParams.get(key)!==value)) return false;
+const reviewKeys=['courseid','clazzid','id','cpi','evaluation','from','v','prePageNum'];
+function assignmentLink(source,outer,href,diagnostics) {
+  let url;
+  try { url=new URL(href); } catch { return false; }
+  const params=url.searchParams;
+  const checks={parsed:true,official:allowed(href),same_origin:url.origin===source.origin,
+    review_path:url.pathname==='/mooc2-ans/work/mark',no_fragment:!url.hash,
+    exact_keys:params.size===reviewKeys.length && reviewKeys.every(key=>params.has(key)),
+    id_present:!!params.get('id'),supported_values:reviewKeys.every(key=>/^[a-zA-Z0-9_.~-]{0,256}$/.test(params.get(key)??'')),
+    course_alias:source.searchParams.getAll('courseId').every(v=>v===params.get('courseid'))};
+  for (const [name,scope] of [['frame',source],['outer',outer]]) {
+    for (const key of ['courseid','cpi']) {
+      const values=scope.searchParams.getAll(key);
+      const status=!values.length ? 'absent' : values.length>1 ? 'duplicate' :
+        !params.get(key) ? 'empty_link' : values[0]===params.get(key) ? 'match' : 'different';
+      const label=name+'_'+key;
+      checks[label]=status==='match';
+      if (diagnostics) {
+        const counts=diagnostics.bindings[label] ||= {};
+        counts[status]=(counts[status]||0)+1;
+      }
+    }
   }
-  return source.searchParams.getAll('courseId').every(value=>value===url.searchParams.get('courseid')) &&
-    !!url.searchParams.get('id') && keys.every(key=>/^[a-zA-Z0-9_.~-]{0,256}$/.test(url.searchParams.get(key)));
+  if (diagnostics) {
+    for (const [key,pass] of Object.entries(checks)) diagnostics.links[key]=(diagnostics.links[key]||0)+Number(pass);
+    if ([...params.keys()].some(key=>!reviewKeys.includes(key))) diagnostics.links.extra_keys++;
+    for (const key of reviewKeys) {
+      const all=params.getAll(key),value=all[0];
+      const kind=!all.length ? 'missing' : all.length>1 ? 'duplicate' : !value ? 'empty' :
+        value.length>256 ? 'over_limit' : /^\d+$/.test(value) ? 'digits' : /^-\d+$/.test(value) ? 'negative' :
+        /^[a-zA-Z0-9_.~-]+$/.test(value) ? 'safe_text' : 'unsupported';
+      const counts=diagnostics.value_shapes[key] ||= {};
+      counts[kind]=(counts[kind]||0)+1;
+    }
+  }
+  return outer.origin===source.origin && outer.pathname==='/mooc2-ans/mycourse/tch' && Object.values(checks).every(Boolean);
 }
 async function assignmentList(page,frame) {
   const raw=readers.frameData(await frame.evaluate(readAssignmentDOM),v=>Array.isArray(v.rows)&&Array.isArray(v.pages));
   const source=new URL(frame.url()),outer=new URL(page.url());
   if (raw.source!==source.href) throw new BridgeError('PAGE_NOT_READY','Work list changed while reading');
   const page_id=await readers.pageId(page), identity=await session(page.context(),page);
-  const list_id=hash([page_id,identity,outer.href,raw]);
-  const rows=raw.rows.filter(row=>identity && assignmentLink(source,outer,row.href))
+  const {stages,...evidence}=raw;
+  const list_id=hash([page_id,identity,outer.href,evidence]);
+  const diagnostics={dom:stages,account_bound:!!identity,outer_same_origin:outer.origin===source.origin,
+    outer_teacher_path:outer.pathname==='/mooc2-ans/mycourse/tch',links:{parsed:0,extra_keys:0},bindings:{},value_shapes:{}};
+  const rows=raw.rows.filter(row=>assignmentLink(source,outer,row.href,diagnostics) && identity)
     .map(row=>{
       const params=new URL(row.href).searchParams;
       const key=[params.get('id'),params.get('clazzid')];
       return {...row,key,assignment_id:hash([list_id,key])};
     });
-  const summary={list_id,current_page:raw.current,available_pages:raw.pages,
+  diagnostics.accepted=rows.length;
+  diagnostics.distinct_targets=new Set(rows.map(row=>row.assignment_id)).size;
+  diagnostics.duplicate_rows=rows.length-diagnostics.distinct_targets;
+  const summary={list_id,current_page:raw.current,available_pages:raw.pages,diagnostics,
     rows:rows.map(({title,classes,assignment_id})=>({title,classes,assignment_id}))};
   return {frame,source,identity,page_id,summary,rows};
 }
