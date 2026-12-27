@@ -1,4 +1,9 @@
 {
+  "candidate_0_1_13": {
+    "version": "0.1.13",
+    "scope": "Natural device-specific SSH requests, short affirmative replies, rejection of negation, ambiguity and mode mismatch; synthetic tests only.",
+    "actual_remote_device_tested": false
+  },
   "candidate_0_1_12": {
     "version": "0.1.12",
     "scope": "SSH desktop capture and coordinate click, ownership and mode checks, stale frame and replay protection, synthetic browser fixtures.",
