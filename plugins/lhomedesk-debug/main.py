@@ -158,8 +158,8 @@ class Engine:
             self.approvals.revoke(grant)
             self._close(ident)
 
-    def _owned(self, params, ident, *, check=True):
-        thread = thread_id_from_metadata(params)
+    def _owned(self, params, ident, *, check=True, local_thread=None):
+        thread = local_thread or thread_id_from_metadata(params)
         with self.lock:
             row = self.connections.get(ident)
             if row is None or row['thread'] != thread:
@@ -173,7 +173,7 @@ class Engine:
                 raise DebugError('CONNECTION_APPROVAL_REQUIRED')
         return row
 
-    def dispatch(self, params, approve, cancelled=None):
+    def dispatch(self, params, approve, cancelled=None, *, local_thread=None):
         cancelled = cancelled or threading.Event()
         name, args = params.get('name'), params.get('arguments', {})
         if args is None:
@@ -214,7 +214,7 @@ class Engine:
             return self.worker.call('devices', {'expected_signal': config['signal_url'],
                 'expected_controller': identity, 'expected_passwordless': config['passwordless_remote_control']}, timeout=40)
         if name == 'connect':
-            thread = thread_id_from_metadata(params)
+            thread = local_thread or thread_id_from_metadata(params)
             target, mode, request = args['target'], args.get('mode', 'ssh'), args['request_id']
             if not isinstance(target, str) or not re.fullmatch(r'[0-9]{9}', target) or mode not in ('ssh', 'watch') or not isinstance(request, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', request):
                 raise DebugError('INVALID_ARGUMENTS')
@@ -259,7 +259,7 @@ class Engine:
                 self._close(ident)
                 raise
         ident = args.get('session')
-        row = self._owned(params, ident, check=name != 'disconnect')
+        row = self._owned(params, ident, check=name != 'disconnect', local_thread=local_thread)
         if name == 'disconnect':
             return self._close(ident)
         if cancelled.is_set():
@@ -436,7 +436,16 @@ def main():
     parser.add_argument('--activation-url', help='Single-run public HTTPS activation address for manual login')
     parser.add_argument('--lan-url', help='LAN HTTPS activation address for manual login with an explicit pair')
     parser.add_argument('--public-url', help='Public HTTPS activation address for manual login')
+    parser.add_argument('--local-session', metavar='DEVICE', help='Interactive Windows approval for one live Codex shell session')
+    parser.add_argument('--request-id', help='Stable request identity for --local-session')
     args = parser.parse_args()
+    if args.local_session is not None or args.request_id is not None:
+        if (not args.local_session or not re.fullmatch('[A-Za-z0-9_-]{1,128}', args.request_id or '')
+                or args.stdio or args.health or args.login or args.home != default_home()
+                or any(v is not None for v in (args.activation_url, args.lan_url, args.public_url))):
+            raise DebugError('INVALID_ARGUMENTS')
+        from remotedebug.local_session import run_local
+        return run_local(Engine, args.home, args.local_session, args.request_id, error_code)
     if args.login:
         if args.stdio or (args.activation_url is not None and (args.lan_url is not None or args.public_url is not None)):
             raise DebugError('INVALID_ARGUMENTS')

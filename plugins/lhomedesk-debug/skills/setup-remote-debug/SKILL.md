@@ -19,6 +19,6 @@ description: Configure the user's chosen LHomeDesk activation API and verify pre
 
 公网登录完成后，重试原来触发 SSO 要求的调用。原调用使用自定义 `lan_url` / `public_url` 时保留这一对参数，不用空参数误换成默认服务。手动 CLI 保存新地址对不会冒称已修改仍在运行的 MCP 内存选择；先用相同参数重新 `activate`，再核对当前角色和实际就绪状态。
 
-激活成功后 `list_devices` 仅列目录，不代表可以连接。连接使用 [远程调试](../debug-remote-device/SKILL.md)，让宿主收集真实用户批准，不让模型填写 `approved=true`。宿主必须给调用附加可信 `threadId`，并支持 MCP form elicitation；当前聊天的精确本地事件源必须可核验。缺少时明确报告，不能以自造会话 ID、工具心跳或固定时长降级冒充已经符合三小时规则。
+激活成功后 `list_devices` 仅列目录，不代表已批准连接。按 [远程调试](../debug-remote-device/SKILL.md) 优先使用带可信 `threadId` 的 MCP 表单。工具不可用或缺少表单能力时，可在签名 Codex 的当前聊天中使用本机独立确认窗，需要已启用且窗口组件校验通过的 windows-cowork。两种入口都要本人确认及精确聊天活动源。拒绝、取消、超时均停止，不得代填批准或更换入口重试。
 
 发布、准备、安装、本会话 MCP 加载、激活和真实设备验收分别核对。普通创建或发布本插件不授权修改本机配置或连接任何真实设备。普通自动化进程和业务浏览器仍无头；只有安装或已授权任务中真实必需的官方认证入口可显示，远控、终端及真实设备连接继续按原独立批准规则处理。

@@ -1,3 +1,17 @@
+# lhomedesk-debug 0.1.6  本机独立确认窗
+
+已检查 plugin.json、mcp.json、两个运行 Skill 与自动选择策略、main.py 两个入口、remotedebug 下的 local_session、activity、approval、state、activation、login、runtime、owned 和 worker.cjs 自有连接的结束分支。本版由所有者明确选择保留原审批要求并新增本人操作的独立确认窗。没有新增服务器或外部依赖下载。独立入口需要已登记、启用、路径匹配且 Tk 宿主文件摘要通过的 windows-cowork。原 MCP 不依赖该组件。
+
+| 编号 | 入口、触发条件及最终决定 |
+|---|---|
+| LHD-CONNECT-01 | 原样保留。main.py Stdio.approve 及 approval.py ApprovalManager.ensure。宿主 MCP 表单明确勾选才授权。 |
+| LHD-LOCAL-01 | 新增并已获所有者明确同意。main.py 的 --local-session 和 local_session.py 的 verify_host、window_factory、confirm、run_local。只在当前聊天的工具或表单不可用时使用。签名宿主、聊天标识、活动源、唯一设备、窗口组件均需通过核验。窗内本人先勾选再允许，120 秒无答复、关闭、拒绝或校验失败均停止。仅开 SSH，不接收命令行或标准输入的批准值。 |
+| LHD-IDLE-01 | 原样保留。两个入口使用同一 ApprovalManager、真实活动和空闲撤销。身份或服务变更不得复用。独立会话额外在宿主退出时结束。 |
+| LHD-PLATFORM-AUTH-01 | 原样保留。首装与登录失效走原官方流程。SSO、MFA、主机身份和系统审核属外部要求，不能代填或跳过。 |
+| LHD-END-01 | 原样保留。仅关闭自己建立的连接，结束不锁屏、允许休眠，观看离开不冒充远端确认。 |
+
+最终只有一次连接批准，两种入口择一。新增入口 1，删除 0，未决 0。仓库根 AGENTS.md 无需修改，现有宿主授权和安全窗口规则覆盖。docs/templates/AGENTS.md 已补本人独立确认及拒绝后不切换入口。本机全局偏好未改。已验证原始用户环境中的签名主机、活动读取及虚构目标窗口的非激活显示与关闭拒绝，真实远程验收另行记录。
+
 # lhomedesk-debug 0.1.4  宿主探测与审批表单兼容
 
 复核 plugin.json、mcp.json、两份 Skill 及自动选择策略、main.py 的 Stdio 和 Engine、remotedebug 的 approval、activity、activation、login、runtime、state，以及 worker.cjs 的设备、SSH 和只读画面路径。无新增依赖、服务或安装动作。原版与候选版在非 UTF-8 管道均能列出九项工具。旧版两项资源查询返回 -32601，新版返回空列表。宿主列出连接工具与某一聊天实际取得工具属于不同验证，未将探测告警认定为工具缺失的根因。

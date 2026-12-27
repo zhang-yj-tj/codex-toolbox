@@ -155,6 +155,22 @@ class EngineTests(unittest.TestCase):
         return self.call('connect', {'target': target, 'mode': mode, 'request_id': request}, thread,
                          approval, cancelled)['session']
 
+    def test_local_approval_keeps_the_existing_grant_and_ownership_checks(self):
+        params = {'name': 'connect', 'arguments': {'target': TARGET, 'mode': 'ssh', 'request_id': 'local'}}
+        with self.assertRaises(ApprovalError):
+            self.engine.dispatch(params, lambda _: False, local_thread=THREAD)
+        self.assertEqual(self.worker.operations('connect'), [])
+        self.connects_before_approval = []
+        session = self.engine.dispatch(params, self.approve, local_thread=THREAD)['session']
+        self.assertEqual(self.prompts[0]['thread_id'], THREAD)
+        status = {'name': 'connection_status', 'arguments': {'session': session}}
+        with self.assertRaisesRegex(entry.DebugError, 'CONNECTION_NOT_OWNED'):
+            self.engine.dispatch(status, None, local_thread=OTHER)
+        self.source.advance(IDLE_SECONDS)
+        with self.assertRaisesRegex(entry.DebugError, 'CONNECTION_APPROVAL_REQUIRED'):
+            self.engine.dispatch(status, None, local_thread=THREAD)
+        self.assertEqual(len(self.worker.operations('close')), 1)
+
     def test_explicit_approval_required_prior_to_first_connection(self):
         with self.assertRaises(ApprovalError) as denied:
             self.connect(approval=lambda _: False)
