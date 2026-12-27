@@ -36,6 +36,21 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
       if (url.pathname === '/mycourse/http-error') return route.fulfill({status:404,body:'fixture missing page'});
       let html = '';
       if (url.hostname.startsWith('passport')) html = '<input type="password"><button>登录</button>';
+      else if (url.pathname === '/base' && url.search === '?teacher') html =
+        '<iframe src="https://mooc1.chaoxing.com/visit/interaction"></iframe>';
+      else if (url.pathname === '/visit/interaction') html = `
+        <ul><li>我学的课</li><li aria-controls="list"><span>我教的课</span></li><li>添加课程</li></ul>
+        <span hidden>我教的课</span><form method="post"><button>我教的课</button></form>
+        <a href="/save">我教的课</a>
+        <p id="list">Fixture enrollment</p>
+        <script>document.querySelector('ul').addEventListener('click', event => {
+          if (event.target.innerText !== '我教的课' || window.noSwitch) return;
+          event.target.parentElement.setAttribute('aria-selected','true');
+          const list = document.querySelector('p');
+          list.innerText='加载中';
+          setTimeout(()=>list.innerHTML=window.empty ? '暂无课程' :
+            '<a href="/mycourse/teachercourse?courseId=1">Fixture teaching</a>',350);
+        });</script>`;
       else if (url.pathname === '/base') html = `
         <a href="#" onclick="document.body.dataset.clicked='yes';setTimeout(()=>document.querySelector('iframe').src='https://mooc1.chaoxing.com/visit/course-list',120);return false">课程</a>
         <p>个人空间首页：t=course 参数不会自动进入课程列表</p><iframe src="/res/pc/curriculum/schedule.html" style="width:100%;height:400px"></iframe>`;
@@ -83,6 +98,7 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
       ['inspect',{},'background','PAGE_REQUIRED'],
       ['browse',{view:'assignments'},'background','PAGE_REQUIRED'],
       ['browse',{view:'classes'},'background','UNSUPPORTED_VIEW'],
+      ['browse',{view:'taught_courses'},'background','UNSUPPORTED_VIEW'],
       ['browse',{view:'toString'},'background','UNSUPPORTED_VIEW'],
       ['browse',{url:'https://mooc1.chaoxing.com/visit/courses/list/delete'},'background','UNSUPPORTED_URL'],
       ['browse',{url:'https://fixture.invalid/mycourse/studentcourse'},'background','UNSUPPORTED_URL'],
@@ -182,6 +198,23 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
       e => e.code === 'NAVIGATION_AMBIGUOUS');
     assert.equal(await page.evaluate(() => window.clicked),undefined);
     await assert.rejects(bridge.browse(page,'student',{url:'https://mooc1.chaoxing.com/mycourse/http-error'}),e=>e.code==='NAVIGATION_HTTP_ERROR');
+    await page.goto('https://i.chaoxing.com/base?teacher');
+    await bridge.browse(page,'teacher',{view:'courses'});
+    assert.match((await bridge.inspect(page,context,'teacher')).frames[1].text,/Fixture enrollment/);
+    assert.equal(await bridge.browse(page,'teacher',{view:'taught_courses'}),true);
+    assert.match((await bridge.inspect(page,context,'teacher')).frames[1].text,/Fixture teaching/);
+    await page.frames()[1].evaluate(()=>{ window.empty=true; });
+    assert.equal(await bridge.browse(page,'teacher',{view:'taught_courses'}),true);
+    assert.match((await bridge.inspect(page,context,'teacher')).frames[1].text,/暂无课程/);
+    await page.frames()[1].evaluate(()=>{
+      window.noSwitch=true;
+      document.querySelector('li[aria-controls]').removeAttribute('aria-selected');
+      document.querySelector('p').innerText='Fixture enrollment';
+    });
+    assert.equal(await bridge.browse(page,'teacher',{view:'taught_courses'}),false);
+    assert.match((await bridge.inspect(page,context,'teacher')).frames[1].text,/Fixture enrollment/);
+    await page.frames()[1].evaluate(()=>document.body.insertAdjacentHTML('beforeend','<span>我教的课</span>'));
+    await assert.rejects(bridge.browse(page,'teacher',{view:'taught_courses'}),e=>e.code==='NAVIGATION_AMBIGUOUS');
     await page.goto('https://passport2.chaoxing.com/login');
     await assert.rejects(bridge.inspect(page,context,'student'),e => e.code === 'LOGIN_REQUIRED');
     await page.close();

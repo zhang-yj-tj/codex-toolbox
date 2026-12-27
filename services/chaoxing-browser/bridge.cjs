@@ -226,9 +226,9 @@ async function inactivePage(browser,context,args) {
     throw new BridgeError('INACTIVE_BROWSER_WINDOW_PENDING','Inactive target outcome could not be verified; the original window request remains pending');
   } finally { await cdp.detach().catch(() => {}); }
 }
-const navigationLabels = {courses:'课程',chapters:'章节',assignments:'作业',classes:'班级',submissions:'批阅'};
+const navigationLabels = {courses:'课程',taught_courses:'我教的课',chapters:'章节',assignments:'作业',classes:'班级',submissions:'批阅'};
 function validateBrowse(role, args) {
-  if (Object.hasOwn(args,'view') && (typeof args.view !== 'string' || !Object.hasOwn(navigationLabels,args.view) || (role === 'student' && ['classes','submissions'].includes(args.view)))) {
+  if (Object.hasOwn(args,'view') && (typeof args.view !== 'string' || !Object.hasOwn(navigationLabels,args.view) || (role === 'student' && ['taught_courses','classes','submissions'].includes(args.view)))) {
     throw new BridgeError('UNSUPPORTED_VIEW', 'Unsupported view for this role');
   }
   if (Object.hasOwn(args,'url') && (typeof args.url !== 'string' || !readURL(args.url))) throw new BridgeError('UNSUPPORTED_URL','Only recognized read-page HTTPS Chaoxing URLs are accepted');
@@ -439,6 +439,10 @@ async function inspect(page, context, role) {
     }
   }
 }
+function coursePortal(page, frame) {
+  return allowed(frame.url()) && familyOf(frame.url()) === familyOf(page.url()) &&
+    /^\/visit\/interaction\/?$/.test(new URL(frame.url()).pathname);
+}
 async function readViewReady(page, view) {
   for (const frame of page.frames()) {
     if (!allowed(frame.url())) continue;
@@ -450,6 +454,7 @@ async function readViewReady(page, view) {
         links: [...document.querySelectorAll('a[href]')].filter(a => a.getClientRects().length)
           .map(a => a.href).slice(0,1000)
       })),value=>typeof value.text==='string' && Array.isArray(value.links));
+      if (view === 'courses' && coursePortal(page,frame) && state.text.includes('我学的课') && state.text.includes('我教的课')) return true;
       if (view === 'courses' && (state.links.some(url => readURL(url) && /\/visit\/stucoursemiddle|\/mycourse\/(?:studentcourse|teachercourse)(?:\/|$)|\/course\/isNewCourse/i.test(new URL(url).pathname)) ||
           /暂无课程|还没有课程|没有加入任何课程|课程列表为空/.test(state.text))) return true;
       if (view === 'chapters' && path === '/mooc2-ans/mycourse/studentcourse' &&
@@ -457,6 +462,57 @@ async function readViewReady(page, view) {
       if (view === 'assignments' && (/\/(?:work|workmark)\/(?:list|stuwork|worklist|mywork)(?:\/|$)/i.test(path) ||
           /暂无作业|没有作业|作业列表为空|作业名称|作业截止时间/.test(state.text))) return true;
     } catch (error) { if (!transientFrame(error)) throw error; }
+  }
+  return false;
+}
+// The portal delegates clicks to plain tab labels. Never expose them as write actions.
+async function openTaughtCourses(page) {
+  const matches = [];
+  for (const frame of page.frames()) {
+    if (!coursePortal(page,frame)) continue;
+    const tabs = frame.getByText(/^\s*我教的课(?:\s*[（(]?\d+[）)]?)?\s*$/);
+    for (const tab of await tabs.elementHandles()) {
+      if (!await tab.isVisible()) continue;
+      const safe = await tab.evaluate(el => {
+        if (location.pathname.replace(/\/$/,'') !== '/visit/interaction' ||
+            !document.body.innerText.includes('我学的课') ||
+            el.closest('form,input,textarea,[contenteditable="true"],.chapter_item,.questionLi,.TiMu,.singleQuesId') ||
+            el.querySelector('a[href],button,input,textarea,form')) return false;
+        const button = el.closest('button');
+        if (button && (button.form || button.disabled || button.type === 'submit' && button.hasAttribute('type'))) return false;
+        const anchor = el.closest('a[href]');
+        return !anchor || anchor.getAttribute('href') === '#' || /^javascript:\s*(?:void\(0\);?)?$/i.test(anchor.getAttribute('href'));
+      });
+      if (safe) matches.push(tab);
+    }
+  }
+  if (matches.length > 1) throw new BridgeError('NAVIGATION_AMBIGUOUS','Multiple teaching tabs are visible; inspect the course page');
+  if (!matches.length) throw new BridgeError('NAVIGATION_NOT_FOUND','Open the native course list and inspect its teaching tab');
+  const tab = matches[0];
+  await tab.click({timeout:5000});
+  // A selected tab can precede its asynchronous list. Confirm only a visible
+  // panel explicitly tied to the selected teaching tab, never the old list.
+  const deadline = Date.now()+5000;
+  while (Date.now() < deadline) {
+    if (loginPage(page)) throw new BridgeError('LOGIN_REQUIRED','Teaching tab requires authentication');
+    try {
+      const evidence = await tab.evaluate(el => {
+        const selected = el.closest('[aria-selected="true"],[aria-current="page"],.active,.current,.cur,.on,.selected');
+        if (!el.isConnected || !selected || !/^我教的课(?:\s*[（(]?\d+[）)]?)?$/.test(selected.innerText.trim())) return '';
+        const panel = document.getElementById(selected.getAttribute('aria-controls') || '');
+        if (!panel?.getClientRects().length || getComputedStyle(panel).visibility !== 'visible' ||
+            panel.closest('[aria-busy="true"]') || /加载中|正在加载/.test(panel.innerText)) return '';
+        if (/暂无课程|还没有课程|没有创建任何课程|课程列表为空|暂无授课课程/.test(panel.innerText)) return 'empty';
+        const link = [...panel.querySelectorAll('a[href]')].find(a => a.getClientRects().length &&
+          a.innerText.trim() && /^\/(?:mycourse\/teachercourse|course\/isNewCourse)\/?$/i.test(a.pathname));
+        return link?.href || '';
+      });
+      if (evidence === 'empty' || (evidence && readURL(evidence))) return true;
+    } catch (error) {
+      if (!transientFrame(error)) throw error;
+      return false;
+    }
+    await page.waitForTimeout(150);
   }
   return false;
 }
@@ -511,7 +567,9 @@ async function browse(page, role, args) {
   if (args.url) {
     await gotoReadPage(page,args.url);
   }
-  if (args.view === 'courses') {
+  if (args.view === 'taught_courses') {
+    return openTaughtCourses(page);
+  } else if (args.view === 'courses') {
     const family=await preferredFamily(page.context(),page,[],!!(args.url||args.page_id));
     if (familyOf(page.url())===family&&await readViewReady(page,'courses')) return;
     const currentURL=new URL(page.url());
@@ -849,9 +907,10 @@ async function main() {
   if (request.operation === 'inspect') result = await inspect(page,context,request.role);
   else if (request.operation === 'browse') {
     try {
-      await browse(page,request.role,request.args);
+      const confirmed = await browse(page,request.role,request.args);
       if (await humanAuthentication(page,false)) throw new BridgeError('LOGIN_REQUIRED','Navigation requires authentication in the shared login window');
       result = await inspect(page,context,request.role);
+      if (request.args.view === 'taught_courses') result.taught_courses_confirmed = confirmed === true;
     } catch (error) {
       // Avoid piling up failed empty tabs on retries. Keep actual provider
       // pages (including login) and every tab that predates this operation.

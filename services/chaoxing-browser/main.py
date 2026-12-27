@@ -97,7 +97,7 @@ def main(argv=None):
             self.send_json(200, {"service":SERVICE,"version":VERSION,"instance":instance,"ok":True,
                                  "account_scope":"shared","background_browser":True,"automatic_background":True,"page_resources":True,"source_images":True,"native_teacher_review":True,"quiet_browser":True,"empty_page_recovery":True,
                                  "official_site_families":["chaoxing.com","xuexitong.com"],
-                                 "student_list_navigation":True})
+                                 "student_list_navigation":True,"teacher_course_navigation":True})
 
         def do_POST(self):
             if not self.authorized():
