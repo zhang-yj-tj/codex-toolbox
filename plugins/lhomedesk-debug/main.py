@@ -2,6 +2,7 @@
 from pathlib import Path
 import argparse
 import hashlib
+import errno
 import json
 import os
 import queue
@@ -16,7 +17,7 @@ from remotedebug.approval import ApprovalError, ApprovalManager, thread_id_from_
 from remotedebug.chat_approval import verify_instruction
 from remotedebug.runtime import BrowserWorker, locate_browser
 from remotedebug.login import AuthenticatedFetcher, public_login_url, run_login
-from remotedebug.state import PrivateConfig, default_home
+from remotedebug.state import PrivateConfig, default_home, plain_path
 
 
 class DebugError(RuntimeError):
@@ -60,6 +61,7 @@ class Engine:
         self.approvals = approvals or ApprovalManager()
         self.worker = worker or BrowserWorker(self.home, self.config)
         self.connections, self.requests = {}, {}
+        self.devices = {}
         self.lock = threading.RLock()
         self.binding_lock = threading.RLock()
         self.worker.on_failure = self._worker_failed
@@ -69,11 +71,50 @@ class Engine:
         self.binding_monitor = threading.Thread(target=self._binding_monitor, daemon=True)
         self.binding_monitor.start()
 
+    def _reserve(self, target, thread):
+        # Keep the descriptor through worker close, including concurrent channels.
+        with self.lock:
+            if target in self.devices:
+                owner = self.devices[target]
+                if owner['thread'] != thread:
+                    return False
+                owner['count'] += 1
+                return True
+            directory = plain_path(self.home / 'devices')
+            directory.mkdir(exist_ok=True, parents=True)
+            path = plain_path(directory / (hashlib.sha256(target.encode()).hexdigest() + '.lock'))
+            stream = path.open('a+b', buffering=0)
+            try:
+                stream.seek(0)
+                if os.name == 'nt':
+                    import msvcrt
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as error:
+                stream.close()
+                if error.errno in (errno.EACCES, errno.EAGAIN):
+                    return False
+                raise
+            self.devices[target] = {'stream': stream, 'thread': thread, 'count': 1}
+            return True
+
+    def _release(self, target):
+        with self.lock:
+            owner = self.devices.get(target)
+            if owner:
+                owner['count'] -= 1
+                if not owner['count']:
+                    self.devices.pop(target)['stream'].close()
+
     def _worker_failed(self):
         self.approvals.revoke_all()
         with self.lock:
             for row in self.connections.values():
-                row['closed'] = True
+                if not row['closed']:
+                    row['closed'] = True
+                    self._release(row['target'])
 
     def _close(self, ident):
         with self.lock:
@@ -94,13 +135,11 @@ class Engine:
         except Exception:
             # A failed close must not leave other leases able to keep this worker alive.
             self.worker.close()
-            self.approvals.revoke_all()
-            with self.lock:
-                for current in self.connections.values():
-                    current['closed'] = True
+            self._worker_failed()
             result = {**self._closed_result(ident, row), 'worker_stopped': True}
         with self.lock:
             row['close_result'] = result
+            self._release(row['target'])
         return result
 
     @staticmethod
@@ -237,54 +276,15 @@ class Engine:
             target, mode, request = args['target'], args.get('mode', 'ssh'), args['request_id']
             if not isinstance(target, str) or not re.fullmatch(r'[0-9]{9}', target) or mode not in ('ssh', 'watch') or not isinstance(request, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', request):
                 raise DebugError('INVALID_ARGUMENTS')
-            service, identity, _ = self._prepared()
-
-            def check_chat(prompt):
-                devices = self.dispatch({'name': 'list_devices'}, None)['devices']
-                if cancelled.is_set() or self.stopped.is_set():
-                    raise ApprovalError('REQUEST_CANCELLED', 'Connection cancelled.')
-                return verify_instruction(prompt, devices)
-
-            grant = self.approvals.ensure(thread, identity, target, service, {mode},
-                                          check_chat if approve is None else approve)
-            self.sweep()
             if cancelled.is_set():
-                self.approvals.revoke(grant)
-                self.sweep()
                 raise DebugError('REQUEST_CANCELLED')
-            checked_service, checked_identity, config = self._prepared()
-            if (checked_service, checked_identity) != (service, identity) or not self.approvals.valid(grant):
-                self.approvals.revoke(grant)
-                raise DebugError('CONNECTION_APPROVAL_REQUIRED')
-            key = (thread, request)
-            with self.lock:
-                existing = self.requests.get(key)
-                if existing:
-                    row = self.connections[existing]
-                    if row['target'] != target or row['mode'] != mode:
-                        raise DebugError('REQUEST_CONFLICT')
-                    if row['closed'] or row['grant'] != grant:
-                        raise DebugError('CONNECTION_CLOSED_USE_NEW_REQUEST')
-                else:
-                    ident = uuid.uuid4().hex
-                    self.connections[ident] = {'thread': thread, 'target': target, 'mode': mode, 'grant': grant, 'closed': False}
-                    self.requests[key] = ident
-            if existing:
-                return self.worker.call('status', {'session': existing}, timeout=5)
+            if not self._reserve(target, thread):
+                return {'state': 'waiting', 'retry_after_ms': 1000, 'request_id': request,
+                        'resource': 'device', 'dispatched': False}
             try:
-                value = self.worker.call('connect', {'session': ident, 'target': target, 'mode': mode,
-                    'expected_signal': config['signal_url'], 'expected_controller': identity,
-                    'expected_passwordless': config['passwordless_remote_control']}, timeout=40)
-                if cancelled.is_set() or self.connections[ident]['closed'] or not self.approvals.valid(grant) or self._prepared()[:2] != (service, identity):
-                    self.approvals.revoke(grant)
-                    # A close-before-connect races with browser startup; close is
-                    # repeated intentionally and the worker retires this token.
-                    self.worker.call('close', {'session': ident}, timeout=5)
-                    raise DebugError('CONNECTION_APPROVAL_REQUIRED')
-                return value
-            except Exception:
-                self._close(ident)
-                raise
+                return self._connect(thread, target, mode, request, approve, cancelled)
+            finally:
+                self._release(target)
         ident = args.get('session')
         row = self._owned(params, ident, check=name != 'disconnect', local_thread=local_thread)
         if name == 'disconnect':
@@ -310,10 +310,62 @@ class Engine:
             return self.worker.call('status', {'session': ident}, timeout=5)
         raise DebugError('UNKNOWN_TOOL')
 
+    def _connect(self, thread, target, mode, request, approve, cancelled):
+        service, identity, _ = self._prepared()
+
+        def check_chat(prompt):
+            devices = self.dispatch({'name': 'list_devices'}, None)['devices']
+            if cancelled.is_set() or self.stopped.is_set():
+                raise ApprovalError('REQUEST_CANCELLED', 'Connection cancelled.')
+            return verify_instruction(prompt, devices)
+
+        grant = self.approvals.ensure(thread, identity, target, service, {mode},
+                                      check_chat if approve is None else approve)
+        self.sweep()
+        if cancelled.is_set():
+            self.approvals.revoke(grant)
+            self.sweep()
+            raise DebugError('REQUEST_CANCELLED')
+        checked_service, checked_identity, config = self._prepared()
+        if (checked_service, checked_identity) != (service, identity) or not self.approvals.valid(grant):
+            self.approvals.revoke(grant)
+            raise DebugError('CONNECTION_APPROVAL_REQUIRED')
+        key = (thread, request)
+        with self.lock:
+            existing = self.requests.get(key)
+            if existing:
+                row = self.connections[existing]
+                if row['target'] != target or row['mode'] != mode:
+                    raise DebugError('REQUEST_CONFLICT')
+                if row['closed'] or row['grant'] != grant:
+                    raise DebugError('CONNECTION_CLOSED_USE_NEW_REQUEST')
+            else:
+                ident = uuid.uuid4().hex
+                self.devices[target]['count'] += 1
+                self.connections[ident] = {'thread': thread, 'target': target, 'mode': mode, 'grant': grant, 'closed': False}
+                self.requests[key] = ident
+        if existing:
+            return self.worker.call('status', {'session': existing}, timeout=5)
+        try:
+            value = self.worker.call('connect', {'session': ident, 'target': target, 'mode': mode,
+                'expected_signal': config['signal_url'], 'expected_controller': identity,
+                'expected_passwordless': config['passwordless_remote_control']}, timeout=40)
+            if cancelled.is_set() or self.connections[ident]['closed'] or not self.approvals.valid(grant) or self._prepared()[:2] != (service, identity):
+                self.approvals.revoke(grant)
+                # A close-before-connect races with browser startup; close is
+                # repeated intentionally and the worker retires this token.
+                self.worker.call('close', {'session': ident}, timeout=5)
+                raise DebugError('CONNECTION_APPROVAL_REQUIRED')
+            return value
+        except Exception:
+            self._close(ident)
+            raise
+
     def close(self):
         self.stopped.set()
         self.approvals.revoke_all()
         self.worker.close()
+        self._worker_failed()
 
 
 class Stdio:

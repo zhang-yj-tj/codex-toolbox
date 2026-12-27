@@ -5,7 +5,7 @@ import json
 import sys
 
 from .manager import Manager
-from .storage import ToolboxError
+from .storage import ToolboxError, MutationBusy
 
 
 class Parser(argparse.ArgumentParser):
@@ -180,6 +180,10 @@ def main(argv=None):
         code = 3 if pending or failed_check or failed_restart or unavailable or capture_incomplete or browser_incomplete or agents_unavailable else 0
         print(json.dumps({"ok": code == 0, "result": result}, ensure_ascii=False, indent=2))
         return code
+    except MutationBusy as exc:
+        print(json.dumps({"ok": False, "state": "waiting", "retry_after_ms": 1000,
+                          "error": str(exc), "resource": "mutation_lock", "readback_required": True}))
+        return 3
     except (ToolboxError, OSError, ValueError, KeyError, TypeError) as exc:
         print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, indent=2))
         return 1

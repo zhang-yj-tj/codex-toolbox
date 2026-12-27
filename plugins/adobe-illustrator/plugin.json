@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "adobe-illustrator",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "矢量与画板编辑、导出，CEP扩展直接通信及原生插件脚本消息兜底。",
   "author": {
     "name": "zhang-yj"

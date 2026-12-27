@@ -1,7 +1,7 @@
 """Current-user credentials, atomic receipts and process serialization."""
 from contextlib import contextmanager
 from pathlib import Path
-import ctypes,hashlib,json,os,tempfile,uuid
+import ctypes,hashlib,json,os,tempfile,time,uuid
 
 def default_home():
     return Path(os.environ.get('GIT_PUBLISHER_HOME') or Path(os.environ.get('LOCALAPPDATA',Path.home()/'AppData/Local'))/'CodexToolbox/git-publisher').resolve()
@@ -37,6 +37,25 @@ def lock(home):
             stream.seek(0)
             if os.name=='nt':msvcrt.locking(stream.fileno(),msvcrt.LK_UNLCK,1)
             else:fcntl.flock(stream,fcntl.LOCK_UN)
+
+def wait_available(home,wait_ms=1000):
+    """Wait for this user's publisher state lock, without executing any action."""
+    if type(wait_ms) is not int or not 1<=wait_ms<=15000:
+        raise ValueError('wait_ms must be an integer from 1 to 15000')
+    deadline=time.monotonic()+wait_ms/1000
+    while True:
+        try:
+            with lock(home):
+                return {'state':'available','available':True,'scope':'publisher_state_lock',
+                        'operation_executed':False,'next_action':'reconcile_original_receipt_before_resuming'}
+        except ValueError as error:
+            if not str(error).startswith('BUSY:'):raise
+            remaining=deadline-time.monotonic()
+            if remaining<=0:
+                return {'state':'waiting','available':False,'scope':'publisher_state_lock',
+                        'retry_after_ms':500,'operation_executed':False,
+                        'next_action':'wait_again_then_reconcile_original_receipt'}
+            time.sleep(min(.05,remaining))
 
 def protect(data,decrypt=False,entropy_value=b'codex-toolbox-git-publisher-v1'):
     if os.name!='nt':raise ValueError('DPAPI_REQUIRED: this release supports Windows; no plaintext credential fallback')

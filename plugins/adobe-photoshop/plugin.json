@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "adobe-photoshop",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "图层、滤镜与导出，新增UXP插件公开命令直调及调用回执，保留动作兜底。",
   "author": {
     "name": "zhang-yj"

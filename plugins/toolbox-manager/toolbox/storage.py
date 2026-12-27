@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 import hashlib
+import errno
 import json
 import os
 import re
@@ -83,6 +84,10 @@ def atomic_json(path, value):
             os.unlink(name)
 
 
+class MutationBusy(ToolboxError):
+    """No mutation has started under this lock."""
+
+
 @contextmanager
 def mutation_lock(home, timeout=10):
     home = Path(home)
@@ -102,9 +107,11 @@ def mutation_lock(home, timeout=10):
                     import fcntl
                     fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
-            except OSError:
+            except OSError as error:
+                if error.errno not in (errno.EACCES, errno.EAGAIN):
+                    raise
                 if time.monotonic() >= deadline:
-                    raise ToolboxError("Another Toolbox operation is running; retry after it finishes")
+                    raise MutationBusy("Another Toolbox operation is running; retry after it finishes") from None
                 time.sleep(0.1)
         try:
             yield

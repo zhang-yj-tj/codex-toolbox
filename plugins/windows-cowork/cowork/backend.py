@@ -284,9 +284,9 @@ class Backend:
   if timed_out:
    if not elevation and op=='snapshot' and args.get('backend','auto')=='auto':
     fallback=self.native_call(session,op,timeout=8,**{**args,'backend':'native'});fallback['uia_timeout_fallback']=True;return fallback
-   raise BackendError('ELEVATION_RESPONSE_UNKNOWN' if elevation else 'BACKGROUND_PROVIDER_TIMEOUT',op in ('action','close','launch'))
+   raise BackendError('ELEVATION_RESPONSE_UNKNOWN' if elevation else 'BACKGROUND_PROVIDER_TIMEOUT',op in ('action','close','launch','window_state'))
   try:value=json.loads(out)
-  except (ValueError,UnicodeDecodeError):raise BackendError('HELPER_INVALID_RESPONSE',op in ('action','close','launch')) from None
+  except (ValueError,UnicodeDecodeError):raise BackendError('HELPER_INVALID_RESPONSE',op in ('action','close','launch','window_state')) from None
   if not value.get('ok'):raise BackendError(value.get('error','BACKGROUND_PROVIDER_ERROR'),value.get('mutation_may_have_run',False),value)
   result=value['data'];result['interaction']={k:value[k] for k in ('desktop_changed','foreground_changed','cursor_changed','input_activity_observed','possible_interference')}
   return result

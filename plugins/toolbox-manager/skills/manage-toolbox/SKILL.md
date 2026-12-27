@@ -103,3 +103,7 @@ Use `--platform antigravity` plus `--repo CODEX_CHECKOUT` (bridge metadata) and 
 - Resource configuration, retained source and receipts use a separate `HOME/antigravity` subtree. Bridge command/login and its operation state remain in its existing home. Neither native package registration nor a successful CLI list proves loading in an active AGY conversation.
 
 The desktop manager exposes the same operations on the 反重力插件 page. Codex-only service/rollback controls remain on the Codex插件 page. This extension preserves Codex installation, legacy marketplace migration, service lifetime and credential rules. Details and examples: [Antigravity operations](references/antigravity.md).
+
+## 多聊天并行与占用续接
+
+查询版本、计划与状态可并行。同一工具库目录的变更锁超时返回 state=waiting，按 retry_after_ms 继续等待，读回 status、verify、原 request_id 的 operation-status 或 agents diff 后，仅续接尚未生效的步骤。未知注册或安装先核对宿主实际状态，禁止盲重装。发现故障先核对实际加载包、已登记/已安装版本与主源最新 main 中的版本和内容摘要。用独立的只读快照执行 list、plan、verify，旧版已有修复时按既有更新授权恢复并复验。最新版仍失败时走 plugin-importer 的隔离修复流程。

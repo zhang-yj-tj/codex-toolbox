@@ -12,6 +12,7 @@ def tools():
         return {'name':name,'description':description,'inputSchema':{'type':'object','properties':properties or {},'required':required or [],'additionalProperties':False},'annotations':{'readOnlyHint':read,'destructiveHint':False,'idempotentHint':True,'openWorldHint':not read}}
     base=[
       tool('health','Check this independent MCP, local Git and credential-store availability. Never requires the OpenAI GitHub app or opens a browser.',read=True),
+      tool('wait_for_availability','Wait up to 15 seconds for the shared publisher state lock. Waiting never publishes or replays an action; continue waiting if busy, then reconcile the original receipt.',{'wait_ms':{'type':'integer','minimum':1,'maximum':15000}},read=True),
       tool('accounts','List saved account identities and defaults without secrets. probe=true verifies each identity through its own provider API.',{'probe':boolean},read=True),
       tool('login','Reuse an actually verified saved account, or open the native multi-platform login window if needed. add_account=true only for an explicitly requested new identity. Enter tokens only in that window.',{'request_id':s,'add_account':boolean}),
       tool('switch_account','On explicit account-switch request, select a saved identity. Optional project switches its credentials for this origin, preserving its exact repository owner; adding a new origin requires first-publication approval.',{'account_id':s,'project':s},['account_id']),
@@ -55,6 +56,9 @@ def _dispatch(home,name,args):
     definitions={t['name']:t['inputSchema'] for t in tools()}
     if name not in definitions:raise ValueError('Unknown tool')
     validate(args,definitions[name]);store=Store(home)
+    if name=='wait_for_availability':
+        from publisher.state import wait_available
+        return wait_available(home,**args)
     if name=='health':return {'plugin':'git-publisher','version':VERSION,'git_available':bool(shutil.which('git')),'credential_encryption':'Windows current-user DPAPI','accounts':len(store.accounts()['accounts']),'openai_github_required':False,'browser_publication_fallback':False,'source_only':True,'automatic_sync':'enrolled-projects-after-verified-fixes'}
     if name=='accounts':
         result=store.list_accounts()

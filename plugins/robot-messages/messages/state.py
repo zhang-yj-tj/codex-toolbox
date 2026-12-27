@@ -24,16 +24,21 @@ def lock(home,name='session'):
     Path(home).mkdir(parents=True,exist_ok=True)
     with (Path(home)/(name+'.lock')).open('a+b',buffering=0) as stream:
         stream.seek(0)
-        try:
-            if os.name=='nt':
-                import msvcrt
-                msvcrt.locking(stream.fileno(),msvcrt.LK_NBLCK,1)
-            else:
-                import fcntl
-                fcntl.flock(stream,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        except OSError as error:
-            if error.errno not in (errno.EACCES,errno.EAGAIN,errno.EWOULDBLOCK):raise
-            raise ValueError('BUSY: another operation is running; inspect status before retrying') from None
+        deadline=time.monotonic()+1
+        while True:
+            try:
+                if os.name=='nt':
+                    import msvcrt
+                    msvcrt.locking(stream.fileno(),msvcrt.LK_NBLCK,1)
+                else:
+                    import fcntl
+                    fcntl.flock(stream,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                break
+            except OSError as error:
+                if error.errno not in (errno.EACCES,errno.EAGAIN,errno.EWOULDBLOCK):raise
+                if time.monotonic()>=deadline:
+                    raise ValueError('BUSY: another operation is running; inspect status before retrying') from None
+                time.sleep(.05)
         try:yield
         finally:
             stream.seek(0)

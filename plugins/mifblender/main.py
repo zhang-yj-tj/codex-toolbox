@@ -3,6 +3,9 @@ from contextlib import contextmanager
 from pathlib import Path
 import argparse
 import hashlib
+import errno
+import time
+import threading
 import json
 import os
 import platform
@@ -53,35 +56,39 @@ def status(home):
             "blender_live_tested": False, "codex_session_loaded": "unknown"}
 
 
+class ResourceBusy(ValueError):
+    pass
+
+
+def acquire(home, name, timeout=2):
+    folder = Path(home).resolve() / "external/mifblender"
+    folder.mkdir(parents=True, exist_ok=True)
+    stream = (folder / (name + ".lock")).open("a+b", buffering=0)
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            stream.seek(0)
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return stream
+        except OSError as error:
+            if error.errno not in (errno.EACCES, errno.EAGAIN):
+                stream.close()
+                raise
+            if time.monotonic() >= deadline:
+                stream.close()
+                raise ResourceBusy("Another MifBlender " + name + " operation is running") from None
+            time.sleep(.05)
+
+
 @contextmanager
 def operation_lock(home):
-    base = Path(home).resolve() / "external/mifblender"
-    base.mkdir(parents=True, exist_ok=True)
-    with (base / "operation.lock").open("a+b") as stream:
-        stream.seek(0)
-        stream.write(b"\0")
-        stream.flush()
-        stream.seek(0)
-        if os.name == "nt":
-            import msvcrt
-            try:
-                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
-            except OSError:
-                raise ValueError("Another MifBlender setup is running; inspect its result before retrying") from None
-        else:
-            import fcntl
-            try:
-                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError:
-                raise ValueError("Another MifBlender setup is running") from None
-        try:
-            yield
-        finally:
-            if os.name == "nt":
-                stream.seek(0)
-                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+    with acquire(home, "operation"):
+        yield
 
 
 def check_platform():
@@ -229,9 +236,63 @@ def run_mcp(home):
     if not status(home)["prepared"]:
         raise ValueError("MifBlender runtime is not prepared. Run this plugin's main.py prepare --blender PATH after an installation request")
     verify_runtime(home)
-    # Pass streams explicitly to preserve MCP through the hidden Windows console.
-    return subprocess.call([str(interpreter(home)), "-I", "-B", "-m", "mifblender_mcp"], env=child_env(),
-                           stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr, **venv_process_options())
+    with subprocess.Popen([str(interpreter(home)), "-I", "-B", "-m", "mifblender_mcp"],
+                          env=child_env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=sys.stderr, **venv_process_options()) as child:
+        return relay(home, child, sys.stdin.buffer, sys.stdout.buffer)
+
+
+def relay(home, child, source, sink):
+    # The upstream process has one shared bridge to Blender. Release only on
+    # a matching terminal response, never on a progress/cancel notification.
+    output = threading.Lock()
+    pending = {}
+
+    def emit(raw):
+        with output:
+            sink.write(raw)
+            sink.flush()
+
+    def responses():
+        for raw in child.stdout:
+            try:
+                reply = json.loads(raw)
+            except (UnicodeError, ValueError):
+                emit(raw)
+                continue
+            if 'method' not in reply and ('result' in reply or 'error' in reply):
+                lease = pending.pop(reply.get('id'), None)
+                if lease:
+                    lease.close()
+            emit(raw)
+
+    reader = threading.Thread(target=responses, daemon=True)
+    reader.start()
+    try:
+        for raw in source:
+            request = json.loads(raw)
+            if request.get('method') == 'tools/call' and request.get('params', {}).get('name') != 'find_tools':
+                ident = request['id']
+                if ident in pending:
+                    raise ValueError('Duplicate live MCP request ID')
+                try:
+                    pending[ident] = acquire(home, "scene")
+                except ResourceBusy:
+                    state = {"state": "waiting", "retry_after_ms": 1000, "dispatched": False}
+                    result = {"content": [{"type": "text", "text": json.dumps(state)}]}
+                    emit((json.dumps({"jsonrpc": "2.0", "id": ident, "result": result}) + "\n").encode())
+                    continue
+            child.stdin.write(raw)
+            child.stdin.flush()
+        child.stdin.close()
+        return child.wait()
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+        reader.join()
+        for lease in pending.values():
+            lease.close()
 
 
 def gui():

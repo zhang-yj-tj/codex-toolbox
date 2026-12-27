@@ -1,8 +1,17 @@
 {
+  "concurrency_0_3_10": {
+    "version": "0.3.10",
+    "scope": "查询版本、计划与状态可并行。同一工具库目录的变更锁超时返回 state=waiting，按 retry_after_ms 继续等待，读回 status、verify、原 request_id 的 operation-status 或 agents diff 后，仅续接尚未生效的步骤。未知注册或安装先核对宿主实际状态，禁止盲重装。发现故障先核对实际加载包、已登记/已安装版本与主源最新 main 中的版本和内容摘要。用独立的只读快照执行 list、plan、verify，旧版已有修复时按既有更新授权恢复并复验。最新版仍失败时走 plugin-importer 的隔离修复流程。",
+    "live_service_or_user_install_tested": false,
+    "checks": "Offline regression coverage with temporary homes. See tests and repository verification for platform-specific limits."
+  },
   "candidate_0_3_9": {
     "scope": "Local source, original app-server connection in a disposable host profile. Earlier results are historical.",
     "version": "0.3.9",
-    "lhomedesk_versions": ["0.1.4", "0.1.5"],
+    "lhomedesk_versions": [
+      "0.1.4",
+      "0.1.5"
+    ],
     "temporary_git_registration_verified": true,
     "missing_service_reproduced": true,
     "same_thread_next_turn_tools": 9,
@@ -130,5 +139,50 @@
     },
     "validation_outcome": "all changed-component checks passed; full run retained one existing browser timing failure, same unchanged test passed separately",
     "frozen_runtime_and_manifest_hashes_matched": true
+  },
+  "multi_chat_background_release": {
+    "version": "0.3.10",
+    "repository_regression": {
+      "status": "affected_suites_passed_after_test_only_adapter_corrections",
+      "original_full": {
+        "total": 931,
+        "passed": 920,
+        "skipped": 9,
+        "failures": 1,
+        "errors": 1,
+        "seconds": 864.593
+      },
+      "test_adapter_recheck": {
+        "passed": true,
+        "tests": 64,
+        "failed": 0,
+        "errors": 0,
+        "skipped": 1,
+        "runtime_code_changed": false,
+        "scope": "Antigravity stream-JSON health and Blender quiet-wrapper affected tests; original private logs retained locally."
+      },
+      "production_code_changed_after_full": true,
+      "complete_suite_repeated_after_test_only_changes": false,
+      "inactive_authentication_fixture": true,
+      "nonactivating_native_window_state_fixture": true,
+      "focusing_legacy_fixture": false,
+      "followup": {
+        "tests": 15,
+        "passed": 15,
+        "scope": "Only synthetic test-data construction changed after the full run; all 12 generated negative inputs are byte-for-byte identical. Production code and security assertions unchanged."
+      },
+      "post_regression_remote_integration": {
+        "remote_commit": "a70c3026014bbb74ab0a482e895fdf4e62db9238",
+        "scope": "LHomeDesk resumable SSH uploads integrated with per-device concurrent waiting; candidate 0.1.10",
+        "tests": 122,
+        "failed": 0,
+        "errors": 0,
+        "skipped": 1,
+        "live_remote_write_performed": false
+      }
+    },
+    "runtime_skills_implicit_invocation_preserved": true,
+    "manual_approval_gates_added": 0,
+    "live_host_scope": "Preserve package-specific limitations and pending host acceptance below/above; repository tests do not prove every third-party GUI or live service."
   }
 }

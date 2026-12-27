@@ -1,9 +1,21 @@
 ---
 name: control-premiere
-description: Control Adobe premiere through the reviewed MCP and native panel for 项目、素材、序列、轨道、字幕、剪辑计划和导出；CEP 面板实验接入 Use for Premiere editing, project and sequence operations, invoking actions declared by installed CEP extensions, connection checks and explicitly requested setup.
+description: Open Premiere Pro in the background, check running windows and control Adobe premiere through the reviewed MCP and native panel for 项目、素材、序列、轨道、字幕、剪辑计划和导出；CEP 面板实验接入 Use for Premiere editing, project and sequence operations, invoking actions declared by installed CEP extensions, connection checks and explicitly requested setup.
 ---
 
 # Premiere Pro · 剪辑与导出控制
+
+## 打开 Premiere Pro
+
+用户要求打开 Premiere Pro 或已授权的应用内任务需要启动时，用 `premiere_open_app`，CLI 等价入口为 `python -B main.py open-app`。只读查找用 `premiere_app_status` 或 `python -B main.py app-status`。启动不需要提前安装面板。只检查安装、连接、目录或列工具时不启动应用。已运行时复用现有宿主，优先用本包文档或项目 API 核验目标，随后再操作并读回。
+
+Windows x64 下识别 Program Files/Adobe 标准版本目录，默认使用最新年份。启动依赖已启用并通过回执、目录和摘要核验的 windows-cowork 共享桌面入口。操作系统收到首次显示不激活请求，Adobe 可能自行激活或稍后建窗。工具不会通过前台抢焦点、最小化补救或重复启动来处理拒绝。已有进程、可见窗口、面板连接需要分别核实。若安装位置特殊，可用控制器查询已安装应用并核对具体版本。收到控制器拒绝、交互干扰或未知回执时停止派发，按返回阶段查状态。
+
+启动派发前会在当前用户的本地应用数据目录写入请求编号和待核验状态。有未决记录时，后续打开操作只读回当前状态并返回原记录。通过 `app-status` 查看 `pending_launch` 和实际进程或窗口。窗口后来出现时可通过原生面板核对并继续工作。记录不会因超时、宿主消失或换对话而自动清除。
+
+多对话可能共用同一个 Premiere Pro。本包按宿主串行派发业务工具，等待最多 8 秒。收到 `waiting` 表示请求尚未转发，按 `retry_after_ms` 等待，重新核对当前目标和权限后续接。收到未知写入回执先查原请求和实际结果。每个工具调用结束后都可能切换活动文档，跨多步操作仍须核实绑定。
+
+应用任务授权已涵盖必要的常规窗口操作、控件点击和后台会话，无需因切换工具再确认。控制优先用专用 API，其次用受支持的脚本，再用 windows-cowork，最后才用有可靠后台能力的 Windows 入口。拒绝、干扰和未知写入均停止派发并核对实际结果。保留 Adobe 既有权限模式、宿主认证和具体文件保护。
 
 ## 安装与连接
 

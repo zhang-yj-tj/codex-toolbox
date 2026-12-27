@@ -1,12 +1,14 @@
 """Conversation-owned windows; no foreground fallback and no hardware input API."""
 from pathlib import Path
-import hashlib,json,os,secrets,struct,subprocess,time,uuid
+import hashlib,json,os,secrets,struct,subprocess,threading,time,uuid
 from .state import State,home,digest
 from . import VERSION
 from .backend import Backend,BackendError,plain,stop_observed
 from .tk_preflight import check_shared_tk
 
 class Engine:
+ # Keep at least two stdio workers available for independent work and releases.
+ _wait_slots=threading.BoundedSemaphore(2)
  def __init__(self,folder=None,backend=None,state=None):
   self.home=Path(folder or home()).resolve();self.state=state or State(self.home);self.backend=backend or Backend(self.home);self.owner=uuid.uuid4().hex
  def health(self):return {'plugin':'windows-cowork','version':VERSION,**self.backend.health(),'plugin_confirmation_required':False,'note':'No plugin confirmation prompts; OS/host authentication and authorization still apply. Health does not prove installation/loading or app compatibility.'}
@@ -24,7 +26,31 @@ class Engine:
  def list_windows(self,session_id,session_key):
   session=self.session(session_id,session_key);result=self.backend.call(session,'list')
   return {'windows':self.state.discover(session_id,session_key,result['windows']),'interaction':result.get('interaction',{}),'mode':session['mode']}
- def claim_window(self,session_id,session_key,window_ref):return self.state.claim(session_id,session_key,window_ref)
+ def claim_window(self,session_id,session_key,window_ref,wait_ms=0):
+  if type(wait_ms)is not int or not 0<=wait_ms<=15000:raise ValueError('WAIT_MS_OUT_OF_RANGE')
+  if not wait_ms:return self.state.claim(session_id,session_key,window_ref)
+  if not self._wait_slots.acquire(blocking=False):
+   return {'state':'waiting','reason':'WAIT_SLOTS_BUSY','window_ref':window_ref,'retry_after_ms':500}
+  try:return self._wait_claim(session_id,session_key,window_ref,wait_ms)
+  finally:self._wait_slots.release()
+ def _wait_claim(self,session_id,session_key,window_ref,wait_ms):
+  deadline=time.monotonic()+wait_ms/1000
+  while True:
+   try:return self.state.claim(session_id,session_key,window_ref)
+   except ValueError as error:
+    reason=str(error).split(':')[0]
+    if reason not in ('WINDOW_BUSY','WINDOW_OPERATION_RUNNING'):raise
+    remaining=deadline-time.monotonic()
+    if remaining<=0:
+     return {'state':'waiting','reason':reason,'window_ref':window_ref,'retry_after_ms':500,
+             'notice':'Only lease acquisition is pending. Continue claim_window with this reference. If stale, list and verify the same target again.'}
+    time.sleep(min(.25,remaining))
+ def window_state(self,session_id,session_key,window_lease,request_id,action):
+  if action not in ('minimize','restore_background','send_to_back'):raise ValueError('INVALID_WINDOW_STATE')
+  session=self.session(session_id,session_key)
+  target=self.state.window(session_id,session_key,window_lease)
+  intent={'operation':'window_state','target':target['identity'],'action':action}
+  return self.perform(session_id,session_key,request_id,session,'window_state',intent,window_lease,target=target,action=action)
  def inspect_window(self,session_id,session_key,window_lease,backend='auto',max_nodes=150,request_elevation=False):
   if backend not in ('auto','uia','native','browser') or type(max_nodes)is not int or not 1<=max_nodes<=300 or type(request_elevation)is not bool:raise ValueError('INVALID_INSPECTION_OPTIONS')
   session=self.session(session_id,session_key);target=self.state.window(session_id,session_key,window_lease)
@@ -84,8 +110,15 @@ class Engine:
   session=self.session(session_id,session_key);target=self.state.window(session_id,session_key,window_lease)
   return self.perform(session_id,session_key,request_id,session,'close',{'operation':'close','target':target['identity']},window_lease,target=target,**({'request_elevation':True} if request_elevation else {}))
  def release_window(self,session_id,session_key,window_lease):return self.state.release(session_id,session_key,window_lease)
- def launch_app(self,session_id,session_key,request_id,executable,arguments=None,working_directory=None,independent_instance=False,browser_url=None):
+ def find_apps(self,query):
+  from .apps import find_apps
+  return find_apps(query)
+ def launch_app(self,session_id,session_key,request_id,executable=None,arguments=None,working_directory=None,independent_instance=False,browser_url=None,app_name=None):
   session=self.session(session_id,session_key)
+  if (executable is None)==(app_name is None):raise ValueError('EXACTLY_ONE_EXECUTABLE_OR_APP_NAME_REQUIRED')
+  if app_name is not None:
+   from .apps import resolve_app
+   executable=resolve_app(app_name)
   path=plain(executable)
   if not path.is_file() or path.suffix.lower()!='.exe' or str(path).startswith('\\\\'):raise ValueError('LOCAL_EXE_REQUIRED')
   if browser_url is not None:

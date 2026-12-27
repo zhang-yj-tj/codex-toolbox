@@ -20,3 +20,7 @@ SSH 目标缺少本机凭据或读取/准备操作收到明确账号拒绝时使
 Windows 短脚本继续使用 EncodedCommand，编码后超过 7500 个 UTF-16 代码单元时自动改用短启动命令和独立 SSH stdin 传输同一脚本。POSIX 脚本及独立读回按完整 UTF-8 字节数处理，超过 4096 字节时使用短启动命令接收 stdin，全部接收并校验结束标记后在同一 shell 中执行。该路径不创建远端脚本文件，脚本 stdin 已结束。工作目录进入失败时终止 POSIX 脚本。每个完整脚本含目录前缀最多 20 万字符，POSIX 脚本应为有效 UTF-8 文本且无 NUL，准备时检查。
 
 输出优先 UTF-8，兼容带 BOM 的 UTF-16 及旧 Windows 中文错误，返回实际采用的编码。`SSH_COMMAND_FAILED` 报告 SSH 命令传输失败的阶段及异常类型，参见 [运维错误回执](../manage-operations/SKILL.md)。超时/未知状态仍按原回执独立读取，原 operation_id 不重放。
+
+## 多聊天并行与占用续接
+
+各聊天可并行读取和准备计划。同一私有目录的写操作串行。apply_plan 返回 waiting 时按 retry_after_ms 等待，随后读回原 operation_status。snapshot_only 表示仍需继续协调，只有 prepared 且原计划、目标和基线仍一致才沿用原 operation_id 与 plan_hash 继续。running 或 unknown 先查实际目标和回执，禁止自动重发。

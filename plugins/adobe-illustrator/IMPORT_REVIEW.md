@@ -1,3 +1,11 @@
+# adobe-illustrator 0.3.0 宿主启动与共享调用审查
+
+按所有者本次要求，明确的打开应用请求及已授权任务所需的普通窗口操作直接执行。沿 plugin.json、Skill、mcp.json、main.py 到 host.py、controller.py 复核，校验管理器原生回执、启用配置、目录、完整包摘要及共享控制器入口，主机路径仅取 Illustrator 固定产品目录。平台拒绝、回执未知、窗口干扰不切换启动通道。启动前在本地原子保存无凭据的未决记录，只有明确拒绝或同一进程可见窗口读回成功才标为可续用。按宿主锁定业务工具请求，派发前超时可续接，已发送的未知操作禁止自动重放。窗口观察不取得操作租约，已有宿主仍按文档或项目目标重新核对。
+
+沿用此前列出的宿主权限、外传、文档保护及必要手势条件。新增人工审批 0，删除人工审批 0，修改审批 0，待决 ID：无。平台审批、控制器未安装或不可用、后台启动未验证属于实际外部与技术限制。签名面板、上游载荷和现有调用权限未修改。
+
+根 AGENTS.md 的静默启动、桌面共用及并发要求适用，分发模板 docs/templates/AGENTS.md 的应用启动、授权和资源等待规则同步复核。此次改动不写用户本机偏好。入口验证与待验边界见 VALIDATION.json。
+
 # adobe-illustrator 0.2.0：第三方 CEP 直接事件与原生脚本兜底
 
 本次按所有者明确要求接入 Illustrator 第三方 CEP 厂商事件；保留现有 JSX 工具及明确的 .aip app.sendScriptMessage 脚本兜底。本次只改市场源码和运行载荷，未执行 Adobe 安装、真实第三方插件业务操作或用户本机设置。vendor/source.zip、上游 commit 与 MIT 许可不变。实际补丁见 patches/vendor-direct.diff；运行 wheel 的源模块、RECORD、外部 requirements.lock 哈希、面板 dist 和 adapter/UPSTREAM 摘要已同步。

@@ -14,3 +14,7 @@ description: Read the owner router routing/system logs, policy rules, port forwa
 端口转发先读 dnat，明确公网端口、协议、内网地址/端口、接口及现有 rule_id，再 prepare_forward 展示精确 add/edit/delete 计划。用户已明确要求且预览在该范围内时 apply_plan，不额外总确认。删除/覆盖具体对象未获授权、存在歧义或影响超范围时，列影响并等待明确选择。平台权限与主机验证不绕过。
 
 保留稳定 operation_id/plan_hash。已运行、未知或完成的操作不重发；先 operation_status、重新读取 dnat 和业务连通性核验。真实 API 拒绝或读回不符要如实报告；测试通过不代表所有固件写入都验收。WireGuard 操作先核对 iKuai 与校园主机两端，不能因为业务旁路由有 SSH 就假定 WireGuard 终结在该设备。
+
+## 多聊天并行与占用续接
+
+各聊天可并行读取和准备计划。同一私有目录的写操作串行。apply_plan 返回 waiting 时按 retry_after_ms 等待，随后读回原 operation_status。snapshot_only 表示仍需继续协调，只有 prepared 且原计划、目标和基线仍一致才沿用原 operation_id 与 plan_hash 继续。running 或 unknown 先查实际目标和回执，禁止自动重发。

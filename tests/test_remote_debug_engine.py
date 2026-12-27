@@ -268,7 +268,15 @@ class EngineTests(unittest.TestCase):
         with self.assertRaisesRegex(entry.DebugError, '^CONNECTION_NOT_OWNED$'):
             self.call('connection_status', {'session': watch}, OTHER)
         self.assertFalse(self.worker.operations('close'))
-        self.connect('request1', thread=OTHER)
+        args = {'target': TARGET, 'mode': 'ssh', 'request_id': 'request1'}
+        waiting = self.call('connect', args, OTHER)
+        self.assertEqual(waiting['state'], 'waiting')
+        self.assertFalse(waiting['dispatched'])
+        self.assertEqual(len(self.prompts), 2)
+        self.call('disconnect', {'session': ssh})
+        self.assertEqual(self.call('connect', args, OTHER)['state'], 'waiting')
+        self.call('disconnect', {'session': watch})
+        self.assertEqual(self.call('connect', args, OTHER)['state'], 'connected')
         self.assertEqual(len(self.prompts), 3)
 
     def test_reject_mismatched_activation_bridge_and_injected_scope(self):
@@ -449,7 +457,7 @@ class EngineTests(unittest.TestCase):
         manager = ActivationManager(fetcher=fetch, clock=lambda: data['issued_at'])
         manager.activate()
         self.engine.activation = manager
-        first, second = self.connect(), self.connect(thread=OTHER)
+        first, second = self.connect(), self.connect(thread=OTHER, target='987654321')
         first_grant = self.engine.connections[first]['grant']
         other_grant = self.engine.connections[second]['grant']
         self.source.advance(IDLE_SECONDS - 10)
@@ -470,6 +478,29 @@ class EngineTests(unittest.TestCase):
         self.assertFalse(self.approvals.valid(first_grant))
         self.assertFalse(self.approvals.valid(other_grant))
         self.assertEqual({row['session'] for row in self.worker.operations('close')}, {first, second})
+
+    def test_two_engines_cannot_share_a_device_before_grant(self):
+        first = self.connect()
+        other = entry.Engine(Path(self.tmp.name), worker=FakeWorker(), activation=self.activation,
+                             bridge=self.bridge, approvals=self.approvals)
+        self.addCleanup(other.close)
+        args = {'target': TARGET, 'request_id': 'wait'}
+        request = {'name': 'connect', 'arguments': args, '_meta': {'threadId': OTHER}}
+        self.assertEqual(other.dispatch(request, None)['state'], 'waiting')
+        self.assertFalse(other.worker.operations('connect'))
+        cancelled = threading.Event()
+        cancelled.set()
+        with self.assertRaisesRegex(entry.DebugError, '^REQUEST_CANCELLED$'):
+            other.dispatch(request, None, cancelled)
+        self.call('disconnect', {'session': first})
+        def expired(prompt):
+            raise entry.ApprovalError('CHAT_APPROVAL_EXPIRED', 'expired while waiting')
+        with self.assertRaises(entry.ApprovalError) as error:
+            other.dispatch(request, expired)
+        self.assertEqual(error.exception.code, 'CHAT_APPROVAL_EXPIRED')
+        self.assertFalse(other.worker.operations('connect'))
+        self.assertFalse(other.devices)
+        self.assertEqual(other.dispatch(request, lambda prompt: True)['state'], 'connected')
 
     def test_connect_idempotence_and_request_conflict(self):
         original = self.connect()
@@ -499,7 +530,7 @@ class EngineTests(unittest.TestCase):
 
     def test_inactivity_closes_only_expired_owned_connections(self):
         first = self.connect(mode='watch')
-        alive = self.connect(thread=OTHER)
+        alive = self.connect(thread=OTHER, target='987654321')
         self.source.advance(IDLE_SECONDS - 1)
         self.source.message(OTHER)
         self.engine.sweep()

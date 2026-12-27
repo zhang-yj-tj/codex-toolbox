@@ -17,3 +17,7 @@ Windows 本地 MCP 与自动调用 Skill，接入所有者现有邮件中心和 
 默认数据位于当前用户 LOCALAPPDATA/CodexToolbox/robot-messages，升级保留会话与回执；ROBOT_MESSAGES_HOME可指定隔离目录。无参数为GUI，`main.py --home DIR status`只读本地认证状态，`main.py --home DIR call --input REQUEST.json`调用与MCP相同的命名工具，`main.py mcp`启动协议。附带SSO工作进程最多运行约10分钟，非开机或常驻服务。
 
 审查和逐项决定见 [IMPORT_REVIEW.md](IMPORT_REVIEW.md)；能力细节见 [接口与状态](skills/send-receive-messages/references/contracts.md)，验收边界见仓库 docs/robot-messages.md。未给实际邮箱或号码发测试消息，真实送达仍需所有者指定测试目标和内容。
+
+## 多聊天并行与占用续接
+
+多聊天可同时查询、准备消息及查看回执。发送与注销、替换登录会话共享发送锁。BUSY 时原聊天等待一秒后用原 operation_id 读 message_status，仍占用就继续等。仅 prepared 且摘要、账号与授权仍匹配才能继续同一发送。sending、unknown 和 sent 均不得自动重发。不要换 request_id。

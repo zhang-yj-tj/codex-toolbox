@@ -363,8 +363,8 @@ class EngineTests(unittest.TestCase):
    home=Path(tmp)/'uncreated';messages=[{'jsonrpc':'2.0','id':1,'method':'initialize','params':{'protocolVersion':'2025-11-25'}},{'jsonrpc':'2.0','id':2,'method':'tools/list'},{'jsonrpc':'2.0','id':3,'method':'tools/call','params':{'name':'health','arguments':{}}}]
    result=subprocess.run([sys.executable,'-B',str(PLUGIN/'main.py'),'--home',str(home),'--stdio'],input=('\n'.join(map(json.dumps,messages))+'\n').encode('utf-8'),capture_output=True,timeout=15,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
    self.assertEqual(result.returncode,0,result.stderr);self.assertFalse(home.exists());responses={r['id']:r for r in map(json.loads,result.stdout.splitlines())}
-   self.assertEqual(len(responses[2]['result']['tools']),15)
-   names={r['name'] for r in responses[2]['result']['tools']};self.assertTrue({'launch_app','claim_window','control'}<=names)
+   self.assertEqual(len(responses[2]['result']['tools']),17)
+   names={r['name'] for r in responses[2]['result']['tools']};self.assertTrue({'launch_app','find_apps','claim_window','control','window_state'}<=names)
    health=json.loads(responses[3]['result']['content'][0]['text']);self.assertFalse(health['physical_input_supported']);self.assertFalse(health['plugin_confirmation_required'])
  @unittest.skipUnless(os.name=='nt','Windows DPAPI')
  def test_real_dpapi_credential_roundtrip(self):

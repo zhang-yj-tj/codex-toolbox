@@ -45,3 +45,7 @@ Windows x64/Python3.12；SSH 依赖随包离线固定分发，仅显式 `main.py
 安装阶段运行 `main.py login` 或 MCP 的 `login` 检查需要认证的设备。缺私有清单或离线环境时提供对应配置步骤；已有凭据时只返回本机配置状态。后续 `CREDENTIAL_REQUIRED` 或读取/准备阶段明确 `AUTHENTICATION_FAILED` 绑定实际 SSH 设备并调用同一安全启动入口。重新认证由 `--reauthenticate` 或 MCP `reauthenticate=true` 显式指定设备，验证新凭据前保留旧记录。通过核对已安装、已启用及摘要匹配的 windows-cowork，启动 `background_ui.py --purpose login`，该入口只创建一个 BackgroundTk 根窗口，首次显示不激活、不置顶并保留任务栏。状态、错误与完成回执只含最少固定字段，凭据留在本机。真实窗口及登录状态分别验证。
 
 无受支持后台入口时提供手动 `main.py setup [--device ID]` 及具体限制。密码和私钥口令只在本机遮罩字段输入。普通状态查询、网络故障、SSH 主机身份拒绝、DPAPI_UNAVAILABLE 均不触发重新输入窗口。手动双击的管理窗口继续可用。
+
+## 多聊天并行与占用续接
+
+各聊天可并行读取和准备计划。同一私有目录的写操作串行。apply_plan 返回 waiting 时按 retry_after_ms 等待，随后读回原 operation_status。snapshot_only 表示仍需继续协调，只有 prepared 且原计划、目标和基线仍一致才沿用原 operation_id 与 plan_hash 继续。running 或 unknown 先查实际目标和回执，禁止自动重发。

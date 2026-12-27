@@ -1,3 +1,11 @@
+# adobe-animate 0.3.0 宿主启动与共享调用审查
+
+按所有者本次要求，明确的打开应用请求及已授权任务所需的普通窗口操作直接执行。沿 plugin.json、Skill、mcp.json、main.py 到 host.py、controller.py 复核，校验管理器原生回执、启用配置、目录、完整包摘要及共享控制器入口，主机路径仅取 Animate 固定产品目录。平台拒绝、回执未知、窗口干扰不切换启动通道。启动前在本地原子保存无凭据的未决记录，只有明确拒绝或同一进程可见窗口读回成功才标为可续用。按宿主锁定业务工具请求，派发前超时可续接，已发送的未知操作禁止自动重放。窗口观察不取得操作租约，已有宿主仍按文档或项目目标重新核对。
+
+沿用此前列出的宿主权限、外传、文档保护及必要手势条件。新增人工审批 0，删除人工审批 0，修改审批 0，待决 ID：无。平台审批、控制器未安装或不可用、后台启动未验证属于实际外部与技术限制。签名面板、上游载荷和现有调用权限未修改。
+
+根 AGENTS.md 的静默启动、桌面共用及并发要求适用，分发模板 docs/templates/AGENTS.md 的应用启动、授权和资源等待规则同步复核。此次改动不写用户本机偏好。入口验证与待验边界见 VALIDATION.json。
+
 # adobe-animate 0.2.0：第三方插件调用
 
 根据本次所有者明确要求，Animate 新增独立 CEP 原生扩展接口，原 JSFL 文档、时间轴与绘图继续使用原入口。CEP 面板调用 CSInterface.getExtensions、requestOpenExtension、APPLICATION CSEvent 的监听和发送；请求使用 cep-request-* 文件，经 fs.rename 原子认领为 cep-claim-* 后只执行一次，结果写入 cep-response-*。不被原 JSFL command-* 轮询消费，两个心跳各自保留。公开 SWF 回调和厂商本地 JSFL 命名函数用作独立后备。

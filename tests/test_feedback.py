@@ -68,6 +68,92 @@ class FakeGogs:
 
 
 class FeedbackTests(unittest.TestCase):
+    def test_patch_preserves_code_and_survives_missing_issue_authentication(self):
+        diff = "--- a/plugins/demo/main.py\n+++ b/plugins/demo/main.py\n@@ -1 +1 @@\n-return 0\n+return 1\n"
+        patch = {'base_commit': 'a'*40, 'candidate_version': '0.3.11',
+                 'validation': 'Fixture returned 1 after replay', 'diff': diff}
+        report = self.engine.draft({**REPORT, 'patch': patch}, CATALOG)
+        self.assertIn(diff, report['body'])
+        self.assertIn('0.3.11', report['body'])
+        self.engine.submit(report['id'])
+        with self.assertRaises(PermissionError), unittest.mock.patch.object(self.remote, 'status', side_effect=PermissionError):
+            self.engine.update(report['id'], {'patch': patch})
+        saved = self.engine.load(report['id'])['patch_draft']
+        self.assertEqual(saved['state'], 'not_submitted')
+        self.assertIn(diff, saved['body'])
+        self.assertEqual(self.remote.appends, 0)
+        self.remote.drop = True
+        result = self.engine.update(report['id'], {'patch': patch})
+        self.assertIn(diff, self.remote.issue['comments'][-1])
+        self.assertNotIn('patch_draft', result)
+        self.assertEqual(result['state'], 'open')
+        with unittest.mock.patch.object(self.remote, 'append', side_effect=lambda row:
+                self.remote.issue['comments'].append('PLUGIN-FEEDBACK-UPDATE: ' + row['update_digest'])):
+            partial = self.engine.update(report['id'], {'patch': {**patch, 'candidate_version': '0.3.13'}})
+            self.assertEqual(partial['state'], 'update_unknown')
+            self.assertIn('0.3.13', partial['patch_draft']['body'])
+        newer = {**patch, 'candidate_version': '0.3.12'}
+        duplicate = self.engine.draft({**REPORT, 'patch': newer}, CATALOG)
+        self.assertTrue(duplicate['duplicate'])
+        self.assertIn('0.3.12', duplicate['patch_draft']['body'])
+        self.assertIn(diff, duplicate['patch_draft']['body'])
+        self.assertEqual(self.remote.posts, 1)
+        for bad in ('+password=synthetic', '+Bearer synthetic', '+person@example.test'):
+            with self.assertRaises(ValueError):
+                self.engine.draft({**REPORT, 'patch': {**patch, 'diff': diff.replace('+return 1', bad)}}, CATALOG)
+        with self.assertRaises(ValueError):
+            self.engine.update(report['id'], {'patch': {**patch, 'diff': 'a fix is planned'}})
+
+    def test_public_patch_allows_only_credential_lookups_without_embedded_values(self):
+        header = "--- a/plugins/demo/login.py\n+++ b/plugins/demo/login.py\n@@ -1 +1,2 @@\n-    return None\n"
+        diff = header + '+    token = load_saved_credential()\n+    password = os.environ.get("SERVICE_LOGIN")\n'
+        detail = {'base_commit': 'b'*40, 'candidate_version': '0.3.11', 'validation': 'Isolated fixture', 'diff': diff}
+        report = self.engine.draft({**REPORT, 'patch': detail}, CATALOG)
+        self.assertIn(diff, report['body'])
+        self.engine.submit(report['id'])
+        self.assertIn(diff, self.remote.issue['body'])
+        updated = diff.replace('load_saved_credential()', 'os.environ["SERVICE_TOKEN"]').replace(
+            'os.environ.get("SERVICE_LOGIN")', 'os.getenv("SERVICE_LOGIN")')
+        self.engine.update(report['id'], {'patch': {**detail, 'diff': updated}})
+        self.assertIn(updated, self.remote.issue['comments'][-1])
+        # Construct synthetic rejection cases without embedding credential-shaped assignments in source.
+        def fixture_assignment(field, expression):
+            return field + ' = ' + expression
+
+        def fixture_literal(field, value):
+            return fixture_assignment(field, json.dumps(value))
+
+        fake_url = 'https://' + 'admin:private' + '@example.test/path?key=x'
+        fake_key_header = '-----BEGIN ' + 'PRIVATE KEY-----'
+        for source in (fixture_literal('token', 'sample-private-value'),
+                       fixture_literal('password', 'sample-saved-value'),
+                       fixture_literal('cookie', 'session-value'),
+                       fixture_literal('secret', 'saved-value'),
+                       fixture_assignment('password', 'os.environ.get("NAME", "insecure-default")'),
+                       fixture_assignment('token', 'load_saved_credential("unsafe-argument")'),
+                       fixture_assignment('password', 'os.getenv("NAME") # ' + 'password' + '=' + 'extra-value'),
+                       fixture_assignment('token', 'load_saved_credential(); other = "embedded-value"'),
+                       fixture_assignment('token', 'os.environ["NAME"] or "fallback-value"'),
+                       fixture_literal('path', fake_url),
+                       fixture_literal('text', fake_key_header), 'GIT binary patch'):
+            with self.subTest(source=source), self.assertRaises(ValueError):
+                feedback.patch_markdown({**detail, 'diff': header + '+    ' + source + '\n'})
+        with self.assertRaises(ValueError):
+            feedback.patch_markdown({**detail, 'diff': diff.replace('login.py', 'login.txt')})
+
+    def test_independent_report_locks_and_invalid_paths(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with feedback.lock(Path(folder), "a"*32):
+                with feedback.lock(Path(folder), "b"*32):
+                    self.assertTrue((Path(folder) / ("b"*32 + ".lock")).is_file())
+                with patch.object(feedback.time, "monotonic", side_effect=[0, 15]):
+                    with self.assertRaises(feedback.FeedbackBusy):
+                        with feedback.lock(Path(folder), "a"*32):
+                            self.fail("Same report dispatched twice")
+            with self.assertRaises(ValueError):
+                with feedback.lock(Path(folder), "../escape"):
+                    self.fail("Unexpected lock path")
+
     def test_closed_issue_supplement_reopens_and_invalidates_old_close_evidence(self):
         record=self.draft();self.engine.submit(record['id'])
         self.engine.prepare_close(record['id'],{'resolution':'fixture fixed','validation':'original replay passed','verification':PROOF})

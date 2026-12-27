@@ -45,6 +45,7 @@ def login_request(home,device=None,request_id=None,reauthenticate=False):
 def dispatch(home,name,args):
  if name=='login':return login_request(home,**args)
  from ownerops.operations import Ops
+ from ownerops.state import OperationBusy
  engine=Ops(home)
  mapping={'devices':engine.devices,'services':engine.services,'inspect_device':engine.inspect,'router_read':engine.router_read,'gateway_routes':engine.routes,'prepare_command':engine.prepare_command,'prepare_gateway':engine.prepare_gateway,'prepare_forward':engine.prepare_forward,'apply_plan':engine.apply,'operation_status':engine.operation_status}
  if name=='iframe_audit':
@@ -52,6 +53,8 @@ def dispatch(home,name,args):
   value=audit(engine.profile(),**args)
  elif name in mapping:
   try:value=mapping[name](**args)
+  except OperationBusy:
+   return {'state':'waiting','retry_after_ms':1000,'operation_id':args.get('operation_id'),'operation_status_required':True}
   except ValueError as error:
    missing=re.fullmatch(r'CREDENTIAL_REQUIRED: use masked setup for ([a-z][a-z0-9-]{0,63})',str(error))
    rejected=re.fullmatch(r'AUTHENTICATION_FAILED: saved credential retained; explicitly reauthenticate ([a-z][a-z0-9-]{0,63})',str(error))

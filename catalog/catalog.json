@@ -6,11 +6,11 @@
   "plugins": [
     {
       "id": "lhomedesk-debug",
-      "version": "0.1.9",
+      "version": "0.1.10",
       "title": "LHomeDesk 远程调试（实验版）",
       "description": "双激活入口内网优先、不可达时公网SSO，按当前聊天本人授权进行SSH调试或只读查看；三小时无真实消息自动断开。",
       "path": "plugins/lhomedesk-debug",
-      "sha256": "7ce7b59e4fa9f1b9acb2dc60ff796b9da579a2d46b5aeb61e1a59d7345fb26a0",
+      "sha256": "3675d784b2581fec3649577d94c59b2b1f5d49631dcc23a1c0674bcea6e1ce8c",
       "platforms": [
         "windows"
       ],
@@ -30,11 +30,11 @@
     },
     {
       "id": "git-publisher",
-      "version": "0.3.6",
+      "version": "0.3.7",
       "title": "我的 Git 发布器",
       "description": "独立GitHub/Gogs发布与仓库查重，Issue、PR、分支与Release；维护项目默认关闭独立CI自动触发，保留手动校验。",
       "path": "plugins/git-publisher",
-      "sha256": "014aec8f3bb7866dfacfd53f1a93f619d695ad08f29680579de044c7e92ad4c3",
+      "sha256": "23feaebf8468d89970a1032f7f07f3295d67a6a8ffbbaccf473073d71753ddf7",
       "platforms": [
         "windows"
       ],
@@ -42,11 +42,11 @@
     },
     {
       "id": "antigravity-bridge",
-      "version": "0.1.15",
+      "version": "0.1.16",
       "title": "反重力协作中枢",
       "description": "官方反重力CLI登录、消息与共享文件、插件管理、额度和防卡死；复用用户全信任交接授权，不重复审批；保留真实无头权限限制，使用范围由用户决定。",
       "path": "plugins/antigravity-bridge",
-      "sha256": "0fb7381dc60a4834a28f8138e096bf651fcb7316065c0f8b29ac124426aba7b6",
+      "sha256": "18259a95ade1d5141c71c6a72b81d120c8e10ad6e81ae088c50e733a05a73ef8",
       "platforms": [
         "windows"
       ],
@@ -54,11 +54,11 @@
     },
     {
       "id": "toolbox-manager",
-      "version": "0.3.9",
+      "version": "0.3.10",
       "title": "工具库管理器",
       "description": "查询、安装及更新Codex插件、可选反重力插件，管理AGENTS.md比较合并、显式应用及原文备份，区分原生登记和依赖就绪。",
       "path": "plugins/toolbox-manager",
-      "sha256": "c04ba0be5a4c8632101d0ecda8f3a0bc29054b91692f6e7383deb14162b52fed",
+      "sha256": "56fcc11b7a69e28ffd12a70538a5d497ef6d20685de5f2e738e366b498d94227",
       "platforms": [
         "windows",
         "linux",
@@ -68,11 +68,11 @@
     },
     {
       "id": "plugin-importer",
-      "version": "0.3.10",
+      "version": "0.3.11",
       "title": "插件导入与改造",
       "description": "审查导入及修复插件，每次检查并同步仓库AGENTS.md；复用Git发布器维护详细Issue，原场景验证后关闭。",
       "path": "plugins/plugin-importer",
-      "sha256": "2b457a4f4370611dbbbc85b90ea20ff357be9ac31b3083baa09c885600e77f9b",
+      "sha256": "063012028cb90d09948e98b30c17fe5aeb0162f0af8beffeb3be933bfa0b4b63",
       "platforms": [
         "windows",
         "linux",
@@ -156,11 +156,11 @@
     },
     {
       "id": "mifblender",
-      "version": "0.1.3",
+      "version": "0.1.4",
       "title": "MifBlender · Blender 参数控制",
       "description": "官方 MifBlender 1.5.5 原包接入：建模、材质、节点、动画和渲染；Windows x64/Python 3.12，独立环境，固定禁用生成式。",
       "path": "plugins/mifblender",
-      "sha256": "fdbeca1aa837e44a9fc33ccedf1214b38c483763b6e527f1d25b5205758db0eb",
+      "sha256": "9db9f732a6c16eedbf35523287e585821ef79dd7b0587f42ad84bff09ac5db53",
       "platforms": [
         "windows"
       ],
@@ -168,11 +168,11 @@
     },
     {
       "id": "adobe-photoshop",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "title": "Photoshop · 图像与图层控制（实验版）",
       "description": "图层、滤镜与导出，新增UXP插件公开命令直调及调用回执，保留动作兜底。",
       "path": "plugins/adobe-photoshop",
-      "sha256": "c1d585fdc43c2003e782c8be69c1d048eb03cb9b4b44f48a53d955fb8915154d",
+      "sha256": "5f30937151a39f1dd6ef4e65643dab88c4abd37c17b549bd743de1a97140d641",
       "platforms": [
         "windows"
       ],
@@ -180,11 +180,11 @@
     },
     {
       "id": "adobe-after-effects",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "title": "After Effects · 合成与动画控制（实验版）",
       "description": "合成、动画与渲染，独立签名CEP扩展直连，保留原Surehand权限和脚本工具。",
       "path": "plugins/adobe-after-effects",
-      "sha256": "9935b94c5a6f445c31b8cbdc4239e9c4e3e877669e1caf6c57d6803e10f27937",
+      "sha256": "c62ed7c30aee45194e27acd753424014d7dfa3f910cab4fb033fe69c38ba9c88",
       "platforms": [
         "windows"
       ],
@@ -192,11 +192,11 @@
     },
     {
       "id": "adobe-animate",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "title": "Animate · 时间轴与绘图控制（实验版）",
       "description": "时间轴、绘图与导出，CEP扩展协议直连及旧SWF、厂商JSFL兜底。",
       "path": "plugins/adobe-animate",
-      "sha256": "8388a9085c9f2cb2e28c4566afd84e18685e4086324bbe680d443617c9821778",
+      "sha256": "0043731356c01cf9f4a59804330ff8e3e7bcf7b4480a1289690903d9935df3c3",
       "platforms": [
         "windows"
       ],
@@ -204,11 +204,11 @@
     },
     {
       "id": "adobe-illustrator",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "title": "Illustrator · 矢量与画板控制（实验版）",
       "description": "矢量与画板编辑、导出，CEP扩展直接通信及原生插件脚本消息兜底。",
       "path": "plugins/adobe-illustrator",
-      "sha256": "adb25ba55c38d73343825d5a397552ed4424c65ae354bc7ddb7146365e53771d",
+      "sha256": "50105e1bb78d21906111af00bbe5a9986cc88fff898ac65f1a7dcd825f95cfe7",
       "platforms": [
         "windows"
       ],
@@ -216,11 +216,11 @@
     },
     {
       "id": "adobe-premiere",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "title": "Premiere Pro · 剪辑与导出控制（实验版）",
       "description": "剪辑、字幕与导出，支持CEP扩展发现和动作调用，保留预览及未知写入保护。",
       "path": "plugins/adobe-premiere",
-      "sha256": "9d1e80a71b87832196b11106facf6199f3defb3a9409f1eab9bac8219bc03deb",
+      "sha256": "770ff2a46490ba2bcaabf350fdb0b621772a20e9732d3d854554576a5246da13",
       "platforms": [
         "windows"
       ],
@@ -228,11 +228,11 @@
     },
     {
       "id": "owner-ops",
-      "version": "0.1.9",
+      "version": "0.1.10",
       "title": "我的运维工具箱（实验版）",
       "description": "个人设备与服务盘点、共享加密凭据、SSH 运维、原生分流监控/转发、双入口代理、SSO 及 iframe 维护。",
       "path": "plugins/owner-ops",
-      "sha256": "58dab460f36fe8514fa2664b42e40afb64125070a78d1dd686f7a241c2922b31",
+      "sha256": "8c1ed7cf7a8c70ca8e305f1d628ca8bcce45094a69aa0fed3385c60f8a1a0409",
       "platforms": [
         "windows"
       ],
@@ -240,11 +240,11 @@
     },
     {
       "id": "robot-messages",
-      "version": "0.1.5",
+      "version": "0.1.6",
       "title": "我的消息机器人",
       "description": "自建邮件附件与短信发送、消息查询、共享加密SSO登录及发送去重；公网按需认证。",
       "path": "plugins/robot-messages",
-      "sha256": "a8fe54486ac6d3db8133e76bd55f65e97fd981eacce14d420d1886cf41cf8af3",
+      "sha256": "52c0c16627499a9ecd2854222e4e6b350bfd7af120a1e1a17ad3a682a10d449a",
       "platforms": [
         "windows"
       ],
@@ -264,11 +264,11 @@
     },
     {
       "id": "windows-cowork",
-      "version": "0.2.6",
+      "version": "0.3.0",
       "title": "Windows 共用控制器（实验版）",
       "description": "多聊天窗口租约、后台控件与合作式 Tk 宿主；诊断管理员窗口权限，支持单次标准 UAC 原生操作，保留未知回执与前台保护。",
       "path": "plugins/windows-cowork",
-      "sha256": "51d6e5aa9c5c667e27df1883ec602e8eb3c0565ac8ac02485f15c2bae38d7997",
+      "sha256": "6c34b104eab0757d5ad56188e5feab68ced84b662f8782f0fed8cc176460f41e",
       "platforms": [
         "windows"
       ],

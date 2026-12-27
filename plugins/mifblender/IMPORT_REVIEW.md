@@ -78,3 +78,9 @@ Codex/OS 执行权限、Blender 本地令牌、Allow run_python 偏好及官方�
 - 尚未验证：真实 Blender 场景操作、所有版本/第三方插件、当前 Codex 会话已加载。不能把协议检查当成这些验收。
 
 静默转发专项复验：Windows 默认标准句柄继承会在新增静默创建选项时丢失输出或等待输入。现对转发型调用显式传递 stdin/stdout/stderr，保持原退出码；10项包装器专项通过，其中9次真实进程链使用合成子程序验证JSON输入输出、stderr、退出23及直接/venv隐藏状态，另验证真实文本工具的Unicode流和错误退出2。不将合成MCP入口子程序等同于实际Adobe/Blender业务验收。该未发布回归与修复记录见市场Issue #27；无新审批点，两份AGENTS的标准流保留规范持续适用。
+
+## 0.1.4 多聊天审查
+
+若任务需要打开 Blender，先查本聊天窗口和 bl_status。桥接未就绪且需要启动时，用 windows-cowork 的 find_apps 查明 Blender，再用 launch_app 的 app_name 或经核验路径在本聊天后台启动，读回窗口和 bl_status。已有任务占用时等待，禁止抢占用户活动窗口。共享同一工具库目录的进程按单次场景调用排队，find_tools 可并行。state=waiting 且 dispatched=false 时按 retry_after_ms 等待，自行读回场景后续接原调用。调用之间可能切换工程，临时设置恢复前须核对文件和当前值，涉及连续写操作时用受支持的单次批处理。写入结果未知时先查 bl_call_log 和实际场景。
+
+已检查运行入口、锁的获取与释放、Skill、manifest 和原验证记录。依照所有者本轮明确的并行与等待要求保留已有授权和人工断点，未增加人工确认。仓库根 AGENTS.md 的发布开发规则继续适用，分发模板 docs/templates/AGENTS.md 已同步多聊天续接与独立修复职责。保留上游原包和生成式关闭策略，启动调用已验证的 windows-cowork 能力。

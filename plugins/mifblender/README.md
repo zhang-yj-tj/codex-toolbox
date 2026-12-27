@@ -25,3 +25,7 @@ prepare 创建 `TOOLBOX_HOME/external/mifblender/版本-锁摘要/venv`（默认
 接入包、锁与 Skill 的更新仅发布到本 Gogs 市场。官方版本固定 1.5.5，不浮动更新；升级先审查新原包、依赖与断点，再更新版本和哈希。上游服务端/插件文件不是 MIT：见 [官方服务端许可](https://github.com/mifsopo1/MifBlender/blob/08e091d56db958c5fb9ffc8bffaa9ff2e7bfc936/src/mifblender_mcp/mcp-server/LICENSE)。Blender add-on 为 MIT，书籍为 CC BY-NC-ND 4.0。
 
 本目录 MIT 仅覆盖原创接入代码/Skill，不覆盖从官方 PyPI 获取的原包。市场不分发修改版服务端，不复制或修改上游 Skills、书籍。来源、官方 wheel 摘要与已审阅源码的逐文件比对见 UPSTREAM.json，断点处理见 IMPORT_REVIEW.md。
+
+## 多聊天并行与占用续接
+
+若任务需要打开 Blender，先查本聊天窗口和 bl_status。桥接未就绪且需要启动时，用 windows-cowork 的 find_apps 查明 Blender，再用 launch_app 的 app_name 或经核验路径在本聊天后台启动，读回窗口和 bl_status。已有任务占用时等待，禁止抢占用户活动窗口。共享同一工具库目录的进程按单次场景调用排队，find_tools 可并行。state=waiting 且 dispatched=false 时按 retry_after_ms 等待，自行读回场景后续接原调用。调用之间可能切换工程，临时设置恢复前须核对文件和当前值，涉及连续写操作时用受支持的单次批处理。写入结果未知时先查 bl_call_log 和实际场景。

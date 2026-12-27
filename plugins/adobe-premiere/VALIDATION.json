@@ -1,0 +1,69 @@
+{
+  "version": "0.3.0",
+  "plugin": "adobe-premiere",
+  "entrypoints": [
+    "main.py app-status",
+    "main.py open-app",
+    "premiere_app_status",
+    "premiere_open_app"
+  ],
+  "automated": "tests/test_adobe_launch.py",
+  "verified": [
+    "Windows installation discovery and read-only process check",
+    "LF-JSON initialize/list/call with unprepared profile",
+    "Synthetic bridge with UTF-8 routing and cross-process contention",
+    "Synthetic unknown launch persisted across independent CLI processes with no second dispatch",
+    "Mock shared-session controller delegation, running host reuse, refusal, unknown and PID readback"
+  ],
+  "controller": "Verified installed windows-cowork 0.2.5, real shared session and read-only list_windows, closed test session.",
+  "pending": [
+    "Live Adobe first display and taskbar behavior",
+    "Native Adobe panel readiness and document readback",
+    "Codex client tool loading and live cross-conversation concurrent Adobe edits"
+  ],
+  "multi_chat_background_release": {
+    "version": "0.3.0",
+    "repository_regression": {
+      "status": "affected_suites_passed_after_test_only_adapter_corrections",
+      "original_full": {
+        "total": 931,
+        "passed": 920,
+        "skipped": 9,
+        "failures": 1,
+        "errors": 1,
+        "seconds": 864.593
+      },
+      "test_adapter_recheck": {
+        "passed": true,
+        "tests": 64,
+        "failed": 0,
+        "errors": 0,
+        "skipped": 1,
+        "runtime_code_changed": false,
+        "scope": "Antigravity stream-JSON health and Blender quiet-wrapper affected tests; original private logs retained locally."
+      },
+      "production_code_changed_after_full": true,
+      "complete_suite_repeated_after_test_only_changes": false,
+      "inactive_authentication_fixture": true,
+      "nonactivating_native_window_state_fixture": true,
+      "focusing_legacy_fixture": false,
+      "followup": {
+        "tests": 15,
+        "passed": 15,
+        "scope": "Only synthetic test-data construction changed after the full run; all 12 generated negative inputs are byte-for-byte identical. Production code and security assertions unchanged."
+      },
+      "post_regression_remote_integration": {
+        "remote_commit": "a70c3026014bbb74ab0a482e895fdf4e62db9238",
+        "scope": "LHomeDesk resumable SSH uploads integrated with per-device concurrent waiting; candidate 0.1.10",
+        "tests": 122,
+        "failed": 0,
+        "errors": 0,
+        "skipped": 1,
+        "live_remote_write_performed": false
+      }
+    },
+    "runtime_skills_implicit_invocation_preserved": true,
+    "manual_approval_gates_added": 0,
+    "live_host_scope": "Preserve package-specific limitations and pending host acceptance below/above; repository tests do not prove every third-party GUI or live service."
+  }
+}

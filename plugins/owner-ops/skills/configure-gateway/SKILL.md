@@ -16,3 +16,7 @@ OPS-PUBLIC-SSO-01：公网 SSO 未明确时先询问；用户当前已明确，�
 每次维护 Web 服务都检查私有清单指定的 www→US 外壳→家中入口 iframe 链路。读取当前应用代码、反代与实际响应头，使用 iframe_audit 辅助检查父页 frame-src、子页 frame-ancestors、X-Frame-Options、重定向和 sandbox；登录态、Cookie、JS 跳出和实际导航还需浏览器验收。父页自己的 frame-ancestors 'none' 不阻止它嵌入子页，不能因此删掉外壳防护。
 
 用户已要求发现阻挡这条已确认链路时修复：在本次维护范围内修改对应应用/代理，允许清单中的具体 www 来源，协调冲突 XFO，保留其他 CSP、登录与 Cookie 安全属性。不设置全网通配 frame-ancestors，不清空整条 CSP、不关闭 SSO。涉及额外应用、未知父来源、超范围覆盖时先明确目标/影响。修复后检查真实返回头并在登录后的 iframe 中打开对应业务，不把 HTTP 200 或静态头检查当作内嵌验收成功。
+
+## 多聊天并行与占用续接
+
+各聊天可并行读取和准备计划。同一私有目录的写操作串行。apply_plan 返回 waiting 时按 retry_after_ms 等待，随后读回原 operation_status。snapshot_only 表示仍需继续协调，只有 prepared 且原计划、目标和基线仍一致才沿用原 operation_id 与 plan_hash 继续。running 或 unknown 先查实际目标和回执，禁止自动重发。

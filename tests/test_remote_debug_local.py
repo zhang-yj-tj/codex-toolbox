@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -29,6 +30,47 @@ class LocalSessionTests(unittest.TestCase):
         for rows in [[], [device, dict(device, target='987654321')], [dict(device, target='abc')]]:
             with self.assertRaisesRegex(RuntimeError, 'TARGET_NOT_UNIQUE'):
                 local.choose_device(rows, '示例')
+
+    def test_upload_waits_before_dispatch_and_disconnects_after_unknown_ack(self):
+        class FixtureEngine:
+            def __init__(self):
+                self.stopped = threading.Event()
+                self.requests = []
+
+            def dispatch(self, params, approval, local_thread):
+                self.requests.append((params, local_thread))
+                if params['name'] == 'list_devices':
+                    return {'devices': [{'name': 'fixture', 'target': '123456789'}]}
+                if params['name'] == 'connect':
+                    if len(self.requests) == 3:
+                        return {'state': 'waiting', 'retry_after_ms': 0, 'dispatched': False}
+                    return {'state': 'connected', 'session': 'owned'}
+                if params['name'] == 'disconnect':
+                    return {'state': 'closed'}
+                return {}
+
+            def close(self):
+                self.stopped.set()
+
+        engine = FixtureEngine()
+        artifact = ('synthetic.zip', b'fixture')
+        with patch.object(local, 'verify_host', return_value=('fixture-chat', 123)), \
+                patch.object(local, 'process_alive', return_value=True), patch.object(local, 'emit') as emit, \
+                patch('remotedebug.upload.source', return_value=artifact) as source, \
+                patch('remotedebug.upload.transfer', side_effect=RuntimeError('UPLOAD_INPUT_UNKNOWN')) as transfer:
+            with self.assertRaisesRegex(RuntimeError, '^UPLOAD_INPUT_UNKNOWN$'):
+                local.run_local(lambda home: engine, None, 'fixture', 'stable-request', str, Path(artifact[0]))
+        source.assert_called_once_with(Path(artifact[0]))
+        transfer.assert_called_once_with(unittest.mock.ANY, 'owned', artifact, emit)
+        self.assertEqual([row['name'] for row, thread in engine.requests],
+                         ['health', 'list_devices', 'connect', 'connect', 'disconnect'])
+        self.assertEqual(engine.requests[2], engine.requests[3])
+        self.assertEqual(engine.requests[2][0]['arguments'],
+                         {'target': '123456789', 'mode': 'ssh', 'request_id': 'stable-request'})
+        self.assertTrue(all(thread == 'fixture-chat' for row, thread in engine.requests))
+        self.assertEqual(engine.requests[-1][0]['arguments'], {'session': 'owned'})
+        self.assertEqual([row.args[0]['state'] for row in emit.call_args_list], ['waiting', 'connected', 'closed'])
+        self.assertTrue(engine.stopped.is_set())
 
     def test_missing_or_mismatched_session_never_opens_window(self):
         with patch.dict(os.environ, {'CODEX_THREAD_ID': '12345678-1234-1234-1234-123456789000',

@@ -43,18 +43,25 @@ def lock(home,*,allow_busy=False):
  home=Path(home);home.mkdir(parents=True,exist_ok=True)
  with (home/'operation.lock').open('a+b',buffering=0) as f:
   f.seek(0)
-  try:
-   if os.name=='nt':
-    import msvcrt
-    msvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1)
+  deadline=time.monotonic()+1
+  while True:
+   try:
+    if os.name=='nt':
+     import msvcrt
+     msvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1)
+    else:
+     import fcntl
+     fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+   except OSError as error:
+    if error.errno not in (errno.EACCES,errno.EAGAIN):raise
+    if allow_busy:
+     acquired=False
+     break
+    if time.monotonic()>=deadline:raise OperationBusy() from None
+    time.sleep(.05)
    else:
-    import fcntl
-    fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
-  except OSError as error:
-   if error.errno not in (errno.EACCES,errno.EAGAIN):raise
-   if not allow_busy:raise OperationBusy() from None
-   acquired=False
-  else:acquired=True
+    acquired=True
+    break
   if not acquired:
    # Only status queries opt in to a local snapshot on contention. The
    # unsuccessful acquisition must never unlock a different process's lock.

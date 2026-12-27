@@ -34,3 +34,7 @@ description: Inspect the owner private infrastructure inventory and route operat
 市场包只含代码，设备清单、凭据、操作日志与备份都在本机私有目录。`main.py prepare` 只在明确安装/更新请求后准备离线 SSH 环境；普通 MCP 启动不安装。默认双击 `main.py` 打开状态/设备管理窗口；本人可用 `main.py setup` 直接进入凭据设置。实际原生注册与当前会话工具加载分别验证。
 
 路由/端口转发使用 configure-network；成对代理及内嵌使用 configure-gateway；项目、进程、服务和部署使用 maintain-servers。参见插件根 IMPORT_REVIEW.md 的最终授权规则和验收边界。
+
+## 多聊天并行与占用续接
+
+各聊天可并行读取和准备计划。同一私有目录的写操作串行。apply_plan 返回 waiting 时按 retry_after_ms 等待，随后读回原 operation_status。snapshot_only 表示仍需继续协调，只有 prepared 且原计划、目标和基线仍一致才沿用原 operation_id 与 plan_hash 继续。running 或 unknown 先查实际目标和回执，禁止自动重发。

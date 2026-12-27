@@ -1174,7 +1174,12 @@ Runner.run=bounded
         self.assertEqual(result.returncode, 0, result.stderr)
         rows = [json.loads(line) for line in result.stdout.splitlines()]
         definitions = {tool['name']: tool for tool in rows[1]['result']['tools']}
-        self.assertEqual(len(definitions), 13)
+        self.assertEqual(len(definitions), 14)
+        self.assertEqual(len(rows[1]['result']['tools']), len(definitions))
+        wait = definitions['wait_for_availability']
+        self.assertTrue(wait['annotations']['readOnlyHint'])
+        self.assertEqual(wait['inputSchema']['properties']['wait_ms'],
+                         {'type': 'integer', 'minimum': 1, 'maximum': 15000})
         self.assertNotIn('route_task', definitions)
         self.assertNotIn('kind', definitions['create_task']['inputSchema']['properties'])
         self.assertIn('set_session_enabled', definitions)

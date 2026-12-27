@@ -240,3 +240,9 @@ manage-toolbox 的 agents/openai.yaml 明确设置 allow_implicit_invocation: tr
 本次仅发布源文件和市场更新，不改用户本机插件/配置。所有表项都有适用决定；无待决项，可依照既有部署和发布请求继续。
 
 自动 Git 刷新同时使用每进程 `GCM_INTERACTIVE=0` 和单次 `credential.interactive=false`，避免仅禁用终端提示后凭据助手仍打开 GUI；不修改用户全局 Git 配置、不删除登录。依据 [GCM 环境文档](https://github.com/git-ecosystem/git-credential-manager/blob/main/docs/environment.md) 与 [Git 配置文档](https://git-scm.com/docs/git-config)。
+
+## 0.3.10 多聊天审查
+
+查询版本、计划与状态可并行。同一工具库目录的变更锁超时返回 state=waiting，按 retry_after_ms 继续等待，读回 status、verify、原 request_id 的 operation-status 或 agents diff 后，仅续接尚未生效的步骤。未知注册或安装先核对宿主实际状态，禁止盲重装。发现故障先核对实际加载包、已登记/已安装版本与主源最新 main 中的版本和内容摘要。用独立的只读快照执行 list、plan、verify，旧版已有修复时按既有更新授权恢复并复验。最新版仍失败时走 plugin-importer 的隔离修复流程。
+
+已检查运行入口、锁的获取与释放、Skill、manifest 和原验证记录。依照所有者本轮明确的并行与等待要求保留已有授权和人工断点，未增加人工确认。仓库根 AGENTS.md 的发布开发规则继续适用，分发模板 docs/templates/AGENTS.md 已同步多聊天续接与独立修复职责。

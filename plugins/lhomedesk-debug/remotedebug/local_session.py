@@ -84,8 +84,13 @@ def run_local(engine_type, home, selection, request_id, error_code, upload_file=
     try:
         call({'name': 'health'})
         device = choose_device(call({'name': 'list_devices'})['devices'], selection)
-        connected = call({'name': 'connect', 'arguments': {'target': device['target'], 'mode': 'ssh',
-                          'request_id': request_id}})
+        while True:
+            connected = call({'name': 'connect', 'arguments': {'target': device['target'], 'mode': 'ssh',
+                              'request_id': request_id}})
+            if connected.get('state') != 'waiting':
+                break
+            emit({'event': 'connection', **connected})
+            engine.stopped.wait(connected['retry_after_ms'] / 1000)
         session = connected['session']
         emit({'event': 'connection', 'state': connected['state']})
         if upload_file is not None:

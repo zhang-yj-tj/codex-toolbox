@@ -1,3 +1,9 @@
+## 0.1.16：多聊天资源等待
+
+新增有界只读 wait_for_availability，按状态锁范围等待且不重放模型；说明 Codex 内部可多轮逻辑验证，反重力按用户约定做最终视觉验收，任务内精确能力由 Codex 核对授予。
+
+等待返回 available 只代表状态锁空闲，原动作仍须核对回执；不会自动重放未知结果。一次等待最多15秒，可继续续等。
+
 # antigravity-bridge 0.1.15
 
 官方登录状态查询超时会返回 `AUTH_STATUS_TIMEOUT`，账号状态保持未知。任务在排队前遇到这个问题时，`task_status.launch_preflight` 会标明发生阶段以及是否已派发。确认 `queued=false`、`task_started=false`、`retry_same_request=true` 后，可先查账号状态，再用原请求编号和相同参数继续。已排队、已运行、回执未知或已终止的请求沿用各自的读回与停止规则。

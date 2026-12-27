@@ -541,7 +541,7 @@ if __name__ == "__main__":
     except Exception as exc:
         message = str(exc) if isinstance(exc,ValueError) else "Setup/publish failed. Verify the Gogs destination, account and local runtime; no credential is printed."
         interaction=getattr(exc,'result',None)
-        if isinstance(interaction,dict) and interaction.get('state')=='authentication_required':
+        if isinstance(interaction,dict) and interaction.get('state') in ('authentication_required', 'waiting'):
             print(json.dumps({"ok":False,**interaction},ensure_ascii=False))
         else:
             print(json.dumps({"ok":False,"error":message}))

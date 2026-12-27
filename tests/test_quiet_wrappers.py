@@ -1,6 +1,7 @@
 from pathlib import Path
 import ast
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -99,21 +100,46 @@ class QuietWrapperTests(unittest.TestCase):
 
     def test_mifblender_mcp_preserves_environment_and_stdio(self):
         entry = load_entry("mifblender")
-        home = ROOT / "unused-test-home"
         verified = subprocess.CompletedProcess([], 0, stdout=entry.VERSION)
-        with patch.object(entry, "status", return_value={"prepared": True}), patch.object(
-            entry.subprocess, "run", return_value=verified
-        ) as run, patch.object(entry.subprocess, "call", return_value=4) as call:
-            self.assertEqual(entry.run_mcp(home), 4)
-            verify = run.call_args.kwargs
-            self.assert_venv_options(verify)
-            self.assertTrue(verify["capture_output"])
-            self.assertEqual(verify["timeout"], 20)
-            self.assertEqual(call.call_args.args[0],
-                             [str(entry.interpreter(home)), "-I", "-B", "-m", "mifblender_mcp"])
-            self.assert_venv_options(call.call_args.kwargs)
-            self.assertEqual(call.call_args.kwargs["env"], entry.child_env())
-            self.assert_stdio(call.call_args.kwargs)
+        request = b'{"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"mif_call"}}\n'
+        probe = """import json, os, sys
+raw = sys.stdin.buffer.readline()
+assert sys.stdin.buffer.read() == b''
+assert json.loads(raw)['params']['name'] == 'mif_call'
+print(json.dumps({'jsonrpc': '2.0', 'id': 17, 'result': {'generative': os.environ['MIF_GENERATIVE']}}), flush=True)
+print('fixture stderr', file=sys.stderr)
+raise SystemExit(4)
+"""
+        launch = subprocess.Popen
+
+        def start_probe(argv, **options):
+            self.assertEqual(argv, [str(entry.interpreter(home)), "-I", "-B", "-m", "mifblender_mcp"])
+            self.assert_venv_options(options)
+            self.assertEqual(options["env"], entry.child_env())
+            self.assertIs(options["stdin"], subprocess.PIPE)
+            self.assertIs(options["stdout"], subprocess.PIPE)
+            self.assertIs(options["stderr"], sys.stderr)
+            return launch([sys.executable, "-I", "-B", "-c", probe], **options)
+
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryFile(mode="w+b") as errors:
+            home = Path(directory)
+            with io.TextIOWrapper(io.BytesIO(request)) as source, io.TextIOWrapper(io.BytesIO()) as sink, \
+                    patch.object(sys, "stdin", source), patch.object(sys, "stdout", sink), patch.object(sys, "stderr", errors), \
+                    patch.object(entry, "status", return_value={"prepared": True}), \
+                    patch.object(entry.subprocess, "run", return_value=verified) as run, \
+                    patch.object(entry.subprocess, "Popen", side_effect=start_probe) as spawned:
+                self.assertEqual(entry.run_mcp(home), 4)
+                self.assertEqual(json.loads(sink.buffer.getvalue()),
+                                 {"jsonrpc": "2.0", "id": 17, "result": {"generative": "off"}})
+                errors.seek(0)
+                self.assertEqual(errors.read().strip(), b"fixture stderr")
+                spawned.assert_called_once()
+                run.assert_called_once()
+                verify = run.call_args.kwargs
+                self.assert_venv_options(verify)
+                self.assertTrue(verify["capture_output"])
+                self.assertEqual(verify["timeout"], 20)
+                self.assertEqual(verify["env"], entry.child_env())
 
     def test_owner_ops_reexec_preserves_arguments_environment_and_stdio(self):
         entry = load_entry("owner-ops")

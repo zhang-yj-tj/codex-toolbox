@@ -1,4 +1,33 @@
 {
+  "bridge-state-wait-and-final-visual": {
+    "version": "0.1.16",
+    "changes": "新增有界只读 wait_for_availability，按状态锁范围等待且不重放模型；说明 Codex 内部可多轮逻辑验证，反重力按用户约定做最终视觉验收，任务内精确能力由 Codex 核对授予。",
+    "targeted_tests": {
+      "tests": 5,
+      "passed": 5,
+      "seconds": 2.306,
+      "real_cross_process_locks": true,
+      "real_stdio": true
+    },
+    "wait_budget_ms": {
+      "minimum": 1,
+      "maximum": 15000
+    },
+    "waiting_never_executes_business": true,
+    "unknown_replay_guard_preserved": true,
+    "human_checkpoints": {
+      "added": 0,
+      "removed": 0,
+      "unresolved": 0
+    },
+    "root_agents_review": "update concurrency and source-reconciliation guidance",
+    "distributable_agents_review": "update tool order, queue continuation and final visual review",
+    "live_model_or_quota_called": false,
+    "limits": [
+      "Available means state lock acquisition only, not model/network-operation completion.",
+      "Full release and installation evidence is reported separately."
+    ]
+  },
   "release_0_1_13": {
     "version": "0.1.13",
     "issues": [
@@ -548,5 +577,50 @@
     "same_fsynced_temp_replace_retry_budget_seconds": 0.8,
     "actual_worker_forced_overlap_passes": 5,
     "original_full_failure_unique_cause_proven": false
+  },
+  "multi_chat_background_release": {
+    "version": "0.1.16",
+    "repository_regression": {
+      "status": "affected_suites_passed_after_test_only_adapter_corrections",
+      "original_full": {
+        "total": 931,
+        "passed": 920,
+        "skipped": 9,
+        "failures": 1,
+        "errors": 1,
+        "seconds": 864.593
+      },
+      "test_adapter_recheck": {
+        "passed": true,
+        "tests": 64,
+        "failed": 0,
+        "errors": 0,
+        "skipped": 1,
+        "runtime_code_changed": false,
+        "scope": "Antigravity stream-JSON health and Blender quiet-wrapper affected tests; original private logs retained locally."
+      },
+      "production_code_changed_after_full": true,
+      "complete_suite_repeated_after_test_only_changes": false,
+      "inactive_authentication_fixture": true,
+      "nonactivating_native_window_state_fixture": true,
+      "focusing_legacy_fixture": false,
+      "followup": {
+        "tests": 15,
+        "passed": 15,
+        "scope": "Only synthetic test-data construction changed after the full run; all 12 generated negative inputs are byte-for-byte identical. Production code and security assertions unchanged."
+      },
+      "post_regression_remote_integration": {
+        "remote_commit": "a70c3026014bbb74ab0a482e895fdf4e62db9238",
+        "scope": "LHomeDesk resumable SSH uploads integrated with per-device concurrent waiting; candidate 0.1.10",
+        "tests": 122,
+        "failed": 0,
+        "errors": 0,
+        "skipped": 1,
+        "live_remote_write_performed": false
+      }
+    },
+    "runtime_skills_implicit_invocation_preserved": true,
+    "manual_approval_gates_added": 0,
+    "live_host_scope": "Preserve package-specific limitations and pending host acceptance below/above; repository tests do not prove every third-party GUI or live service."
   }
 }

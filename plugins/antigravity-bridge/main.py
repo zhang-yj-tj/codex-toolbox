@@ -27,6 +27,7 @@ def tools():
               'observation': text, 'commands': strings, 'mcp_tools': strings}
     return [
         tool('health', 'Read local bridge/CLI availability without login prompts or model calls.', read=True),
+        tool('wait_for_availability', 'Wait up to 15 seconds for this bridge state lock or an original task state lock. Does not call a model or replay a turn; lock availability is not task completion. Continue waiting then inspect the original task.', {'task_id':text,'wait_ms':{'type':'integer','minimum':1,'maximum':15000}},read=True),
         tool('account_status', 'Read official agy login status, without exposing the account email or cached credentials.', read=True),
         tool('setup', 'On explicit installation/setup: create the shared folder and check official authentication. Reuse an existing login or show the nonactivating login interface.', {'shared_dir': text, 'request_id': text}),
         tool('login', 'Reuse confirmed official authentication or show the nonactivating login interface; only the user clicking Login starts official OAuth. Never request a password/token in chat.', {'request_id': text}),
@@ -59,6 +60,8 @@ def validate(name, args):
             raise ValueError('Use bounded nonempty text')
         if field['type'] == 'boolean' and type(value) is not bool:
             raise ValueError('Use boolean values')
+        if field['type'] == 'integer' and (type(value) is not int or not field.get('minimum',1)<=value<=field.get('maximum',15000)):
+            raise ValueError('Use a bounded integer')
         if field['type'] == 'array' and (not isinstance(value, list) or len(value) > 200 or any(not isinstance(v, str) or not v or len(v) > (16384 if key=='commands' else 4000) for v in value)):
             raise ValueError('Use a bounded list of paths/names')
         if 'enum' in field and value not in field['enum']:
@@ -110,6 +113,9 @@ def open_window(home, start_login=False, *, account=None, request_id=None):
 
 def dispatch(home, name, args):
     validate(name, args)
+    if name == 'wait_for_availability':
+        from bridge.state import wait_available
+        return wait_available(home,**args)
     engine = Engine(home)
     if name == 'health':
         return {'plugin': 'antigravity-bridge', 'version': VERSION, 'cli_available': bool(engine.runner.command),

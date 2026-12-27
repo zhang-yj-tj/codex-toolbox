@@ -1,11 +1,11 @@
 ---
 name: control-windows
-description: Use for Windows desktop-app GUI tasks, including opening apps, inspecting windows, typing and clicking controls. Prefer this owner's controller over generic Computer Use when no reliable app-specific adapter applies. Conversation-owned taskbar windows, background input and concurrent sessions; no physical input or foreground fallback.
+description: Use for opening Windows apps, minimizing, restoring behind other windows, sending to back, background GUI controls and concurrent window leases. Prefer app plugins and reliable code first, then windows-cowork before generic Windows control. No physical input or foreground fallback.
 ---
 
 # Windows 共用控制
 
-桌面 GUI 任务默认主动使用，不必等用户强调“后台”或“多聊天”。Adobe、Blender等可靠业务专用插件能完成时优先专用接口，网页界面优先用户的 isolated-browser；不要因为内置 Computer Use 更容易发现就跳过本插件。一次选一个合适入口，能完成就不重复调用其他控制器。
+优先使用匹配的业务专用插件，其次用直接代码、CLI、PowerShell 或 HTTP 接口。写 TXT 等纯文件任务直接用代码。确需桌面 GUI、打开应用或最小化、后台恢复窗口时，优先用 windows-cowork，默认 Windows Computer Use 只作最后兜底。网页界面优先 isolated-browser。上一种方式已完成就读回结果，写入回执不明先查证，禁止换通道重发。
 
 用户提到应用并要求操作，已授权本任务所需的查看、截图、控件输入与操作及必要启动，不另问“是否允许控制”。为任务新开的本聊天窗口，其启动和常规使用无需逐次审批；允许任务内生成、保存新产物，以及安全关闭不含用户未保存内容的自有窗口。授权仍限于任务；不因新窗口自动获得任务外发送、付费、修改/删除既有资料或丢弃未保存工作的许可。已明确授权的具体操作直接执行；OS/UAC、宿主强制权限仍按真实要求处理。
 
@@ -20,12 +20,18 @@ description: Use for Windows desktop-app GUI tasks, including opening apps, insp
 1. 首次先 `health`。`prepare_session` → `new_session` 得到本聊天独有的 session_id/key，保留在当前任务上下文；不读其他聊天凭据，不从全局“最近会话”接管。使用持续 stdio MCP，ticket 只能由生成它的进程使用。`prepare_session` 失败可读取脱敏诊断 `error`、`stage`、`ticket_outcome` 和 `check_state_access`（含义参见 [README](../../README.md)）。旧版 0.2.3 直接 Engine 调用可能报 `sqlite3.OperationalError: attempt to write a readonly database`。`automatic_retry=false`，`unknown`、`created` 或没有回执时停止重发。确认 `not_created` 后，若任务已经获授权且宿主允许，可以请求实际 broker 持久状态目录必要的最小访问权限，或经正常审批在原 Windows 用户上下文运行同一已验证入口。保持共享 broker 和租约。`new_session` 的 `DPAPI_UNAVAILABLE` 需要独立核实失败事务已回滚、未创建 session/窗口，再考虑经宿主批准的新独立会话，禁止跨进程使用旧票据。详细恢复路径见[受限环境](references/installed-entry.md#受限环境和恢复)。
 2. **默认 `mode=shared`**：新开普通桌面窗口，显示在当前任务栏，不请求激活、不置顶，将新进程自己的窗口降到其他窗口后面。不设置永久 NOACTIVATE，不改变用户正常点击激活。任务栏可能按应用合并图标；工具窗口/无主界面/启动器未产生普通窗口时如实报告，不能把 `taskbar_eligible` 当作已亲眼看到图标。
 3. 仅用户明确选择隔离桌面时用 `mode=private`。这类窗口不在当前任务栏中；不能为扩大可控范围静默改为 private。不是 VM、独立账户或文件隔离，现有窗口不能搬过去。无桌面切换工具。
-4. `launch_app` 启动用户任务所需的已安装本地 exe；必要启动已包含在任务授权内，不要求用户再说一次“打开”。已运行应用先附加明确目标；只有查证应用支持独立实例及其启动参数时才用 `independent_instance=true`，不能猜参数或任由单实例转发到用户窗口。成功后 `list_windows` 核对实际进程、窗口、任务栏资格和启动观察。
-5. `list_windows` 选择任务目标 → `claim_window` 得到独占租约。多个聊天/服务器进程共享同一当前用户 broker，窗口及其所有者对话框组只能一个聊天占有。不抢别的聊天窗口，不修改全局当前窗口。
+4. 先看已运行窗口。需要打开时用 `find_apps(query)` 查 Windows App Paths，核对路径，给 `launch_app` 传唯一完整 `app_name` 或已核验的本地 `executable`，二选一。沿用已验证的首次非激活入口，可能主动激活或转发的应用优先业务接口。已有实例只在已查证独立参数后传 `independent_instance=true`。读回进程、窗口和干扰标志，按 PID、进程起始信息和应用身份核对本次目标。
+5. `list_windows` 选择目标 → `claim_window(wait_ms=10000)`。各聊天独立持有窗口组，冲突时先处理无关资源。若返回 `state=waiting`，按 `retry_after_ms` 主动续调认领直到释放、任务取消或出现具体阻塞。引用失效须重新列举、核对同一目标。获得租约后重新检查状态再继续。只等待资源，不重试业务动作，不用其他入口抢占。用完及时 `release_window`。
 6. `inspect_window` 取得短期 snapshot_id/element_id，只用返回的 `patterns` 操作。shared 下普通 Edit/RichEdit/WinForms Edit 与标准按钮支持后台消息；**UIA provider 可能自行聚焦，shared 下其纯 UIA 写入会被技术性拒绝**，`provider_patterns` 仅说明上游能力，不代表可写。用专用应用接口完成，必要时说明兼容性限制；不偷偷改模式。
 7. 写入用稳定 request_id。重复同一请求读取原回执，不换 ID 重发 unknown。已出现干扰、超时或结果不明时停止该窗口的写入，核对回执/控件/文件；不能用重复点击尝试“修好”。completed 仅表示 provider 返回，仍需读回真实业务效果。不得自动换成真实鼠标、键盘、剪贴板、SetFocus 或抢前台。
 8. 检查一旦出现 `stopped`、`possible_interference` 或 `desktop_changed`，停止该窗口操作并释放租约，不自动重新认领。只对仍可操作的自有窗口调用 `screenshot`，用本地看图能力实际查看。若中心单色或返回 `uniform_or_unavailable_do_not_claim_visual_verification`，不能依据截图回执判断页面状态。空白、不支持、最小化截图如实说明，不恢复或激活窗口来截图。
 9. 结束时保留用户文件；只有任务明确允许关闭时 `close_window`，随后核对窗口/保存对话框，不能强杀或丢弃未保存内容。`release_window` 不关软件，`close_session` 不终止进程或删除产物。释放 private 会话前必须处理其剩余窗口，必要时沿用本聊天凭据恢复会话。
+
+## 最小化与后台操作
+
+对已租用且在任务范围内的普通后台主窗口调用 `window_state`，传入稳定 `request_id` 和 `action`。`minimize` 最小化，`restore_background` 从最小化后台恢复并置于其他应用后方，`send_to_back` 保持当前最小化状态并沉底。核对 `state`、`result.minimized`、`result.behind_applications` 和 `interaction`，随后重新检查控件。用户当前前台窗口组、置顶或模态目标不能这样调度。
+
+最小化时先用专用接口、代码或 `inspect_window(backend="native")` 和支持的控件动作，再读回结果。截图、浏览器或自绘界面需要可见窗口时，仅在任务需要且操作尚未派发时按上述方式后台恢复。完成后如有必要恢复原最小化状态。已出现干扰、未知回执或目标变化时停止，不发补偿操作。
 
 ## 独立的后台 Edge 或 Chrome
 

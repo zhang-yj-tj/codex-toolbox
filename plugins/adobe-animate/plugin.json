@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "adobe-animate",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "时间轴、绘图与导出，CEP扩展协议直连及旧SWF、厂商JSFL兜底。",
   "author": {
     "name": "zhang-yj"

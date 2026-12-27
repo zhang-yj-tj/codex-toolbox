@@ -56,6 +56,7 @@ public static partial class CoWorkNative {
  [DllImport("kernel32.dll",CharSet=CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr process,uint flags,StringBuilder value,ref int size);
  [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern bool CreateProcess(string app,StringBuilder command,IntPtr pa,IntPtr ta,bool inherit,uint flags,IntPtr env,string cwd,ref STARTUPINFO startup,out PROCESSINFO info);
  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window,IntPtr after,int x,int y,int width,int height,uint flags);
+ [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr window,int command);
  [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr window,uint command);
  static JavaScriptSerializer serializer=new JavaScriptSerializer {MaxJsonLength=2*1024*1024,RecursionLimit=40};
  static Dictionary<string,object> D(params object[] args){var d=new Dictionary<string,object>();for(int i=0;i<args.Length;i+=2)d[(string)args[i]]=args[i+1];return d;}
@@ -311,6 +312,67 @@ public static partial class CoWorkNative {
   }while(windows.Count==0&&DateTime.UtcNow<deadline);
   return D("pid",p.pid,"process_start",start,"started",true,"windows",windows,"window_not_yet_verified",windows.Count==0,"startup_no_activate_requested",true,"taskbar_notice","Normal eligible windows remain on the current taskbar in shared mode; private desktops do not. Applications can ignore startup flags or create windows later.");
  }
+ static bool BehindApplications(IntPtr target){
+  // Shell wallpaper and hidden worker windows can follow HWND_BOTTOM.
+  bool found=false,behind=true;
+  EnumDesktopWindows(GetThreadDesktop(GetCurrentThreadId()),delegate(IntPtr other,IntPtr unused){
+   if(other==target)found=true;
+   else if(found&&IsWindowVisible(other)&&!IsIconic(other)&&GetAncestor(other,3)!=target){
+    string cls=Name(other,true);
+    if(cls!="Progman"&&cls!="WorkerW"&&cls!="Shell_TrayWnd"&&cls!="Shell_SecondaryTrayWnd"){
+     behind=false;
+     return false;
+    }
+   }
+   return true;
+  },IntPtr.Zero);
+  return found&&behind;
+ }
+ static Dictionary<string,object> WindowState(Dictionary<string,object> args,IntPtr target){
+  string action=S(args,"action");
+  if(action!="minimize"&&action!="restore_background"&&action!="send_to_back")
+   throw new NativeFailure("INVALID_WINDOW_STATE");
+  BeforeWrite(args,target);
+  if(!IsWindowVisible(target)||!IsWindowEnabled(target)||GetWindow(target,4)!=IntPtr.Zero||GetAncestor(target,3)!=target)
+   throw new NativeFailure("WINDOW_STATE_REQUIRES_ENABLED_ROOT");
+  if((GetWindowLong(target,-20)&8)!=0)throw new NativeFailure("WINDOW_TOPMOST_UNSUPPORTED");
+  bool wasMinimized=IsIconic(target);
+  bool minimize=action=="minimize";
+  if(action=="restore_background"&&!wasMinimized)throw new NativeFailure("WINDOW_NOT_MINIMIZED");
+  bool dispatched=false;
+  try{
+   if(minimize!=wasMinimized&&action!="send_to_back"){
+    WriteGuard(target,S(args,"mode"));
+    // SW_SHOWMINNOACTIVE (7) / SW_SHOWNOACTIVATE (4). Never use SW_RESTORE or focus restoration.
+    if(!ShowWindowAsync(target,minimize?7:4))throw new NativeFailure("WINDOW_SHOW_NOT_QUEUED");
+    dispatched=true;
+    var timer=System.Diagnostics.Stopwatch.StartNew();
+    while(IsIconic(target)!=minimize&&timer.ElapsedMilliseconds<2000)Thread.Sleep(25);
+    if(IsIconic(target)!=minimize)throw new NativeFailure("WINDOW_STATE_UNVERIFIED",true);
+   }
+   if(!minimize){
+    BeforeWrite(args,target);
+    // HWND_BOTTOM, NOSIZE | NOMOVE | NOACTIVATE | NOOWNERZORDER | ASYNCWINDOWPOS.
+    WriteGuard(target,S(args,"mode"));
+    if(!SetWindowPos(target,new IntPtr(1),0,0,0,0,0x4213))throw new NativeFailure("WINDOW_LOWER_FAILED");
+    dispatched=true;
+    var timer=System.Diagnostics.Stopwatch.StartNew();
+    while(!BehindApplications(target)&&timer.ElapsedMilliseconds<1200)Thread.Sleep(25);
+   }
+   if(Target(args)!=target||!IsWindowVisible(target))throw new NativeFailure("WINDOW_CHANGED",dispatched);
+   WriteGuard(target,S(args,"mode"));
+   bool iconic=IsIconic(target),bottom=BehindApplications(target);
+   if(iconic!=(action=="send_to_back"?wasMinimized:minimize)||(!minimize&&!bottom))
+    throw new NativeFailure("WINDOW_STATE_UNVERIFIED",dispatched);
+   return D("action",action,"was_minimized",wasMinimized,"minimized",iconic,"behind_applications",bottom,"dispatched",dispatched);
+  }catch(NativeFailure error){
+   if(dispatched)throw new NativeFailure(error.Message,true,error.Details);
+   throw;
+  }catch(Exception){
+   if(dispatched)throw new NativeFailure("WINDOW_STATE_UNVERIFIED",true);
+   throw;
+  }
+ }
  static object Execute(Dictionary<string,object> args,IntPtr desktop){
   string op=S(args,"op");
   if(op=="list"){
@@ -323,6 +385,7 @@ public static partial class CoWorkNative {
   }
   if(op=="launch")return Launch(args);
   var target=Target(args);
+  if(op=="window_state")return WindowState(args,target);
   if(op=="validate"){if(S(args,"write")=="yes")BeforeWrite(args,target);return Info(target);}
   if(op=="snapshot")return elevatedServer!=IntPtr.Zero?ElevatedSnapshot(args,target):Snapshot(args,target);
   if(op=="capture")return Capture(args,target);
@@ -345,7 +408,7 @@ public static partial class CoWorkNative {
    if(name.Length==0||name.Length>64||name.IndexOfAny(new char[]{'\\','/','\0'})>=0||name.Equals("Winlogon",StringComparison.OrdinalIgnoreCase))throw new InvalidOperationException("DESKTOP_NOT_ALLOWED");
    if(S(args,"mode")=="private"&&!System.Text.RegularExpressions.Regex.IsMatch(name,"^cw_[a-f0-9]{32}$"))throw new InvalidOperationException("PRIVATE_DESKTOP_NOT_OWNED");
    desktop=OpenDesktop(name,0,false,0xC3);if(desktop==IntPtr.Zero||!SetThreadDesktop(desktop))throw new InvalidOperationException("DESKTOP_UNAVAILABLE");
-   mutation=S(args,"op")=="action"||S(args,"op")=="close"||S(args,"op")=="launch";
+   mutation=S(args,"op")=="action"||S(args,"op")=="close"||S(args,"op")=="launch"||S(args,"op")=="window_state";
    if(S(args,"op")=="action"||S(args,"op")=="close"){
     if(elevated||S(args,"request_elevation").Equals("true",StringComparison.OrdinalIgnoreCase))Remaining(Convert.ToInt64(args["dispatch_deadline"]));
     var target=Target(args);var access=CheckMutationTarget(args,target);

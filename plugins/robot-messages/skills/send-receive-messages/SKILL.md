@@ -30,3 +30,7 @@ list_sms 支持 limit、phone、contains，一次GET直接读取后台维护的�
 MSG-SMS-QUERY-01的旧查询副作用已随服务改造消失，0.1.1删除旧警告并把list_sms标为只读；不新增查询审批。短信查询、发送预检与SSO统一使用GET /api/sms，避免流量尚未首次采集时的503阻塞短信操作。此规则要求当前新版后台接口；不要用同样JSON字段推断旧服务也没有副作用。
 
 list_emails 读取邮件中心缓存及附件元信息，不标记已读、不删除、不开启自动同步/清理设置。service_status 为邮件健康或短信后台历史的可读状态；短信状态只返回计数和更新时间，不展开私人正文，也不证明CPE在线或刚完成收取。message_status 是本机操作回执，不能混为服务器送达状态。详细契约与检查范围见 [接口与状态](references/contracts.md)。
+
+## 多聊天并行与占用续接
+
+多聊天可同时查询、准备消息及查看回执。发送与注销、替换登录会话共享发送锁。BUSY 时原聊天等待一秒后用原 operation_id 读 message_status，仍占用就继续等。仅 prepared 且摘要、账号与授权仍匹配才能继续同一发送。sending、unknown 和 sent 均不得自动重发。不要换 request_id。

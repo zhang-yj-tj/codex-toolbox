@@ -291,13 +291,19 @@ def activate_cep_panel(source,item):
                 "native_client_config_changed":False}
 
 
-def run_mcp(home):
-    if not status(home)["prepared"]: raise ValueError("Adobe runtime is not prepared or has changed; run main.py prepare after an installation request")
+def run_mcp(home, *, broker=False):
+    if broker:
+        import host
+        if not status(home)["prepared"]:
+            return host.serve(descriptor()["id"])
+    elif not status(home)["prepared"]: raise ValueError("Adobe runtime is not prepared or has changed; run main.py prepare after an installation request")
     item=descriptor();base=runtime(home)
     command=([str(base/"venv/Scripts/python.exe"),"-I","-X","utf8","-B","-m",item["entry"],"--embedded"]
              if item["kind"]=="python" else [node(json.loads((base/"ready.json").read_text(encoding="utf-8")).get("node")),str(base/"package"/item["entry"])])
     data=Path(home)/"data"/item["id"];data.mkdir(parents=True,exist_ok=True)
     process_options=venv_process_options() if item["kind"]=="python" else {"creationflags":NO_WINDOW}
+    if broker:
+        return host.serve(item["id"], command, cwd=data, env=child_env(home), stderr=sys.stderr, **process_options)
     return subprocess.call(command,cwd=data,env=child_env(home),
                            stdin=sys.stdin,stdout=sys.stdout,stderr=sys.stderr,**process_options)
 
@@ -331,6 +337,8 @@ def gui(home):
         root.after(100,poll)
     frame=ttk.Frame(root);frame.pack(pady=8)
     actions=[("检查状态",status),("准备隔离运行环境",prepare),("安装或载入所选面板",panel)]
+    from host import invoke
+    actions.append(("打开应用",lambda _:invoke(descriptor()["id"], True)))
     if descriptor().get("companion_panels"):
         actions.append(("安装所选附加面板",companion))
     for label,function in actions:
@@ -341,10 +349,15 @@ def gui(home):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--home",type=Path,default=default_home())
-    parser.add_argument("action",nargs="?",choices=["status","prepare","panel","companion","mcp"])
+    parser.add_argument("action",nargs="?",choices=["status","prepare","panel","companion","mcp","open-app","app-status"])
     args=parser.parse_args()
     if args.action is None:return gui(args.home)
-    if args.action=="mcp":return run_mcp(args.home)
+    if args.action=="mcp":return run_mcp(args.home, broker=True)
+    if args.action in ("open-app", "app-status"):
+        from host import invoke
+        result = invoke(descriptor()["id"], args.action=="open-app")
+        print(json.dumps(result, ensure_ascii=False))
+        return 0 if result["state"] in ("window_observed","process_running","not_observed") else 1
     print(json.dumps({"ok":True,"result":{"status":status,"prepare":prepare,"panel":panel,"companion":companion}[args.action](args.home)},ensure_ascii=False))
     return 0
 

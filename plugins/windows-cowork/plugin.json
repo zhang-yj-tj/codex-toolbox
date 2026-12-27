@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "windows-cowork",
-  "version": "0.2.6",
-  "description": "Windows 桌面 GUI 默认控制入口，提供任务栏窗口、聊天隔离、后台控件和截图。支持独立 Edge 和 Chrome 任务窗口的网页点击与视口截图、同用户管理员窗口的单次原生控件提升和自有 Tk 8.6 后台窗口。已授权任务及新窗口常规操作无重复审批，不抢前台或真实输入。",
+  "version": "0.3.0",
+  "description": "Windows 后台窗口控制。查找和启动本机应用，最小化、后台恢复或沉底窗口，按聊天租用窗口组并等待释放。支持后台原生控件、独立 Edge/Chrome 页面、截图、同用户管理员单次原生操作和协作式 Tk 窗口。",
   "author": {
     "name": "zhang-yj"
   },
@@ -13,7 +13,7 @@
       "requires_local_executor": true,
       "interface": {
         "displayName": "Windows 共用控制器（实验版）",
-        "shortDescription": "任务栏窗口、聊天隔离与后台控件控制",
+        "shortDescription": "打开应用、最小化、后台恢复和控件操作，多聊天按窗口等待",
         "developerName": "zhang-yj",
         "category": "Productivity",
         "capabilities": [

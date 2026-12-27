@@ -22,6 +22,29 @@ spec.loader.exec_module(entry)
 
 
 class MifBlenderTests(unittest.TestCase):
+    def test_scene_busy_never_dispatches_and_next_call_reuses_bridge(self):
+        import io
+        child_code = """import sys,json
+for raw in sys.stdin.buffer:
+    req=json.loads(raw)
+    print(json.dumps(dict(jsonrpc='2.0',id=req['id'],result={'upstream': True})),flush=True)
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            def run(name):
+                raw = json.dumps(dict(jsonrpc="2.0", id=42, method="tools/call", params={"name": name})).encode() + b"\n"
+                sink = io.BytesIO()
+                with subprocess.Popen([sys.executable, "-B", "-c", child_code], stdin=subprocess.PIPE,
+                                      stdout=subprocess.PIPE, **entry.venv_process_options()) as child:
+                    self.assertEqual(entry.relay(directory, child, io.BytesIO(raw), sink), 0)
+                return json.loads(sink.getvalue())["result"]
+            with entry.acquire(directory, "scene"):
+                self.assertTrue(run("find_tools")["upstream"])
+                result = run("mif_call")
+                waiting = json.loads(result["content"][0]["text"])
+                self.assertFalse(waiting["dispatched"])
+                self.assertEqual(waiting["state"], "waiting")
+            self.assertTrue(run("mif_call")["upstream"])
+
     def test_generation_off_cannot_be_reenabled_by_inherited_environment(self):
         with fixture_env({"MIF_GENERATIVE": "on", "MIF_ALLOW_GENERATIVE": "1",
                                      "MIF_PREVIEW_BACKENDS": "web", "PYTHONPATH": "untrusted"}):

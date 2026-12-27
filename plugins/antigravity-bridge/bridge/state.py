@@ -100,6 +100,24 @@ def lock(home, name='operation', timeout=0):
                 fcntl.flock(stream, fcntl.LOCK_UN)
 
 
+def wait_available(home,task_id=None,wait_ms=1000):
+    """Probe state serialization only; this does not mean a model turn ended."""
+    if type(wait_ms) is not int or not 1<=wait_ms<=15000:
+        raise ValueError('wait_ms must be an integer from 1 to 15000')
+    if task_id is not None and (not isinstance(task_id,str) or not re.fullmatch('[a-f0-9]{32}',task_id)):
+        raise ValueError('Use the original task identifier')
+    name='state-'+task_id if task_id else 'operation'
+    scope='task_state_lock' if task_id else 'bridge_state_lock'
+    try:
+        with lock(home,name,timeout=wait_ms/1000):
+            return {'state':'available','available':True,'scope':scope,'task_started':False,
+                    'turn_completion_verified':False,'next_action':'read_original_task_status_before_resuming'}
+    except ValueError as error:
+        if not str(error).startswith('BUSY:'):raise
+        return {'state':'waiting','available':False,'scope':scope,'retry_after_ms':500,
+                'task_started':False,'turn_completion_verified':False,'next_action':'wait_again_then_read_original_task_status'}
+
+
 class Store:
     def __init__(self, home=None):
         self.home = plain_path(home or default_home())

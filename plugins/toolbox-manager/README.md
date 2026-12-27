@@ -22,3 +22,7 @@ if status["state"] == "missing" and repair_requested_by_user:
 # toolbox-manager 0.3.4：后台命令静默启动
 
 Codex/Git 子进程在 Windows 从创建时隐藏控制台；自动刷新禁止凭据助手交互，仍复用有效已存凭据。缺少认证时报告错误，不弹出网页登录。
+
+## 多聊天并行与占用续接
+
+查询版本、计划与状态可并行。同一工具库目录的变更锁超时返回 state=waiting，按 retry_after_ms 继续等待，读回 status、verify、原 request_id 的 operation-status 或 agents diff 后，仅续接尚未生效的步骤。未知注册或安装先核对宿主实际状态，禁止盲重装。发现故障先核对实际加载包、已登记/已安装版本与主源最新 main 中的版本和内容摘要。用独立的只读快照执行 list、plan、verify，旧版已有修复时按既有更新授权恢复并复验。最新版仍失败时走 plugin-importer 的隔离修复流程。
