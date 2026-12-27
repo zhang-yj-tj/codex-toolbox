@@ -438,6 +438,7 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     assert.equal(diagnostic.links.same_origin,6);
     assert.equal(diagnostic.links.review_path,6);
     assert.equal(diagnostic.links.extra_keys,1);
+    assert.deepEqual(diagnostic.extra_key_shapes,[{key:'?',form:'letters',length:6,repetitions:1,groups:1}]);
     assert.equal(diagnostic.links.exact_keys,5);
     assert.equal(diagnostic.bindings.frame_courseid.different,1);
     assert.equal(diagnostic.bindings.outer_courseid.match,6);
@@ -497,6 +498,25 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     assert.equal(refused.diagnostics.bindings.outer_cpi.different,1);
     assert.deepEqual(refused.diagnostics.value_shapes.id,{unsupported:1,empty:1,over_limit:1,safe_text:1});
     assert.doesNotMatch(JSON.stringify(refused.diagnostics),/private|hidden-account|acct-2|C01|Python|https:|循环作业/);
+    const unknown=review+'&secret9=privateValue&secret9=secondValue&%5F=nonceValue&%E9%9A%90=secretValue'+
+      '&=emptyName&editPrivate=secretValue&enc=signatureValue&__proto__=privateValue';
+    await workFrame.setContent('<ul>'+nativeRow(30,unknown,'Python 1班')+nativeRow(31,unknown,'Python 2班')+'</ul>');
+    const redacted=(await bridge.inspect(page,context,'teacher')).frames[1];
+    const details=redacted.assignment_list.diagnostics;
+    assert.deepEqual(redacted.assignment_list.rows,[]);
+    assert.equal(details.links.extra_keys,2);
+    assert.equal(details.links.exact_keys,0);
+    assert.equal(details.extra_key_groups_omitted,0);
+    assert.deepEqual(details.extra_key_shapes,[
+      {key:'?',form:'alphanumeric',length:7,repetitions:2,groups:2},
+      {key:'?',form:'separators',length:1,repetitions:1,groups:2},
+      {key:'?',form:'non_ascii',length:1,repetitions:1,groups:2},
+      {key:'?',form:'empty',length:0,repetitions:1,groups:2},
+      {key:'?',form:'letters',length:11,repetitions:1,groups:2},
+      {key:'enc',form:'letters',length:3,repetitions:1,groups:2},
+      {key:'?',form:'identifier',length:9,repetitions:1,groups:2},
+    ]);
+    assert.doesNotMatch(JSON.stringify([details,redacted.assignment_structure]),/secret9|privateValue|secondValue|nonceValue|secretValue|editPrivate|signatureValue|__proto__|隐/);
     await context.pages().find(p=>p.url()===review).close();
     await page.goto('https://passport2.chaoxing.com/login');
     await assert.rejects(bridge.inspect(page,context,'student'),e => e.code === 'LOGIN_REQUIRED');

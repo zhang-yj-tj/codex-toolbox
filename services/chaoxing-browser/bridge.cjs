@@ -410,7 +410,7 @@ function teacherWorkList(page,frame) {
 }
 // Template diagnostics only. Never return raw DOM, event code, attribute values,
 // query values, form contents, assignment text or student data in this field.
-function assignmentStructure() {
+function assignmentStructure(publicFields) {
   const visible = el => el.getClientRects().length && getComputedStyle(el).visibility === 'visible' &&
     (!el.checkVisibility || el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}));
   const label = el => (el.innerText || '').trim();
@@ -434,7 +434,7 @@ function assignmentStructure() {
         const url=new URL(href,location.href);
         const path=url.pathname.split('/').slice(0,9).map(s=>
           /^(?:mooc2-ans|work|library|list|review|view|mark|review-work|view-work)?$/i.test(s)?s:'*').join('/');
-        info.link=url.origin===location.origin ? {path,keys:names(url.searchParams.keys())} : 'other';
+        info.link=url.origin===location.origin ? {path,keys:[...url.searchParams.keys()].filter(k=>publicFields.includes(k)).slice(0,8)} : 'other';
       } catch { info.link='invalid'; }
     }
     return info;
@@ -501,6 +501,32 @@ function readAssignmentDOM() {
   return JSON.stringify({source:location.href,rows,current,pages:current ? [...new Set(pages)] : [],stages});
 }
 const reviewKeys=['courseid','clazzid','id','cpi','evaluation','from','v','prePageNum'];
+// Diagnostic labels only. Never merge these names into the navigation keys.
+const publicReviewFields=[...reviewKeys,'key','courseId','clazzId','classId','workId','answerId','enc','t','pageHeader','hideHead','perspectiveType'];
+function countExtraFields(params,diagnostics) {
+  const counts=new Map();
+  for (const name of params.keys()) {
+    if (!reviewKeys.includes(name)) counts.set(name,(counts.get(name)||0)+1);
+  }
+  if (counts.size) diagnostics.links.extra_keys++;
+  for (const [name,repetitions] of counts) {
+    const key=publicReviewFields.includes(name) ? name : '?';
+    let form='other';
+    if (!name) form='empty';
+    else if (/^\d+$/.test(name)) form='digits';
+    else if (/^[A-Za-z]+$/.test(name)) form='letters';
+    else if (/^[A-Za-z0-9]+$/.test(name)) form='alphanumeric';
+    else if (/^[-_.]+$/.test(name)) form='separators';
+    else if (/^[A-Za-z0-9_.-]+$/.test(name)) form='identifier';
+    else if (/[^\x00-\x7f]/.test(name)) form='non_ascii';
+    const bucket=diagnostics.extra_key_shapes.find(b=>b.key===key && b.form===form &&
+      b.length===name.length && b.repetitions===repetitions);
+    if (bucket) bucket.groups++;
+    else if (diagnostics.extra_key_shapes.length<16) {
+      diagnostics.extra_key_shapes.push({key,form,length:name.length,repetitions,groups:1});
+    } else diagnostics.extra_key_groups_omitted++;
+  }
+}
 function assignmentLink(source,outer,href,diagnostics) {
   let url;
   try { url=new URL(href); } catch { return false; }
@@ -525,7 +551,7 @@ function assignmentLink(source,outer,href,diagnostics) {
   }
   if (diagnostics) {
     for (const [key,pass] of Object.entries(checks)) diagnostics.links[key]=(diagnostics.links[key]||0)+Number(pass);
-    if ([...params.keys()].some(key=>!reviewKeys.includes(key))) diagnostics.links.extra_keys++;
+    countExtraFields(params,diagnostics);
     for (const key of reviewKeys) {
       const all=params.getAll(key),value=all[0];
       const kind=!all.length ? 'missing' : all.length>1 ? 'duplicate' : !value ? 'empty' :
@@ -545,7 +571,8 @@ async function assignmentList(page,frame) {
   const {stages,...evidence}=raw;
   const list_id=hash([page_id,identity,outer.href,evidence]);
   const diagnostics={dom:stages,account_bound:!!identity,outer_same_origin:outer.origin===source.origin,
-    outer_teacher_path:outer.pathname==='/mooc2-ans/mycourse/tch',links:{parsed:0,extra_keys:0},bindings:{},value_shapes:{}};
+    outer_teacher_path:outer.pathname==='/mooc2-ans/mycourse/tch',links:{parsed:0,extra_keys:0},bindings:{},value_shapes:{},
+    extra_key_shapes:[],extra_key_groups_omitted:0};
   const rows=raw.rows.filter(row=>assignmentLink(source,outer,row.href,diagnostics) && identity)
     .map(row=>{
       const params=new URL(row.href).searchParams;
@@ -771,7 +798,7 @@ async function inspectOnce(page, context, role) {
     }, {index, role}), value=>value.index===index && ['links','images','rows','controls','actions'].every(k=>Array.isArray(value[k])));
     data.url = frame.url();
     if (role === 'teacher' && teacherWorkList(page,frame)) {
-      data.assignment_structure = readers.frameData(await frame.evaluate(assignmentStructure),
+      data.assignment_structure = readers.frameData(await frame.evaluate(assignmentStructure,publicReviewFields),
         value=>Array.isArray(value.nodes) && Array.isArray(value.review));
       data.assignment_list = (await assignmentList(page,frame)).summary;
     }
