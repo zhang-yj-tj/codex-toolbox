@@ -468,6 +468,10 @@ function assignmentStructure(publicFields) {
   return JSON.stringify({...result,nodes:[...elements.values()]});
 }
 function readAssignmentDOM() {
+  // Match names in the teacher list only. Do not read form values or transport
+  // control identifiers. Slot numbers refer to this row's in-memory query order.
+  const controls=new Set([...document.querySelectorAll('input,select')].flatMap(el=>[el.name,el.id]).filter(Boolean));
+  const controlSlots=[];
   const visible=el=>el.getClientRects().length && getComputedStyle(el).visibility==='visible' &&
     (!el.checkVisibility || el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}));
   const rows=[],stages={identified:0,visible:0,content:0,any_review:0,last_div_review:0,unique_review:0,
@@ -488,6 +492,15 @@ function readAssignmentDOM() {
     const [title,classes]=(row.innerText||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
     if (!title || !classes) continue;
     stages.title_and_classes++;
+    const matched=[];
+    try {
+      let slot=0;
+      for (const name of new URL(links[0].href).searchParams.keys()) {
+        if (controls.has(name)) matched.push(slot);
+        slot++;
+      }
+    } catch { /* The normal URL validator rejects invalid links. */ }
+    controlSlots.push(matched);
     rows.push({title,classes:classes.split(/[,，、]/).map(v=>v.trim()).filter(Boolean),href:links[0].href});
   }
   const pagers=[...document.querySelectorAll('div.pageDiv > ul')].filter(visible);
@@ -498,14 +511,17 @@ function readAssignmentDOM() {
   const current=active.length===1 ? number(active[0]) : null;
   const pages=enabled.map(number).filter(n=>n && n!==current);
   if (current && !pages.includes(current+1) && enabled.filter(el=>el.matches('.xl-nextPage')).length===1) pages.push(current+1);
-  return JSON.stringify({source:location.href,rows,current,pages:current ? [...new Set(pages)] : [],stages});
+  return JSON.stringify({source:location.href,rows,current,pages:current ? [...new Set(pages)] : [],stages,controlSlots});
 }
 const reviewKeys=['courseid','clazzid','id','cpi','evaluation','from','v','prePageNum'];
 // Diagnostic labels only. Never merge these names into the navigation keys.
-const publicReviewFields=[...reviewKeys,'key','courseId','clazzId','classId','workId','answerId','enc','t','pageHeader','hideHead','perspectiveType'];
-function countExtraFields(params,diagnostics) {
+const publicReviewFields=[...reviewKeys,'key','courseId','clazzId','classId','workId','answerId','enc','t','pageHeader','hideHead','perspectiveType','newMooc'];
+function countExtraFields(params,diagnostics,source,outer,slots) {
   const counts=new Map();
+  const controlNames=new Set(),positions=new Set(slots);
+  let index=0;
   for (const name of params.keys()) {
+    if (positions.has(index++)) controlNames.add(name);
     if (!reviewKeys.includes(name)) counts.set(name,(counts.get(name)||0)+1);
   }
   if (counts.size) diagnostics.links.extra_keys++;
@@ -519,15 +535,24 @@ function countExtraFields(params,diagnostics) {
     else if (/^[-_.]+$/.test(name)) form='separators';
     else if (/^[A-Za-z0-9_.-]+$/.test(name)) form='identifier';
     else if (/[^\x00-\x7f]/.test(name)) form='non_ascii';
-    const bucket=diagnostics.extra_key_shapes.find(b=>b.key===key && b.form===form &&
+    let bucket=diagnostics.extra_key_shapes.find(b=>b.key===key && b.form===form &&
       b.length===name.length && b.repetitions===repetitions);
     if (bucket) bucket.groups++;
     else if (diagnostics.extra_key_shapes.length<16) {
-      diagnostics.extra_key_shapes.push({key,form,length:name.length,repetitions,groups:1});
-    } else diagnostics.extra_key_groups_omitted++;
+      bucket={key,form,length:name.length,repetitions,groups:1};
+      diagnostics.extra_key_shapes.push(bucket);
+    } else {
+      diagnostics.extra_key_groups_omitted++;
+      continue;
+    }
+    for (const [origin,set] of [['frame_query',source.searchParams],['outer_query',outer.searchParams],['control',controlNames]]) {
+      if (!name || !set.has(name)) continue;
+      const sources=bucket.sources ||= {};
+      sources[origin]=(sources[origin]||0)+1;
+    }
   }
 }
-function assignmentLink(source,outer,href,diagnostics) {
+function assignmentLink(source,outer,href,diagnostics,slots) {
   let url;
   try { url=new URL(href); } catch { return false; }
   const params=url.searchParams;
@@ -551,7 +576,7 @@ function assignmentLink(source,outer,href,diagnostics) {
   }
   if (diagnostics) {
     for (const [key,pass] of Object.entries(checks)) diagnostics.links[key]=(diagnostics.links[key]||0)+Number(pass);
-    countExtraFields(params,diagnostics);
+    countExtraFields(params,diagnostics,source,outer,slots);
     for (const key of reviewKeys) {
       const all=params.getAll(key),value=all[0];
       const kind=!all.length ? 'missing' : all.length>1 ? 'duplicate' : !value ? 'empty' :
@@ -568,12 +593,12 @@ async function assignmentList(page,frame) {
   const source=new URL(frame.url()),outer=new URL(page.url());
   if (raw.source!==source.href) throw new BridgeError('PAGE_NOT_READY','Work list changed while reading');
   const page_id=await readers.pageId(page), identity=await session(page.context(),page);
-  const {stages,...evidence}=raw;
+  const {stages,controlSlots,...evidence}=raw;
   const list_id=hash([page_id,identity,outer.href,evidence]);
   const diagnostics={dom:stages,account_bound:!!identity,outer_same_origin:outer.origin===source.origin,
     outer_teacher_path:outer.pathname==='/mooc2-ans/mycourse/tch',links:{parsed:0,extra_keys:0},bindings:{},value_shapes:{},
     extra_key_shapes:[],extra_key_groups_omitted:0};
-  const rows=raw.rows.filter(row=>assignmentLink(source,outer,row.href,diagnostics) && identity)
+  const rows=raw.rows.filter((row,index)=>assignmentLink(source,outer,row.href,diagnostics,controlSlots[index]) && identity)
     .map(row=>{
       const params=new URL(row.href).searchParams;
       const key=[params.get('id'),params.get('clazzid')];

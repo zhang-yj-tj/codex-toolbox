@@ -517,6 +517,24 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
       {key:'?',form:'identifier',length:9,repetitions:1,groups:2},
     ]);
     assert.doesNotMatch(JSON.stringify([details,redacted.assignment_structure]),/secret9|privateValue|secondValue|nonceValue|secretValue|editPrivate|signatureValue|__proto__|隐/);
+    const observed=review+'&hiddenShape=maskedOne&opaqueX=maskedTwo&opaqueX=maskedThree&newMooc=maskedFour&perspectiveType=';
+    await workFrame.evaluate(()=>history.replaceState(null,'',location.href+'&hiddenShape=sourceOnly'));
+    await page.evaluate(()=>history.replaceState(null,'',location.href+'&opaqueX=outerOnly&perspectiveType='));
+    await workFrame.setContent('<ul>'+nativeRow(32,observed,'Python 1班')+nativeRow(33,observed,'Python 2班')+'</ul>');
+    const beforeOrigins=(await bridge.inspect(page,context,'teacher')).frames[1].assignment_list.list_id;
+    await workFrame.evaluate(()=>document.body.insertAdjacentHTML('beforeend',
+      '<input type="hidden" name="hiddenShape" value="controlSecret"><select hidden id="opaqueX"></select>'));
+    const linked=(await bridge.inspect(page,context,'teacher')).frames[1];
+    assert.equal(linked.assignment_list.list_id,beforeOrigins);
+    assert.deepEqual(linked.assignment_list.rows,[]);
+    assert.deepEqual(linked.assignment_list.diagnostics.extra_key_shapes,[
+      {key:'?',form:'letters',length:11,repetitions:1,groups:2,sources:{frame_query:2,control:2}},
+      {key:'?',form:'letters',length:7,repetitions:2,groups:2,sources:{outer_query:2,control:2}},
+      {key:'newMooc',form:'letters',length:7,repetitions:1,groups:2},
+      {key:'perspectiveType',form:'letters',length:15,repetitions:1,groups:2,sources:{outer_query:2}}
+    ]);
+    assert.doesNotMatch(JSON.stringify([linked.assignment_list.diagnostics,linked.assignment_structure]),
+      /hiddenShape|opaqueX|masked|controlSecret|sourceOnly|outerOnly/);
     await context.pages().find(p=>p.url()===review).close();
     await page.goto('https://passport2.chaoxing.com/login');
     await assert.rejects(bridge.inspect(page,context,'student'),e => e.code === 'LOGIN_REQUIRED');
