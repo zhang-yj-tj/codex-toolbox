@@ -29,6 +29,19 @@ class ActivityError(RuntimeError):
 class ActivityEvent:
     timestamp: float
     event_id: int
+    revoke: bool = False
+
+
+def revoked(record):
+    item = record['payload'].get('item')
+    if not isinstance(item, dict) or item.get('type') != 'UserMessage' or not item.get('client_id'):
+        return False
+    parts = item.get('content')
+    if not isinstance(parts, list) or len(parts) != 1 or not isinstance(parts[0], dict):
+        return False
+    text = parts[0].get('text')
+    return (isinstance(text, str) and parts[0].get('type') == 'text'
+            and text.strip().rstrip('。！!') in ('撤销远控授权', '撤销远程授权', '取消远控授权', '停止远控', '不要再连接', '先不要连接'))
 
 
 def _local_path(value: str | Path) -> Path:
@@ -274,11 +287,12 @@ class ActivityReader:
                     # A writer may have appended only part of a record. Retry
                     # from this offset on the next poll without using the data.
                     break
-                timestamp = self._message(_record(line))
+                record = _record(line)
+                timestamp = self._message(record)
                 if timestamp is not None:
                     if len(events) >= MAX_EVENTS_PER_POLL:
                         raise ActivityError("The activity rollout has too many unread message events.")
-                    events.append(ActivityEvent(timestamp, start))
+                    events.append(ActivityEvent(timestamp, start, revoked(record)))
                 self._offset = stream.tell()
             self._previous_size = info.st_size
             self._previous_mtime = info.st_mtime_ns

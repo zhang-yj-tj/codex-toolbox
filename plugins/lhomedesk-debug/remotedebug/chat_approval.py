@@ -1,27 +1,88 @@
-"""Consume one direct device instruction from the host's current local chat."""
+"""Verify consent against the current conversation and reconnect within its activity window."""
 import hashlib
 import json
+import os
+from pathlib import Path
 import re
+import subprocess
 import time
 
-from .activity import ActivityError, ActivityReader, _ordinary_path
-from .approval import ApprovalError
+from .activity import ActivityError, ActivityReader, _ordinary_path, revoked
+from .approval import ApprovalError, ChatLease, IDLE_SECONDS
+from .state import StateError, default_home, plain_path, seal
 
-MAX_AGE = 30 * 60
 COMMAND = re.compile(r'(?:授权|允许|请)?(重新连接|连接|只读查看)[ \t]*([^\r\n]+?)[。！!]?')
+LABEL = 'chat-scope-v1'
+
+
+def _legacy_ssh(marker, target, stamp):
+    """0.1.7 had no binding in the marker. Require independent, contemporaneous host evidence."""
+    if os.name != 'nt':
+        return False
+    info = marker.stat()
+    issued = info.st_ctime
+    if info.st_size or not stamp <= issued <= stamp + 1800 or not 0 <= time.time() - issued < IDLE_SECONDS:
+        return False
+    cfg = plain_path(default_home() / 'private-config.dpapi')
+    pins = plain_path(Path(os.environ['APPDATA']) / 'LHomeDesk/ssh-host-keys')
+    pin = plain_path(pins / (target + '.pub'))
+    if not pin.is_file() or cfg.stat().st_mtime > issued:
+        return False
+    recent = [p for p in pins.glob('*.pub') if 0 <= p.stat().st_ctime - issued < 10]
+    stat = pin.stat()
+    if recent != [pin] or not 0 <= stat.st_mtime - stat.st_ctime < 1 or not stat.st_size:
+        return False
+    ps = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    script = """
+$ErrorActionPreference='Stop'
+$c=@(Get-NetTCPConnection -LocalPort 19192 -State Listen)
+if($c.Count -ne 1){exit 1}
+$p=Get-Process -Id $c[0].OwningProcess
+if($p.Name -ne 'LHomeDesk' -or $p.SessionId -ne (Get-Process -Id $PID).SessionId){exit 2}
+[DateTimeOffset]::new($c[0].CreationTime).ToUnixTimeMilliseconds()
+"""
+    result = subprocess.run([str(ps), '-NoProfile', '-NonInteractive', '-Command', script],
+                            capture_output=True, timeout=15, creationflags=subprocess.CREATE_NO_WINDOW,
+                            env=dict(os.environ, PSModulePath=str(ps.parent / 'Modules')))
+    return result.returncode == 0 and result.stdout.strip().isdigit() and int(result.stdout) <= issued * 1000
+
+
+def _lock(path):
+    handle = plain_path(path).open('a+b')
+    try:
+        if os.name == 'nt':
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return handle
+    except OSError:
+        handle.close()
+        raise ApprovalError('CHAT_APPROVAL_BUSY', 'This chat already owns a live connection.') from None
 
 
 class ChatReader(ActivityReader):
-    candidate = None
+    def __init__(self, home, thread_id):
+        super().__init__(home, thread_id)
+        self.instructions = {}
+        self.latest = self.last = None
 
     def _message(self, record):
         stamp = super()._message(record)
         payload = record['payload']
+        if stamp is not None:
+            if self.last is not None and stamp < self.last:
+                raise ActivityError('Non-monotonic message times.')
+            if (self.last is not None and stamp - self.last >= IDLE_SECONDS) or revoked(record):
+                self.instructions.clear()
+                self.latest = None
+            self.last = stamp
         if (record.get('type') != 'event_msg' or payload.get('type') != 'item_completed'
                 or payload.get('thread_id') != self.thread_id or payload['item']['type'] != 'UserMessage'):
             return stamp
-        # A newer user turn invalidates the previous instruction, even if malformed.
-        self.candidate = None
+        self.latest = None
         item = payload['item']
         ids = [self.thread_id, payload.get('turn_id'), item.get('id')]
         parts = item.get('content')
@@ -36,41 +97,67 @@ class ChatReader(ActivityReader):
         if match:
             mode = 'watch' if match[1] == '只读查看' else 'ssh'
             key = hashlib.sha256(json.dumps(ids).encode()).hexdigest()
-            self.candidate = (stamp, mode, match[2], key)
+            self.latest = key
+            self.instructions[key] = (stamp, mode, match[2])
         return stamp
 
-    def consume(self, target, mode, devices):
+    def check(self):
         self.poll()
-        event = self.candidate
-        if not event or event[1] != mode or self._offset != self._previous_size:
-            return False
-        stamp, _, selection, key = event
-        matches = [d for d in devices if selection in (d.get('target'), d.get('name'))]
-        if len(matches) != 1 or matches[0].get('target') != target:
-            return False
-        if not 0 <= time.time() - stamp < MAX_AGE:
-            raise ApprovalError('CHAT_APPROVAL_EXPIRED', 'Send a fresh connection instruction.')
-        # The host home is independent of --home and request_id. Store no text
-        # or credential. Exclusive creation arbitrates concurrent MCP/CLI calls.
-        directory = self.home / 'lhomedesk-consumed'
+        if self.last is None or self._offset != self._previous_size:
+            raise ApprovalError('CHAT_APPROVAL_REQUIRED', 'No complete current instruction.')
+        if not 0 <= time.time() - self.last < IDLE_SECONDS:
+            raise ApprovalError('CHAT_APPROVAL_EXPIRED', 'This conversation is inactive.')
+
+    def acquire(self, prompt, devices):
+        mode, = prompt['capabilities']
+        target = prompt['target_id']
+        self.check()
+        directory = plain_path(self.home / 'lhomedesk-consumed')
         directory.mkdir(exist_ok=True)
         _ordinary_path(directory, directory=True)
-        try:
-            with (directory / key).open('xb'):
-                pass
-        except FileExistsError:
-            raise ApprovalError('CHAT_APPROVAL_USED', 'This instruction was already used.') from None
-        self.poll()
-        return (self.candidate == event and self._offset == self._previous_size
-                and 0 <= time.time() - stamp < MAX_AGE)
+        scope = [self.thread_id, prompt['activation_identity'], prompt['local_identity'], target, mode]
+        digest = hashlib.sha256(json.dumps(scope).encode()).hexdigest()
+        for key, (stamp, kind, name) in reversed(self.instructions.items()):
+            if mode != kind:
+                continue
+            matches = [d for d in devices if name in (d.get('target'), d.get('name'))]
+            if len(matches) != 1 or matches[0].get('target') != target:
+                continue
+            marker = plain_path(directory / key)
+            if key != self.latest and not marker.exists():
+                continue
+            lock = _lock(directory / (key + '.lock'))
+            try:
+                fresh = not marker.exists()
+                proof = hashlib.sha256((digest + key).encode()).digest()
+                if marker.exists():
+                    if marker.stat().st_size > 16384:
+                        raise ActivityError('Invalid scope record.')
+                    data = marker.read_bytes()
+                    if data:
+                        if seal(data, LABEL, decrypt=True) != proof:
+                            raise ApprovalError('CHAT_SCOPE_CHANGED', 'The original binding does not match.')
+                    elif mode == 'ssh' and _legacy_ssh(marker, target, stamp):
+                        from .state import atomic
+                        atomic(marker, seal(proof, LABEL))
+                    else:
+                        raise ApprovalError('CHAT_SCOPE_UNVERIFIED', 'The old binding could not be verified.')
+                else:
+                    encrypted = seal(proof, LABEL)
+                    with marker.open('xb') as stream:
+                        stream.write(encrypted)
+                self.check()
+                if key not in self.instructions or (fresh and self.latest != key):
+                    raise ApprovalError('CHAT_APPROVAL_EXPIRED', 'Authorization expired or was revoked.')
+                return ChatLease(lock, self.last)
+            except BaseException:
+                lock.close()
+                raise
+        raise ApprovalError('CHAT_APPROVAL_REQUIRED', 'Send a device-specific connection instruction.')
 
 
 def verify_instruction(prompt, devices):
     try:
-        mode, = prompt['capabilities']
-        reader = ChatReader(None, prompt['thread_id'])
-        if reader.consume(prompt['target_id'], mode, devices):
-            return True
-    except (OSError, ActivityError):
-        raise ApprovalError('NO_ACTIVITY_SOURCE', 'Cannot verify current chat instruction.') from None
-    raise ApprovalError('CHAT_APPROVAL_REQUIRED', 'Send a device-specific connection instruction in this chat.')
+        return ChatReader(None, prompt['thread_id']).acquire(prompt, devices)
+    except (OSError, ActivityError, StateError, subprocess.SubprocessError):
+        raise ApprovalError('NO_ACTIVITY_SOURCE', 'Cannot verify current chat authorization.') from None

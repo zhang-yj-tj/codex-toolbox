@@ -95,6 +95,26 @@ class RemoteDebugApprovalTests(unittest.TestCase):
             with self.assertRaisesRegex(ApprovalError, "trusted chat identity"):
                 thread_id_from_metadata(params)
 
+    def test_reconnect_one_second_before_expiry_never_buys_three_more_hours(self):
+        from io import BytesIO
+        from remotedebug.approval import ChatLease
+        original = self.clock.wall
+        self.clock.advance(IDLE_SECONDS - 1)
+        handle = BytesIO()
+        key = self.ensure(approve=lambda _: ChatLease(handle, original))
+        self.assertTrue(self.manager.valid(key))
+        self.clock.advance(1)
+        self.assertEqual(self.manager.sweep(), {key})
+        self.assertTrue(handle.closed)
+
+    def test_direct_revocation_closes_live_connections_only_in_own_chat(self):
+        key = self.ensure()
+        self.rollout.item("AgentMessage", phase="commentary", content=[dict(type="text", text="撤销远控授权")])
+        self.assertTrue(self.manager.valid(key))
+        self.rollout.item("UserMessage", client_id="client", content=[dict(type="text", text="撤销远控授权")])
+        self.assertEqual(self.manager.sweep(), {key})
+        self.assertFalse(self.manager.valid(key))
+
     def test_requires_boolean_acceptance_and_new_approval_kept_in_memory(self):
         for outcome in (False, {"approved": True}, 1):
             with self.assertRaises(ApprovalError) as caught:

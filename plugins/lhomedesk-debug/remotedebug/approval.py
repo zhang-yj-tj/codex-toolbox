@@ -56,6 +56,16 @@ class GrantKey:
 class _Grant:
     last_mono: float
     last_wall: float
+    lease: object = None
+
+
+@dataclass
+class ChatLease:
+    handle: object
+    last_stamp: float
+
+    def close(self):
+        self.handle.close()
 
 
 @dataclass
@@ -64,6 +74,7 @@ class _ThreadActivity:
     anchor_mono: float
     anchor_wall: float
     last_stamp: float | None = None
+    revocations: int = 0
 
 
 def _os_user() -> str:
@@ -102,7 +113,10 @@ class ApprovalManager:
         self._revoked: set[GrantKey] = set()
 
     def _discard(self, key: GrantKey) -> None:
-        if self._grants.pop(key, None) is not None:
+        grant = self._grants.pop(key, None)
+        if grant is not None:
+            if grant.lease is not None:
+                grant.lease.close()
             self._revoked.add(key)
 
     def _thread_keys(self, thread_id: str) -> list[GrantKey]:
@@ -133,13 +147,17 @@ class ApprovalManager:
                 stamp = event.timestamp
                 if stamp > now_wall + 60 or (state.last_stamp is not None and stamp < state.last_stamp):
                     raise ActivityError("Activity message times are inconsistent.")
+                if event.revoke:
+                    state.revocations += 1
+                    self._pending.pop(thread_id, None)
                 state.last_stamp = stamp
                 # The fixed monotonic anchor prevents a wall-clock rollback
                 # from moving an existing grant's inactivity deadline forward.
                 event_mono = min(now_mono, state.anchor_mono + stamp - state.anchor_wall)
                 for key in self._thread_keys(thread_id):
                     grant = self._grants[key]
-                    if event_mono - grant.last_mono >= IDLE_SECONDS or stamp - grant.last_wall >= IDLE_SECONDS:
+                    if (event.revoke or event_mono - grant.last_mono >= IDLE_SECONDS
+                            or stamp - grant.last_wall >= IDLE_SECONDS):
                         self._discard(key)
                     elif event_mono > grant.last_mono:
                         grant.last_mono = event_mono
@@ -219,9 +237,11 @@ class ApprovalManager:
             "activation_identity": activation_identity,
             "capabilities": sorted(requested),
         }
-        failure = None
+        failure = lease = None
         try:
-            accepted = approve(prompt) is True
+            result = approve(prompt)
+            lease = result if isinstance(result, ChatLease) else None
+            accepted = result is True or lease is not None
         except ApprovalError as error:
             failure, accepted = error, False
         except Exception:
@@ -229,6 +249,8 @@ class ApprovalManager:
 
         with self._lock:
             if self._pending.get(thread_id) is not ticket:
+                if lease:
+                    lease.close()
                 raise ApprovalError("APPROVAL_STALE", "The pending approval is no longer valid.")
             self._pending.pop(thread_id)
             if not accepted:
@@ -236,15 +258,24 @@ class ApprovalManager:
                 if failure is not None:
                     raise failure
                 raise ApprovalError("APPROVAL_DENIED", "The remote device approval was declined or unavailable.")
-            state = self._refresh(thread_id)
-            now_mono = self._monotonic()
+            try:
+                revocations = self._threads[thread_id].revocations
+                state = self._refresh(thread_id)
+                now_mono = self._monotonic()
+                if lease and (state.revocations != revocations or state.last_stamp < lease.last_stamp or
+                              self._wall() - lease.last_stamp >= IDLE_SECONDS):
+                    raise ApprovalError("APPROVAL_STALE", "Chat authorization expired.")
+            except Exception:
+                if lease:
+                    lease.close()
+                raise
             key = GrantKey(
                 self._user, thread_id, local_identity, target_id, activation_identity, requested, uuid.uuid4().hex
             )
-            # A fresh human approval starts a new inactivity window. Reusing
-            # the same grant on later tool calls never resets this timestamp.
+            # Reopening transport cannot move the last genuine message forward.
             effective_wall = state.anchor_wall + (now_mono - state.anchor_mono)
-            self._grants[key] = _Grant(now_mono, effective_wall)
+            stamp = min(state.last_stamp, effective_wall) if lease else effective_wall
+            self._grants[key] = _Grant(now_mono - (effective_wall - stamp), stamp, lease)
             return key
 
     def valid(self, key: GrantKey) -> bool:

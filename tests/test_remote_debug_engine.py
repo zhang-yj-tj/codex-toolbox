@@ -160,11 +160,12 @@ class EngineTests(unittest.TestCase):
         return self.call('connect', {'target': target, 'mode': mode, 'request_id': request}, thread,
                          approval, cancelled)['session']
 
-    def test_both_production_entries_share_chat_check_and_disconnect_revokes(self):
+    def test_both_production_entries_reconnect_until_chat_expiry(self):
         from test_remote_debug_approval import Clock, Rollout
         home = Path(self.tmp.name)
         clock = Clock()
         clock.wall = time.time() - 1
+        self.source.wall = clock.wall
         rollout = Rollout(home, THREAD, clock)
         rollout.append('event_msg', dict(type='item_completed', thread_id=THREAD, turn_id='turn',
             completed_at_ms=int(clock.wall*1000), item=dict(type='UserMessage', id='item', client_id='client',
@@ -172,15 +173,18 @@ class EngineTests(unittest.TestCase):
         args = {'target': TARGET, 'request_id': 'remote'}
         params = {'name': 'connect', 'arguments': args, '_meta': {'threadId': THREAD}}
         self.engine.stopped.clear()
-        with patch('remotedebug.activity._host_home', return_value=home):
+        with patch('remotedebug.activity._host_home', return_value=home), \
+                patch('remotedebug.chat_approval.seal', side_effect=lambda b, label, decrypt=False: b[::-1]):
             session = self.engine.dispatch(params, None)['session']
             self.assertEqual(self.engine.dispatch(params, None)['session'], session)
             self.call('disconnect', {'session': session})
-            with self.assertRaises(ApprovalError) as used:
-                self.engine.dispatch({'name': 'connect', 'arguments': dict(args, request_id='retry')},
-                                     None, local_thread=THREAD)
-            self.assertEqual(used.exception.code, 'CHAT_APPROVAL_USED')
-            self.assertEqual(len(self.worker.operations('connect')), 1)
+            again = self.engine.dispatch({'name': 'connect', 'arguments': dict(args, request_id='retry')},
+                                         None, local_thread=THREAD)
+            self.assertNotEqual(again['session'], session)
+            self.assertEqual(len(self.worker.operations('connect')), 2)
+            self.source.advance(IDLE_SECONDS)
+            self.engine.sweep()
+            self.assertTrue(self.engine.connections[again['session']]['closed'])
 
     def test_local_approval_keeps_the_existing_grant_and_ownership_checks(self):
         params = {'name': 'connect', 'arguments': {'target': TARGET, 'mode': 'ssh', 'request_id': 'local'}}
