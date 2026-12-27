@@ -34,7 +34,7 @@ def tools():
     def item(name, description, properties=None, required=None, read=False):
         return {'name': name, 'description': description, 'inputSchema': {'type': 'object',
             'properties': properties or {}, 'required': required or [], 'additionalProperties': False},
-            'annotations': {'readOnlyHint': read, 'destructiveHint': name in ('activate', 'send_ssh'),
+            'annotations': {'readOnlyHint': read, 'destructiveHint': name in ('activate', 'send_ssh', 'click_ssh_screen'),
                             'idempotentHint': name == 'disconnect'}}
     return [
         item('health', 'Read prerequisites and activation state. Optionally check this host thread, message activity source and approval form support. Does not activate, approve or connect.',
@@ -47,6 +47,8 @@ def tools():
         item('send_ssh', 'Send task-authorized interactive terminal input once. ACK is input receipt, not command completion. Never replay unknown writes.', {'session': text, 'text': text, 'request_id': text}, ['session', 'text', 'request_id']),
         item('read_ssh', 'Read bounded terminal output from this conversation connection; does not renew approval. Output may contain private remote data; do not expose credentials or publish it.', {'session': text, 'offset': {'type': 'integer', 'minimum': 0}, 'limit': {'type': 'integer', 'minimum': 4, 'maximum': 65536}}, ['session'], True),
         item('capture_screen', 'Capture an actual live frame from an approved read-only watch connection. No keyboard, mouse, clipboard or transfer.', {'session': text}, ['session'], True),
+        item('capture_ssh_screen', 'Capture the normal interactive desktop through this approved SSH connection. Returns a JPEG and frame ID; no watch permission is upgraded.', {'session': text}, ['session'], True),
+        item('click_ssh_screen', 'Single left-click a pixel in the most recent SSH screenshot. Send once with a stable request ID; an unknown outcome must never be replayed.', {'session': text, 'frame_id': text, 'x': {'type':'integer','minimum':0}, 'y': {'type':'integer','minimum':0}, 'request_id': text}, ['session','frame_id','x','y','request_id']),
         item('connection_status', 'Read this conversation connection state and enforce inactivity expiration.', {'session': text}, ['session'], True),
         item('disconnect', 'Close only this conversation-owned connection. Default end policy: restore display, allow sleep, and do not lock; read-only watch sends a neutral leave for its own session without changing host display or power. watch_leave is sent_unconfirmed or unverified, never a remote state ACK. SSH closes only its terminal. Repeated close is safe; no new approval.', {'session': text}, ['session'])]
 
@@ -306,6 +308,17 @@ class Engine:
             if row['mode'] != 'watch':
                 raise DebugError('WATCH_CONNECTION_REQUIRED')
             return self.worker.call('screenshot', {'session': ident}, timeout=15)
+        if name == 'capture_ssh_screen':
+            if row['mode'] != 'ssh':
+                raise DebugError('SSH_CONNECTION_REQUIRED')
+            return self.worker.call('ssh_screenshot', {'session': ident}, timeout=25)
+        if name == 'click_ssh_screen':
+            if row['mode'] != 'ssh':
+                raise DebugError('SSH_CONNECTION_REQUIRED')
+            frame, x, y, request = args.get('frame_id'), args.get('x'), args.get('y'), args.get('request_id')
+            if not isinstance(frame, str) or not re.fullmatch(r'[a-f0-9]{32}', frame) or type(x) is not int or type(y) is not int or x < 0 or y < 0 or not isinstance(request, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', request):
+                raise DebugError('INVALID_ARGUMENTS')
+            return self.worker.call('ssh_click', {'session': ident, 'frame_id': frame, 'x': x, 'y': y, 'request_id': request}, timeout=25)
         if name == 'connection_status':
             return self.worker.call('status', {'session': ident}, timeout=5)
         raise DebugError('UNKNOWN_TOOL')
@@ -400,8 +413,10 @@ class Stdio:
                 value = self.engine.dispatch(request.get('params', {}), None, cancellation)
                 if request.get('params', {}).get('name') == 'health' and 'connection_context' in value:
                     value['connection_context']['form_elicitation'] = self.supports_form()
-                if request.get('params', {}).get('name') == 'capture_screen':
+                if request.get('params', {}).get('name') in ('capture_screen', 'capture_ssh_screen'):
                     content = [{'type': 'image', 'data': value['data'], 'mimeType': value['mime_type']}]
+                    if request.get('params', {}).get('name') == 'capture_ssh_screen':
+                        content.append({'type': 'text', 'text': json.dumps({k:v for k,v in value.items() if k not in ('data', 'mime_type')}, ensure_ascii=False)})
                 else:
                     content = [{'type': 'text', 'text': json.dumps(value, ensure_ascii=False)}]
                 result = {'content': content}

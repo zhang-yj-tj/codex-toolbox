@@ -6,7 +6,7 @@ delete process.env.DEBUG;
 
 // A private stdio worker. Python owns approvals, the runtime and the worker lifetime.
 const readline = require('node:readline');
-const { createHash } = require('node:crypto');
+const { createHash, randomBytes } = require('node:crypto');
 
 const DEFAULT_ORIGIN = 'http://127.0.0.1:19192';
 const TEST_MODE = process.argv.length === 3 && process.argv[2] === '--test-mode';
@@ -17,6 +17,7 @@ if (TEST_MODE && (!validTestOrigin || Number(validTestOrigin[1]) > 65535 || TEST
 const ORIGIN = TEST_MODE ? TEST_ORIGIN : DEFAULT_ORIGIN;
 const CONNECT_TIMEOUT = 30_000;
 const ACK_TIMEOUT = 5_000;
+const DESKTOP_TIMEOUT = TEST_MODE ? 1_000 : 20_000;
 const OUTPUT_LIMIT = 1024 * 1024;
 const MAX_INPUT = 32 * 1024;
 const MAX_RECEIPTS = 4096;
@@ -149,6 +150,12 @@ function finishPending(session, state) {
   pending.state = state;
   pending.resolve(state);
 }
+function finishDesktopPending(session, value) {
+  const pending = session.desktopPending;
+  if (!pending) return;
+  session.desktopPending = null;
+  pending.resolve(value);
+}
 async function releasePage(session) {
   if (session.monitor) clearInterval(session.monitor);
   if (session.opening) await session.opening.catch(() => {});
@@ -164,6 +171,7 @@ async function failSession(session, code) {
   session.state = 'failed';
   session.error = code;
   finishPending(session, 'unknown');
+  finishDesktopPending(session, {event:'desktop_error'});
   session.ready?.();
   await releasePage(session);
 }
@@ -352,6 +360,8 @@ function handleSSHEvent(session, value) {
   } else if (value.event === 'input_ack') {
     if (session.pending && value.bytes === session.pending.bytes) finishPending(session, 'acknowledged');
     else void failSession(session, 'INPUT_ACK_UNEXPECTED');
+  } else if (value.event === 'desktop_frame' || value.event === 'desktop_clicked' || value.event === 'desktop_error') {
+    if (session.desktopPending) finishDesktopPending(session, value);
   } else if (value.event === 'error') {
     // Never copy server messages or unchecked error text into a tool receipt.
     const known = ['invalid_command', 'input_too_large', 'input_queue_full', 'queue_full',
@@ -396,6 +406,11 @@ async function connectSSH(session) {
     globalThis.__lhomeDebugSSHSend = text => {
       if (socket.readyState !== WebSocket.OPEN) return false;
       socket.send(JSON.stringify({ op: 'input', data: text }));
+      return true;
+    };
+    globalThis.__lhomeDebugDesktopSend = command => {
+      if (socket.readyState !== WebSocket.OPEN) return false;
+      socket.send(JSON.stringify(command));
       return true;
     };
     globalThis.__lhomeDebugSSHClose = () => {
@@ -515,7 +530,7 @@ async function connect(args) {
   requireCondition(!retired.has(token), 'SESSION_CLOSED');
   requireCondition(!retirementSaturated && sessions.size < MAX_SESSIONS, 'SESSION_LIMIT');
   const binding = { expected_signal: args.expected_signal, expected_controller: args.expected_controller, expected_passwordless: args.expected_passwordless };
-  const session = { token, target, mode, state: 'connecting', binding, output: Buffer.alloc(0), start: 0, end: 0, receipts: new Map() };
+  const session = { token, target, mode, state: 'connecting', binding, output: Buffer.alloc(0), start: 0, end: 0, receipts: new Map(), desktopReceipts: new Map() };
   sessions.set(token, session);
   try {
     session.opening = (async () => {
@@ -602,6 +617,97 @@ async function screenshot(args) {
   }
 }
 
+function jpegDimensions(data) {
+  requireCondition(data.length >= 4 && data[0] === 0xff && data[1] === 0xd8, 'SSH_FRAME_INVALID');
+  let i = 2;
+  while (i + 3 < data.length) {
+    requireCondition(data[i++] === 0xff, 'SSH_FRAME_INVALID');
+    while (data[i] === 0xff) i++;
+    const marker = data[i++];
+    if (marker === 0xd9 || marker === 0xda) break;
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+    requireCondition(i + 2 <= data.length, 'SSH_FRAME_INVALID');
+    const length = data.readUInt16BE(i);
+    requireCondition(length >= 2 && i + length <= data.length, 'SSH_FRAME_INVALID');
+    if ([0xc0,0xc1,0xc2,0xc3,0xc5,0xc6,0xc7,0xc9,0xca,0xcb,0xcd,0xce,0xcf].includes(marker)) {
+      requireCondition(length >= 8, 'SSH_FRAME_INVALID');
+      const height = data.readUInt16BE(i+3), width = data.readUInt16BE(i+5);
+      requireCondition(width > 0 && width <= 1920 && height > 0 && height <= 1200, 'SSH_FRAME_INVALID');
+      return {width,height};
+    }
+    i += length;
+  }
+  throw new WorkerError('SSH_FRAME_INVALID');
+}
+
+async function desktopRequest(session, command) {
+  requireCondition(session.mode === 'ssh', 'INVALID_MODE');
+  requireCondition(session.state === 'connected' && !session.desktopPending, 'SSH_DESKTOP_BUSY');
+  const response = new Promise(resolve => { session.desktopPending = { resolve }; });
+  try {
+    const sent = await deadline(session.page.evaluate(value => globalThis.__lhomeDebugDesktopSend(value), command), ACK_TIMEOUT, 'SSH_DESKTOP_UNKNOWN');
+    requireCondition(sent, 'SSH_DESKTOP_UNKNOWN');
+    return await deadline(response, DESKTOP_TIMEOUT, 'SSH_DESKTOP_UNKNOWN');
+  } catch (error) {
+    finishDesktopPending(session, {event:'desktop_error'});
+    await failSession(session, 'SSH_DESKTOP_UNKNOWN');
+    throw new WorkerError('SSH_DESKTOP_UNKNOWN');
+  }
+}
+
+async function sshScreenshot(args) {
+  const session = lookup(args.session);
+  session.desktopFrame = null;
+  const response = await desktopRequest(session, {op:'desktop_capture'});
+  requireCondition(response.event === 'desktop_frame' && response.desktop, 'SSH_DESKTOP_UNAVAILABLE');
+  const frame = response.desktop;
+  requireCondition(Number.isSafeInteger(frame.x) && Number.isSafeInteger(frame.y) &&
+    Number.isSafeInteger(frame.width) && Number.isSafeInteger(frame.height) &&
+    frame.x >= -65536 && frame.x <= 65536 && frame.y >= -65536 && frame.y <= 65536 &&
+    frame.width > 0 && frame.width <= 8192 && frame.height > 0 && frame.height <= 8192 &&
+    typeof frame.jpeg === 'string' && frame.jpeg.length <= 160000 && /^[A-Za-z0-9+/]*={0,2}$/.test(frame.jpeg), 'SSH_FRAME_INVALID');
+  const image = Buffer.from(frame.jpeg, 'base64');
+  requireCondition(image.length > 0 && image.length <= 120000 && image.toString('base64') === frame.jpeg, 'SSH_FRAME_INVALID');
+  const dimensions = jpegDimensions(image);
+  const frameId = randomBytes(16).toString('hex');
+  session.desktopFrame = {id:frameId,x:frame.x,y:frame.y,width:frame.width,height:frame.height,
+    imageWidth:dimensions.width,imageHeight:dimensions.height};
+  return {session:session.token,mime_type:'image/jpeg',data:frame.jpeg,frame_id:frameId,
+    width:dimensions.width,height:dimensions.height,desktop_x:frame.x,desktop_y:frame.y,
+    desktop_width:frame.width,desktop_height:frame.height};
+}
+
+async function sshClick(args) {
+  const session = lookup(args.session);
+  requireCondition(session.mode === 'ssh', 'INVALID_MODE');
+  const {request_id: request, frame_id: frameId, x, y} = args;
+  requireCondition(typeof request === 'string' && TOKEN.test(request) && typeof frameId === 'string' &&
+    /^[a-f0-9]{32}$/.test(frameId) && Number.isSafeInteger(x) && Number.isSafeInteger(y), 'INVALID_ARGUMENTS');
+  const digest = JSON.stringify([frameId,x,y]);
+  const existing = session.desktopReceipts.get(request);
+  if (existing) {
+    requireCondition(existing.digest === digest, 'REQUEST_CONFLICT');
+    await existing.completion;
+    return {session:session.token,request_id:request,state:existing.state,duplicate:true};
+  }
+  const frame = session.desktopFrame;
+  requireCondition(frame && frame.id === frameId && x >= 0 && x < frame.imageWidth && y >= 0 && y < frame.imageHeight, 'SSH_FRAME_STALE');
+  requireCondition(session.desktopReceipts.size < MAX_RECEIPTS, 'REQUEST_LIMIT');
+  const point = {x:frame.x + Math.floor(x * frame.width / frame.imageWidth),
+    y:frame.y + Math.floor(y * frame.height / frame.imageHeight),origin_x:frame.x,origin_y:frame.y,
+    width:frame.width,height:frame.height};
+  const record = {digest,state:'unknown'};
+  session.desktopReceipts.set(request,record);
+  session.desktopFrame = null;
+  record.completion = (async () => {
+    try { const reply = await desktopRequest(session,{op:'desktop_click',point}); if (reply.event === 'desktop_clicked') record.state='acknowledged'; }
+    catch { /* outcome unknown: never replay */ }
+    if (record.state !== 'acknowledged') await failSession(session, 'SSH_DESKTOP_UNKNOWN');
+  })();
+  await record.completion;
+  return {session:session.token,request_id:request,state:record.state,duplicate:false};
+}
+
 async function close(args) {
   const { session: token } = args;
   requireCondition(typeof token === 'string' && TOKEN.test(token), 'INVALID_SESSION');
@@ -609,6 +715,7 @@ async function close(args) {
   if (session) {
     session.state = 'closed';
     finishPending(session, 'unknown');
+    finishDesktopPending(session, {event:'desktop_error'});
     session.ready?.();
     if (session.mode === 'ssh' && session.page && !session.page.isClosed()) {
       await deadline(session.page.evaluate(() => window.__lhomeDebugSSHClose?.()), 1000, 'CLOSE_TIMEOUT').catch(() => {});
@@ -658,6 +765,8 @@ async function dispatch(op, args) {
     case 'read': return read(args);
     case 'write': return write(args);
     case 'screenshot': return screenshot(args);
+    case 'ssh_screenshot': return sshScreenshot(args);
+    case 'ssh_click': return sshClick(args);
     case 'close': return close(args);
     case 'shutdown': return shutdown();
     default: throw new WorkerError('UNKNOWN_OPERATION');

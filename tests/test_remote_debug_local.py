@@ -23,6 +23,12 @@ class LocalSessionTests(unittest.TestCase):
     def test_session_bound_in_memory(self):
         row = local.parse_action('{"name":"read_ssh","offset":42}', 'own')
         self.assertEqual(row, {'name': 'read_ssh', 'arguments': {'offset': 42, 'session': 'own'}})
+        screenshot=local.parse_action('{"name":"capture_ssh_screen"}', 'own')
+        self.assertEqual(screenshot, {'name':'capture_ssh_screen','arguments':{'session':'own'}})
+        click=local.parse_action('{"name":"click_ssh_screen","frame_id":"abc","x":1,"y":2,"request_id":"one"}', 'own')
+        self.assertEqual(click['arguments']['session'],'own')
+        with self.assertRaises(ValueError):
+            local.parse_action('{"name":"click_ssh_screen","session":"other"}', 'own')
 
     def test_ambiguous_device_fails_closed(self):
         device = {'name': '示例', 'target': '123456789'}

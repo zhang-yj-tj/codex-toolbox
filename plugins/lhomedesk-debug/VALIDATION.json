@@ -1,4 +1,17 @@
 {
+  "candidate_0_1_12": {
+    "version": "0.1.12",
+    "scope": "SSH desktop capture and coordinate click, ownership and mode checks, stale frame and replay protection, synthetic browser fixtures.",
+    "focused_remote_debug_suite": {
+      "total": 132,
+      "skipped": 1,
+      "failures": 0,
+      "errors": 0
+    },
+    "actual_remote_device_tested": false,
+    "requires_remote_client": "2.4.69 or later",
+    "existing_ssh_session_interrupted": false
+  },
   "candidate_0_1_11": {
     "version": "0.1.11",
     "scope": "Synthetic chat fixtures for explicit commands with formatting, adjacent single-device consent prompts, negation, expiry, revocation, mode and target isolation. No live device or credentials in these tests.",

@@ -59,6 +59,7 @@ def parse_action(raw, session):
         raise ValueError('INVALID_ARGUMENTS')
     name = obj.pop('name')
     allowed = {'read_ssh': {'offset', 'limit'}, 'send_ssh': {'text', 'request_id'},
+               'capture_ssh_screen': set(), 'click_ssh_screen': {'frame_id', 'x', 'y', 'request_id'},
                'connection_status': set(), 'disconnect': set()}
     if name not in allowed or set(obj) - allowed[name]:
         raise ValueError('INVALID_ARGUMENTS')

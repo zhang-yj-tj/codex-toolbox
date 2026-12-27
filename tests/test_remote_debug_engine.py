@@ -546,6 +546,20 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(self.worker.operations('close'), [{'session': first}, {'session': alive}])
         self.assertFalse(self.worker.closed)
 
+    def test_ssh_desktop_respects_mode_owner_and_arguments(self):
+        session=self.connect()
+        self.call('capture_ssh_screen',{'session':session})
+        point={'session':session,'frame_id':'a'*32,'x':3,'y':1,'request_id':'click-1'}
+        self.call('click_ssh_screen',point)
+        self.assertEqual(len(self.worker.operations('ssh_screenshot')),1)
+        self.assertEqual(len(self.worker.operations('ssh_click')),1)
+        with self.assertRaises(Exception): self.call('click_ssh_screen',point,thread=OTHER)
+        with self.assertRaisesRegex(entry.DebugError,'INVALID_ARGUMENTS'): self.call('click_ssh_screen',{**point,'x':True})
+        self.call('disconnect',{'session':session})
+        watch=self.connect(request='watch-2',mode='watch')
+        with self.assertRaisesRegex(entry.DebugError,'SSH_CONNECTION_REQUIRED'): self.call('capture_ssh_screen',{'session':watch})
+        with self.assertRaisesRegex(entry.DebugError,'SSH_CONNECTION_REQUIRED'): self.call('click_ssh_screen',{**point,'session':watch})
+
     def test_watch_close_receipt_does_not_claim_remote_restore_or_allow_other_policy(self):
         session = self.connect(mode='watch')
         with self.assertRaisesRegex(entry.DebugError, '^INVALID_ARGUMENTS$'):

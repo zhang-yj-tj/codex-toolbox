@@ -229,6 +229,12 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
                 elif command.get('op') == 'input' and command['data'] != 'no-ack':
                     self.send_frame({'event':'output','data':'回显:' + command['data']})
                     self.send_frame({'event':'input_ack','bytes':len(command['data'].encode('utf-8'))})
+                elif command.get('op') == 'desktop_capture':
+                    # Synthetic JPEG header: tests metadata parsing, not image decoding.
+                    image=bytes([255,216,255,192,0,8,8,0,2,0,4,1,255,217])
+                    self.send_frame({'event':'desktop_frame','desktop':{'x':-100,'y':20,'width':200,'height':100,'jpeg':base64.b64encode(image).decode('ascii')}})
+                elif command.get('op') == 'desktop_click' and command.get('point',{}).get('x') != -100:
+                    self.send_frame({'event':'desktop_clicked'})
                 elif command.get('op') == 'close':
                     self.send_frame({'event':'status','state':'closed'})
                     return
@@ -371,6 +377,31 @@ class WorkerFixture(unittest.TestCase):
         result = self.rpc('connect', session='busyqueue', target='999999998', mode='ssh')
         self.assertEqual(result['error'], 'QUEUE_FULL')
         self.assertNotIn('sensitive', str(result))
+
+    def test_ssh_desktop_capture_and_single_click(self):
+        self.addCleanup(self.rpc, 'close', session='desktop')
+        self.assertEqual(self.result('connect', session='desktop', target='222222222', mode='ssh')['state'], 'connected')
+        frame=self.result('ssh_screenshot',session='desktop')
+        self.assertEqual((frame['width'],frame['height']), (4,2))
+        self.assertEqual((frame['desktop_x'],frame['desktop_y'],frame['desktop_width'],frame['desktop_height']),(-100,20,200,100))
+        args={'session':'desktop','frame_id':frame['frame_id'],'x':3,'y':1,'request_id':'click-1'}
+        self.assertEqual(self.result('ssh_click',**args)['state'],'acknowledged')
+        duplicate=self.result('ssh_click',**args)
+        self.assertTrue(duplicate['duplicate'])
+        event=self.server.wait_for(lambda e:e.get('target')=='222222222' and e.get('command',{}).get('op')=='desktop_click')
+        self.assertEqual(event['command']['point'],{'x':50,'y':70,'origin_x':-100,'origin_y':20,'width':200,'height':100})
+        self.assertEqual(len([e for e in self.server.events if e.get('target')=='222222222' and e.get('command',{}).get('op')=='desktop_click']),1)
+        self.assertEqual(self.rpc('ssh_click',**{**args,'request_id':'another'})['error'],'SSH_FRAME_STALE')
+
+    def test_ssh_desktop_unknown_click_never_replays(self):
+        self.addCleanup(self.rpc,'close',session='desktop-unknown')
+        self.assertEqual(self.result('connect',session='desktop-unknown',target='222222222',mode='ssh')['state'],'connected')
+        frame=self.result('ssh_screenshot',session='desktop-unknown')
+        args={'session':'desktop-unknown','frame_id':frame['frame_id'],'x':0,'y':0,'request_id':'click-unknown'}
+        self.assertEqual(self.result('ssh_click',**args)['state'],'unknown')
+        self.assertTrue(self.result('ssh_click',**args)['duplicate'])
+        events=[e for e in self.server.events if e.get('target')=='222222222' and e.get('command',{}).get('op')=='desktop_click' and e['command']['point']['x']==-100]
+        self.assertEqual(len(events),1)
 
     def test_host_key_and_cancel(self):
         self.addCleanup(self.rpc, 'close', session='hostkey')
