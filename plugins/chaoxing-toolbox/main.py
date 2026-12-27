@@ -7,7 +7,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VERSION = "0.4.12"
+VERSION = "0.4.13"
 VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 
 
@@ -71,6 +71,8 @@ def call(home, role, operation, arguments):
         raise ValueError("Update chaoxing-browser to 0.4.8+ and restart it for the native teaching tab")
     if role == "teacher" and operation == "browse" and ("assignment_list_id" in arguments or arguments.get("view")=="assignment_page") and health.get("teacher_assignment_navigation") is not True:
         raise ValueError("Update and restart chaoxing-browser for bound teacher assignment navigation")
+    if operation == "browse" and "new_page" in arguments and health.get("independent_course_page") is not True:
+        raise ValueError("Update and restart chaoxing-browser before requesting an independent course page")
     return request("/call",{"role":role,"operation":operation,"arguments":arguments})["result"]
 
 
@@ -106,7 +108,9 @@ def tools(role):
         tool("list_courses","Read role courses using the native Chaoxing course page; recover a missing background tab when the shared session is present."),
         tool("list_pages","List owned Chaoxing pages with stable page_id values; does not focus, close or navigate tabs.",readonly=True),
         tool("browse","Open a recognized read-page URL or click a native course section. Returns chapters, homework, links and material text.",
-             {"page_id":STRING,"url":STRING,"view":{"type":"string","enum":["chapters","assignments"] + (["taught_courses","classes","submissions","assignment_page"] if role == "teacher" else [])},
+             {"page_id":STRING,"url":STRING,
+              "new_page":{"type":"boolean","enum":[True],"description":"Background only. Pass only new_page=true and the observed /course/isNewCourse URL. Verify course and class, then reuse the returned page_id."},
+              "view":{"type":"string","enum":["chapters","assignments"] + (["taught_courses","classes","submissions","assignment_page"] if role == "teacher" else [])},
               **({"assignment_list_id":{"type":"string","description":"Use assignment_list.list_id and page_id from the same teacher list read. Omit url."},
                   "page_number":{"type":"integer","minimum":1,"maximum":10000,"description":"assignment_page only. Choose a number in available_pages."},
                   "assignment_id":{"type":"string","description":"submissions only. Use a single observed assignment_list.rows[].assignment_id, plus assignment_title and class_name."},

@@ -227,7 +227,29 @@ async function inactivePage(browser,context,args) {
   } finally { await cdp.detach().catch(() => {}); }
 }
 const navigationLabels = {courses:'课程',taught_courses:'我教的课',chapters:'章节',assignments:'作业',classes:'班级',submissions:'批阅',assignment_page:'作业分页'};
+// The generic legacy reader also handles entire menu prefixes. New tabs accept
+// only this native course-list link and its observed, identity-bound landing page.
+function courseEntry(raw) {
+  if (typeof raw!=='string' || !readURL(raw) || /[#\s\\]/.test(raw)) return false;
+  const url=new URL(raw),params=url.searchParams;
+  return url.hostname==='mooc1.'+familyOf(raw) && url.pathname==='/course/isNewCourse' &&
+    params.size===6 && ['courseId','cpi'].every(k=>/^\d{1,20}$/.test(params.get(k)||'')) &&
+    params.get('edit')==='true' && params.get('v')==='2' && params.get('pageHeader')==='-1' && params.get('single')==='0';
+}
+function courseDestination(raw,entry,role) {
+  if (!allowed(raw) || familyOf(raw)!==familyOf(entry.href)) return false;
+  const url=new URL(raw),params=url.searchParams;
+  if (url.href===entry.href) return true;
+  const fields=['courseid','clazzid','cpi','enc','t','pageHeader','v','hideHead','perspectiveType'];
+  return !url.hash && url.pathname==='/mooc2-ans/mycourse/'+(role==='teacher'?'tch':'stu') &&
+    params.size===fields.length && fields.every(key=>params.has(key)) &&
+    params.get('courseid')===entry.searchParams.get('courseId') && params.get('cpi')===entry.searchParams.get('cpi');
+}
 function validateBrowse(role, args) {
+  if (Object.hasOwn(args,'new_page') && (args.new_page!==true || !['teacher','student'].includes(role) ||
+      Object.keys(args).some(key=>!['new_page','url'].includes(key)) || !courseEntry(args.url))) {
+    throw new BridgeError('UNSUPPORTED_URL','A new background course page accepts only its observed read link');
+  }
   if (Object.hasOwn(args,'view') && (typeof args.view !== 'string' || !Object.hasOwn(navigationLabels,args.view) || (role === 'student' && ['taught_courses','classes','submissions','assignment_page'].includes(args.view)))) {
     throw new BridgeError('UNSUPPORTED_VIEW', 'Unsupported view for this role');
   }
@@ -244,6 +266,16 @@ function validateBrowse(role, args) {
 async function navigationPage(context, pages, request) {
   const args = request.args || {};
   if (request.operation === 'browse') validateBrowse(request.role,args);
+  if (Object.hasOwn(args,'new_page')) {
+    if (request.operation!=='browse' || request.browser_mode!=='background') {
+      throw new BridgeError('PAGE_REQUIRED','An independent course read requires the background browser');
+    }
+    const account=readers.accountIdentity(await context.cookies(),familyOf(args.url));
+    if (account.conflict) throw new BridgeError('SESSION_UID_CONFLICT','The requested site family has conflicting accounts');
+    if (!account.session) throw new BridgeError('LOGIN_REQUIRED','The course site family has no shared authenticated account');
+    try { return await context.newPage(); }
+    catch { throw new BridgeError('PAGE_RECOVERY_FAILED','Could not create an independent background course tab'); }
+  }
   const selected = Object.hasOwn(args,'page_id') ? {page:await readers.selectById(pages,args.page_id),ambiguous:false} : await selectPage(pages,context);
   if (selected.ambiguous) throw new BridgeError('PAGE_SELECTION_REQUIRED','List owned pages and pass its page_id; no operation was dispatched');
   if (selected.page) {
@@ -794,8 +826,47 @@ async function waitReadView(page, view) {
   }
   throw new BridgeError('NAVIGATION_NOT_READY', 'The requested list did not become readable; login expiry is not assumed');
 }
+async function readNewCourse(page,role,args,mode) {
+  if (mode!=='background' || page.url()!=='about:blank') throw new BridgeError('PAGE_REQUIRED','An unused background tab is required');
+  const entry=new URL(args.url),context=page.context();
+  const identity=readers.accountIdentity(await context.cookies(),familyOf(entry.href));
+  if (!identity.session) throw new BridgeError(identity.conflict?'SESSION_UID_CONFLICT':'LOGIN_REQUIRED','The requested account could not be confirmed');
+  // Tab-scoped interception only. Chrome pauses every HTTP redirect hop, too.
+  const cdp=await context.newCDPSession(page);
+  let refused=false;
+  const reads=route=>route.request().method()==='GET' ? route.fallback() : route.abort();
+  try {
+    await page.route('**/*',reads);
+    const {frameTree}=await cdp.send('Page.getFrameTree');
+    cdp.on('Fetch.requestPaused',event=>{
+      const {request,requestId,frameId,resourceType}=event;
+      const top=resourceType==='Document' && frameId===frameTree.frame.id;
+      const permit=request.method==='GET' && (!top || courseDestination(request.url,entry,role));
+      if (top && !permit) refused=true;
+      const result=permit ? cdp.send('Fetch.continueRequest',{requestId}) :
+        cdp.send('Fetch.failRequest',{requestId,errorReason:'BlockedByClient'});
+      result.catch(()=>{refused=true;});
+    });
+    await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*',resourceType:'Document',requestStage:'Request'}]});
+    try { await gotoReadPage(page,entry.href); }
+    catch (error) {
+      if (refused) throw new BridgeError('NAVIGATION_TARGET_UNSUPPORTED','Unexpected course redirect');
+      throw error;
+    }
+    if (await humanAuthentication(page,false)) throw new BridgeError('LOGIN_REQUIRED','Authentication is required');
+    const result=await inspect(page,context,role);
+    if (refused || !courseDestination(page.url(),entry,role) || result.url!==page.url() || result.session!==identity.session) {
+      throw new BridgeError('NAVIGATION_TARGET_UNSUPPORTED','Course, account or site family changed before readback');
+    }
+    return result;
+  } finally {
+    await cdp.detach().catch(()=>{});
+    await page.unroute('**/*',reads).catch(()=>{});
+  }
+}
 async function browse(page, role, args, mode) {
   validateBrowse(role,args);
+  if (args.new_page) return readNewCourse(page,role,args,mode);
   if (args.assignment_list_id) return openAssignment(page,args,mode);
   if (args.url) {
     await gotoReadPage(page,args.url);
@@ -1144,7 +1215,7 @@ async function main() {
   else if (request.operation === 'browse') {
     try {
       const confirmed = await browse(page,request.role,request.args,request.browser_mode);
-      if (request.args.assignment_list_id) result=confirmed;
+      if (request.args.assignment_list_id || request.args.new_page) result=confirmed;
       else {
         if (await humanAuthentication(page,false)) throw new BridgeError('LOGIN_REQUIRED','Navigation requires authentication in the shared login window');
         result = await inspect(page,context,request.role);
@@ -1153,7 +1224,9 @@ async function main() {
     } catch (error) {
       // Avoid piling up failed empty tabs on retries. Keep actual provider
       // pages (including login) and every tab that predates this operation.
-      if (created && !allowed(page.url())) await page.close().catch(() => {});
+      if (created && (page.url()==='about:blank' || (/^https?:/.test(page.url()) && !familyOf(page.url())))) {
+        await page.close().catch(() => {});
+      }
       throw error;
     }
   }

@@ -115,6 +115,62 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     assert.equal(await bridge.readViewReady(publicPage,'courses'),true);
     assert.equal(context.pages().length,count+1);
     await publicPage.close();
+    {
+      // An explicit course read must neither reuse the selected tab nor fail when
+      // several other conversations have their own managed tabs open.
+      const ownedA=await context.newPage(), ownedB=await context.newPage();
+      await ownedA.goto('https://mooc1.chaoxing.com/mycourse/teacher-fixture');
+      await ownedB.goto('https://mooc1.chaoxing.com/mycourse/no-menu');
+      const preserved=[ownedA.url(),ownedB.url()];
+      const course='https://mooc1.xuexitong.com/course/isNewCourse?courseId=100&edit=true&v=2&cpi=345&pageHeader=-1&single=0';
+      const fresh={url:course,new_page:true};
+      const open=(args,role='teacher',browser_mode='background',operation='browse')=>
+        bridge.navigationPage(context,[ownedA,ownedB],{role,browser_mode,operation,args});
+      await assert.rejects(open(fresh),e=>e.code==='LOGIN_REQUIRED');
+      await context.addCookies([{name:'_uid',value:'fixture-only',domain:'.xuexitong.com',path:'/',secure:true}]);
+      for (const url of [course+'&save=1',course+'&next=https://outside.invalid',course+'&courseId=100',
+          course.replace('/isNewCourse','/isNewCourse/delete'),course.replace('/course/isNewCourse','/work/publish'),
+          course.replace('edit=true','edit=save'),course.replace('cpi=345','cpi=abc'),course.replace('mooc1.','passport2.'),
+          course.replace('https:','http:'),course.replace('mooc1.','name:pass@mooc1.'),course+'#submit',
+          course.replace('xuexitong.com','xuexitong.com.invalid')]) {
+        await assert.rejects(open({...fresh,url}),e=>e.code==='UNSUPPORTED_URL');
+      }
+      for (const extra of [{page_id:'existingTab'},{view:'assignments'},{changes:[]},{new_page:false},{new_page:1},
+                            {class_name:'other'},{operation_id:'grade'},{method:'POST'}]) {
+        await assert.rejects(open({...fresh,...extra}),e=>e.code==='UNSUPPORTED_URL');
+      }
+      await assert.rejects(open(fresh,'teacher','visible'),e=>e.code==='PAGE_REQUIRED');
+      await assert.rejects(open(fresh,'teacher','background','inspect'),e=>e.code==='PAGE_REQUIRED');
+      await assert.rejects(open(fresh,'guest'),e=>e.code==='UNSUPPORTED_URL');
+      assert.equal(context.pages().length,count+2);
+      const landing='https://mooc2-ans.xuexitong.com/mooc2-ans/mycourse/tch?courseid=100&clazzid=4&cpi=345&enc=fixture&t=1&pageHeader=-1&v=2&hideHead=0&perspectiveType=1';
+      let destination=landing;
+      let outsideHits=0;
+      await context.route('https://mooc1.xuexitong.com/course/isNewCourse?*',route=>route.fulfill({contentType:'text/html; charset=utf-8',
+        body:'<script>location.replace('+JSON.stringify(destination)+')</script>'}));
+      await context.route('https://mooc2-ans.xuexitong.com/mooc2-ans/mycourse/tch?*',route=>route.fulfill({contentType:'text/html; charset=utf-8',
+        body:'<h1>测试课程</h1><p>Python 2班</p><script>fetch("/submit",{method:"POST"})</script>'}));
+      await context.route('https://outside.invalid/**',route=>{outsideHits++;return route.abort();});
+      const tab=await open(fresh);
+      const snapshot=await bridge.browse(tab,'teacher',fresh,'background');
+      assert.equal(snapshot.url,landing);
+      assert.match(snapshot.frames[0].text,/测试课程.*Python 2班/);
+      assert.ok(snapshot.page_id);
+      assert.equal(await bridge.navigationPage(context,[ownedA,ownedB,tab],request('inspect',{page_id:snapshot.page_id})),tab);
+      assert.deepEqual([ownedA.url(),ownedB.url()],preserved);
+      await tab.close();
+      for (destination of ['https://outside.invalid/logout',landing.replace('courseid=100','courseid=101'),
+          landing.replace('cpi=345','cpi=346'),landing.replace('xuexitong.com','chaoxing.com')]) {
+        const rejected=await open(fresh);
+        await assert.rejects(bridge.browse(rejected,'teacher',fresh,'background'),e=>e.code==='NAVIGATION_TARGET_UNSUPPORTED');
+        await rejected.close();
+      }
+      assert.equal(outsideHits,0); assert.equal(posts,0);
+      assert.deepEqual([ownedA.url(),ownedB.url()],preserved);
+      await ownedA.close();
+      await ownedB.close();
+      await context.clearCookies({domain:'.xuexitong.com'});
+    }
     const page = await bridge.navigationPage(context,[],request('browse',{view:'courses'}));
     assert.equal(context.pages().length,count+1);
     assert.equal(await bridge.readViewReady(page,'courses'),false);
