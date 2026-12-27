@@ -260,6 +260,24 @@ class AuthTests(unittest.TestCase):
             self.assertEqual(auth.load(path), {'token': 'synthetic secret'})
 
 class EntryTests(unittest.TestCase):
+    def test_exe_children_refuses_ambiguous_results(self):
+        class Outcome:
+            returncode = 0
+            stdout = b'101\n102\n'
+        with patch.object(interaction_launcher.os, 'name', 'nt'), \
+             patch.object(interaction_launcher.shutil, 'which', return_value='powershell.exe'), \
+             patch.object(interaction_launcher, '_process', return_value=('alive', 123)), \
+             patch.object(interaction_launcher.subprocess, 'run', return_value=Outcome()):
+            with self.assertRaises(interaction_launcher.InteractionError):
+                interaction_launcher._exe_children(99, 123, 'colab-login.exe')
+
+    def test_exe_children_does_not_trust_a_dead_parent(self):
+        with patch.object(interaction_launcher.os, 'name', 'nt'), \
+             patch.object(interaction_launcher, '_process', return_value=('gone', 0)), \
+             patch.object(interaction_launcher.subprocess, 'run') as run:
+            self.assertEqual(interaction_launcher._exe_children(99, 123, 'colab-login.exe'), set())
+            run.assert_not_called()
+
     def test_account_settings_allows_user_to_open_reauthorization_window(self):
         with patch.object(main, 'setup', return_value={'state': 'window_opened'}) as setup:
             result = main.dispatch('account_settings', {'request_id': 'same-id'})

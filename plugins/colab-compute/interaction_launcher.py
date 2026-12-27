@@ -492,8 +492,8 @@ def _cancelled_ui_absent(target):
     if not executable:
         return False
     script = ("$ErrorActionPreference='Stop'; "
-              "$p=@(Get-CimInstance Win32_Process | Where-Object { $_.Name -in @('python.exe','pythonw.exe') } | "
-              "Where-Object {$_.CommandLine -and $_.CommandLine.Contains($env:COLAB_CHECK_UI) -and "
+              "$p=@(Get-CimInstance Win32_Process | Where-Object { $_.Name -in @('python.exe','pythonw.exe','colab-login.exe') } | "
+              "Where-Object {$_.CommandLine -and ($_.CommandLine.Contains($env:COLAB_CHECK_UI) -or $_.Name -eq 'colab-login.exe') -and "
               "$_.CommandLine.Contains($env:COLAB_CHECK_HOME)}); [Console]::Out.Write($p.Count)")
     env = dict(os.environ, COLAB_CHECK_UI=str(ROOT / 'background_ui.py'), COLAB_CHECK_HOME=str(target))
     try:
@@ -746,13 +746,40 @@ def _interference(result):
     return observation.get("possible_interference") is not False or observation.get("desktop_changed") is not False
 
 
+def _exe_children(parent_pid, parent_started, executable):
+    """Find live same-image children of the exact, still-running onefile bootloader."""
+    if os.name != "nt" or _process(parent_pid, parent_started)[0] != "alive":
+        return set()
+    powershell = shutil.which("powershell.exe")
+    if not powershell:
+        raise InteractionError("WINDOW_OBSERVATION_UNKNOWN")
+    script = ("$ErrorActionPreference='Stop'; $p=@(Get-CimInstance Win32_Process | "
+              "Where-Object { $_.ParentProcessId -eq [int]$env:COLAB_PARENT_PID -and "
+              "$_.ExecutablePath -eq $env:COLAB_EXE_PATH }); "
+              "$p | ForEach-Object { [Console]::Out.WriteLine($_.ProcessId) }")
+    env = dict(os.environ, COLAB_PARENT_PID=str(parent_pid), COLAB_EXE_PATH=str(executable))
+    try:
+        outcome = subprocess.run([powershell, '-NoProfile', '-NonInteractive', '-Command', script],
+                                 env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=12,
+                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        if outcome.returncode or _process(parent_pid, parent_started)[0] != 'alive':
+            raise InteractionError("WINDOW_OBSERVATION_UNKNOWN")
+        ids = {int(line) for line in outcome.stdout.decode('ascii').splitlines() if line.strip()}
+        if len(ids) > 1 or any(_process(child)[0] != 'alive' for child in ids):
+            raise InteractionError("WINDOW_IDENTITY_AMBIGUOUS")
+        return ids
+    except (OSError, subprocess.TimeoutExpired, UnicodeError, ValueError):
+        raise InteractionError("WINDOW_OBSERVATION_UNKNOWN") from None
+
+
 def _window(engine, cap, pid, started):
     if _process(pid, started)[0] != "alive":
         return None
     observed = engine.list_windows(**cap)
     if observed.get("mode") != "shared" or _interference(observed):
         raise InteractionError("WINDOW_OBSERVATION_UNKNOWN")
-    matches = [item for item in observed.get("windows", []) if item.get("pid") == pid
+    allowed = {pid} | _exe_children(pid, started, _file(ROOT / 'colab-login.exe'))
+    matches = [item for item in observed.get("windows", []) if item.get("pid") in allowed
                and isinstance(item.get("class"), str) and re.fullmatch(r"CoWorkTkHost_\d+", item["class"])]
     if _process(pid, started)[0] != "alive":
         return None
@@ -765,14 +792,8 @@ def _window(engine, cap, pid, started):
 
 
 def _gui_args(root, ident, cache, target, device=None):
-    if _plugin() in {"antigravity-bridge", "git-publisher", "owner-ops", "colab-compute"}:
-        _, options = _target(home=target, device=device)
-    else:
-        _, options = _target(credential_file=target)
-    presentation = ["--user-foreground"] if _plugin() == "git-publisher" else []
-    return ["-B", "-E", "-I", "-S", "-X", "pycache_prefix=" + str(root / (".bytecode-" + ident)),
-            str(_file(ROOT / "background_ui.py")), "--cowork-root", str(cache), *options,
-            "--interaction-result", str(_result_path(root, ident)), "--interaction-id", ident, *presentation]
+    _, options = _target(home=target, device=device)
+    return [*options, "--interaction-result", str(_result_path(root, ident)), "--interaction-id", ident]
 
 
 def _receipt_state(result):
@@ -923,7 +944,7 @@ def _run_worker(toolbox_home, ident):
         args = _gui_args(root, ident, cache, target, device)
         _replace_row(root, ident, phase="launching")
         phase = "launch"
-        receipt = engine.launch_app(**cap, request_id=ident + "-launch", executable=str(_path(sys.executable)),
+        receipt = engine.launch_app(**cap, request_id=ident + "-launch", executable=str(_file(ROOT / 'colab-login.exe')),
                                     arguments=args, working_directory=str(ROOT), independent_instance=True)
         if receipt.get("state") == "rejected":
             state, code = "failed", "WINDOW_LAUNCH_REJECTED"

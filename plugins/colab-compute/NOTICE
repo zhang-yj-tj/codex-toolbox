@@ -3,3 +3,8 @@ from the MIT-licensed codex-toolbox git-publisher plugin. Its Windows CoWork
 integration verifies the installed controller and launches the setup window
 through a shared session. All Google names and services are their respective
 owners' trademarks; this project is not a Google product.
+
+The standalone Windows login executable includes CPython 3.12, Tcl/Tk 8.6,
+and the PyInstaller 6.22.3 bootloader. Their license texts are in licenses/.
+The PyInstaller bootloader is provided under its GPL exception. The bundled
+Windows CoWork tkinter host is part of codex-toolbox under MIT terms.

@@ -1,3 +1,9 @@
+## 0.1.1 独立 EXE 集成审查
+
+独立登录 EXE 包含本插件登录实现及已安装 Windows CoWork 的 tkinter 窗口宿主；插件通过验证后的控制器启动，检查单文件启动器及其同路径子进程、窗口身份和本机回执。以隔离账号状态在真实 Windows 桌面实测完整启动、窗口租约、显示、取消和最终回执链，结果为 cancelled；Google 授权完成回执尚未重新实测，既有凭据保留。
+
+候选 EXE 用 PyInstaller 6.22.3、CPython 3.12.10 构建；解压 1305 个项目并在内存与本机 Google 配置和凭据精确比对，无命中或私钥数据库文件。编译代码的 exe_ui、interaction_launcher、native_ui、auth 和 cowork.tk_host 与各自审阅源码的字节码逐项一致。二进制全文摘要及归档结构受 git-publisher 限定审查，摘要本身不代表出版方认证，第三方机器码未做形式化分析；分发时附 Python、Tcl/Tk、PyInstaller 许可。根 AGENTS.md 和分发模板已覆盖窗口、凭据及审查边界，无须修改。保留官方登录和用户自选重新授权，不新增人工断点。
+
 # Colab 算力助手 0.1.0 审查
 
 来源为本仓库新开发代码；Windows 运行时使用 Python 标准库、当前用户 DPAPI、已安装并启用且摘要核验的 Windows CoWork，以及 Google 官方 OAuth / Colab MCP。`interaction_launcher.py` 基于同仓库 MIT 许可的 git-publisher 实现适配，见 NOTICE。未引入第三方付费服务或二进制依赖。已追踪 `plugin.json` → Skill → `mcp.json` → `main.py` → `auth.py` / `native_ui.py` / `background_ui.py` / `interaction_launcher.py` / `colab.py` / `transfer.py`；最终 Skill 允许自动调用。
