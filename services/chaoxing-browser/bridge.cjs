@@ -489,8 +489,16 @@ function readAssignmentDOM() {
     stages.unique_review++;
     if (links[0].innerText.trim()!=='批阅') continue;
     stages.exact_label++;
-    const [title,classes]=(row.innerText||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+    const lines=(row.innerText||'').split(/\r?\n/);
+    const titleLine=lines.findIndex(line=>line.trim());
+    const classLine=lines.findIndex((line,index)=>index>titleLine && line.trim());
+    const title=lines[titleLine]?.trim(),classes=lines[classLine]?.trim();
     if (!title || !classes) continue;
+    // Never borrow a number from the title, class, adjacent row or a second
+    // counter. Retain the native line breaks for the bounded label match.
+    const detail=lines.slice(classLine+1).join('\n');
+    const counters=[...detail.matchAll(/(?:^|\s)(\d{1,6})\s{0,8}待批(?:阅|改)?(?=\s|$)/g)];
+    const pending=counters.length===1 ? Number(counters[0][1]) : 'unknown';
     stages.title_and_classes++;
     const matched=[];
     try {
@@ -501,7 +509,7 @@ function readAssignmentDOM() {
       }
     } catch { /* The normal URL validator rejects invalid links. */ }
     controlSlots.push(matched);
-    rows.push({title,classes:classes.split(/[,，、]/).map(v=>v.trim()).filter(Boolean),href:links[0].href});
+    rows.push({title,classes:classes.split(/[,，、]/).map(v=>v.trim()).filter(Boolean),href:links[0].href,pending});
   }
   const pagers=[...document.querySelectorAll('div.pageDiv > ul')].filter(visible);
   const items=pagers.length===1 ? [...pagers[0].children].filter(el=>el.tagName==='LI' && visible(el)) : [];
@@ -552,13 +560,14 @@ function countExtraFields(params,diagnostics,source,outer,slots) {
     }
   }
 }
-function assignmentLink(source,outer,href,diagnostics,slots) {
+function classifyAssignmentLink(source,outer,href,diagnostics,slots) {
   let url;
-  try { url=new URL(href); } catch { return false; }
+  try { url=new URL(href); } catch { return null; }
   const params=url.searchParams;
+  const complete=reviewKeys.every(key=>params.getAll(key).length===1);
+  const exact=complete && params.size===reviewKeys.length;
   const checks={parsed:true,official:allowed(href),same_origin:url.origin===source.origin,
     review_path:url.pathname==='/mooc2-ans/work/mark',no_fragment:!url.hash,
-    exact_keys:params.size===reviewKeys.length && reviewKeys.every(key=>params.has(key)),
     id_present:!!params.get('id'),supported_values:reviewKeys.every(key=>/^[a-zA-Z0-9_.~-]{0,256}$/.test(params.get(key)??'')),
     course_alias:source.searchParams.getAll('courseId').every(v=>v===params.get('courseid'))};
   for (const [name,scope] of [['frame',source],['outer',outer]]) {
@@ -576,6 +585,7 @@ function assignmentLink(source,outer,href,diagnostics,slots) {
   }
   if (diagnostics) {
     for (const [key,pass] of Object.entries(checks)) diagnostics.links[key]=(diagnostics.links[key]||0)+Number(pass);
+    diagnostics.links.exact_keys=(diagnostics.links.exact_keys||0)+Number(exact);
     countExtraFields(params,diagnostics,source,outer,slots);
     for (const key of reviewKeys) {
       const all=params.getAll(key),value=all[0];
@@ -586,7 +596,12 @@ function assignmentLink(source,outer,href,diagnostics,slots) {
       counts[kind]=(counts[kind]||0)+1;
     }
   }
-  return outer.origin===source.origin && outer.pathname==='/mooc2-ans/mycourse/tch' && Object.values(checks).every(Boolean);
+  if (!complete || outer.origin!==source.origin || outer.pathname!=='/mooc2-ans/mycourse/tch' ||
+      !Object.values(checks).every(Boolean)) return null;
+  return {exact,key:[params.get('id'),params.get('clazzid')]};
+}
+function assignmentLink(source,outer,href) {
+  return classifyAssignmentLink(source,outer,href)?.exact===true;
 }
 async function assignmentList(page,frame) {
   const raw=readers.frameData(await frame.evaluate(readAssignmentDOM),v=>Array.isArray(v.rows)&&Array.isArray(v.pages));
@@ -598,18 +613,23 @@ async function assignmentList(page,frame) {
   const diagnostics={dom:stages,account_bound:!!identity,outer_same_origin:outer.origin===source.origin,
     outer_teacher_path:outer.pathname==='/mooc2-ans/mycourse/tch',links:{parsed:0,extra_keys:0},bindings:{},value_shapes:{},
     extra_key_shapes:[],extra_key_groups_omitted:0};
-  const rows=raw.rows.filter((row,index)=>assignmentLink(source,outer,row.href,diagnostics,controlSlots[index]) && identity)
-    .map(row=>{
-      const params=new URL(row.href).searchParams;
-      const key=[params.get('id'),params.get('clazzid')];
-      return {...row,key,assignment_id:hash([list_id,key])};
-    });
+  // Display evidence is never a selection. Keep the exact-key gate on both
+  // initial review navigation and destination verification.
+  const rows=[],visible_rows=[],visibleKeys=[];
+  for (const [index,row] of raw.rows.entries()) {
+    const binding=classifyAssignmentLink(source,outer,row.href,diagnostics,controlSlots[index]);
+    if (!binding || !identity) continue;
+    const {key,exact}=binding,{title,classes,pending}=row;
+    visibleKeys.push(key);
+    visible_rows.push({title,classes,pending,current_page:raw.current});
+    if (exact) rows.push({...row,key,assignment_id:hash([list_id,key])});
+  }
   diagnostics.accepted=rows.length;
   diagnostics.distinct_targets=new Set(rows.map(row=>row.assignment_id)).size;
   diagnostics.duplicate_rows=rows.length-diagnostics.distinct_targets;
-  const summary={list_id,current_page:raw.current,available_pages:raw.pages,diagnostics,
+  const summary={list_id,current_page:raw.current,available_pages:raw.pages,diagnostics,visible_rows,
     rows:rows.map(({title,classes,assignment_id})=>({title,classes,assignment_id}))};
-  return {frame,source,identity,page_id,summary,rows};
+  return {frame,source,identity,page_id,summary,rows,visibleKeys};
 }
 async function checkedList(page,args) {
   const frames=page.frames().filter(frame=>teacherWorkList(page,frame));
@@ -626,7 +646,7 @@ async function turnAssignmentPage(page,list,number) {
   const pager=frame.locator('div.pageDiv:visible > ul:visible > li:visible');
   const numeric=pager.filter({hasText:new RegExp('^\\s*'+number+'\\s*$')});
   const target=await numeric.count() ? numeric : frame.locator('div.pageDiv:visible > ul:visible > li.xl-nextPage:visible');
-  if (await target.count()!==1 || !list.rows.length) throw new BridgeError('ASSIGNMENT_PAGE_INVALID','Page control is ambiguous');
+  if (await target.count()!==1 || !list.visibleKeys.length) throw new BridgeError('ASSIGNMENT_PAGE_INVALID','Page control is ambiguous');
   // The delegated pager has no href. Only allow GET reads back to this list.
   const guard=route=>{
     const request=route.request(),url=new URL(request.url());
@@ -656,8 +676,8 @@ async function turnAssignmentPage(page,list,number) {
             ['courseid','cpi'].some(k=>next.source.searchParams.get(k)!==source.searchParams.get(k))) break;
         const now=next.summary;
         if (now.current_page && ![number,summary.current_page].includes(now.current_page)) break;
-        if (now.current_page===number && now.rows.length &&
-            hash(next.rows.map(r=>r.key))!==hash(list.rows.map(r=>r.key))) {
+        if (now.current_page===number && next.visibleKeys.length &&
+            hash(next.visibleKeys)!==hash(list.visibleKeys)) {
           if (previous===now.list_id) return now.list_id;
           previous=now.list_id;
         } else previous=null;

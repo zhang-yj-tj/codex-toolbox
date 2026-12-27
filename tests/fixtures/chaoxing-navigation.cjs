@@ -428,6 +428,8 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     const initial=await bridge.inspect(page,context,'teacher');
     const assignments=initial.frames[1].assignment_list;
     assert.equal(assignments.rows.length,2);
+    assert.equal(assignments.visible_rows.length,3);
+    assert.equal(assignments.visible_rows[0].pending,'unknown');
     const diagnostic=assignments.diagnostics;
     assert.equal(diagnostic.dom.identified,7);
     assert.equal(diagnostic.dom.title_and_classes,7);
@@ -535,6 +537,35 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     ]);
     assert.doesNotMatch(JSON.stringify([linked.assignment_list.diagnostics,linked.assignment_structure]),
       /hiddenShape|opaqueX|masked|controlSecret|sourceOnly|outerOnly/);
+    // Extra query names can identify a visible row, never a review target.
+    const displayRow=(n,count)=>nativeRow(n,observed.replace('foo1','opaque'+n),'Python 1班，Python 2班')
+      .replace('待批阅 1',count);
+    await workFrame.setContent('<ul id="works">'+displayRow(41,'0待批 0 已交 111 未交')+
+      displayRow(42,'18<br>待批')+displayRow(43,'7 待批 12 待批')+displayRow(44,'0 已交 111 未交')+
+      displayRow(45,'8'+'<br>'.repeat(9)+'待批')+displayRow(46,'1000000 待批')+
+      '</ul><div class="pageDiv"><ul><li class="xl-active">1</li><li>2</li></ul></div>'+
+      '<script>document.querySelector(".pageDiv ul").addEventListener("click",e=>{'+
+      'document.querySelector(".xl-active").className="";e.target.className="xl-active";'+
+      'setTimeout(()=>{document.querySelector("#works").innerHTML='+JSON.stringify(displayRow(49,'4 待批'))+
+      '},350)})</script>');
+    const display=(await bridge.inspect(page,context,'teacher')).frames[1].assignment_list;
+    assert.deepEqual(display.rows,[]);
+    assert.equal(display.diagnostics.accepted,0);
+    assert.deepEqual(display.visible_rows.map(r=>r.pending),[0,18,'unknown','unknown','unknown','unknown']);
+    assert.deepEqual(display.visible_rows[1],{title:'循环作业',classes:['Python 1班','Python 2班'],pending:18,current_page:1});
+    assert.doesNotMatch(JSON.stringify(display.visible_rows),/assignment_id|https:|opaque|hiddenShape|masked|acct-2/);
+    const blockedSelection={...chosen,assignment_list_id:display.list_id};
+    const tabCount=context.pages().length;
+    await assert.rejects(navigate(blockedSelection),e=>e.code==='ASSIGNMENT_SELECTION_REQUIRED');
+    assert.equal(context.pages().length,tabCount);
+    const readonlyTurn={...turn,assignment_list_id:display.list_id};
+    await assert.rejects(navigate({...readonlyTurn,page_number:3}),e=>e.code==='ASSIGNMENT_PAGE_INVALID');
+    const readback=(await navigate(readonlyTurn)).frames[1].assignment_list;
+    assert.deepEqual(readback.rows,[]);
+    assert.deepEqual(readback.visible_rows,[{title:'循环作业',classes:['Python 1班','Python 2班'],pending:4,current_page:2}]);
+    await assert.rejects(navigate(readonlyTurn),e=>e.code==='ASSIGNMENT_LIST_CHANGED');
+    await assert.rejects(navigate({...blockedSelection,assignment_list_id:readback.list_id}),e=>e.code==='ASSIGNMENT_SELECTION_REQUIRED');
+    assert.equal(context.pages().length,tabCount);
     await context.pages().find(p=>p.url()===review).close();
     await page.goto('https://passport2.chaoxing.com/login');
     await assert.rejects(bridge.inspect(page,context,'student'),e => e.code === 'LOGIN_REQUIRED');

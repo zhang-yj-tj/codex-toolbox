@@ -23,6 +23,8 @@ list_courses 获取课程页；browse 按原生“章节 / 作业 / 班级 / 批
 
 服务 0.4.10+ 支持教师作业列表 assignment_list：使用同一 page_id 和最新 list_id，按 available_pages 翻页；打开批阅时传入已读 assignment_id、完整题名与完整班级名，目标在后台新页读回。出现列表过期、分页未确认或目标不匹配时先只读检查，不猜链接或重复操作。
 
+服务 0.4.19+ 可在链接参数不受支持时从 assignment_list.visible_rows 只读核对题名、班级、页码和待批数；unknown 表示不能可靠识别，visible_rows 不能作为批阅选择。分页仍须绑定最新 list_id。
+
 个人空间课程页同时出现“我学的课”和“我教的课”时，使用 list_courses 返回的 page_id 调用 browse(view="taught_courses")。此入口需要服务 0.4.8+ 且 health.teacher_course_navigation=true。taught_courses_confirmed=false 表示尚未确认教师列表已加载，使用同一 page_id 调用 inspect_page 核对所选标签及课程或空列表，不能据此认定切换成功或没有课程。班级菜单 classes 在进入具体课程后使用。
 
 服务需 0.4.4+，health.page_resources=true、source_images=true、native_teacher_review=true、quiet_browser=true 与 empty_page_recovery=true。多标签、原生题名打开新页，或 PAGE_SELECTION_REQUIRED 时，先 list_pages 按标题/路径选择 page_id，再把它传给 inspect_page、browse、screenshot；避免按页面数组顺序猜测或因歧义要求重登。共享后台没有页面且 page_recovery_required=true 或 PAGE_REQUIRED 时，先使用 list_courses 或带受支持 URL 的 browse 恢复只读页，再绑定所需页面。教师预览 view-work 与批阅 review-work 已支持。
