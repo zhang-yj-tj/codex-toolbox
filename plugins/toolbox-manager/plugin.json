@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "toolbox-manager",
-  "version": "0.3.10",
-  "description": "Manage Codex plugins and services, optional Antigravity plugins, and the distributable and local global AGENTS.md.",
+  "version": "0.4.0",
+  "description": "One-click updates for installed Codex plugins, optional Antigravity plugins and canonical AGENTS.md, with unchanged-item skipping and resumable results.",
   "author": {
     "name": "zhang-yj-tj"
   },
@@ -14,7 +14,7 @@
       "requires_local_executor": true,
       "interface": {
         "displayName": "我的工具库管理器",
-        "shortDescription": "管理 Codex 插件、可选反重力插件与全局 AGENTS.md",
+        "shortDescription": "一键更新全部插件与 AGENTS.md，跳过未变化项",
         "developerName": "zhang-yj-tj",
         "category": "Developer Tools",
         "capabilities": [

@@ -1,6 +1,6 @@
 # Codex Toolbox · 我的个人工具库
 
-[工具库管理器](plugins/toolbox-manager/README.md) **0.3.7**：未限定平台的“更新全部插件”与“更新全部”都包含 Codex 插件、可管理反重力插件与保留个人偏好的 AGENTS.md 合并；明确限定平台时只处理指定范围。
+[工具库管理器](plugins/toolbox-manager/README.md) **0.4.0**：新增实际 `update-all` 命令与桌面“更新全部”按钮，一次处理本市场已安装 Codex 插件、可管理反重力插件与仓库 AGENTS.md 模板。跳过未变化项，共享批次检查，部分失败继续独立项，并支持按请求编号续接；明确限定平台时仍按限定执行。
 
 > **GitHub 原站**：[zhang-yj-tj/codex-toolbox](https://github.com/zhang-yj-tj/codex-toolbox)
 >

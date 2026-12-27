@@ -159,6 +159,7 @@ class OptionalTests(unittest.TestCase):
                 self.parent=args[0] if args else None
                 self.pages=[]
                 self.selected=None
+                self.timers=[]
                 nodes.append(self)
             def pack(self,**kwargs):pass
             def grid(self,**kwargs):pass
@@ -174,7 +175,7 @@ class OptionalTests(unittest.TestCase):
             def geometry(self,*args):pass
             def minsize(self,*args):pass
             def protocol(self,*args):pass
-            def after(self,*args):pass
+            def after(self,*args):self.timers.append(args)
             def mainloop(self):pass
         def default_root():
             if use_factory:raise AssertionError('Default Tk constructor must not run with an explicit root factory')

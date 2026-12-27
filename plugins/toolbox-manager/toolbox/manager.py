@@ -123,13 +123,16 @@ class Manager:
                 if expected and expected != digest:
                     raise ToolboxError(f"Shared service conflict: {service_id} is pinned by {other_id}. Coordinated upgrades are not supported in v1.")
 
-    def install(self, plugin_id, register=True, *, interactive_onboarding=True):
+    def install(self, plugin_id, register=True, *, interactive_onboarding=True, _batch=None):
         plugin_id = identifier(plugin_id)
         # Hashing every package is read-only and can be slow on Windows disks.
         # Keep it outside the mutation queue; _stage rechecks every selected
         # payload against this reviewed catalog before changing any pointers.
-        catalog = self.catalog()
-        catalog.verify()
+        if _batch is None:
+            catalog = self.catalog()
+            catalog.verify()
+        else:
+            catalog = _batch.catalog
         with mutation_lock(self.home, timeout=120):
             self._recover()
             before = self.state()
@@ -178,11 +181,13 @@ class Manager:
                     except Exception:
                         failures.append(service_id)
                 raise ToolboxError(f"Version switch failed; previous pointers restored. Restart failures: {failures}") from exc
-            registration = self._register(plugin_id) if register else {"status": "not_requested"}
+            registration = self._register(plugin_id, _batch) if register else {"status": "not_requested"}
             result = {"plugin": plugin_id, "version": candidate["version"], "changed": not unchanged,
                     "prepared": True, "registration": registration,
                     "services": [s["id"] for s in dependencies],
                     "next": "Check registration, start required services, verify, and open a new Codex session"}
+        if _batch is not None:
+            return result
         if plugin_id == "network-capture" and register:
             self._add_capture_registration_readiness(registration)
         elif plugin_id == "isolated-browser" and register:
@@ -251,7 +256,7 @@ class Manager:
                                "); preserve its checkout and inspect access, source and branch state")
         return result.stdout.strip()
 
-    def _refresh_market_source(self, root, source):
+    def _refresh_market_source(self, root, source, *, fetched=None):
         """Fast-forward only the CLI-confirmed Git source, never installed caches."""
         root = Path(root).resolve()
         if Path(self._git(root, ["rev-parse", "--show-toplevel"])).resolve() != root:
@@ -271,7 +276,9 @@ class Manager:
             if any(row and row != "?? .codex-marketplace-install.json" for row in status.split("\0")):
                 raise ToolboxError("Marketplace checkout contains local changes; nothing was overwritten")
         clean()
-        self._git(root, ["fetch", "--no-tags", "--", source, "refs/heads/" + MARKET_REF])
+        # A batch can transfer the exact already-fetched commit from its checkout.
+        origin, ref = fetched or (source, "refs/heads/" + MARKET_REF)
+        self._git(root, ["fetch", "--no-tags", "--", origin, ref])
         revision = self._git(root, ["rev-parse", "FETCH_HEAD^{commit}"])
         self._git(root, ["merge-base", "--is-ancestor", "HEAD", revision])
         clean()
@@ -287,12 +294,23 @@ class Manager:
                 atomic_json(metadata, details)
         return revision
 
-    def _check_market_package(self, root, plugin_id, prepared):
+    def _check_market_package(self, root, plugin_id, prepared, *, reviewed=None):
         """Never install different code/dependencies than the reviewed preparation."""
         root = Path(root)
         native = read_json(root / ".agents/plugins/marketplace.json")
         remote = Catalog(root)
-        remote.verify()
+        if reviewed is None:
+            remote.verify()
+        elif remote.raw != reviewed.raw:
+            raise ToolboxError("Native Git catalog differs from the verified update snapshot")
+        else:
+            # The batch verified the snapshot once. Recheck the live target
+            # and bundled dependencies immediately before each registration.
+            entries = [remote.plugins[plugin_id], *remote.dependencies(plugin_id)]
+            for item in entries:
+                location = item if "path" in item else item["source"]
+                if "path" in location and tree_digest(inside(root, location["path"])) != item["sha256"]:
+                    raise ToolboxError("Native Git package changed: " + item["id"])
         if native.get("name") != MARKET or remote.raw["marketplace"] != MARKET:
             raise ToolboxError("Unexpected Git marketplace identity")
         package = remote.plugins.get(plugin_id)
@@ -524,7 +542,32 @@ class Manager:
             return
         registration["browser_onboarding"] = self._browser_onboarding(prepared)
 
-    def _register(self, plugin_id):
+    def _registration_root(self, plugin_id, source):
+        current = self._codex(["plugin", "list", "--marketplace", LEGACY_MARKET, "--json"])
+        if any(x.get("name") == plugin_id and x.get("marketplaceName") == LEGACY_MARKET
+               for x in current.get("installed", [])):
+            raise ToolboxError("Legacy installation detected in codex-toolbox-managed. Explicitly migrate that plugin before installing from Git; no plugin or marketplace was removed.")
+        configured = self._codex(["plugin", "marketplace", "list", "--json"])
+        existing = next((m for m in configured.get("marketplaces", []) if m.get("name") == MARKET), None)
+        if existing:
+            origin = existing.get("marketplaceSource", {})
+            if origin.get("sourceType") != "git" or origin.get("source") != source:
+                raise ToolboxError("codex-toolbox is configured with a different source; explicitly migrate the client before retrying")
+        else:
+            market = self._codex(["plugin", "marketplace", "add", source, "--ref", MARKET_REF, "--json"])
+            if market.get("marketplaceName") != MARKET or not market.get("installedRoot"):
+                raise ToolboxError("Codex did not confirm the Git marketplace root")
+        configured = self._codex(["plugin", "marketplace", "list", "--json"])
+        configured = next((m for m in configured.get("marketplaces", []) if m.get("name") == MARKET), {})
+        origin = configured.get("marketplaceSource", {})
+        if origin.get("sourceType") != "git" or origin.get("source") != source:
+            raise ToolboxError("codex-toolbox is configured with a different source; inspect it before retrying")
+        if not configured.get("root"):
+            raise ToolboxError("Codex did not confirm the Git marketplace root")
+        self._refresh_market_source(configured["root"], source)
+        return configured["root"]
+
+    def _register(self, plugin_id, batch=None):
         state = self.state()
         if plugin_id not in state["plugins"]:
             raise ToolboxError("Prepare the plugin with install first")
@@ -536,40 +579,30 @@ class Manager:
                 raise ToolboxError("Prepared service no longer matches the plugin's pinned dependency")
             self._verify_installed(service)
         try:
-            current = self._codex(["plugin", "list", "--marketplace", LEGACY_MARKET, "--json"])
-            if any(x.get("name") == plugin_id and x.get("marketplaceName") == LEGACY_MARKET
-                   for x in current.get("installed", [])):
-                raise ToolboxError("Legacy installation detected in codex-toolbox-managed. Explicitly migrate that plugin before installing from Git; no plugin or marketplace was removed.")
-            configured = self._codex(["plugin", "marketplace", "list", "--json"])
-            existing = next((m for m in configured.get("marketplaces", []) if m.get("name") == MARKET), None)
-            if existing:
-                origin = existing.get("marketplaceSource", {})
-                if origin.get("sourceType") != "git" or origin.get("source") != source:
-                    raise ToolboxError("codex-toolbox is configured with a different source; explicitly migrate the client before retrying")
+            if batch is None:
+                root = self._registration_root(plugin_id, source)
             else:
-                market = self._codex(["plugin", "marketplace", "add", source, "--ref", MARKET_REF, "--json"])
-                if market.get("marketplaceName") != MARKET or not market.get("installedRoot"):
-                    raise ToolboxError("Codex did not confirm the Git marketplace root")
-            configured = self._codex(["plugin", "marketplace", "list", "--json"])
-            configured = next((m for m in configured.get("marketplaces", []) if m.get("name") == MARKET), {})
-            origin = configured.get("marketplaceSource", {})
-            if origin.get("sourceType") != "git" or origin.get("source") != source:
-                raise ToolboxError("codex-toolbox is configured with a different source; inspect it before retrying")
-            if not configured.get("root"):
-                raise ToolboxError("Codex did not confirm the Git marketplace root")
-            self._refresh_market_source(configured["root"], source)
+                root = batch.registration_root(source, plugin_id)
             prepared = state["plugins"][plugin_id]
-            self._check_market_package(configured["root"], plugin_id, prepared)
-            path = self._verified_native_install(plugin_id, prepared, source)
+            if batch is None:
+                self._check_market_package(root, plugin_id, prepared)
+                path = self._verified_native_install(plugin_id, prepared, source)
+            else:
+                self._check_market_package(root, plugin_id, prepared, reviewed=batch.catalog)
+                path = self._verified_native_install(plugin_id, prepared, source, batch.inventory)
             native_action = "reused_verified_installation" if path else "installed"
             receipt = None
+            installed = None
             if not path:
+                if batch is not None:
+                    batch.before_add(plugin_id)
                 try:
                     receipt = self._codex(["plugin", "add", f"{plugin_id}@{MARKET}", "--json"])
                 except (ToolboxError, subprocess.TimeoutExpired, OSError):
                     # A lost response does not mean installation failed. Reconcile
                     # once; do not repeat the mutation or force-remove the cache.
-                    path = self._verified_native_install(plugin_id, prepared, source)
+                    installed = self._codex(["plugin", "list", "--marketplace", MARKET, "--json"])
+                    path = self._verified_native_install(plugin_id, prepared, source, installed)
                     if not path:
                         raise
                     native_action = "reconciled_verified_installation"
@@ -584,8 +617,9 @@ class Manager:
                 raise ToolboxError("Codex returned an unexpected plugin install receipt")
             if plugin_id not in {"network-capture", "isolated-browser"} and tree_digest(Path(receipt["installedPath"])) != state["plugins"][plugin_id]["source_sha256"]:
                 raise ToolboxError("Codex's installed plugin differs from the verified Git package")
-            installed = self._codex(["plugin", "list", "--marketplace", MARKET, "--json"])
-            if plugin_id in {"network-capture", "isolated-browser"}:
+            if installed is None:
+                installed = self._codex(["plugin", "list", "--marketplace", MARKET, "--json"])
+            if batch is not None or plugin_id in {"network-capture", "isolated-browser"}:
                 verified_cache = self._verified_native_install(plugin_id, prepared, source, installed)
                 if not verified_cache or not Path(receipt["installedPath"]).samefile(verified_cache):
                     raise ToolboxError(f"{plugin_id.capitalize()} native cache identity, source, enabled state or digest could not be verified")
@@ -744,6 +778,7 @@ class Manager:
                     safe_unzip(archive, payload)
                     Catalog(payload).verify()
                     os.replace(payload, destination)
-            Catalog(destination).verify()
+            else:
+                Catalog(destination).verify()
             return {"commit": commit, "snapshot_repo": str(destination), "installed_changed": False,
                     "next": "Use --repo snapshot_repo to plan and update selected plugins; review code before executing it"}

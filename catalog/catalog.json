@@ -54,11 +54,11 @@
     },
     {
       "id": "toolbox-manager",
-      "version": "0.3.10",
+      "version": "0.4.0",
       "title": "工具库管理器",
-      "description": "查询、安装及更新Codex插件、可选反重力插件，管理AGENTS.md比较合并、显式应用及原文备份，区分原生登记和依赖就绪。",
+      "description": "一键更新已安装Codex插件、可管理反重力插件与仓库AGENTS.md模板；跳过未变项、共享批次检查并按回执续接。",
       "path": "plugins/toolbox-manager",
-      "sha256": "56fcc11b7a69e28ffd12a70538a5d497ef6d20685de5f2e738e366b498d94227",
+      "sha256": "aadfbdf672c629e06c851128c05db716168d1358b5b9a264329b0d557906b4d2",
       "platforms": [
         "windows",
         "linux",

@@ -20,7 +20,7 @@
     "new_manual_approval_checkpoints": 0,
     "production_client_modified": false
   },
-  "version": "0.3.5",
+  "version": "0.4.0",
   "status": "validated-for-marketplace",
   "repository_suite": {
     "tests": 529,
@@ -184,5 +184,91 @@
     "runtime_skills_implicit_invocation_preserved": true,
     "manual_approval_gates_added": 0,
     "live_host_scope": "Preserve package-specific limitations and pending host acceptance below/above; repository tests do not prove every third-party GUI or live service."
+  },
+  "release_0_4_0": {
+    "version": "0.4.0",
+    "status": "validated-for-marketplace",
+    "scope": "Real CLI and desktop batch entry; scoped native inventory, unchanged skips, shared source verification, stable receipts, AGY path/digest/enabled readback and canonical AGENTS replacement.",
+    "targeted_final_source": {
+      "tests": 22,
+      "passed": 22,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "includes": "15 isolated batch cases, 6 CLI/desktop callback cases and 1 actual local Git snapshot/native-source integration"
+    },
+    "initial_full_discovery": {
+      "suites": 71,
+      "tests": 946,
+      "failures": 29,
+      "errors": 83,
+      "skipped": 12,
+      "failed_suites": [
+        "test_adobe_ae_direct.py",
+        "test_browser_cookie_import.py",
+        "test_browser_cookie_scope.py",
+        "test_browser_native.py",
+        "test_chaoxing_background.py",
+        "test_git_ci_policy.py",
+        "test_git_publisher.py",
+        "test_importer.py",
+        "test_isolated_browser.py",
+        "test_git_forge.py",
+        "test_owner_migration.py",
+        "test_owner_ops.py",
+        "test_robot_messages.py",
+        "test_windows_cowork.py",
+        "test_remote_debug_browser.py",
+        "test_toolbox.py"
+      ],
+      "seconds": 318.922,
+      "workers": 3
+    },
+    "full_discovery_method": "All test_*.py discovery suites in separate silent processes, 3 workers; temporary fixture state.",
+    "failure_reconciliation": {
+      "owner_user_rechecked_suites": 15,
+      "owner_user_rechecked_tests": 311,
+      "owner_user_failures": 0,
+      "owner_user_errors": 0,
+      "additional_remote_browser_tests": 12,
+      "additional_manager_cases": 2,
+      "reasons": "Initial sandbox lacked DPAPI/browser capabilities; two manager fixture copies overlapped the final gate/hash update and passed once the source was stable.",
+      "all_original_failed_cases_rechecked": true
+    },
+    "effective_coverage": {
+      "initially_observed_tests": 946,
+      "additional_final_bridge_gate_case": 1,
+      "tests": 966,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 12,
+      "not_a_second_complete_suite_run": true
+    },
+    "source_change_after_full_start": "Only the strict absent-versus-unverified bridge gate and its regression case; final update-all suites rerun 22/22.",
+    "live_read_only_agy": {
+      "native_path_field_verified": true,
+      "installed_package_digests_matching_selected_resource_catalog": 3,
+      "model_calls": 0,
+      "quota_queries": 0
+    },
+    "native_production_update_executed": false,
+    "production_login_or_browser_state_changed": false,
+    "global_AGENTS_applied_to_production": false,
+    "real_desktop_visual_acceptance": false,
+    "desktop_callback_and_busy_progress_tests": true,
+    "new_dependencies": [],
+    "new_manual_approval_checkpoints": 0,
+    "unresolved_checkpoint_ids": [],
+    "repository_agents_review": {
+      "AGENTS.md": "Batch check reuse and unchanged skipping added; per-target integrity and write readback retained.",
+      "docs/templates/AGENTS.md": "Unqualified all-update now uses the actual one-call update-all entry."
+    },
+    "limitations": [
+      "Third-party/unmanaged marketplaces are outside the selected-market updater.",
+      "Disabled/newer packages are preserved and explicitly skipped.",
+      "No Git snapshot comparison does not claim latest remote; reported partial.",
+      "Native registration and current-chat MCP loading remain separate.",
+      "Shared-service coordinated migrations remain unsupported; conflicts reported without discarding data."
+    ]
   }
 }

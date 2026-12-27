@@ -135,6 +135,26 @@ def launch(repo=None, home=None, platform="codex", resource_repo=None, bridge_ho
 
     pages = {}
 
+    def run_all():
+        if busy:
+            return
+        chosen_repo, chosen_home = repo_var.get(), home_var.get()
+        resource = pages["antigravity"]["resource"].get() if optional else None
+        request_id = uuid.uuid4().hex
+
+        def work():
+            from .update_all import UpdateAll
+            def progress(event):
+                results.put(("all-progress", "update-all", True, event))
+            result = UpdateAll(chosen_repo or None, chosen_home, resource or None, bridge_home).run(request_id, progress)
+            return result.get("state") == "completed", result
+
+        submit("all", "update-all", work)
+
+    all_button = ttk.Button(frame, text="更新全部", command=run_all)
+    all_button.pack(anchor="e", before=notebook, pady=(4, 0))
+    buttons.append(all_button)
+
     def run_plugin(target, action):
         # Capture all Tk values on the UI thread.
         if busy:
@@ -398,7 +418,19 @@ def launch(repo=None, home=None, platform="codex", resource_repo=None, bridge_ho
         except queue.Empty:
             pass
         else:
-            if target == "agents":
+            if target == "all-progress":
+                labels = {"codex": "Codex 插件", "antigravity": "反重力插件", "agents": "AGENTS.md"}
+                section = labels.get(result.get("section"), "全部更新")
+                status.set(f"{section} · {result.get('id', '')} · {result.get('state', '正在处理')}")
+                root.after(100, poll)
+                return
+            if target == "all":
+                write_text(pages["codex"]["output"], json.dumps(result, ensure_ascii=False, indent=2))
+                notebook.select(pages["codex"]["page"])
+                preview = None
+                agents_state.set("全部更新已结束，请重新读取 AGENTS.md 差异；编辑区草稿保留。")
+                status.set("全部更新完成，未变化项已跳过。" if ok else "全部更新部分完成，请查看各分类的待处理项。")
+            elif target == "agents":
                 if ok:
                     render_agents(result)
                     status.set("AGENTS.md 已读取，请查看差异。" if action == "preview" else "AGENTS.md 操作完成，已读回文件。")

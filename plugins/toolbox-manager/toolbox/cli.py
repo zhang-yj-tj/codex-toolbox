@@ -32,6 +32,8 @@ def parser(antigravity_available=None):
         root.add_argument("--resource-repo", type=Path, help="Antigravity resource checkout or reviewed immutable snapshot")
         root.add_argument("--bridge-home", type=Path, help="Explicit Antigravity bridge state for isolated tests; default reuses existing login/configuration")
     commands = root.add_subparsers(dest="command")
+    update_all = commands.add_parser("update-all", help="Update installed manageable plugins and global rules in one operation")
+    update_all.add_argument("--request-id", help="Reuse this batch ID to reconcile or resume an interrupted update")
     login = commands.add_parser("login", help="Open a verified installed plugin's nonactivating local login window")
     login.add_argument("plugin", choices=["antigravity-bridge", "plugin-importer", "git-publisher", "owner-ops"])
     login.add_argument("--request-id", help="Stable interaction request; inspect before retrying an unknown result")
@@ -81,6 +83,11 @@ def parser(antigravity_available=None):
 
 
 def dispatch(args):
+    if args.command == "update-all":
+        if args.platform != "codex":
+            raise ToolboxError("update-all covers all three sections; use per-plugin commands for a platform-limited update")
+        from .update_all import UpdateAll
+        return UpdateAll(args.repo, args.home, args.resource_repo, args.bridge_home).run(args.request_id)
     if args.command == "agents":
         from .agents import AgentsManager, read_merged_file
         manager = AgentsManager(args.repo)
@@ -154,9 +161,16 @@ def main(argv=None):
         # help alone must not probe the native CLI or create state directories.
         probe=argparse.ArgumentParser(add_help=False)
         probe.add_argument('--repo',type=Path,default=default_repo());probe.add_argument('--home',type=Path)
+        for option in ('--platform', '--resource-repo', '--bridge-home'):
+            probe.add_argument(option)
+        probe.add_argument('--json', action='store_true')
+        probe.add_argument('command', nargs='?')
         selected,_=probe.parse_known_args(argv)
         from .antigravity import installed_bridge
-        args = parser(installed_bridge(selected.repo,selected.home) is not None).parse_args(argv)
+        # The batch owns its single verified optional-feature discovery. Do not
+        # hash the bridge once to parse and again immediately inside the batch.
+        optional = True if selected.command == 'update-all' else installed_bridge(selected.repo,selected.home) is not None
+        args = parser(optional).parse_args(argv)
         if args.command in {None, "gui"}:
             from .gui import launch
             launch(args.repo, args.home, args.platform, args.resource_repo, args.bridge_home)
@@ -177,7 +191,8 @@ def main(argv=None):
         failed_restart = bool(result.get("restart_failures"))
         unavailable=args.command!="agents" and args.platform=="antigravity" and (result.get('available') is False or result.get('state') in {'unknown','executing','failed','command_succeeded_readback_required'})
         agents_unavailable = args.command == "agents" and args.agents_action == "diff" and not result["ready_for_preview"]
-        code = 3 if pending or failed_check or failed_restart or unavailable or capture_incomplete or browser_incomplete or agents_unavailable else 0
+        batch_incomplete = args.command == "update-all" and result.get("state") != "completed"
+        code = 3 if pending or failed_check or failed_restart or unavailable or capture_incomplete or browser_incomplete or agents_unavailable or batch_incomplete else 0
         print(json.dumps({"ok": code == 0, "result": result}, ensure_ascii=False, indent=2))
         return code
     except MutationBusy as exc:

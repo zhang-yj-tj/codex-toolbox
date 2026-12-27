@@ -9,6 +9,8 @@
 All global options precede the subcommand. Examples assume `ENTRY`, `REPO`, and `HOME` have been resolved to real absolute paths; they are not literal paths to execute.
 
 ```text
+python ENTRY --repo REPO --home HOME --json update-all
+python ENTRY --repo REPO --home HOME --json update-all --request-id PREVIOUS_BATCH_ID
 python ENTRY --repo REPO --home HOME --json list
 python ENTRY --repo REPO --home HOME --json plan grill-me
 python ENTRY --repo REPO --home HOME --json install grill-me
@@ -57,4 +59,8 @@ Status, diff, plugin updates and normal startup do not create or update the loca
 
 ## “更新全部插件”与“更新全部”
 
-未限定平台的自然语言全部更新包含 Codex 已安装插件、可管理反重力已安装插件与全局 AGENTS.md；明确单平台或排除项优先。使用现有逐项命令，不存在万能 `update all` 命令。三类分别读回；缺失反重力桥正常跳过，不安装缺失包。全部更新包含用户授权的 AGENTS.md 合并，但保留差异预览、绑定摘要、原字节备份和读回，不能盲目覆盖个性化偏好。只读“列出全部”不执行更新。完整流程见 [管理 Skill](../SKILL.md#全部更新三类一起处理)。
+`update-all` 是实际批处理命令，桌面“更新全部”调用同一实现。它统一处理所选来源的已安装 Codex 插件、可管理反重力插件和全局 AGENTS.md；没有变化的项不重复安装、探测或登录。未安装、不支持、禁用、其他来源及未知状态分别报告，不安装新包或迁移市场。显式单平台请求继续使用原逐项命令；`--platform antigravity update-all` 被拒绝以免扩大范围。
+
+`--request-id` 用于同一批次中断后的核对与续接；首次省略时生成并返回 ID。复用 ID 不盲目重放未知写入，完整回执是历史操作结果。返回顶层 `state` 以及 `codex`、`antigravity`、`agents` 三类状态和逐项结果；完整成功为 `completed`、退出 0，失败、未知或待处理为部分完成、退出 3。来源刷新失败不将缓存称为最新版，显式无 Git 快照只比较所选快照。
+
+AGENTS.md 完整采用所选仓库模板，仍经绑定预览、并发校验、备份、写入和读回；无变化不写。独立项失败继续其他项，管理器自身在 Codex 阶段最后更新。组件的安装/登记、准备状态和当前客户端工具加载保持分别报告。具体范围、恢复和限制见[管理 Skill](../SKILL.md#一键全部更新)。

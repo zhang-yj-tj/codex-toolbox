@@ -86,7 +86,8 @@ def native_rows(value):
     names=[row.get('name',row.get('id')) for row in rows]
     if len(names)!=len(set(names)):raise ToolboxError('Ambiguous native AGY inventory')
     return [{'id':row.get('name',row.get('id')),'display_name':row.get('displayName') or row.get('name',row.get('id')),
-             'summary':row.get('description',''),'version':row.get('version'),'enabled':row.get('enabled') if isinstance(row.get('enabled'),bool) else None} for row in rows]
+             'summary':row.get('description',''),'version':row.get('version'),'enabled':row.get('enabled') if isinstance(row.get('enabled'),bool) else None,
+             'installed_path':row.get('installedPath') or row.get('installPath') or row.get('path')} for row in rows]
 
 
 class Bridge:
@@ -142,10 +143,10 @@ class AntigravityManager:
         with mutation_lock(self.private):atomic_json(self.private/'config.json',value)
         self.repo=selected.root;self.source=value['source'];return self.repositories()
 
-    def installed(self):
+    def installed(self, *, enrich=True):
         try:
             rows=native_rows(self.bridge.call('list'));warning=None
-            if self.repo:
+            if enrich and self.repo:
                 try:
                     catalog=self.catalog()
                     for row in rows:
@@ -198,7 +199,7 @@ class AntigravityManager:
                 os.replace(payload,target)
         return item,target
 
-    def change(self,action,key,request_id,prepare_only=False):
+    def change(self,action,key,request_id,prepare_only=False,*,expected_sha256=None,observed=None):
         if action not in {'install','update','uninstall','enable','disable'}:raise ToolboxError('Unsupported AGY action')
         identifier(key)
         if not isinstance(request_id,str) or not re.fullmatch('[A-Za-z0-9_.:-]{1,160}',request_id):raise ToolboxError('Stable --request-id required')
@@ -217,7 +218,13 @@ class AntigravityManager:
                     if result['state']!='completed':raise ToolboxError('AGY_UNKNOWN_OPERATION: inspect the original request; no replay')
             native_action='install' if action=='update' else action;target=key;expected=None
             if native_action=='install':
-                self.plan(key);item,target=self.stage(key);expected=item['version']
+                if expected_sha256 is None:
+                    self.plan(key)
+                item,target=self.stage(key);expected=item['version']
+                if expected_sha256 is not None:
+                    platform={'win32':'windows','darwin':'darwin'}.get(sys.platform,'linux')
+                    if item['sha256']!=expected_sha256 or platform not in item.get('platforms',[]):
+                        raise ToolboxError('AGY update no longer matches the reviewed package or platform')
                 validation=self.bridge.call('validate',str(target))
                 if not validation.get('valid'):raise ToolboxError('AGY strict validation failed: '+validation.get('diagnostic',''))
                 if prepare_only:
@@ -225,6 +232,12 @@ class AntigravityManager:
                     atomic_json(path,prepared);return prepared
             elif prepare_only:raise ToolboxError('--prepare-only applies only to install/update')
             record={'action':action,'native_action':native_action,'plugin':key,'target':str(target),'version':expected,'request_id':request_id,'prepare_only':False,'state':'executing'}
+            if expected_sha256 is not None:
+                rows=native_rows(self.bridge.call('list'))
+                current=next((r for r in rows if r['id']==key),None)
+                if not current or current!=observed or current['enabled'] is not True:
+                    raise ToolboxError('Native AGY installation changed before update')
+                record['expected_sha256']=expected_sha256
             atomic_json(path,record)
             try:
                 receipt=self.bridge.call(native_action,str(target),request_id)
@@ -235,13 +248,20 @@ class AntigravityManager:
 
     def reconcile(self,path,record):
         if record['state']=='prepared':return record
-        inventory=self.installed();record['inventory']=inventory
+        inventory=self.installed(enrich=False);record['inventory']=inventory
         if not inventory['available']:
             if record['state']!='completed':record['state']='unknown'
             record['current_matches']=None;atomic_json(path,record);return record
         item=next((p for p in inventory['plugins'] if p['id']==record['plugin']),None);action=record['native_action']
         verified=(action=='uninstall' and item is None)
         if action=='install':verified=item is not None and item['version']==record['version']
+        if verified and action=='install' and record.get('expected_sha256'):
+            location=item.get('installed_path')
+            try:
+                verified=(item['enabled'] is True and isinstance(location,str) and Path(location).is_absolute()
+                          and tree_digest(Path(location))==record['expected_sha256'])
+            except (ToolboxError,OSError,ValueError):
+                verified=False
         if action in {'enable','disable'}:verified=item is not None and item['enabled'] is (action=='enable')
         record['current_matches']=verified
         if record['state']!='completed':record['state']='completed' if verified else 'unknown' if record['state'] in {'executing','unknown','command_succeeded_readback_required'} else record['state']
@@ -285,6 +305,7 @@ class AntigravityManager:
                 with tempfile.TemporaryDirectory(dir=destination.parent) as temp:
                     archive=Path(temp)/'source.zip';self.git(['archive','--format=zip','--output',str(archive),commit]);payload=Path(temp)/'payload';payload.mkdir()
                     safe_unzip(archive,payload);ResourceCatalog(payload).verify();os.replace(payload,destination)
-            ResourceCatalog(destination).verify()
+            else:
+                ResourceCatalog(destination).verify()
         return {'platform':'antigravity','source':self.source,'commit':commit,'snapshot_repo':str(destination),'installed_changed':False,
                 'next':'Use --resource-repo snapshot_repo for reviewed listing/planning; install only on an explicit request.'}

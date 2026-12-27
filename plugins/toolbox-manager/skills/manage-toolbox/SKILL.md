@@ -36,19 +36,23 @@ During an authorized update or repair, reuse nonempty `selected_browsers` from t
 
 For `lhomedesk-debug`, verify `health` in the affected chat and check that `connect` and `list_devices` are available. Require both `threadId` and `serverName` in the owning client's status request. If the service is missing and the user requested repair, an integrated client can use the same-version recovery in [the manager guide](../../README.md). Keep the same repair object across retries. A standalone CLI or new app-server cannot repair another client's active chat. If the client lacks this integration, explain the normal save, full exit and resume path. Never close live work automatically, reinstall on an unknown result or initiate device access for diagnosis.
 
-## 全部更新：三类一起处理
+## 一键全部更新
 
-在本工具库的自然语言更新请求中，未明确限定平台时，**“更新全部插件”与“更新全部”完全等同**，默认范围是：已安装 Codex 插件、可管理的反重力原生插件、本机全局 AGENTS.md。不要因“插件”字样漏掉指令文件，或因当前 --platform 只处理一个平台。用户当前明确的包含、排除或单平台范围优先；单个插件更新不扩大成全部。仅查询、列出、比较或预览全部仍为只读，不能据此更新。
+未限定平台的“更新全部插件”与“更新全部”都执行一次：
 
-按实际能力用已有逐项接口编排，不发明 `update all` 或 `update-all` CLI。执行前在同一对话列出三类范围和实际待更新项，已授权的全部更新不再要求一次泛化确认。
+```text
+python ENTRY --repo REPO --home HOME --json update-all
+```
 
-1. 从用户已配置来源刷新 Codex 市场与可用的反重力资源库，使用返回的已审阅快照。读取真实原生安装库存和管理记录，识别已安装且可管理的项目；不把市场目录全部安装，不混用两平台同名 ID。库存读取失败记 unknown，不当成零。已安装但当前接口或来源不能更新的项目单独列为待处理，不能漏掉后称“全部完成”。
-2. 对 Codex 已安装项目使用既有 `plan ID`、`update ID`、`verify ID`，保持同一 HOME、已授权来源、现有账号和配套数据。管理器自身最后更新，或先保留可继续执行的已验证源码快照入口，避免原生缓存更新后旧入口失效。升级桥接后重新定位实际已安装且核验通过的入口，再管理反重力资源；不能将准备副本当成真实安装。
-3. 只有真实安装并启用且完整摘要核验通过的 antigravity-bridge 存在时，才按可选功能文档管理反重力插件。读取真实 native inventory，按选定资源库对已安装目标逐项 plan/update/verify，使用稳定 request_id；未知结果先 reconciliation，不换 ID 盲重发。桥接未安装或未启用时跳过本类，不为补齐“全部”安装桥、CLI 或新插件；桥本身仍是可管理的 Codex 插件。有效空列表与未知状态分别报告。
-4. **该未限定平台的全部更新请求已经授权更新 AGENTS.md。** 读取同次已审阅快照的分发模板和实际本机文件，先 `agents status` / `agents diff`，准备保留用户个性化偏好、最新明确要求和其他既有有效内容的合并稿，再用 `agents diff --merged FILE`、绑定的 `agents apply --merged FILE --preview-id ID` 应用并核验备份及结果。不得用全量请求盲目整份覆盖，也不额外询问是否包括 AGENTS.md。用户已明确只更新某平台或排除指令文件时不应用。缺少模板、文件冲突或不能安全合并时保留本机内容并单独报告技术阻塞，其他可独立更新的类别继续。
-5. 收尾分别列出 Codex、反重力、AGENTS.md：updated / already_current / skipped_not_installed_or_enabled / failed / pending。快照或平台失败不能自动删掉该范围；任何未完成项都记部分完成，不能只凭命令退出 0 或历史回执声称全部已更新。安装登记、组件就绪与当前聊天工具加载仍分别说明。
+桌面管理器的“更新全部”按钮调用相同实现。范围是已安装、属于所选来源且可管理的 Codex 插件，可管理的反重力原生插件，以及本机全局 AGENTS.md。明确限定平台或排除项时仍用相应逐项接口，不调用全量入口。查询、列出和预览不授权更新。
 
-这项规则只解释已明确提出的全部更新，不授权单纯发现新版时主动全更、不安装缺失包、不切号、不迁移来源、不删除数据，也不改变宿主、平台认证和各组件真实保留断点。平台权限或输出未知继续按现有保护处理。
+- 批次刷新来源并一次读取实际库存，按版本、来源与实际文件摘要判断变化。同次成功的全库校验与市场准备可复用；目标落盘校验、并发保护和写后读回保留。未变化项直接 `already_current`，不进入安装、配套探测、登录或单项重复 verify。管理器自身在 Codex 阶段最后更新。
+- 只更新已有安装，不补装市场新包、不启用已禁用项、不切号、不迁移来源、不清数据。其他来源或目录外的安装逐项标明无法由本市场更新，不冒充全部已更新。库存失败是未知，不当作空。
+- 反重力管理仅在桥接真实安装、启用且摘要通过时执行。缺桥正常跳过，不安装桥或 CLI、不调用模型或查询额度。桥接本身仍在 Codex 范围。资源库或原生库存失败单独报告，不影响独立分类。
+- 全部更新已授权采用所选仓库的 AGENTS.md 模板作为唯一内容源；差异由管理器生成绑定预览，写前复核、保留旧字节备份并读回。相同字节不写也不新增备份。单插件更新不隐含这项授权；模板错误或并发变化时保留本机文件，报告未完成。
+- 保留返回的 `request_id`。批次中断或明确 `waiting` 后，用同一个 `update-all --request-id ID` 续接；未知写入先按原回执核对，不换 ID 重装。独立项失败继续其余项，最终逐类报告 `updated`、`already_current`、跳过、失败或待核实，部分完成退出 3。完成回执描述该次操作，不保证后来安装状态或新版本。
+
+默认 Git checkout 刷新失败不能称最新版；显式选定的无 Git 快照只与该快照比较，必须说明未核对远端最新。安装登记、依赖就绪与当前聊天加载分别报告；需要新会话时如实说明。不要在这一批次结束后再机械重复 refresh/list/plan/update/verify；只有返回的具体未决项才做针对性诊断。外部认证、Windows 和宿主权限保持实际机制。
 
 ## Update and recover
 
@@ -76,7 +80,7 @@ The desktop manager has independent Codex插件, AGENTS.md and optional 反重�
 - Run `agents status` to read path, presence and SHA-256 of each file; `agents diff` shows the prospective local-to-template changes and a bound preview ID. These operations are read-only, even if local or template files are missing. They do not imply permission to modify local instructions.
 - Follow the user's current request to preserve owner-specific settings, decide the intended changes, and review the resulting content. For a merge, prepare a UTF-8 file in an authorized workspace, then use `agents diff --merged FILE` followed by `agents apply --merged FILE --preview-id ID`. When the user explicitly requests the complete reviewed template, use `agents diff` followed by `agents apply --replace --preview-id ID`. Return the applied content state and old-file backup path. Do not infer authorization from the preview ID. An already-authorized change needs no repeated task confirmation.
 - The apply command checks the template, existing local file and proposed bytes against the preview. Stale previews need a fresh review. Previous local bytes are retained before a changed file is atomically written and read back. A matching file is a no-op. The desktop page offers the same source/local paths, SHA-256 status, template diff and an editable merge area; the apply buttons are explicit writes.
-- Ordinary single-plugin updates, marketplace refresh, install, manager launch or repository template modification never automatically apply the template. An explicitly requested unqualified all-update includes AGENTS.md under the three-part scope above and authorizes a reviewed merge/apply, preserving local preferences and backups. Read-only requests and explicitly platform-limited updates do not authorize it. Keep private settings outside the public template.
+- Ordinary single-plugin updates, marketplace refresh, install, manager launch or repository template modification never automatically apply the template. An explicitly requested unqualified all-update includes AGENTS.md under the scope above and authorizes the canonical template replacement with preview, backup and readback. Read-only requests and explicitly platform-limited updates do not authorize it. Keep private settings outside the public template.
 
 ## 首装登录与凭据窗口
 
