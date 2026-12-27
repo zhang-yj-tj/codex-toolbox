@@ -85,7 +85,7 @@ class FakeWorker:
         if operation == 'write' and self.write_error:
             raise runtime.RuntimeErrorCode(self.write_error)
         if operation == 'devices':
-            return {'devices': [{'id': TARGET, 'name': '测试设备'}]}
+            return {'devices': [{'target': TARGET, 'name': '测试设备'}]}
         if operation == 'close':
             if self.close_error:
                 raise runtime.RuntimeErrorCode(self.close_error)
@@ -160,6 +160,28 @@ class EngineTests(unittest.TestCase):
         return self.call('connect', {'target': target, 'mode': mode, 'request_id': request}, thread,
                          approval, cancelled)['session']
 
+    def test_both_production_entries_share_chat_check_and_disconnect_revokes(self):
+        from test_remote_debug_approval import Clock, Rollout
+        home = Path(self.tmp.name)
+        clock = Clock()
+        clock.wall = time.time() - 1
+        rollout = Rollout(home, THREAD, clock)
+        rollout.append('event_msg', dict(type='item_completed', thread_id=THREAD, turn_id='turn',
+            completed_at_ms=int(clock.wall*1000), item=dict(type='UserMessage', id='item', client_id='client',
+            content=[dict(type='text', text='授权连接测试设备\n', text_elements=[])])))
+        args = {'target': TARGET, 'request_id': 'remote'}
+        params = {'name': 'connect', 'arguments': args, '_meta': {'threadId': THREAD}}
+        self.engine.stopped.clear()
+        with patch('remotedebug.activity._host_home', return_value=home):
+            session = self.engine.dispatch(params, None)['session']
+            self.assertEqual(self.engine.dispatch(params, None)['session'], session)
+            self.call('disconnect', {'session': session})
+            with self.assertRaises(ApprovalError) as used:
+                self.engine.dispatch({'name': 'connect', 'arguments': dict(args, request_id='retry')},
+                                     None, local_thread=THREAD)
+            self.assertEqual(used.exception.code, 'CHAT_APPROVAL_USED')
+            self.assertEqual(len(self.worker.operations('connect')), 1)
+
     def test_local_approval_keeps_the_existing_grant_and_ownership_checks(self):
         params = {'name': 'connect', 'arguments': {'target': TARGET, 'mode': 'ssh', 'request_id': 'local'}}
         with self.assertRaises(ApprovalError):
@@ -228,7 +250,7 @@ class EngineTests(unittest.TestCase):
         self.assertFalse(self.worker.operations('connect'))
         session = self.connect()
         self.assertEqual(len(self.prompts), 1)
-        self.assertEqual(self.prompts[0]['capabilities'], ['ssh', 'watch'])
+        self.assertEqual(self.prompts[0]['capabilities'], ['ssh'])
         self.assertEqual(self.worker.operations('connect')[0], {
             'session': session, 'target': TARGET, 'mode': 'ssh',
             'expected_signal': SIGNAL, 'expected_controller': self.bridge.identity, 'expected_passwordless': True})
@@ -236,14 +258,14 @@ class EngineTests(unittest.TestCase):
     def test_same_chat_reuses_grant_but_other_chat_cannot_access_connection(self):
         ssh = self.connect()
         watch = self.connect('request2', 'watch')
-        self.assertEqual(len(self.prompts), 1)
+        self.assertEqual(len(self.prompts), 2)
         with self.assertRaisesRegex(entry.DebugError, '^CONNECTION_NOT_OWNED$'):
             self.call('disconnect', {'session': ssh}, OTHER)
         with self.assertRaisesRegex(entry.DebugError, '^CONNECTION_NOT_OWNED$'):
             self.call('connection_status', {'session': watch}, OTHER)
         self.assertFalse(self.worker.operations('close'))
         self.connect('request1', thread=OTHER)
-        self.assertEqual(len(self.prompts), 2)
+        self.assertEqual(len(self.prompts), 3)
 
     def test_reject_mismatched_activation_bridge_and_injected_scope(self):
         self.activation.error = 'ACTIVATION_REQUIRED'
@@ -616,15 +638,19 @@ class QueueOutput:
         pass
 
 
-class ElicitationEngine:
+class ChatEngine:
     def __init__(self):
         self.entered = threading.Event()
+        self.release = threading.Event()
         self.approvals = []
 
     def dispatch(self, params, approve, cancelled):
         if params.get('name') == 'connect':
             self.entered.set()
-            granted = approve({'target_id': TARGET})
+            self.release.wait(4)
+            granted = approve is not None
+            if cancelled.is_set():
+                return {'cancelled': True}
             self.approvals.append(granted)
             return {'granted': granted}
         return {'alive': True}
@@ -635,7 +661,7 @@ class ElicitationEngine:
 
 class StdioTests(unittest.TestCase):
     def setUp(self):
-        self.engine = ElicitationEngine()
+        self.engine = ChatEngine()
         self.input, self.output = QueueInput(), QueueOutput()
         self.stdin = patch.object(entry.sys, 'stdin', SimpleNamespace(buffer=self.input))
         self.stdout = patch.object(entry.sys, 'stdout', SimpleNamespace(buffer=self.output))
@@ -670,55 +696,32 @@ class StdioTests(unittest.TestCase):
         self.req(1, 'initialize', {'capabilities': capabilities})
         self.assertEqual(self.recv()['id'], 1)
 
-    def start_approval(self, ident):
+    def start_check(self, ident):
         self.req(ident, 'tools/call', {'name': 'connect'})
-        prompt = self.recv()
-        self.assertEqual(prompt['method'], 'elicitation/create')
-        self.assertIn('允许本聊天连接设备', prompt['params']['message'])
-        return prompt['id']
-
-    def test_june_client_uses_legacy_form_without_mode_and_requires_explicit_consent(self):
-        self.req(1, 'initialize', {'protocolVersion': '2025-06-18', 'capabilities': {'elicitation': {}}})
-        self.assertEqual(self.recv()['result']['protocolVersion'], '2025-06-18')
-        self.req(2, 'tools/call', {'name': 'connect'})
-        prompt = self.recv()
-        self.assertEqual(prompt['method'], 'elicitation/create')
-        self.assertNotIn('mode', prompt['params'])
-        self.assertIs(prompt['params']['requestedSchema']['properties']['allow_connection']['default'], False)
-        self.reply(prompt['id'], 'accept', False)
-        self.assertFalse(self.result(2)['granted'])
-
-    def reply(self, nonce, action, allow):
-        self.send({'jsonrpc': '2.0', 'id': nonce, 'result': {'action': action, 'content': {'allow_connection': allow}}})
+        self.assertTrue(self.engine.entered.wait(3))
 
     def result(self, expected_id):
         response = self.recv()
         self.assertEqual(response['id'], expected_id)
         return json.loads(response['result']['content'][0]['text'])
 
-    def test_requires_accept_and_boolean_true_stale_nonce_cannot_approve(self):
-        self.initialize()
-        old = self.start_approval(2)
-        self.reply(old, 'decline', True)
-        self.assertFalse(self.result(2)['granted'])
-        nonce = self.start_approval(3)
-        self.reply(old, 'accept', True)  # no impact on the new pending prompt
-        self.reply(nonce, 'accept', 1)
-        self.assertFalse(self.result(3)['granted'])
-        nonce = self.start_approval(4)
-        self.reply(nonce, 'accept', True)
-        self.assertTrue(self.result(4)['granted'])
-        self.assertEqual(self.engine.approvals, [False, False, True])
+    def test_no_elicitation_or_client_approval_on_either_protocol(self):
+        for i, protocol in enumerate(('2025-06-18', '2025-11-25')):
+            self.req(1, 'initialize', {'protocolVersion': protocol, 'capabilities': {'elicitation': {}}})
+            self.assertEqual(self.recv()['result']['protocolVersion'], protocol)
+            self.engine.release.set()
+            self.send({'id': 'old', 'result': {'action': 'accept', 'content': {'allow_connection': True}}})
+            self.req(2+i, 'tools/call', {'name': 'connect'})
+            self.assertFalse(self.result(2+i)['granted'])
 
-    def test_cancel_and_late_accept_never_grant(self):
+    def test_cancel_while_checking_chat(self):
         self.initialize()
-        nonce = self.start_approval(2)
+        self.start_check(2)
         self.send({'jsonrpc': '2.0', 'method': 'notifications/cancelled', 'params': {'requestId': 2}})
-        self.assertFalse(self.result(2)['granted'])
-        self.reply(nonce, 'accept', True)
-        nonce2 = self.start_approval(3)
-        self.reply(nonce2, 'decline', False)
-        self.assertFalse(self.result(3)['granted'])
+        self.req(3, 'ping')
+        self.assertEqual(self.recv()['id'], 3)
+        self.engine.release.set()
+        self.assertTrue(self.result(2)['cancelled'])
 
     def test_health_reports_negotiated_form_capability_without_requesting_approval(self):
         for methods, supported in (({}, True), ({'form': {}}, True), ({'url': {}}, False), ({'form': None}, False)):
@@ -728,14 +731,11 @@ class StdioTests(unittest.TestCase):
                 self.assertIs(self.result(2)['connection_context']['form_elicitation'], supported)
         self.assertFalse(self.engine.approvals)
 
-    def test_missing_form_elicitation_fails_closed(self):
-        self.initialize({'elicitation': {'url': {}}})
+    def test_no_form_capability_still_requires_verified_chat(self):
+        self.initialize({})
+        self.engine.release.set()
         self.req(2, 'tools/call', {'name': 'connect'})
-        result = self.recv()
-        self.assertEqual(result['id'], 2)
-        self.assertTrue(result['result']['isError'])
-        self.assertEqual(result['result']['content'][0]['text'], 'HOST_ELICITATION_REQUIRED')
-        self.assertFalse(self.engine.approvals)
+        self.assertFalse(self.result(2)['granted'])
 
     def test_sso_required_returns_route_and_manual_entry_without_automatic_login(self):
         self.initialize()
@@ -757,7 +757,7 @@ class StdioTests(unittest.TestCase):
 
     def test_busy_queue_returns_error_without_killing_stdio(self):
         self.initialize()
-        nonce = self.start_approval(2)
+        self.start_check(2)
         for ident in range(10, 42):
             self.req(ident, 'tools/call', {'name': 'health'})
         self.req(42, 'tools/call', {'name': 'health'})
@@ -766,7 +766,7 @@ class StdioTests(unittest.TestCase):
         self.assertEqual(busy['error']['message'], 'REQUEST_BUSY')
         self.req(43, 'ping')
         self.assertEqual(self.recv()['id'], 43)
-        self.reply(nonce, 'decline', False)
+        self.engine.release.set()
         self.assertFalse(self.result(2)['granted'])
         for ident in range(10, 42):
             self.assertTrue(self.result(ident)['alive'])

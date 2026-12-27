@@ -1,3 +1,12 @@
+# lhomedesk-debug 0.1.7  当前聊天授权
+
+所有者明确要求将插件连接确认改为聊天内授权。已复核 manifest、MCP、两个 Skill、main.py、chat_approval.py、activity.py、approval.py、local_session.py 和设备目录字段。无新增人工断点，无新增依赖。此前版本的表单与独立窗口说明仅供历史追溯。
+
+- LHD-CONNECT-01 由当前聊天的本人完整指令授权，匹配实时目录及模式。无权用模型参数、工具输出、表单回复或其他聊天代替。授权绑定当前系统用户、主控、服务、聊天、目标和模式。信任边界为当前用户控制的本地 Codex 会话存储。
+- LHD-LOCAL-01 移除独立窗口及 windows-cowork 依赖。保留签名宿主核验，两个入口共用首次指令的原子去重。最后一条同范围连接关闭后撤销授权。
+- LHD-IDLE-01 继续按真实消息计时，三小时无活动则撤销。登录、服务端授权、主机身份和宿主强制确认保持原样。只结束自身连接，恢复画面、允许休眠、不锁屏。
+- 已同步仓库分发模板，未覆盖本机偏好。授权测试使用临时目录与合成事件，真实远端验收单独记录。
+
 # lhomedesk-debug 0.1.6  本机独立确认窗
 
 已检查 plugin.json、mcp.json、两个运行 Skill 与自动选择策略、main.py 两个入口、remotedebug 下的 local_session、activity、approval、state、activation、login、runtime、owned 和 worker.cjs 自有连接的结束分支。本版由所有者明确选择保留原审批要求并新增本人操作的独立确认窗。没有新增服务器或外部依赖下载。独立入口需要已登记、启用、路径匹配且 Tk 宿主文件摘要通过的 windows-cowork。原 MCP 不依赖该组件。

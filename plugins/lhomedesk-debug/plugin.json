@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "lhomedesk-debug",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "LAN-first activation with public SSO fallback for LHomeDesk SSH and read-only screen debugging with conversation-scoped human approval.",
   "author": {
     "name": "zhang-yj"
@@ -14,7 +14,7 @@
       "onboardingSkill": "./skills/setup-remote-debug/SKILL.md",
       "interface": {
         "displayName": "LHomeDesk 远程调试（实验版）",
-        "shortDescription": "内网优先、公网 SSO 备用的 SSH 与只读画面调试；连接审批和三小时空闲断开",
+        "shortDescription": "内网优先、公网 SSO 备用的 SSH 与只读画面调试；聊天授权和三小时空闲断开",
         "developerName": "zhang-yj",
         "category": "Developer Tools",
         "capabilities": [

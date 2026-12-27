@@ -198,13 +198,13 @@ class ApprovalManager:
                 raise ApprovalError("APPROVAL_PENDING", "The chat already has a pending approval request.")
             if not callable(approve):
                 self._forget_if_idle(thread_id)
-                raise ApprovalError("APPROVAL_REQUIRED", "A trusted interactive approval is required.")
+                raise ApprovalError("APPROVAL_REQUIRED", "A verified chat instruction is required.")
             for key in self._thread_keys(thread_id):
                 if (
                     key.os_user != self._user
                     or key.local_identity != local_identity
                     or key.activation_identity != activation_identity
-                    or key.target_id == target_id
+                    or (key.target_id == target_id and not key.capabilities.isdisjoint(requested))
                 ):
                     self._discard(key)
             ticket = object()
@@ -219,8 +219,11 @@ class ApprovalManager:
             "activation_identity": activation_identity,
             "capabilities": sorted(requested),
         }
+        failure = None
         try:
             accepted = approve(prompt) is True
+        except ApprovalError as error:
+            failure, accepted = error, False
         except Exception:
             accepted = False
 
@@ -230,6 +233,8 @@ class ApprovalManager:
             self._pending.pop(thread_id)
             if not accepted:
                 self._forget_if_idle(thread_id)
+                if failure is not None:
+                    raise failure
                 raise ApprovalError("APPROVAL_DENIED", "The remote device approval was declined or unavailable.")
             state = self._refresh(thread_id)
             now_mono = self._monotonic()

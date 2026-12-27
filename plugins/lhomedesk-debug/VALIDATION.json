@@ -1,4 +1,8 @@
 {
+  "candidate_0_1_7": {
+    "scope": "Synthetic current-chat command matching and production engine callbacks with fixture devices, replay protection, mode separation, cancellation and idle expiry.",
+    "remote_device_tested_at_packaging": false
+  },
   "candidate_0_1_5": {
     "scope": "Upstream 0.1.5 isolated diagnostics before integration with 0.1.6.",
     "version": "0.1.5",

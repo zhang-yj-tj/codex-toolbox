@@ -1,6 +1,6 @@
 ---
 name: debug-remote-device
-description: Debug a user-selected LHomeDesk device through SSH and optionally a read-only screen. Obtain real user connection approval, reuse it only in the same active conversation and disconnect after three hours of inactivity.
+description: Debug a user-selected LHomeDesk device via SSH or read-only screen after a direct current-chat instruction. Disconnect after three hours of conversation inactivity.
 ---
 
 # 远程设备调试
@@ -9,15 +9,15 @@ description: Debug a user-selected LHomeDesk device through SSH and optionally a
 
 当前聊天缺少工具时，分别核实市场登记、原客户端用 `mcpServerStatus/list` 同时指定聊天和服务的结果，以及下一轮实际工具清单。仅指定聊天可能得到全局库存。按 [使用条件](../../README.md) 恢复，禁止另起宿主冒充原聊天、循环重装或根据空资源列表判断服务已停止。
 
-当前聊天可以调用 `health` 后，用 `check_connection_context=true` 分别检查宿主身份、活动记录和表单能力。缺少任何一项时先报告具体原因。不要让模型填写聊天标识，不为诊断发起真实连接。
+用 `health(check_connection_context=true)` 检查宿主身份和活动源。表单支持情况仅作旧客户端诊断。不能自行构造聊天标识、改写会话事件或代发用户消息。
 
 激活采用已保存或默认的双入口：优先内网，不可达才回退公网 SSO；公网会话可复用，但不发送给内网。回退和刷新不是聊天活动，不延长三小时批准期限。内外入口指向同一已批准服务与主控身份时，切换入口本身不重复申请设备批准；服务或主控真正改变仍按原绑定规则处理。必要时按 [激活引导](../setup-remote-debug/SKILL.md) 完成正规公网登录。
 
-`connect` 默认 SSH，需稳定 `request_id`。优先通过宿主 MCP 表单向真实用户说明目标及“SSH 调试＋只读画面”范围。仅当当前聊天没有工具或宿主缺少表单能力时，可使用下述独立确认窗。任一入口拒绝、取消、超时后都停止，不换入口重试。缺少可信聊天身份或活动记录不连接。严禁自动勾选、代点、伪造身份或批准、借用其他聊天连接。
+`connect` 默认 SSH，使用稳定的 `request_id`。在当前聊天单独发送 `授权连接 测试机` 开启 SSH，或发送 `授权只读查看 测试机` 开启只读画面。将测试机替换成精确设备名或九位编号。重名时使用编号。两种权限分别核验。只接受最近一条由客户端完成的本人纯文字指令，30 分钟内可首次使用一次。后续用户消息会替代尚未使用的指令。插件不弹出连接审批窗。 缺少指令、用户取消或核验失败时停止，在聊天说明原因。不得换入口重试。保留系统、宿主和服务端强制审批。
 
-### 本机独立确认窗
+### 当前聊天没有 MCP 工具时
 
-从当前聊天的 Codex PowerShell 直接运行已登记版本的 `python -B -u <插件根>/main.py --local-session <精确设备名或九位编号> --request-id <唯一请求号>`，保持同一个交互式标准输入会话。不要设置或覆盖宿主环境变量。程序核验签名宿主、聊天、事件源和本机 windows-cowork 窗口组件，通过原插件目录唯一匹配设备。仅在 `approval_window_shown` 回执后提示用户在任务栏打开“LHomeDesk · 远程连接确认”，亲自核对、勾选并允许。120 秒无确认自动拒绝。该入口只打开 SSH，不能批准 MCP 请求或控制桌面。
+从当前聊天的 Codex PowerShell 直接运行已登记版本的 `python -B -u <插件根>/main.py --local-session <精确设备名或九位编号> --request-id <唯一请求号>`，保持同一标准输入通道。不要覆盖任何宿主环境变量。此入口仅支持 SSH，核验签名宿主、聊天事件和设备目录，使用与 MCP 相同的聊天授权。无需打开窗口或安装桌面组件。
 
 收到 `connection` 且状态为 `connected` 后，使用同一进程的逐行 UTF-8 JSON。例 `{"name":"read_ssh","offset":0,"limit":4096}`、`{"name":"send_ssh","text":"hostname\r","request_id":"unique-01"}`、`{"name":"connection_status"}` 和 `{"name":"disconnect"}`。不传 session、聊天标识、授权值、凭据。终端输出按 next_offset 读取。先确认回执再操作，不重新发起结果未知的写入。结束读回 closed。进程、通道或宿主失效后不可接管之前的授权。
 
@@ -25,7 +25,7 @@ description: Debug a user-selected LHomeDesk device through SSH and optionally a
 
 优先 `send_ssh` 和 `read_ssh`。这是交互 PTY 输入/输出，`acknowledged` 仅表示输入被接收，**不表示命令执行成功或退出码为零**。按输出实际判断；命令必须在用户的调试任务内。稳定请求 ID 去重；`unknown` 或超时先读状态，不重发可能执行过的输入。无 exec、SFTP、端口转发或管理员提升能力，不虚构这些接口。原生主机身份变更拒绝连接，由用户通过客户端正规机制核实，插件不自动接受新指纹。
 
-需要辅助看图时连接同一已批准目标的 `watch`，再 `capture_screen`。仅可观看，不发送键鼠、剪贴板、文件、接管、踢出或提权操作；有任务需要这些能力时如实说明本插件范围。只有实际收到活动视频帧后才交付截图，不把加载页或旧画面当现场。截图和终端输出可能含用户资料，只用于本任务，不自动上传仓库或第三方。
+只在本人单独授权只读查看后连接 `watch` 并使用 `capture_screen`。不发送键鼠、剪贴板、文件、接管、踢出或提权操作。仅将活动视频帧作为现场截图，终端输出和画面只用于当前任务，不上传仓库或第三方。
 
 完成后 `disconnect` 并读回关闭。缺省结束策略为恢复画面、允许休眠、不锁屏。只读观看通过自己的官方观看会话中性离开，SSH 关闭自己的终端；释放本次会话拥有的画面变化或防休眠保持，不主动锁屏、不解锁本来锁定的主机、不修改系统电源计划。只读观看并不拥有完整控制会话的画面或防休眠策略，不代替其他会话执行恢复。`watch_leave=sent_unconfirmed` 仅表示观察到本地浏览器发出 `after_session: restore` 的中性离开信令；`unverified` 表示未观察到该信令，均无远端恢复状态确认。正常完成、三小时到期与失败清理均使用该缺省策略，无权发送或发送失败时关闭自己的传输。
 

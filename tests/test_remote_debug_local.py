@@ -34,7 +34,3 @@ class LocalSessionTests(unittest.TestCase):
         with patch.dict(os.environ, {'CODEX_THREAD_ID': '12345678-1234-1234-1234-123456789000',
                                      'CODEX_SESSION_ID': 'other'}), self.assertRaisesRegex(RuntimeError, 'NO_THREAD_ID'):
             local.verify_host()
-
-    def test_changed_target_rejects_before_display(self):
-        self.assertFalse(local.confirm({'target_id':'123456789'}, {'target':'987654321'}, 1,
-                                       lambda: self.fail('opened a window for the wrong target')))

@@ -6,11 +6,11 @@
   "plugins": [
     {
       "id": "lhomedesk-debug",
-      "version": "0.1.6",
+      "version": "0.1.7",
       "title": "LHomeDesk 远程调试（实验版）",
-      "description": "双激活入口内网优先、不可达时公网SSO，配合本机完整版审批后SSH调试与只读画面；三小时无真实消息自动断开。",
+      "description": "双激活入口内网优先、不可达时公网SSO，按当前聊天本人授权进行SSH调试或只读查看；三小时无真实消息自动断开。",
       "path": "plugins/lhomedesk-debug",
-      "sha256": "f14482001446fe7d5ec64b5081593f1e0d235c0f5431f9d0cf65f835a3b8ed58",
+      "sha256": "fefc84c7f597b972df889aa1d555a8a11b48d979c53b2afbc6654943b0a37e7e",
       "platforms": [
         "windows"
       ],

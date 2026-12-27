@@ -8,12 +8,12 @@ import queue
 import re
 import sys
 import threading
-import time
 import uuid
 
 from remotedebug import VERSION
 from remotedebug.activation import ActivationManager, Bridge, activation_settings
 from remotedebug.approval import ApprovalError, ApprovalManager, thread_id_from_metadata
+from remotedebug.chat_approval import verify_instruction
 from remotedebug.runtime import BrowserWorker, locate_browser
 from remotedebug.login import AuthenticatedFetcher, public_login_url, run_login
 from remotedebug.state import PrivateConfig, default_home
@@ -41,7 +41,7 @@ def tools():
         item('activate', 'Activate using the configured or default LAN/public HTTPS /api/activation pair. Try the LAN first and use public SSO if the LAN is unreachable. Supply both lan_url and public_url to change the pair. The legacy url is accepted only for the built-in addresses. Preserve valid configuration on failure.',
              {'lan_url': text, 'public_url': text, 'url': text}),
         item('list_devices', 'List devices through the verified local full client after activation. Listing is not approval to connect.', read=True),
-        item('connect', 'Obtain actual host-user approval for this conversation and target, then connect SSH (default) or read-only watch. Same active binding reuses approval; three hours without real conversation messages revokes it.',
+        item('connect', 'Verify the latest direct user message in this chat. Require 授权连接<device> for SSH or 授权只读查看<device> for watch. Same active binding reuses approval; three hours without real conversation messages revokes it.',
              {'target': {'type': 'string', 'pattern': '^[0-9]{9}$'}, 'mode': {'type': 'string', 'enum': ['ssh', 'watch']}, 'request_id': text}, ['target', 'request_id']),
         item('send_ssh', 'Send task-authorized interactive terminal input once. ACK is input receipt, not command completion. Never replay unknown writes.', {'session': text, 'text': text, 'request_id': text}, ['session', 'text', 'request_id']),
         item('read_ssh', 'Read bounded terminal output from this conversation connection; does not renew approval. Output may contain private remote data; do not expose credentials or publish it.', {'session': text, 'offset': {'type': 'integer', 'minimum': 0}, 'limit': {'type': 'integer', 'minimum': 4, 'maximum': 65536}}, ['session'], True),
@@ -83,6 +83,10 @@ class Engine:
             if row['closed']:
                 return row.get('close_result', self._closed_result(ident, row))
             row['closed'] = True
+            last = not any(not other['closed'] and other['grant'] == row['grant']
+                           for other in self.connections.values())
+        if last:
+            self.approvals.revoke(row['grant'])
         try:
             result = self.worker.call('close', {'session': ident}, timeout=5)
             if row['mode'] == 'watch' and 'watch_leave' not in result:
@@ -191,7 +195,7 @@ class Engine:
             result = {'plugin': 'lhomedesk-debug', 'version': VERSION, 'activation': status,
                 'activation_configured': status['configured'],
                 'browser_available': bool(locate_browser(self.config)), 'idle_seconds': 10800,
-                'modes': ['ssh', 'watch'], 'connection_approval': 'host_user_elicitation',
+                'modes': ['ssh', 'watch'], 'connection_approval': 'verified_chat_message',
                 'activity_source': 'verified_exact_codex_thread_events', 'window_opened': False}
             if check:
                 context = {'host_thread': False, 'form_elicitation': False}
@@ -234,7 +238,15 @@ class Engine:
             if not isinstance(target, str) or not re.fullmatch(r'[0-9]{9}', target) or mode not in ('ssh', 'watch') or not isinstance(request, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', request):
                 raise DebugError('INVALID_ARGUMENTS')
             service, identity, _ = self._prepared()
-            grant = self.approvals.ensure(thread, identity, target, service, {'ssh', 'watch'}, approve)
+
+            def check_chat(prompt):
+                devices = self.dispatch({'name': 'list_devices'}, None)['devices']
+                if cancelled.is_set() or self.stopped.is_set():
+                    raise ApprovalError('REQUEST_CANCELLED', 'Connection cancelled.')
+                return verify_instruction(prompt, devices)
+
+            grant = self.approvals.ensure(thread, identity, target, service, {mode},
+                                          check_chat if approve is None else approve)
             self.sweep()
             if cancelled.is_set():
                 self.approvals.revoke(grant)
@@ -307,8 +319,8 @@ class Engine:
 class Stdio:
     def __init__(self, engine):
         self.engine, self.client = engine, {}
-        self.write_lock, self.pending_lock = threading.Lock(), threading.Lock()
-        self.pending, self.cancelled = {}, {}
+        self.write_lock = threading.Lock()
+        self.cancelled = {}
         self.calls = queue.Queue()
         self.closed = threading.Event()
         threading.Thread(target=self._run, daemon=True).start()
@@ -324,37 +336,6 @@ class Stdio:
         methods = capabilities.get('elicitation') if isinstance(capabilities, dict) else None
         return isinstance(methods, dict) and (not methods or isinstance(methods.get('form'), dict))
 
-    def approve(self, prompt, cancelled):
-        if not self.supports_form():
-            raise DebugError('HOST_ELICITATION_REQUIRED')
-        ident, result = 'approval-' + uuid.uuid4().hex, queue.Queue()
-        with self.pending_lock:
-            self.pending[ident] = result
-        try:
-            self.send({'jsonrpc': '2.0', 'id': ident, 'method': 'elicitation/create', 'params': {
-                **({} if self.client.get('protocolVersion') == '2025-06-18' else {'mode': 'form'}),
-                'message': '允许本聊天连接设备 ' + prompt['target_id'] +
-                    ' 进行 SSH 调试及只读画面查看吗？连续三小时没有用户消息或正常助手回复后自动断开。',
-                'requestedSchema': {'type': 'object', 'properties': {'allow_connection': {
-                    'type': 'boolean', 'title': '允许此聊天连接指定设备', 'default': False}}, 'required': ['allow_connection']}}})
-            deadline = time.monotonic() + 120
-            while not self.closed.is_set() and not cancelled.is_set():
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    return False
-                try:
-                    response = result.get(timeout=min(.1, remaining))
-                    break
-                except queue.Empty:
-                    continue
-            else:
-                return False
-            return (not self.closed.is_set() and not cancelled.is_set() and response.get('action') == 'accept' and
-                    isinstance(response.get('content'), dict) and response['content'].get('allow_connection') is True)
-        finally:
-            with self.pending_lock:
-                self.pending.pop(ident, None)
-
     def _run(self):
         while not self.closed.is_set():
             try:
@@ -364,7 +345,7 @@ class Stdio:
             ident = request['id']
             try:
                 cancellation = self.cancelled[ident]
-                value = self.engine.dispatch(request.get('params', {}), lambda prompt: self.approve(prompt, cancellation), cancellation)
+                value = self.engine.dispatch(request.get('params', {}), None, cancellation)
                 if request.get('params', {}).get('name') == 'health' and 'connection_context' in value:
                     value['connection_context']['form_elicitation'] = self.supports_form()
                 if request.get('params', {}).get('name') == 'capture_screen':
@@ -401,11 +382,7 @@ class Stdio:
                     request = json.loads(raw.decode('utf-8'))
                     ident, method = request.get('id'), request.get('method')
                     if method is None:
-                        with self.pending_lock:
-                            target = self.pending.get(ident)
-                        if target:
-                            target.put(request.get('result', {}))
-                        continue
+                        continue  # No client reply can supply user consent.
                     if method == 'notifications/cancelled':
                         target = self.cancelled.get(request.get('params', {}).get('requestId'))
                         if target:
@@ -442,9 +419,8 @@ class Stdio:
                                'error': {'code': -32600, 'message': error_code(error)}})
         finally:
             self.closed.set()
-            with self.pending_lock:
-                for target in self.pending.values():
-                    target.put({'action': 'cancel'})
+            for pending in list(self.cancelled.values()):
+                pending.set()
             self.engine.close()
 
 
@@ -457,7 +433,7 @@ def main():
     parser.add_argument('--activation-url', help='Single-run public HTTPS activation address for manual login')
     parser.add_argument('--lan-url', help='LAN HTTPS activation address for manual login with an explicit pair')
     parser.add_argument('--public-url', help='Public HTTPS activation address for manual login')
-    parser.add_argument('--local-session', metavar='DEVICE', help='Interactive Windows approval for one live Codex shell session')
+    parser.add_argument('--local-session', metavar='DEVICE', help='Chat-authorized SSH for one signed Codex shell session')
     parser.add_argument('--request-id', help='Stable request identity for --local-session')
     args = parser.parse_args()
     if args.local_session is not None or args.request_id is not None:
