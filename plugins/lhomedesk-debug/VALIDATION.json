@@ -1,4 +1,9 @@
 {
+  "candidate_0_1_11": {
+    "version": "0.1.11",
+    "scope": "Synthetic chat fixtures for explicit commands with formatting, adjacent single-device consent prompts, negation, expiry, revocation, mode and target isolation. No live device or credentials in these tests.",
+    "manual_approval_gates_added": 0
+  },
   "concurrency_0_1_10": {
     "version": "0.1.10",
     "scope": "同一数据目录内，不同设备可并行。一个设备同时由一个聊天引擎持有，可在该引擎内分开授权 SSH 和只读画面。connect 返回 state=waiting 时尚未派发，也未消耗授权。按 retry_after_ms 在原聊天使用原 request_id 继续，直至拿到连接或出现取消、指令过期等实际结果。CLI 本地会话会自动等待。等待结束时重新核验设备与本人指令，等待不延长使用时限。只释放自己的通道，最后一个通道关闭后其他聊天可接入。",

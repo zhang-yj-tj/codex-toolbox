@@ -7,12 +7,43 @@ import re
 import subprocess
 import time
 
-from .activity import ActivityError, ActivityReader, _ordinary_path, revoked
+from .activity import ActivityError, ActivityReader, _ordinary_path, message_forms, revoked
 from .approval import ApprovalError, ChatLease, IDLE_SECONDS
 from .state import StateError, default_home, plain_path, seal
 
-COMMAND = re.compile(r'(?:授权|允许|请)?(重新连接|连接|只读查看)[ \t]*([^\r\n]+?)[。！!]?')
+LEGACY_COMMAND = re.compile(r'(?:授权|允许|请)?(重新连接|连接|只读查看)[ \t]*([^\r\n]+?)[。！!]?')
+COMMAND = re.compile(
+    r'(?:(?:我)?(?:授权|允许|同意)你?|请你?|你?可以)?[ \t]*(?:帮我[ \t]*)?'
+    r'((?:(?:(?:通过|使用)[ \t]*)?(?i:SSH)[ \t]*)?(?:重新)?连接|只读查看)[ \t]*(\S[^\r\n]*)'
+)
+QUESTION = re.compile(r'允许我(通过[ \t]*(?i:SSH)[ \t]*连接|只读查看)[ \t]*「([^「」\r\n]+)」吗[？?]')
+CONSENT = {'允许', '同意', '可以', '授权'}
 LABEL = 'chat-scope-v1'
+
+
+def _device_names(value):
+    names = message_forms(value)
+    for name in tuple(names):
+        if name.startswith('「') and name.endswith('」'):
+            names.add(name[1:-1])
+    return names - {''}
+
+
+def _instruction(text, question):
+    forms = message_forms(text)
+    if forms & CONSENT:
+        return question
+    names = set()
+    for form in forms:
+        match = COMMAND.fullmatch(form)
+        if not match:
+            continue
+        mode = 'watch' if match[1] == '只读查看' else 'ssh'
+        names.update(_device_names(match[2]))
+    if names:
+        # Only an exact pre-upgrade instruction can rehabilitate an unbound 0.1.7 marker.
+        legacy = LEGACY_COMMAND.fullmatch(text.strip())
+        return mode, names, legacy[2] if legacy else None
 
 
 def _legacy_ssh(marker, target, stamp):
@@ -68,6 +99,7 @@ class ChatReader(ActivityReader):
         super().__init__(home, thread_id)
         self.instructions = {}
         self.latest = self.last = None
+        self.question = None
 
     def _message(self, record):
         stamp = super()._message(record)
@@ -78,27 +110,41 @@ class ChatReader(ActivityReader):
             if (self.last is not None and stamp - self.last >= IDLE_SECONDS) or revoked(record):
                 self.instructions.clear()
                 self.latest = None
+                self.question = None
             self.last = stamp
-        if (record.get('type') != 'event_msg' or payload.get('type') != 'item_completed'
-                or payload.get('thread_id') != self.thread_id or payload['item']['type'] != 'UserMessage'):
+        if record.get('type') != 'event_msg' or payload.get('type') != 'item_completed':
+            if record.get('type') == 'response_item' and payload.get('type') != 'message':
+                self.question = None
             return stamp
-        self.latest = None
+        # A question has exactly one chance to receive a reply. Never search backwards for one.
+        question, self.question = self.question, None
         item = payload['item']
+        if payload.get('thread_id') != self.thread_id or item['type'] not in ('UserMessage', 'AgentMessage'):
+            return stamp
+        user = item['type'] == 'UserMessage'
+        if user:
+            self.latest = None
         ids = [self.thread_id, payload.get('turn_id'), item.get('id')]
         parts = item.get('content')
         if (stamp is None or not all(isinstance(v, str) and v.strip() for v in ids)
                 or not isinstance(parts, list) or len(parts) != 1 or not isinstance(parts[0], dict)):
             return stamp
         part = parts[0]
+        if not user:
+            if set(part) == {'type', 'text'} and part['type'] == 'Text' and isinstance(part['text'], str):
+                match = QUESTION.fullmatch(part['text'].strip())
+                if match:
+                    mode = 'watch' if match[1] == '只读查看' else 'ssh'
+                    self.question = (mode, _device_names(match[2]), None)
+            return stamp
         if (set(part) - {'type', 'text', 'text_elements'} or part.get('type') != 'text'
                 or part.get('text_elements', []) != [] or not isinstance(part.get('text'), str)):
             return stamp
-        match = COMMAND.fullmatch(part['text'].strip())
-        if match:
-            mode = 'watch' if match[1] == '只读查看' else 'ssh'
+        instruction = _instruction(part['text'], question)
+        if instruction:
             key = hashlib.sha256(json.dumps(ids).encode()).hexdigest()
             self.latest = key
-            self.instructions[key] = (stamp, mode, match[2])
+            self.instructions[key] = (stamp, *instruction)
         return stamp
 
     def check(self):
@@ -117,10 +163,10 @@ class ChatReader(ActivityReader):
         _ordinary_path(directory, directory=True)
         scope = [self.thread_id, prompt['activation_identity'], prompt['local_identity'], target, mode]
         digest = hashlib.sha256(json.dumps(scope).encode()).hexdigest()
-        for key, (stamp, kind, name) in reversed(self.instructions.items()):
+        for key, (stamp, kind, names, legacy_name) in reversed(self.instructions.items()):
             if mode != kind:
                 continue
-            matches = [d for d in devices if name in (d.get('target'), d.get('name'))]
+            matches = [d for d in devices if d.get('target') in names or d.get('name') in names]
             if len(matches) != 1 or matches[0].get('target') != target:
                 continue
             marker = plain_path(directory / key)
@@ -137,7 +183,9 @@ class ChatReader(ActivityReader):
                     if data:
                         if seal(data, LABEL, decrypt=True) != proof:
                             raise ApprovalError('CHAT_SCOPE_CHANGED', 'The original binding does not match.')
-                    elif mode == 'ssh' and _legacy_ssh(marker, target, stamp):
+                    elif (mode == 'ssh' and legacy_name is not None
+                          and legacy_name in (target, matches[0].get('name'))
+                          and _legacy_ssh(marker, target, stamp)):
                         from .state import atomic
                         atomic(marker, seal(proof, LABEL))
                     else:

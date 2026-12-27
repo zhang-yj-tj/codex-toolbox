@@ -12,7 +12,7 @@ class AgentsTemplateTests(unittest.TestCase):
     def test_codex_plugin_table_matches_catalog(self):
         template = (ROOT / "docs/templates/AGENTS.md").read_text(encoding="utf-8")
         section = re.search(
-            r"^## Codex 插件：用途和使用时机\n(.*?)(?=^## |\Z)",
+            r"^## (?:\d+\. )?插件速查\n(.*?)(?=^## |\Z)",
             template,
             re.MULTILINE | re.DOTALL,
         )
