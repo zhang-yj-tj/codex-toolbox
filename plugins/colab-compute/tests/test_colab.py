@@ -1,0 +1,436 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit, urlencode
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+from unittest.mock import patch
+import threading
+import queue
+import subprocess
+import sys
+import os
+import io
+from contextlib import nullcontext
+
+import auth
+import colab
+import transfer
+import main
+import interaction_launcher
+import native_ui
+from http.server import HTTPServer
+
+
+SPEC = {'variant': 'VARIANT_CPU', 'accelerator': 'NONE', 'shape': 'SHAPE_STANDARD'}
+
+
+class FakeClient:
+    def __init__(self, fail=None):
+        self.fail = fail
+        self.active = set()
+        self.calls = []
+
+    def call(self, name, args, timeout=30):
+        self.calls.append(name)
+        if name == 'list_runtime_specs':
+            return {'runtimeSpecs': [{'key': SPEC, 'eligible': True}]}
+        if name == 'create_runtime':
+            self.active.add('runtimes/' + args['runtimeId'])
+        if name == self.fail:
+            raise OSError('simulated failure')
+        if name == 'execute_code':
+            return {'stdout': 'ok'}
+        if name == 'delete_runtime':
+            self.active.discard(args['name'])
+        if name == 'list_runtimes':
+            return {'runtimes': [{'name': x} for x in self.active]}
+        return {}
+
+
+class LifecycleTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.journal = colab.Journal(self.temp.name)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_success_closes_and_reads_back(self):
+        client = FakeClient()
+        result = colab.execute_once(client, self.journal, SPEC, 'print(1)')
+        self.assertEqual((result['state'], result['cleanup']), ('completed', 'closed'))
+        self.assertFalse(client.active)
+        self.assertEqual(client.calls[-2:], ['delete_runtime', 'list_runtimes'])
+
+    def test_execution_failure_still_closes(self):
+        client = FakeClient('execute_code')
+        result = colab.execute_once(client, self.journal, SPEC, 'print(1)')
+        self.assertEqual((result['state'], result['cleanup']), ('outcome_unknown', 'closed'))
+        self.assertEqual(client.calls.count('execute_code'), 1)
+
+    def test_unknown_execution_closes_and_reports_unsaved(self):
+        client = FakeClient('execute_code')
+        destination = str(Path(self.temp.name) / 'result.bin')
+        with patch.object(transfer, 'download') as download:
+            result = colab.execute_once(client, self.journal, SPEC, 'print(1)', outputs=[{'remote': '/content/result.bin', 'local': destination}])
+        self.assertEqual(result['cleanup'], 'closed')
+        self.assertEqual(len(result['unsaved_outputs']), 1)
+        self.assertIn('delete_runtime', client.calls)
+        download.assert_not_called()
+
+    def test_crashed_running_job_with_outputs_is_closed(self):
+        client = FakeClient()
+        job = self.journal.create([{'remote': '/content/result.bin', 'local': str(Path(self.temp.name) / 'result.bin')}])
+        self.journal.update(job['id'], 'running')
+        client.active.add(job['runtime'])
+        result = colab.close_owned(client, self.journal, job['id'])
+        self.assertEqual(result['state'], 'closed')
+        self.assertIn('delete_runtime', client.calls)
+        self.assertEqual(len(self.journal.get(job['id'])['outputs']), 1)
+
+    def test_unknown_create_closes_only_if_observed(self):
+        client = FakeClient('create_runtime')
+        result = colab.execute_once(client, self.journal, SPEC, 'print(1)')
+        self.assertEqual(result['cleanup'], 'closed')
+        self.assertFalse(client.active)
+
+    def test_unknown_create_without_remote_evidence_stays_pending(self):
+        client = FakeClient()
+        job = self.journal.create()
+        result = colab.close_owned(client, self.journal, job['id'])
+        self.assertEqual(result['state'], 'creation_unresolved')
+        self.assertNotIn('delete_runtime', client.calls)
+        self.assertEqual(len(self.journal.pending()), 1)
+
+    def test_failed_delete_is_pending(self):
+        client = FakeClient('delete_runtime')
+        result = colab.execute_once(client, self.journal, SPEC, 'print(1)')
+        self.assertEqual(result['cleanup'], 'cleanup_pending')
+        self.assertEqual(len(self.journal.pending()), 1)
+
+    def test_unknown_delete_readback_precedes_any_retry(self):
+        class UnknownDelete(FakeClient):
+            def call(self, name, args, timeout=30):
+                if name == 'delete_runtime':
+                    self.calls.append(name)
+                    self.active.discard(args['name'])
+                    raise OSError('response lost')
+                return super().call(name, args, timeout)
+        client = UnknownDelete()
+        result = colab.execute_once(client, self.journal, SPEC, 'print(1)')
+        self.assertEqual(result['cleanup'], 'cleanup_pending')
+        result = colab.close_owned(client, self.journal, result['id'])
+        self.assertEqual(result['state'], 'closed')
+        self.assertEqual(client.calls.count('delete_runtime'), 1)
+        self.assertEqual(client.calls[-1], 'list_runtimes')
+
+    def test_expired_auth_during_cleanup_is_reported_without_false_success(self):
+        class ExpiredOnDelete(FakeClient):
+            def call(self, name, args, timeout=30):
+                if name == 'delete_runtime':
+                    raise auth.AuthenticationRequired()
+                return super().call(name, args, timeout)
+        client = ExpiredOnDelete()
+        result = colab.execute_once(client, self.journal, SPEC, 'print(1)')
+        self.assertEqual(result['cleanup'], 'cleanup_pending')
+        self.assertTrue(result['authentication_required'])
+        self.assertTrue(client.active)
+
+    def test_unrelated_runtime_is_never_touched(self):
+        client = FakeClient()
+        client.active.add('runtimes/user-existing')
+        result = colab.execute_once(client, self.journal, SPEC, 'print(1)')
+        self.assertEqual(result['cleanup'], 'closed')
+        self.assertEqual(client.active, {'runtimes/user-existing'})
+
+    def test_ineligible_spec_creates_nothing(self):
+        client = FakeClient()
+        with self.assertRaises(ValueError):
+            colab.execute_once(client, self.journal, {}, 'print(1)')
+        self.assertEqual(self.journal.pending(), [])
+
+    def test_output_download_failure_still_closes(self):
+        client = FakeClient()
+        destination = str(Path(self.temp.name) / 'result.bin')
+        with patch.object(transfer, 'download', side_effect=OSError('network')):
+            result = colab.execute_once(client, self.journal, SPEC, 'print(1)', outputs=[{'remote': '/content/result.bin', 'local': destination}])
+        self.assertEqual(result['cleanup'], 'closed')
+        self.assertTrue(result['output_incomplete'])
+        self.assertEqual(len(result['unsaved_outputs']), 1)
+        self.assertFalse(client.active)
+        self.assertIn('delete_runtime', client.calls)
+
+    def test_successful_download_precedes_deletion(self):
+        client = FakeClient()
+        destination = str(Path(self.temp.name) / 'result.bin')
+        def download(*args):
+            self.assertNotIn('delete_runtime', client.calls)
+            return {'path': destination, 'bytes': 1}
+        with patch.object(transfer, 'download', side_effect=download):
+            result = colab.execute_once(client, self.journal, SPEC, 'print(1)', outputs=[{'remote': '/content/result.bin', 'local': destination}])
+        self.assertEqual(result['cleanup'], 'closed')
+
+    def test_closed_job_does_not_pretend_outputs_are_recoverable(self):
+        client = FakeClient()
+        destination = str(Path(self.temp.name) / 'result.bin')
+        with patch.object(transfer, 'download', side_effect=OSError('network')):
+            result = colab.execute_once(client, self.journal, SPEC, 'print(1)', outputs=[{'remote': '/content/result.bin', 'local': destination}])
+        with self.assertRaises(ValueError):
+            colab.recover_outputs(client, self.journal, result['id'])
+
+    def test_rejects_remote_path_traversal(self):
+        for path in ('/content/../secret', '/etc/passwd', '/content/a\\b'):
+            with self.assertRaises(ValueError):
+                transfer.remote_name(path)
+
+
+class AuthTests(unittest.TestCase):
+    def test_pkce_and_state(self):
+        url, state, verifier = auth.authorization('test-client', 'http://127.0.0.1:1234/callback')
+        query = parse_qs(urlsplit(url).query)
+        self.assertEqual(query['state'], [state])
+        self.assertEqual(query['code_challenge_method'], ['S256'])
+        self.assertNotIn(verifier, url)
+        self.assertEqual(query['scope'], [auth.SCOPE])
+
+    def test_client_configuration_is_local_and_refuses_overwrite(self):
+        with tempfile.TemporaryDirectory() as home:
+            source = Path(home) / 'synthetic.json'
+            source.write_text(json.dumps({'installed': {'project_id': 'test-project', 'client_id': 'example.apps.googleusercontent.com', 'client_secret': 'synthetic'}}), encoding='utf-8')
+            destination = Path(home) / 'private'
+            with patch.object(auth, 'crypt', side_effect=lambda data, decrypt=False: data):
+                result = auth.prepare_app(source, destination)
+                self.assertEqual(result, {'state': 'configured'})
+                self.assertEqual(auth.load(destination / 'app.dpapi')['project_id'], 'test-project')
+                with self.assertRaises(ValueError):
+                    auth.prepare_app(source, destination)
+
+    def test_reauthorization_does_not_switch_google_account(self):
+        with tempfile.TemporaryDirectory() as home, patch.object(auth, 'crypt', side_effect=lambda data, decrypt=False: data):
+            auth.save_account(home, {'subject': 'owner-a', 'refresh_token': 'synthetic-one'})
+            with self.assertRaisesRegex(RuntimeError, 'GOOGLE_ACCOUNT_MISMATCH'):
+                auth.save_account(home, {'subject': 'owner-b', 'refresh_token': 'synthetic-two'})
+            self.assertEqual(auth.load(Path(home) / 'account.dpapi')['subject'], 'owner-a')
+            auth.save_account(home, {'subject': 'owner-a', 'refresh_token': 'synthetic-new'})
+            self.assertEqual(auth.load(Path(home) / 'account.dpapi')['refresh_token'], 'synthetic-new')
+
+    def test_only_invalid_grant_requests_reauthentication(self):
+        invalid = HTTPError('https://example.invalid', 400, 'error', {}, io.BytesIO(b'{"error":"invalid_grant"}'))
+        with patch('urllib.request.urlopen', side_effect=invalid):
+            with self.assertRaises(auth.AuthenticationRequired):
+                auth.token_request({'grant_type': 'refresh_token'})
+        unavailable = HTTPError('https://example.invalid', 503, 'error', {}, io.BytesIO(b'{}'))
+        with patch('urllib.request.urlopen', side_effect=unavailable):
+            with self.assertRaises(RuntimeError) as failure:
+                auth.token_request({'grant_type': 'refresh_token'})
+            self.assertNotIsInstance(failure.exception, auth.AuthenticationRequired)
+
+    def test_exchange_uses_identity_and_does_not_require_desktop_secret(self):
+        with patch.object(auth, 'token_request', return_value={'access_token':'synthetic-access','refresh_token':'synthetic-refresh','expires_in':3600}) as token, \
+             patch.object(auth, 'subject', return_value='synthetic-user'):
+            credentials = auth.exchange('client', '', 'http://127.0.0.1/callback', 'synthetic-code', 'synthetic-verifier')
+        self.assertEqual(credentials['subject'], 'synthetic-user')
+        self.assertNotIn('client_secret', token.call_args.args[0])
+
+    def test_native_callback_rejects_wrong_state(self):
+        server = HTTPServer(('127.0.0.1', 0), native_ui.callback_handler({'state': 'random-state'}))
+        server.result = None
+        thread = threading.Thread(target=lambda: [server.handle_request(), server.handle_request()], daemon=True)
+        thread.start()
+        base = 'http://127.0.0.1:%d/callback?' % server.server_port
+        try:
+            with self.assertRaises(HTTPError):
+                urlopen(base + urlencode({'state': 'wrong', 'code': 'synthetic'}), timeout=5)
+            self.assertIsNone(server.result)
+            with urlopen(base + urlencode({'state': 'random-state', 'code': 'synthetic'}), timeout=5) as response:
+                self.assertEqual(response.status, 200)
+            thread.join(5)
+            self.assertEqual(server.result['code'], ['synthetic'])
+        finally:
+            server.server_close()
+
+    @unittest.skipUnless(__import__('os').name == 'nt', 'Windows DPAPI')
+    def test_current_user_encrypted_roundtrip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'a'
+            auth.save(path, {'token': 'synthetic secret'})
+            self.assertNotIn(b'synthetic secret', path.read_bytes())
+            self.assertEqual(auth.load(path), {'token': 'synthetic secret'})
+
+class EntryTests(unittest.TestCase):
+    def test_account_settings_allows_user_to_open_reauthorization_window(self):
+        with patch.object(main, 'setup', return_value={'state': 'window_opened'}) as setup:
+            result = main.dispatch('account_settings', {'request_id': 'same-id'})
+        self.assertEqual(result['state'], 'window_opened')
+        setup.assert_called_once_with(reconnect=True, request_id='same-id')
+
+    def test_cancelled_receipt_reconciles_only_with_absent_processes(self):
+        with tempfile.TemporaryDirectory() as home:
+            row = {'phase': 'finished', 'state': 'unknown', 'error_code': 'WINDOW_OBSERVATION_UNKNOWN',
+                   'worker_pid': 1, 'worker_start': 2, 'target': home, 'window_opened': False}
+            with patch.object(interaction_launcher, '_process', return_value=('gone', 2)), \
+                 patch.object(interaction_launcher, '_ui_result', return_value={'state': 'cancelled'}), \
+                 patch.object(interaction_launcher, '_cancelled_ui_absent', return_value=False):
+                self.assertFalse(interaction_launcher._refresh(Path(home), 'a'*32, row))
+                self.assertEqual(row['state'], 'unknown')
+            with patch.object(interaction_launcher, '_process', return_value=('gone', 2)), \
+                 patch.object(interaction_launcher, '_ui_result', return_value={'state': 'cancelled'}), \
+                 patch.object(interaction_launcher, '_cancelled_ui_absent', return_value=True):
+                self.assertTrue(interaction_launcher._refresh(Path(home), 'a'*32, row))
+                self.assertEqual(row['state'], 'cancelled')
+
+    def test_login_uses_native_launcher_and_reuses_saved_credentials(self):
+        with tempfile.TemporaryDirectory() as home, patch.object(main, 'HOME', Path(home)), patch.object(interaction_launcher, 'launch', return_value={'state': 'starting'}) as launch:
+            self.assertEqual(main.setup('same-id')['state'], 'starting')
+            launch.assert_called_once_with(home=Path(home), request_id='same-id')
+            (Path(home) / 'account.dpapi').write_bytes(b'synthetic')
+            with patch.object(colab, 'Client') as client:
+                client.return_value.call.return_value = {'runtimeSpecs': []}
+                self.assertEqual(main.setup()['state'], 'ready')
+            self.assertEqual(launch.call_count, 1)
+
+    def test_network_error_does_not_prompt_for_reauthentication(self):
+        with tempfile.TemporaryDirectory() as home, patch.object(main, 'HOME', Path(home)), patch.object(interaction_launcher, 'launch') as launch:
+            (Path(home) / 'account.dpapi').write_bytes(b'synthetic')
+            with patch.object(colab, 'Client', side_effect=OSError('network')):
+                self.assertEqual(main.setup()['state'], 'saved_unverified')
+            launch.assert_not_called()
+
+    def test_confirmed_expired_login_opens_reauthorization(self):
+        with tempfile.TemporaryDirectory() as home, patch.object(main, 'HOME', Path(home)), patch.object(interaction_launcher, 'launch', return_value={'state': 'window_opened'}) as launch:
+            (Path(home) / 'account.dpapi').write_bytes(b'synthetic')
+            with patch.object(colab, 'Client', side_effect=auth.AuthenticationRequired()):
+                self.assertEqual(main.setup()['state'], 'window_opened')
+            launch.assert_called_once()
+
+    def test_auth_rejection_is_distinct_from_permission_failure(self):
+        with tempfile.TemporaryDirectory() as home, patch.object(main, 'HOME', Path(home)), patch.object(interaction_launcher, 'launch', return_value={'state': 'window_opened'}) as launch:
+            (Path(home) / 'account.dpapi').write_bytes(b'synthetic')
+            with patch.object(colab, 'Client', side_effect=colab.RemoteError('HTTP_403')):
+                self.assertEqual(main.setup()['state'], 'saved_unverified')
+            launch.assert_not_called()
+            with patch.object(colab, 'Client', side_effect=colab.RemoteError('HTTP_401')):
+                self.assertEqual(main.setup()['state'], 'window_opened')
+            launch.assert_called_once()
+
+    def test_stdio_utf8_tool_discovery(self):
+        command = [sys.executable, '-B', str(Path(main.__file__))]
+        data = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list', 'params': {}}, ensure_ascii=False).encode('utf-8') + b'\n'
+        env = dict(os.environ, PYTHONIOENCODING='cp1252')
+        result = subprocess.run(command, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=10)
+        self.assertEqual(result.returncode, 0)
+        body = json.loads(result.stdout.decode('utf-8'))
+        self.assertIn('run', [x['name'] for x in body['result']['tools']])
+        self.assertIn('打开', body['result']['tools'][0]['description'])
+
+    def test_duplicate_request_is_not_replayed(self):
+        with tempfile.TemporaryDirectory() as home, patch.object(main, 'HOME', Path(home)), patch.object(auth, 'save'), patch.object(main, 'spawn') as spawn:
+            (Path(home) / 'account.dpapi').write_bytes(b'synthetic')
+            request_id = 'a' * 32
+            first = main.start_job(request_id, SPEC, 'print(1)')
+            second = main.start_job(request_id, SPEC, 'print(1)')
+            self.assertEqual(first['state'], 'started_unverified')
+            self.assertEqual(second['state'], 'running_or_unknown')
+            self.assertEqual(spawn.call_count, 1)
+            with self.assertRaises(ValueError):
+                main.start_job(request_id, SPEC, 'print(2)')
+
+    def test_expired_login_resumes_only_when_nothing_started(self):
+        with tempfile.TemporaryDirectory() as home, patch.object(main, 'HOME', Path(home)):
+            account = Path(home) / 'account.dpapi'
+            account.write_bytes(b'old-synthetic')
+            payload = {'spec': SPEC, 'code': 'print(1)', 'inputs': [], 'outputs': []}
+            with patch.object(auth, 'load', return_value=payload), patch.object(auth, 'save') as save, \
+                 patch.object(main, 'operation_lock', side_effect=lambda **kwargs: nullcontext()), \
+                 patch.object(main, 'setup', return_value={'state': 'window_opened'}) as login, \
+                 patch.object(colab, 'Client'), patch.object(colab, 'Journal'), \
+                 patch.object(colab, 'execute_once', side_effect=[auth.AuthenticationRequired(), {'state': 'completed', 'cleanup': 'closed'}]) as run, \
+                 patch.object(main.time, 'sleep', side_effect=lambda _: account.write_bytes(b'new-synthetic')):
+                main.job_worker('a'*32)
+            self.assertEqual(run.call_count, 2)
+            login.assert_called_once_with(reconnect=True)
+            self.assertEqual(save.call_args_list[-1].args[1]['cleanup'], 'closed')
+
+    def test_restart_reconciles_owned_pending_without_running_code(self):
+        with tempfile.TemporaryDirectory() as home, patch.object(main, 'HOME', Path(home)):
+            (Path(home) / 'account.dpapi').write_bytes(b'synthetic')
+            journal = colab.Journal(home)
+            job = journal.create()
+            journal.update(job['id'], 'cleanup_pending')
+            client = FakeClient()
+            client.active.add(job['runtime'])
+            with patch.object(main, 'operation_lock', side_effect=lambda **kwargs: nullcontext()), \
+                 patch.object(colab, 'Client', return_value=client):
+                main.recover_worker()
+            self.assertEqual(journal.get(job['id'])['state'], 'closed')
+            self.assertNotIn('execute_code', client.calls)
+            self.assertNotIn('create_runtime', client.calls)
+
+    def test_passive_recovery_does_not_open_login_window(self):
+        with tempfile.TemporaryDirectory() as home, patch.object(main, 'HOME', Path(home)):
+            (Path(home) / 'account.dpapi').write_bytes(b'synthetic')
+            journal = colab.Journal(home)
+            job = journal.create()
+            journal.update(job['id'], 'cleanup_pending')
+            class Expired(FakeClient):
+                def call(self, name, args, timeout=30):
+                    raise auth.AuthenticationRequired()
+            with patch.object(main, 'operation_lock', side_effect=lambda **kwargs: nullcontext()), \
+                 patch.object(colab, 'Client', return_value=Expired()), patch.object(main, 'setup') as setup:
+                main.recover_worker()
+            setup.assert_not_called()
+            self.assertEqual(journal.get(job['id'])['state'], 'cleanup_pending')
+
+
+class TransportTests(unittest.TestCase):
+    def test_mcp_initialize_notification_and_sse_result(self):
+        requests = []
+        class Response:
+            def __init__(self, body, headers): self.body, self.headers = body, headers
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def read(self, size=-1): return self.body
+        def open_request(req, timeout):
+            obj = json.loads(req.data)
+            requests.append(obj['method'])
+            self.assertEqual(req.get_header('Authorization'), 'Bearer synthetic')
+            if obj['method'] == 'initialize':
+                return Response(json.dumps({'jsonrpc': '2.0', 'id': obj['id'], 'result': {}}).encode(), {'Content-Type': 'application/json', 'Mcp-Session-Id': 'test-session'})
+            if obj['method'] == 'notifications/initialized':
+                return Response(b'', {})
+            self.assertEqual(req.get_header('Mcp-session-id'), 'test-session')
+            payload = {'jsonrpc': '2.0', 'id': obj['id'], 'result': {'structuredContent': {'runtimeSpecs': []}}}
+            return Response(('event: message\ndata: ' + json.dumps(payload) + '\n\n').encode(), {'Content-Type': 'text/event-stream'})
+        with patch.object(auth, 'load', return_value={'project': 'example'}), patch.object(auth, 'access_token', return_value='synthetic'), patch('urllib.request.urlopen', side_effect=open_request):
+            self.assertEqual(colab.Client('unused').call('list_runtime_specs', {}), {'runtimeSpecs': []})
+        self.assertEqual(requests, ['initialize', 'notifications/initialized', 'tools/call'])
+
+    def test_download_never_overwrites_existing_output(self):
+        with tempfile.TemporaryDirectory() as home:
+            target = Path(home) / 'out.bin'
+            target.write_bytes(b'keep')
+            with self.assertRaises(ValueError):
+                transfer.download(None, 'unused', '/content/out.bin', target)
+            self.assertEqual(target.read_bytes(), b'keep')
+
+    def test_download_uses_token_header_and_saves_exact_bytes(self):
+        class Response:
+            status = 200
+            def __init__(self): self.stream = io.BytesIO(b'synthetic result')
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def read(self, size): return self.stream.read(size)
+        opener = unittest.mock.Mock()
+        opener.open.return_value = Response()
+        with tempfile.TemporaryDirectory() as home, patch.object(transfer, 'connection', return_value=('https://example.invalid', 'synthetic-token')), patch('urllib.request.build_opener', return_value=opener):
+            target = Path(home) / 'out.bin'
+            result = transfer.download(None, 'unused', '/content/out.bin', target)
+            self.assertEqual(target.read_bytes(), b'synthetic result')
+            self.assertEqual(result['bytes'], len(b'synthetic result'))
+            self.assertEqual(opener.open.call_args.args[0].get_header('X-colab-runtime-proxy-token'), 'synthetic-token')
+
+
+if __name__ == '__main__':
+    unittest.main()

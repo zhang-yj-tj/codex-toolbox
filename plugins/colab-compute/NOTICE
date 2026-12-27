@@ -1,0 +1,5 @@
+The cooperative window-launch adapter in interaction_launcher.py is adapted
+from the MIT-licensed codex-toolbox git-publisher plugin. Its Windows CoWork
+integration verifies the installed controller and launches the setup window
+through a shared session. All Google names and services are their respective
+owners' trademarks; this project is not a Google product.

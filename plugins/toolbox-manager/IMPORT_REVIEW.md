@@ -1,3 +1,7 @@
+# toolbox-manager 0.4.1：Colab 首装登录接入
+
+本次将 `colab-compute` 加入已验证原生安装的登录入口、安装引导及 GUI/CLI 可选项；先校验登记、内容摘要和随包入口，再调用插件本机授权窗口。已有授权直接复用；账号缺失或确认失效时由 Google 官方页面交互，不传递或记录秘密。旧版已安装、窗口未加载和真实账号状态仍分别报告。没有新增人工审批；账号授权保持 Google 外部机制。根 `AGENTS.md` 无需更改，已有账号型插件规则适用；分发模板增加 Colab 能力及实例清理边界。合成测试覆盖固定入口、同一请求 ID、脱敏结果与未验证安装拒绝；真实 Colab 初始授权由本任务独立实际验证。
+
 # toolbox-manager 0.4.0：真正的一键更新全部
 
 本次为原有管理器的功能扩展，运行时仅使用标准库；新增 `update-all` CLI 和桌面“更新全部”入口，调用同一个 `UpdateAll.run`。已追踪 main.py → cli.py / gui.py → update_all.py → Manager.refresh/install/_register、AntigravityManager.refresh/change/reconcile、AgentsManager.preview/apply，以及 storage 的目录摘要、原子文件和跨进程锁。Skill、references、manifest、版本和目录锁随实际包发布。

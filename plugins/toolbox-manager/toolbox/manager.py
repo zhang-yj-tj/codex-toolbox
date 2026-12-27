@@ -192,7 +192,7 @@ class Manager:
             self._add_capture_registration_readiness(registration)
         elif plugin_id == "isolated-browser" and register:
             self._add_browser_registration_onboarding(registration)
-        elif plugin_id in {"antigravity-bridge", "plugin-importer", "git-publisher", "owner-ops"} and register and interactive_onboarding:
+        elif plugin_id in {"antigravity-bridge", "plugin-importer", "git-publisher", "owner-ops", "colab-compute"} and register and interactive_onboarding:
             self._add_login_registration_onboarding(registration, plugin_id)
         return result
 
@@ -353,7 +353,7 @@ class Manager:
             codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser().resolve()
             relative = f"plugins/cache/{MARKET}/{plugin_id}/{prepared['version']}"
             cache = inside(codex_home, relative)
-            if plugin_id in {"network-capture", "isolated-browser", "antigravity-bridge", "plugin-importer", "git-publisher", "owner-ops", "lhomedesk-debug"}:
+            if plugin_id in {"network-capture", "isolated-browser", "antigravity-bridge", "plugin-importer", "git-publisher", "owner-ops", "lhomedesk-debug", "colab-compute"}:
                 # This cache will be used to execute a component-specific
                 # command. Refuse redirected cache directories even when
                 # their destination remains inside CODEX_HOME.
@@ -651,7 +651,7 @@ class Manager:
             self._add_capture_registration_readiness(result)
         elif plugin_id == "isolated-browser":
             self._add_browser_registration_onboarding(result)
-        elif plugin_id in {"antigravity-bridge", "plugin-importer", "git-publisher", "owner-ops"}:
+        elif plugin_id in {"antigravity-bridge", "plugin-importer", "git-publisher", "owner-ops", "colab-compute"}:
             self._add_login_registration_onboarding(result, plugin_id)
         return result
 

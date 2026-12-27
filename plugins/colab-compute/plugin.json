@@ -1,0 +1,23 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "colab-compute",
+  "version": "0.1.0",
+  "description": "Run suitable authorized Python tasks on isolated Google Colab runtimes, save results and reconcile cleanup.",
+  "author": {"name": "zhang-yj"},
+  "repository": "https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox",
+  "license": "MIT",
+  "extensions": {
+    "com.openai": {
+      "requires_local_executor": true,
+      "onboardingSkill": "./skills/colab-compute/SKILL.md",
+      "interface": {
+        "displayName": "Colab 算力助手",
+        "shortDescription": "通过 Google 官方授权运行 Colab 任务并回收实例",
+        "developerName": "zhang-yj",
+        "category": "Developer Tools",
+        "capabilities": ["Read", "Write"],
+        "defaultPrompt": ["在 Colab 运行任务，保存结果并确认实例关闭。"]
+      }
+    }
+  }
+}

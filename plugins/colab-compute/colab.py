@@ -1,0 +1,289 @@
+"""Authenticated remote MCP transport and conservative runtime cleanup journal."""
+import json
+import os
+import re
+import sqlite3
+import time
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
+from urllib import error, request
+
+import auth
+import transfer
+
+ENDPOINT = 'https://colaboratory.googleapis.com/mcp'
+RUNTIME = re.compile(r'runtimes/codex-[a-f0-9]{32}\Z')
+
+
+class RemoteError(RuntimeError):
+    pass
+
+
+class Client:
+    def __init__(self, account_file):
+        self.account_file = Path(account_file)
+        self.project = auth.load(self.account_file)['project']
+        self.session = None
+        self.counter = 0
+
+    def rpc(self, method, params, timeout=30):
+        self.counter += 1
+        body = json.dumps({'jsonrpc': '2.0', 'id': self.counter, 'method': method, 'params': params}).encode()
+        headers = {'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream',
+                   'x-goog-user-project': self.project}
+        if self.session:
+            headers['Mcp-Session-Id'] = self.session
+        req = request.Request(ENDPOINT, body, headers, method='POST')
+        req.add_header('Authorization', 'Bearer ' + auth.access_token(self.account_file))
+        try:
+            with request.urlopen(req, timeout=timeout) as response:
+                self.session = response.headers.get('Mcp-Session-Id') or self.session
+                data = response.read(4 * 1024 * 1024 + 1)
+                media = response.headers.get('Content-Type', '')
+        except error.HTTPError as exc:
+            raise RemoteError('HTTP_' + str(exc.code)) from None
+        if len(data) > 4 * 1024 * 1024:
+            raise RemoteError('RESPONSE_TOO_LARGE')
+        if 'text/event-stream' in media:
+            candidates = [line[5:].strip() for line in data.decode('utf-8').splitlines() if line.startswith('data:')]
+            messages = [json.loads(item) for item in candidates if item]
+            result = next((item for item in reversed(messages) if item.get('id') == self.counter), None)
+        else:
+            result = json.loads(data)
+        if not result or 'error' in result:
+            raise RemoteError('REMOTE_RPC_ERROR')
+        return result.get('result', {})
+
+    def open(self):
+        self.rpc('initialize', {'protocolVersion': '2025-03-26', 'capabilities': {},
+                                'clientInfo': {'name': 'codex-colab-compute', 'version': '0.1.0'}})
+        body = json.dumps({'jsonrpc': '2.0', 'method': 'notifications/initialized'}).encode()
+        headers = {'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream',
+                   'x-goog-user-project': self.project}
+        if self.session:
+            headers['Mcp-Session-Id'] = self.session
+        req = request.Request(ENDPOINT, body, headers, method='POST')
+        req.add_header('Authorization', 'Bearer ' + auth.access_token(self.account_file))
+        try:
+            with request.urlopen(req, timeout=30) as response:
+                response.read(4096)
+        except error.HTTPError as exc:
+            raise RemoteError('HTTP_' + str(exc.code)) from None
+
+    def call(self, name, arguments, timeout=30):
+        if not self.counter:
+            self.open()
+        value = self.rpc('tools/call', {'name': name, 'arguments': arguments}, timeout)
+        if value.get('isError'):
+            raise RemoteError('REMOTE_TOOL_ERROR')
+        if 'structuredContent' in value:
+            return value['structuredContent']
+        for item in value.get('content', []):
+            if item.get('type') == 'text':
+                try:
+                    return json.loads(item['text'])
+                except (ValueError, KeyError):
+                    pass
+        raise RemoteError('UNRECOGNIZED_RESPONSE')
+
+
+class Journal:
+    def __init__(self, home):
+        self.home = Path(home)
+        self.home.mkdir(parents=True, exist_ok=True)
+        self.path = self.home / 'jobs.sqlite3'
+        with self.db() as db:
+            db.execute('CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, runtime TEXT UNIQUE, request_id TEXT, state TEXT, updated REAL, outputs TEXT NOT NULL)')
+
+    @contextmanager
+    def db(self):
+        connection = sqlite3.connect(self.path, timeout=10)
+        try:
+            with connection:
+                yield connection
+        finally:
+            connection.close()
+
+    def create(self, outputs=None):
+        job = uuid.uuid4().hex
+        runtime = 'runtimes/codex-' + job
+        request_id = str(uuid.uuid4())
+        with self.db() as db:
+            db.execute('INSERT INTO jobs VALUES(?,?,?,?,?,?)', (job, runtime, request_id, 'creating', time.time(), json.dumps(outputs or [], ensure_ascii=False)))
+        return {'id': job, 'runtime': runtime, 'request_id': request_id, 'state': 'creating'}
+
+    def update(self, job, state):
+        with self.db() as db:
+            db.execute('UPDATE jobs SET state=?,updated=? WHERE id=?', (state, time.time(), job))
+
+    def output_saved(self, job, item):
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT outputs FROM jobs WHERE id=?', (job,)).fetchone()
+            if not row:
+                raise ValueError('UNKNOWN_JOB')
+            outputs = json.loads(row[0])
+            outputs.remove(item)
+            db.execute('UPDATE jobs SET outputs=?,updated=? WHERE id=?', (json.dumps(outputs, ensure_ascii=False), time.time(), job))
+
+    def clear_outputs_before_execution(self, job):
+        with self.db() as db:
+            db.execute("UPDATE jobs SET outputs='[]',updated=? WHERE id=?", (time.time(), job))
+
+    def get(self, job):
+        with self.db() as db:
+            row = db.execute('SELECT id,runtime,request_id,state,outputs FROM jobs WHERE id=?', (job,)).fetchone()
+        if not row:
+            raise ValueError('UNKNOWN_JOB')
+        record = dict(zip(('id', 'runtime', 'request_id', 'state', 'outputs'), row))
+        record['outputs'] = json.loads(record['outputs'])
+        return record
+
+    def pending(self):
+        with self.db() as db:
+            rows = db.execute("SELECT id,runtime,request_id,state FROM jobs WHERE state != 'closed'").fetchall()
+        return [dict(zip(('id', 'runtime', 'request_id', 'state'), row)) for row in rows]
+
+
+def close_owned(client, journal, job):
+    record = journal.get(job)
+    if not RUNTIME.fullmatch(record['runtime']):
+        raise ValueError('INVALID_OWNERSHIP_RECORD')
+    if record['state'] == 'closed':
+        return {'id': job, 'state': 'closed'}
+    if record['state'] in ('closing', 'cleanup_pending'):
+        try:
+            available = client.call('list_runtimes', {})
+            if record['runtime'] not in [x.get('name') for x in available.get('runtimes', [])]:
+                journal.update(job, 'closed')
+                return {'id': job, 'state': 'closed'}
+        except auth.AuthenticationRequired:
+            return {'id': job, 'state': 'cleanup_pending', 'authentication_required': True}
+        except Exception:
+            return {'id': job, 'state': 'cleanup_pending'}
+    # A timed-out create may still be pending. A missing runtime does not prove
+    # creation has finished; retain the record for reconciliation.
+    if record['state'] == 'creating':
+        try:
+            available = client.call('list_runtimes', {})
+            if record['runtime'] not in [x.get('name') for x in available.get('runtimes', [])]:
+                return {'id': job, 'state': 'creation_unresolved'}
+        except auth.AuthenticationRequired:
+            return {'id': job, 'state': 'creation_unresolved', 'authentication_required': True}
+        except Exception:
+            return {'id': job, 'state': 'creation_unresolved'}
+    journal.update(job, 'closing')
+    try:
+        client.call('delete_runtime', {'name': record['runtime'], 'allowMissing': True}, timeout=60)
+        runtimes = client.call('list_runtimes', {})
+        names = [x.get('name') for x in runtimes.get('runtimes', [])]
+        if record['runtime'] in names:
+            journal.update(job, 'cleanup_pending')
+            return {'id': job, 'state': 'cleanup_pending'}
+        journal.update(job, 'closed')
+        return {'id': job, 'state': 'closed'}
+    except auth.AuthenticationRequired:
+        journal.update(job, 'cleanup_pending')
+        return {'id': job, 'state': 'cleanup_pending', 'authentication_required': True}
+    except Exception:
+        journal.update(job, 'cleanup_pending')
+        return {'id': job, 'state': 'cleanup_pending'}
+
+
+def recover_outputs(client, journal, job):
+    record = journal.get(job)
+    if record['state'] != 'outputs_pending':
+        raise ValueError('NO_OUTPUTS_PENDING')
+    saved = []
+    for item in record['outputs']:
+        if Path(item['local']).exists():
+            if not transfer.matches_existing(client, record['runtime'], item['remote'], item['local']):
+                raise ValueError('OUTPUT_CONFLICT')
+            saved.append({'path': str(Path(item['local']).absolute()), 'already_present': True})
+        else:
+            saved.append(transfer.download(client, record['runtime'], item['remote'], item['local']))
+        journal.output_saved(job, item)
+    journal.update(job, 'running')
+    result = close_owned(client, journal, job)
+    return {'id': job, 'files': saved, 'cleanup': result['state']}
+
+
+def execute_once(client, journal, spec, code, inputs=None, outputs=None):
+    """Execute one code block on an exclusively owned runtime, then close it.
+
+    Attempt to download named files, then close even if execution or download fails.
+    """
+    available = client.call('list_runtime_specs', {})
+    valid = any(item.get('eligible') is True and item.get('key') == spec
+                for item in available.get('runtimeSpecs', []))
+    if not valid:
+        raise ValueError('RUNTIME_SPEC_NOT_ELIGIBLE')
+    if not isinstance(code, str) or not code or len(code.encode('utf-8')) > 1024 * 1024:
+        raise ValueError('INVALID_CODE')
+    inputs, outputs = inputs or [], outputs or []
+    if len(inputs) > 16 or len(outputs) > 16:
+        raise ValueError('TOO_MANY_FILES')
+    for item in inputs:
+        transfer.remote_name(item['remote'])
+        path = Path(item['local'])
+        if not path.is_file() or path.stat().st_size > transfer.MAX_UPLOAD:
+            raise ValueError('INPUT_UNAVAILABLE_OR_TOO_LARGE')
+    destinations = set()
+    for item in outputs:
+        transfer.remote_name(item['remote'])
+        target = Path(item['local']).absolute()
+        if target.exists() or not target.parent.is_dir():
+            raise ValueError('OUTPUT_EXISTS_OR_PARENT_MISSING')
+        key = os.path.normcase(str(target))
+        if key in destinations:
+            raise ValueError('DUPLICATE_OUTPUT_PATH')
+        destinations.add(key)
+    record = journal.create(outputs)
+    result = {'id': record['id'], 'state': 'unknown', 'cleanup': 'creation_unresolved'}
+    execution_started = False
+    execution_finished = False
+    try:
+        client.call('create_runtime', {'runtime': {'runtimeSpec': spec},
+                    'runtimeId': record['runtime'].split('/')[1], 'requestId': record['request_id']}, timeout=610)
+        journal.update(record['id'], 'running')
+        for item in inputs:
+            transfer.upload(client, record['runtime'], item['local'], item['remote'])
+        session = record['runtime'] + '/sessions/codex-' + record['id']
+        execution_started = True
+        execution = client.call('execute_code', {'code': code, 'session': session,
+                                'executionId': str(uuid.uuid4())}, timeout=610)
+        execution_finished = True
+        result['execution'] = {key: execution[key] for key in ('stdout', 'stderr', 'result', 'executionError', 'outputTruncated') if key in execution}
+        result['state'] = 'completed' if 'executionError' not in execution else 'execution_failed'
+        if outputs:
+            journal.update(record['id'], 'outputs_pending')
+            result['files'] = []
+            for item in outputs:
+                try:
+                    result['files'].append(transfer.download(client, record['runtime'], item['remote'], item['local']))
+                    journal.output_saved(record['id'], item)
+                except Exception:
+                    result['output_incomplete'] = True
+            journal.update(record['id'], 'running')
+    except Exception as exc:
+        # Do not replay an unknown execution. The result may have been produced.
+        result['state'] = 'outcome_unknown'
+        if isinstance(exc, auth.AuthenticationRequired):
+            result['authentication_required'] = True
+        if journal.get(record['id'])['state'] == 'running' and outputs:
+            if not execution_started:
+                journal.clear_outputs_before_execution(record['id'])
+            else:
+                journal.update(record['id'], 'execution_unknown' if not execution_finished else 'outputs_pending')
+    finally:
+        remaining = journal.get(record['id'])['outputs']
+        if remaining and execution_started:
+            result['unsaved_outputs'] = remaining
+            result['notice'] = '部分结果未保存；实例仍将按要求关闭，远端结果可能丢失。'
+        cleanup = close_owned(client, journal, record['id'])
+        result['cleanup'] = cleanup['state']
+        if cleanup.get('authentication_required'):
+            result['authentication_required'] = True
+    return result
+

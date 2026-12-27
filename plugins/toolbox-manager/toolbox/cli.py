@@ -35,7 +35,7 @@ def parser(antigravity_available=None):
     update_all = commands.add_parser("update-all", help="Update installed manageable plugins and global rules in one operation")
     update_all.add_argument("--request-id", help="Reuse this batch ID to reconcile or resume an interrupted update")
     login = commands.add_parser("login", help="Open a verified installed plugin's nonactivating local login window")
-    login.add_argument("plugin", choices=["antigravity-bridge", "plugin-importer", "git-publisher", "owner-ops"])
+    login.add_argument("plugin", choices=["antigravity-bridge", "plugin-importer", "git-publisher", "owner-ops", "colab-compute"])
     login.add_argument("--request-id", help="Stable interaction request; inspect before retrying an unknown result")
     login.add_argument("--device", help="Operations only: exact device ID from the private inventory")
     agents = commands.add_parser("agents", help="Compare and explicitly manage the global AGENTS.md")

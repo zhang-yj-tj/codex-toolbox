@@ -5,6 +5,18 @@
   "marketplace_source": "https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox.git",
   "plugins": [
     {
+      "id": "colab-compute",
+      "version": "0.1.0",
+      "title": "Colab 算力助手",
+      "description": "使用官方 Google 授权运行 Colab 任务，下载结果并核对专用实例关闭状态。",
+      "path": "plugins/colab-compute",
+      "sha256": "9766b0a7a2ce5bb5553d4f52aa603ba3ca23387de589eb2c22d87bdf536f3326",
+      "platforms": [
+        "windows"
+      ],
+      "services": []
+    },
+    {
       "id": "lhomedesk-debug",
       "version": "0.1.12",
       "title": "LHomeDesk 远程调试（实验版）",
@@ -54,11 +66,11 @@
     },
     {
       "id": "toolbox-manager",
-      "version": "0.4.0",
+      "version": "0.4.1",
       "title": "工具库管理器",
       "description": "一键更新已安装Codex插件、可管理反重力插件与仓库AGENTS.md模板；跳过未变项、共享批次检查并按回执续接。",
       "path": "plugins/toolbox-manager",
-      "sha256": "aadfbdf672c629e06c851128c05db716168d1358b5b9a264329b0d557906b4d2",
+      "sha256": "a539c1a45d1b2329aed183a99bc7c78464376a028d1045f0cb89198e81680515",
       "platforms": [
         "windows",
         "linux",

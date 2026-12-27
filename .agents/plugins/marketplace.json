@@ -5,6 +5,12 @@
   },
   "plugins": [
     {
+      "name": "colab-compute",
+      "source": {"source": "local", "path": "./plugins/colab-compute"},
+      "policy": {"installation": "AVAILABLE", "authentication": "ON_USE"},
+      "category": "Developer Tools"
+    },
+    {
       "name": "lhomedesk-debug",
       "source": {"source": "local", "path": "./plugins/lhomedesk-debug"},
       "policy": {"installation": "AVAILABLE", "authentication": "ON_USE"},

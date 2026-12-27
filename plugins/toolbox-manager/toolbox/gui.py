@@ -307,7 +307,7 @@ def launch(repo=None, home=None, platform="codex", resource_repo=None, bridge_ho
         for page in pages.values():
             button = page.get("login_button")
             if button is not None:
-                allowed = not busy and page["selection"].get() in {"antigravity-bridge", "plugin-importer", "git-publisher", "owner-ops"}
+                allowed = not busy and page["selection"].get() in {"antigravity-bridge", "plugin-importer", "git-publisher", "owner-ops", "colab-compute"}
                 button.configure(state="normal" if allowed else "disabled")
         preview_state = "normal" if not busy and preview and preview["ready_for_preview"] else "disabled"
         for widget in (copy_button, compare_button, merge_button, replace_button, edit_output):

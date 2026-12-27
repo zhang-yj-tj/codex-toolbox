@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "colab-compute": {
+      "type": "stdio",
+      "command": "python",
+      "args": ["-B", "${PLUGIN_ROOT}/main.py", "mcp"],
+      "cwd": "${PLUGIN_ROOT}"
+    }
+  }
+}

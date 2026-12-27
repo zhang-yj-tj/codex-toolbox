@@ -1,0 +1,5 @@
+interface:
+  display_name: "Colab 算力助手"
+  short_description: "通过官方授权运行 Colab 任务并回收实例"
+policy:
+  allow_implicit_invocation: true

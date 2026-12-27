@@ -1,0 +1,269 @@
+"""Draft stdio entry for Colab compute. Not yet ready for installation."""
+import json
+import hashlib
+import errno
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import uuid
+import time
+from contextlib import contextmanager
+
+import auth
+import colab
+
+ROOT = Path(__file__).resolve().parent
+HOME = Path(os.environ.get('COLAB_COMPUTE_HOME') or Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'CodexToolbox' / 'colab-compute')
+ID = re.compile(r'[a-f0-9]{32}\Z')
+
+
+@contextmanager
+def operation_lock(wait=False):
+    HOME.mkdir(parents=True, exist_ok=True)
+    with (HOME / 'operations.lock').open('a+b', buffering=0) as stream:
+        while True:
+            stream.seek(0)
+            try:
+                if os.name == 'nt':
+                    import msvcrt
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as exc:
+                if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
+                    raise
+                if not wait:
+                    raise ValueError('BUSY') from None
+                time.sleep(1)
+        try:
+            yield
+        finally:
+            stream.seek(0)
+            if os.name == 'nt':
+                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(stream, fcntl.LOCK_UN)
+
+
+def spawn(arguments):
+    return subprocess.Popen([sys.executable, '-X', 'utf8', '-B', str(ROOT / 'main.py'), *arguments],
+                            cwd=str(ROOT), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+
+
+def setup(request_id=None, reconnect=False):
+    if (HOME / 'account.dpapi').is_file() and not reconnect:
+        try:
+            colab.Client(HOME / 'account.dpapi').call('list_runtime_specs', {}, timeout=20)
+            return {'state': 'ready', 'window_opened': False, 'configured': True}
+        except auth.AuthenticationRequired:
+            reconnect = True
+        except colab.RemoteError as exc:
+            if str(exc) == 'HTTP_401':
+                reconnect = True
+            else:
+                return {'state': 'saved_unverified', 'window_opened': False, 'configured': True,
+                        'notice': '本机凭据保留；Google 连接暂未验证。'}
+        except Exception:
+            return {'state': 'saved_unverified', 'window_opened': False, 'configured': True,
+                    'notice': '本机凭据保留；Google 连接暂未验证。'}
+    import interaction_launcher
+    return interaction_launcher.launch(home=HOME, request_id=request_id)
+
+
+def start_job(request_id, spec, code, inputs=None, outputs=None):
+    if not ID.fullmatch(request_id):
+        raise ValueError('request_id must be 32 lowercase hexadecimal characters')
+    if not (HOME / 'account.dpapi').is_file():
+        return {'state': 'login_required', 'request_id': request_id}
+    jobs = HOME / 'requests'
+    jobs.mkdir(parents=True, exist_ok=True)
+    marker = jobs / (request_id + '.claim')
+    payload = {'spec': spec, 'code': code, 'inputs': inputs or [], 'outputs': outputs or []}
+    fingerprint = hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode('utf-8')).hexdigest().encode('ascii')
+    try:
+        with marker.open('xb') as f:
+            f.write(fingerprint)
+            f.flush()
+            os.fsync(f.fileno())
+    except FileExistsError:
+        if marker.read_bytes() != fingerprint:
+            raise ValueError('REQUEST_ID_CONFLICT')
+        return job_status(request_id)
+    try:
+        auth.save(jobs / (request_id + '.payload'), payload)
+        spawn(['job-worker', request_id])
+    except Exception:
+        return {'state': 'startup_unknown', 'request_id': request_id}
+    return {'state': 'started_unverified', 'request_id': request_id}
+
+
+def job_status(request_id):
+    if not ID.fullmatch(request_id):
+        raise ValueError('INVALID_REQUEST_ID')
+    jobs = HOME / 'requests'
+    result = jobs / (request_id + '.result')
+    if result.exists():
+        return {'request_id': request_id, **auth.load(result)}
+    if (jobs / (request_id + '.claim')).exists():
+        return {'state': 'running_or_unknown', 'request_id': request_id}
+    return {'state': 'unknown_request', 'request_id': request_id}
+
+
+def job_worker(request_id):
+    jobs = HOME / 'requests'
+    try:
+        payload = auth.load(jobs / (request_id + '.payload'))
+        with operation_lock(wait=True):
+            result = colab.execute_once(colab.Client(HOME / 'account.dpapi'), colab.Journal(HOME), **payload)
+    except auth.AuthenticationRequired:
+        result = {'state': 'authentication_required_before_start', 'notice': '授权失效，本次任务尚未创建运行时。'}
+        try:
+            before = hashlib.sha256((HOME / 'account.dpapi').read_bytes()).digest()
+            result['login'] = setup(reconnect=True)
+            auth.save(jobs / (request_id + '.result'), result)
+            deadline = time.monotonic() + 600
+            while time.monotonic() < deadline:
+                time.sleep(5)
+                if hashlib.sha256((HOME / 'account.dpapi').read_bytes()).digest() != before:
+                    with operation_lock(wait=True):
+                        result = colab.execute_once(colab.Client(HOME / 'account.dpapi'), colab.Journal(HOME), **payload)
+                    break
+        except Exception:
+            result['login'] = {'state': 'interaction_unknown'}
+    except Exception:
+        result = {'state': 'worker_failed', 'notice': '检查待处理任务；未知操作未重放。'}
+    if result.get('authentication_required'):
+        try:
+            result['login'] = setup(reconnect=True)
+        except Exception:
+            result['login'] = {'state': 'interaction_unknown'}
+    auth.save(jobs / (request_id + '.result'), result)
+    # Retry only reconciliation, never the user's code or runtime creation.
+    deadline = time.monotonic() + 600
+    while result.get('cleanup') in ('cleanup_pending', 'creation_unresolved') and time.monotonic() < deadline:
+        time.sleep(10)
+        try:
+            with operation_lock():
+                client, journal = colab.Client(HOME / 'account.dpapi'), colab.Journal(HOME)
+                result['cleanup'] = colab.close_owned(client, journal, result['id'])['state']
+                auth.save(jobs / (request_id + '.result'), result)
+        except Exception:
+            continue
+
+
+def recover_worker():
+    """Reconcile owned leftovers after a prior process or session ended."""
+    if not (HOME / 'jobs.sqlite3').exists() or not (HOME / 'account.dpapi').exists():
+        return
+    deadline = time.monotonic() + 600
+    while time.monotonic() < deadline:
+        try:
+            with operation_lock(wait=True):
+                journal = colab.Journal(HOME)
+                items = journal.pending()
+                if not items:
+                    return
+                client = colab.Client(HOME / 'account.dpapi')
+                retryable = False
+                for item in items:
+                    try:
+                        result = colab.close_owned(client, journal, item['id'])
+                        state = result['state']
+                        if result.get('authentication_required'):
+                            return
+                        retryable |= state in ('creation_unresolved', 'cleanup_pending')
+                    except auth.AuthenticationRequired:
+                        return
+                    except Exception:
+                        retryable = True
+                if not retryable:
+                    return
+        except Exception:
+            return
+        time.sleep(10)
+
+
+def schemas():
+    string = {'type': 'string'}
+    file_pair = {'type': 'object', 'properties': {'local': string, 'remote': string}, 'required': ['local', 'remote'], 'additionalProperties': False}
+    def tool(name, desc, props, required=()):
+        return {'name': name, 'description': desc, 'inputSchema': {'type': 'object', 'properties': props, 'required': list(required), 'additionalProperties': False}}
+    return [tool('login', '打开首次配置窗口，用户点击按钮后以默认浏览器进行 Google 官方授权。', {'request_id': string}),
+            tool('account_settings', '打开本机账号窗口，由用户选择是否重新授权；不会自动切换 Google 账号。', {'request_id': string}),
+            tool('status', '读取本地凭据存在状态及当前插件创建的待处理运行时。', {}),
+            tool('runtime_specs', '查询当前账号可用运行时规格。', {}),
+            tool('run', '按稳定 request_id 启动独占运行时任务；下载结果后关闭。超时或结果未知不得换 ID 重发。', {'request_id': string, 'spec': {'type': 'object'}, 'code': string, 'inputs': {'type': 'array', 'items': file_pair}, 'outputs': {'type': 'array', 'items': file_pair}}, ['request_id', 'spec', 'code']),
+            tool('job_status', '查询相同 request_id 的任务回执。', {'request_id': string}, ['request_id']),
+            tool('cleanup', '仅核对和关闭本插件拥有的指定实例；未保存结果可能丢失。', {'job': string}, ['job']),
+            tool('recover_outputs', '仅在旧任务仍存在且有待保存结果时尝试恢复文件并关闭。', {'job': string}, ['job'])]
+
+
+def dispatch(name, args):
+    if name == 'login': return setup(**args)
+    if name == 'account_settings': return setup(reconnect=True, **args)
+    if name == 'status': return {'app_configured': (HOME / 'app.dpapi').exists(), 'credentials_saved': (HOME / 'account.dpapi').exists(), 'pending': colab.Journal(HOME).pending()}
+    if name == 'run': return start_job(**args)
+    if name == 'job_status': return job_status(**args)
+    client, journal = colab.Client(HOME / 'account.dpapi'), colab.Journal(HOME)
+    if name == 'runtime_specs': return client.call('list_runtime_specs', {})
+    if name in ('cleanup', 'recover_outputs'):
+        try:
+            with operation_lock():
+                result = colab.close_owned(client, journal, **args) if name == 'cleanup' else colab.recover_outputs(client, journal, **args)
+        except auth.AuthenticationRequired:
+            result = {'id': args.get('job'), 'state': 'outputs_pending', 'authentication_required': True}
+        if result.get('authentication_required'):
+            result['login'] = setup(reconnect=True)
+        return result
+    raise ValueError('UNKNOWN_TOOL')
+
+
+def mcp():
+    if (HOME / 'jobs.sqlite3').exists() and (HOME / 'account.dpapi').exists():
+        try:
+            spawn(['recover-worker'])
+        except OSError:
+            pass
+    for line in sys.stdin.buffer:
+        ident = None
+        try:
+            value = json.loads(line.decode('utf-8')); ident = value.get('id'); method = value.get('method')
+            if ident is None: continue
+            if method == 'initialize': result = {'protocolVersion': '2025-03-26', 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'colab-compute', 'version': '0.1.0-draft'}}
+            elif method == 'ping': result = {}
+            elif method == 'tools/list': result = {'tools': schemas()}
+            elif method == 'tools/call':
+                try:
+                    params = value.get('params', {})
+                    result = {'content': [{'type': 'text', 'text': json.dumps(dispatch(params['name'], params.get('arguments', {})), ensure_ascii=False)}]}
+                except Exception:
+                    result = {'isError': True, 'content': [{'type': 'text', 'text': '操作失败。请检查本地状态；不要重放未知操作。'}]}
+            else: raise ValueError('UNKNOWN_METHOD')
+            response = {'jsonrpc': '2.0', 'id': ident, 'result': result}
+        except Exception:
+            response = {'jsonrpc': '2.0', 'id': ident, 'error': {'code': -32600, 'message': 'Invalid request'}}
+        sys.stdout.buffer.write((json.dumps(response, ensure_ascii=False) + '\n').encode('utf-8')); sys.stdout.buffer.flush()
+
+
+if __name__ == '__main__':
+    if len(sys.argv) == 3 and sys.argv[1] == 'job-worker' and ID.fullmatch(sys.argv[2]):
+        job_worker(sys.argv[2])
+    elif len(sys.argv) == 2 and sys.argv[1] == 'recover-worker':
+        recover_worker()
+    elif len(sys.argv) > 1 and sys.argv[1] in ('login', 'setup', 'settings'):
+        import argparse
+        parser = argparse.ArgumentParser()
+        parser.add_argument('command')
+        parser.add_argument('--request-id')
+        parser.add_argument('--home', type=Path)
+        parsed = parser.parse_args()
+        if parsed.home:
+            HOME = parsed.home.absolute()
+        print(json.dumps(setup(parsed.request_id, reconnect=parsed.command == 'settings'), ensure_ascii=False))
+    else:
+        mcp()

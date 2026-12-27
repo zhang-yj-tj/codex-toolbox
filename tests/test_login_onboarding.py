@@ -27,7 +27,7 @@ class LoginOnboardingTests(unittest.TestCase):
         self.prepared = {'native_registered':True,'marketplace_source':'https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox.git',
                          'source_sha256':tree_digest(self.root)}
         self.manager = Manager(None, self.base / 'manager')
-        self.manager.state = Mock(return_value={'plugins':{'antigravity-bridge':self.prepared,'plugin-importer':self.prepared}})
+        self.manager.state = Mock(return_value={'plugins':{'antigravity-bridge':self.prepared,'plugin-importer':self.prepared,'colab-compute':self.prepared}})
         self.manager._verified_native_install = Mock(return_value=str(self.root))
 
     def response(self, value, code=0):
@@ -107,6 +107,13 @@ class LoginOnboardingTests(unittest.TestCase):
         self.assertEqual(run.call_args.args[0][-3:],['login','--request-id','request'])
         self.assertNotIn('setup',run.call_args.args[0])
         self.assertTrue(result['configured'])
+
+    def test_colab_uses_packaged_login_without_secrets(self):
+        with patch('toolbox.login.subprocess.run',return_value=self.response({'state':'window_opened','window_opened':True,'interaction_id':'a'*32,'token':'synthetic-sensitive-value'})) as run:
+            result=onboarding(self.manager,'colab-compute','same-request')
+        self.assertEqual(run.call_args.args[0][-3:],['login','--request-id','same-request'])
+        self.assertTrue(result['window_opened'])
+        self.assertNotIn('synthetic-sensitive-value',json.dumps(result))
 
     def test_unspecified_login_does_not_reuse_a_permanent_finished_request(self):
         with patch('toolbox.login.subprocess.run',return_value=self.response({'state':'window_opened','window_opened':True})) as run:

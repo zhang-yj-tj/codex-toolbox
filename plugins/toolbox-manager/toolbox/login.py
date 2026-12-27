@@ -9,7 +9,7 @@ import sys
 from .catalog import validate_market_source
 from .storage import ToolboxError, tree_digest
 
-SUPPORTED = {"antigravity-bridge", "plugin-importer", "git-publisher", "owner-ops"}
+SUPPORTED = {"antigravity-bridge", "plugin-importer", "git-publisher", "owner-ops", "colab-compute"}
 
 
 def native_root(manager, plugin_id):
