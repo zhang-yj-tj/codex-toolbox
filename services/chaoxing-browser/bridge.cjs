@@ -226,12 +226,20 @@ async function inactivePage(browser,context,args) {
     throw new BridgeError('INACTIVE_BROWSER_WINDOW_PENDING','Inactive target outcome could not be verified; the original window request remains pending');
   } finally { await cdp.detach().catch(() => {}); }
 }
-const navigationLabels = {courses:'课程',taught_courses:'我教的课',chapters:'章节',assignments:'作业',classes:'班级',submissions:'批阅'};
+const navigationLabels = {courses:'课程',taught_courses:'我教的课',chapters:'章节',assignments:'作业',classes:'班级',submissions:'批阅',assignment_page:'作业分页'};
 function validateBrowse(role, args) {
-  if (Object.hasOwn(args,'view') && (typeof args.view !== 'string' || !Object.hasOwn(navigationLabels,args.view) || (role === 'student' && ['taught_courses','classes','submissions'].includes(args.view)))) {
+  if (Object.hasOwn(args,'view') && (typeof args.view !== 'string' || !Object.hasOwn(navigationLabels,args.view) || (role === 'student' && ['taught_courses','classes','submissions','assignment_page'].includes(args.view)))) {
     throw new BridgeError('UNSUPPORTED_VIEW', 'Unsupported view for this role');
   }
   if (Object.hasOwn(args,'url') && (typeof args.url !== 'string' || !readURL(args.url))) throw new BridgeError('UNSUPPORTED_URL','Only recognized read-page HTTPS Chaoxing URLs are accepted');
+  if (args.view==='assignment_page' || ['assignment_list_id','assignment_id','assignment_title','class_name','page_number'].some(k=>Object.hasOwn(args,k))) {
+    const expected=['view','page_id','assignment_list_id',...(args.view==='assignment_page' ? ['page_number'] : ['assignment_id','assignment_title','class_name'])];
+    if (role!=='teacher' || !['assignment_page','submissions'].includes(args.view) ||
+        Object.keys(args).some(key=>!expected.includes(key)) || !expected.every(k=>k==='page_number' ?
+          Number.isSafeInteger(args[k]) && args[k]>0 && args[k]<=10000 : typeof args[k]==='string' && args[k].trim())) {
+      throw new BridgeError('ASSIGNMENT_SELECTION_REQUIRED','Use a bound list selection without a URL');
+    }
+  }
 }
 async function navigationPage(context, pages, request) {
   const args = request.args || {};
@@ -360,6 +368,162 @@ function assignmentStructure() {
     page_candidates:pager.slice(-2).map(path),next:targets.filter(el=>label(el)==='下一页').slice(0,1).map(path)};
   return JSON.stringify({...result,nodes:[...elements.values()]});
 }
+function readAssignmentDOM() {
+  const visible=el=>el.getClientRects().length && getComputedStyle(el).visibility==='visible' &&
+    (!el.checkVisibility || el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}));
+  const rows=[];
+  for (const row of document.querySelectorAll('ul > li[id]')) {
+    if (!visible(row) || !row.querySelector(':scope > div.list_li_content')) continue;
+    const links=[...row.querySelectorAll(':scope > div:last-child > a.jb_btn.piyueBtn[href]')].filter(visible);
+    const [title,classes]=(row.innerText||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+    if (!title || !classes || links.length!==1 || links[0].innerText.trim()!=='批阅') continue;
+    rows.push({title,classes:classes.split(/[,，、]/).map(v=>v.trim()).filter(Boolean),href:links[0].href});
+  }
+  const pagers=[...document.querySelectorAll('div.pageDiv > ul')].filter(visible);
+  const items=pagers.length===1 ? [...pagers[0].children].filter(el=>el.tagName==='LI' && visible(el)) : [];
+  const active=items.filter(el=>el.classList.contains('xl-active'));
+  const enabled=items.filter(el=>!el.matches('.xl-disabled,[disabled],[aria-disabled="true"],[onclick],:has(a[href],button,input,[onclick])'));
+  const number=el=>/^[1-9]\d{0,3}$/.test(el?.innerText.trim()) ? Number(el.innerText.trim()) : null;
+  const current=active.length===1 ? number(active[0]) : null;
+  const pages=enabled.map(number).filter(n=>n && n!==current);
+  if (current && !pages.includes(current+1) && enabled.filter(el=>el.matches('.xl-nextPage')).length===1) pages.push(current+1);
+  return JSON.stringify({source:location.href,rows,current,pages:current ? [...new Set(pages)] : []});
+}
+function assignmentLink(source,outer,href) {
+  const url=new URL(href);
+  const keys=['courseid','clazzid','id','cpi','evaluation','from','v','prePageNum'];
+  if (outer.origin!==source.origin || outer.pathname!=='/mooc2-ans/mycourse/tch' ||
+      !allowed(href) || url.origin!==source.origin || url.pathname!=='/mooc2-ans/work/mark' ||
+      url.hash || url.searchParams.size!==keys.length || keys.some(key=>!url.searchParams.has(key))) return false;
+  for (const key of ['courseid','cpi']) {
+    const value=url.searchParams.get(key);
+    if (!value || [source,outer].some(u=>u.searchParams.getAll(key).length!==1 || u.searchParams.get(key)!==value)) return false;
+  }
+  return source.searchParams.getAll('courseId').every(value=>value===url.searchParams.get('courseid')) &&
+    !!url.searchParams.get('id') && keys.every(key=>/^[a-zA-Z0-9_.~-]{0,256}$/.test(url.searchParams.get(key)));
+}
+async function assignmentList(page,frame) {
+  const raw=readers.frameData(await frame.evaluate(readAssignmentDOM),v=>Array.isArray(v.rows)&&Array.isArray(v.pages));
+  const source=new URL(frame.url()),outer=new URL(page.url());
+  if (raw.source!==source.href) throw new BridgeError('PAGE_NOT_READY','Work list changed while reading');
+  const page_id=await readers.pageId(page), identity=await session(page.context(),page);
+  const list_id=hash([page_id,identity,outer.href,raw]);
+  const rows=raw.rows.filter(row=>identity && assignmentLink(source,outer,row.href))
+    .map(row=>{
+      const params=new URL(row.href).searchParams;
+      const key=[params.get('id'),params.get('clazzid')];
+      return {...row,key,assignment_id:hash([list_id,key])};
+    });
+  const summary={list_id,current_page:raw.current,available_pages:raw.pages,
+    rows:rows.map(({title,classes,assignment_id})=>({title,classes,assignment_id}))};
+  return {frame,source,identity,page_id,summary,rows};
+}
+async function checkedList(page,args) {
+  const frames=page.frames().filter(frame=>teacherWorkList(page,frame));
+  if (frames.length!==1) throw new BridgeError('ASSIGNMENT_SELECTION_REQUIRED','Select one teacher assignment list');
+  const list=await assignmentList(page,frames[0]);
+  if (!list.identity || list.page_id!==args.page_id || list.summary.list_id!==args.assignment_list_id) {
+    throw new BridgeError('ASSIGNMENT_LIST_CHANGED','The list or its account changed; inspect again');
+  }
+  return list;
+}
+async function turnAssignmentPage(page,list,number) {
+  const {frame,source,summary}=list;
+  if (!summary.available_pages.includes(number)) throw new BridgeError('ASSIGNMENT_PAGE_INVALID','Choose an available page');
+  const pager=frame.locator('div.pageDiv:visible > ul:visible > li:visible');
+  const numeric=pager.filter({hasText:new RegExp('^\\s*'+number+'\\s*$')});
+  const target=await numeric.count() ? numeric : frame.locator('div.pageDiv:visible > ul:visible > li.xl-nextPage:visible');
+  if (await target.count()!==1 || !list.rows.length) throw new BridgeError('ASSIGNMENT_PAGE_INVALID','Page control is ambiguous');
+  // The delegated pager has no href. Only allow GET reads back to this list.
+  const guard=route=>{
+    const request=route.request(),url=new URL(request.url());
+    if (request.method()==='GET' && url.origin===source.origin && url.pathname===source.pathname &&
+        ['courseid','cpi'].every(k=>url.searchParams.get(k)===source.searchParams.get(k))) return route.fallback();
+    return route.abort();
+  };
+  await page.route('**/*',guard);
+  try {
+    const clicked=await target.evaluate((el,{number,current})=>{
+      const active=el.parentElement.querySelectorAll(':scope > li.xl-active');
+      if (active.length!==1 || active[0].innerText.trim()!==String(current) ||
+          el.matches('.xl-disabled,[disabled],[aria-disabled="true"],[onclick],:has(a[href],button,input,[onclick])') ||
+          !(el.innerText.trim()===String(number) || (el.classList.contains('xl-nextPage') && number===current+1))) return;
+      el.click();
+      return true;
+    },{number,current:summary.current_page});
+    if (!clicked) throw new BridgeError('ASSIGNMENT_PAGE_INVALID','Unsupported page control');
+    const deadline=Date.now()+6500;
+    let previous=null;
+    while (Date.now()<deadline) {
+      await page.waitForTimeout(180);
+      if (!teacherWorkList(page,frame) || frame.isDetached()) break;
+      try {
+        const next=await assignmentList(page,frame);
+        if (next.identity!==list.identity || next.source.origin!==source.origin ||
+            ['courseid','cpi'].some(k=>next.source.searchParams.get(k)!==source.searchParams.get(k))) break;
+        const now=next.summary;
+        if (now.current_page && ![number,summary.current_page].includes(now.current_page)) break;
+        if (now.current_page===number && now.rows.length &&
+            hash(next.rows.map(r=>r.key))!==hash(list.rows.map(r=>r.key))) {
+          if (previous===now.list_id) return now.list_id;
+          previous=now.list_id;
+        } else previous=null;
+      } catch (error) { if (!transientFrame(error)) throw error; }
+    }
+  } finally { await page.unroute('**/*',guard); }
+  throw new BridgeError('ASSIGNMENT_PAGE_INVALID','Page change could not be confirmed');
+}
+async function openAssignment(page,args,mode) {
+  const list=await checkedList(page,args);
+  if (args.view==='assignment_page') {
+    const id=await turnAssignmentPage(page,list,args.page_number);
+    const snapshot=await inspect(page,page.context(),'teacher');
+    if (!snapshot.frames.some(f=>f.assignment_list?.list_id===id)) {
+      throw new BridgeError('ASSIGNMENT_LIST_CHANGED','Page changed before final readback');
+    }
+    return snapshot;
+  }
+  const matches=list.rows.filter(row=>row.assignment_id===args.assignment_id);
+  if (matches.length!==1 || matches[0].title!==args.assignment_title || !matches[0].classes.includes(args.class_name)) {
+    throw new BridgeError('ASSIGNMENT_SELECTION_REQUIRED','Match exactly one visible assignment and class');
+  }
+  if (mode!=='background') throw new BridgeError('ASSIGNMENT_BACKGROUND_REQUIRED','Use a background review tab');
+  const row=matches[0],context=page.context();
+  const tab=await context.newPage();
+  try {
+    await checkedList(page,args);
+    const response=await tab.goto(row.href,{waitUntil:'domcontentloaded',timeout:12000,referer:list.source.href});
+    if (await humanAuthentication(tab,false)) throw new BridgeError('LOGIN_REQUIRED','Review navigation requires login');
+    const expected=new URL(row.href);
+    const verified=()=>{
+      if (!allowed(tab.url())) return false;
+      const actual=new URL(tab.url());
+      return assignmentLink(list.source,new URL(page.url()),tab.url()) &&
+        ['courseid','cpi','id','clazzid'].every(k=>actual.searchParams.get(k)===expected.searchParams.get(k));
+    };
+    if (!response?.ok() || !verified()) throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Review destination changed');
+    const deadline=Date.now()+6000;
+    do {
+      const snapshot=await inspect(tab,context,'teacher');
+      if (!verified() || snapshot.session!==list.identity) break;
+      const confirmed=await tab.evaluate(({title,className})=>{
+        const lines=(document.body?.innerText || '').split(/\r?\n/).map(line=>line.trim());
+        return lines.includes(title) && lines.some(line=>line.split(/[,，、]/).some(v=>v.trim()===className));
+      },{title:row.title,className:args.class_name});
+      if (confirmed && verified()) {
+        await checkedList(page,args);
+        if (!verified() || await session(context,tab)!==list.identity) break;
+        return {...snapshot,assignment_selection:{assignment_id:args.assignment_id,title:row.title,class_name:args.class_name,
+          source_page_id:args.page_id,source_list_id:args.assignment_list_id}};
+      }
+      await tab.waitForTimeout(250);
+    } while (Date.now()<deadline);
+    throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Review assignment and class could not be confirmed');
+  } catch (error) {
+    if (tab.url()==='about:blank') await tab.close().catch(()=>{});
+    throw error;
+  }
+}
 async function inspectOnce(page, context, role) {
   if (loginPage(page)) throw new BridgeError('LOGIN_REQUIRED', 'The role browser is on a login page; complete login there');
   const frames = [];
@@ -468,6 +632,7 @@ async function inspectOnce(page, context, role) {
     if (role === 'teacher' && teacherWorkList(page,frame)) {
       data.assignment_structure = readers.frameData(await frame.evaluate(assignmentStructure),
         value=>Array.isArray(value.nodes) && Array.isArray(value.review));
+      data.assignment_list = (await assignmentList(page,frame)).summary;
     }
     // Task links require the row's course, class, cpi and origin checks below.
     // A generic anchor is not proof of that binding, even on an official host.
@@ -629,8 +794,9 @@ async function waitReadView(page, view) {
   }
   throw new BridgeError('NAVIGATION_NOT_READY', 'The requested list did not become readable; login expiry is not assumed');
 }
-async function browse(page, role, args) {
+async function browse(page, role, args, mode) {
   validateBrowse(role,args);
+  if (args.assignment_list_id) return openAssignment(page,args,mode);
   if (args.url) {
     await gotoReadPage(page,args.url);
   }
@@ -977,9 +1143,12 @@ async function main() {
   if (request.operation === 'inspect') result = await inspect(page,context,request.role);
   else if (request.operation === 'browse') {
     try {
-      const confirmed = await browse(page,request.role,request.args);
-      if (await humanAuthentication(page,false)) throw new BridgeError('LOGIN_REQUIRED','Navigation requires authentication in the shared login window');
-      result = await inspect(page,context,request.role);
+      const confirmed = await browse(page,request.role,request.args,request.browser_mode);
+      if (request.args.assignment_list_id) result=confirmed;
+      else {
+        if (await humanAuthentication(page,false)) throw new BridgeError('LOGIN_REQUIRED','Navigation requires authentication in the shared login window');
+        result = await inspect(page,context,request.role);
+      }
       if (request.args.view === 'taught_courses') result.taught_courses_confirmed = confirmed === true;
     } catch (error) {
       // Avoid piling up failed empty tabs on retries. Keep actual provider

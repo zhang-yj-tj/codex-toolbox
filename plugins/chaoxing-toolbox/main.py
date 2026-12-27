@@ -7,7 +7,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VERSION = "0.4.11"
+VERSION = "0.4.12"
 VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 
 
@@ -69,6 +69,8 @@ def call(home, role, operation, arguments):
         raise ValueError("Update chaoxing-browser to 0.4.7+ and restart it for student portal, assignment and chapter navigation")
     if role == "teacher" and operation == "browse" and arguments.get("view") == "taught_courses" and health.get("teacher_course_navigation") is not True:
         raise ValueError("Update chaoxing-browser to 0.4.8+ and restart it for the native teaching tab")
+    if role == "teacher" and operation == "browse" and ("assignment_list_id" in arguments or arguments.get("view")=="assignment_page") and health.get("teacher_assignment_navigation") is not True:
+        raise ValueError("Update and restart chaoxing-browser for bound teacher assignment navigation")
     return request("/call",{"role":role,"operation":operation,"arguments":arguments})["result"]
 
 
@@ -104,7 +106,11 @@ def tools(role):
         tool("list_courses","Read role courses using the native Chaoxing course page; recover a missing background tab when the shared session is present."),
         tool("list_pages","List owned Chaoxing pages with stable page_id values; does not focus, close or navigate tabs.",readonly=True),
         tool("browse","Open a recognized read-page URL or click a native course section. Returns chapters, homework, links and material text.",
-             {"page_id":STRING,"url":STRING,"view":{"type":"string","enum":["chapters","assignments"] + (["taught_courses","classes","submissions"] if role == "teacher" else [])}}),
+             {"page_id":STRING,"url":STRING,"view":{"type":"string","enum":["chapters","assignments"] + (["taught_courses","classes","submissions","assignment_page"] if role == "teacher" else [])},
+              **({"assignment_list_id":{"type":"string","description":"Use assignment_list.list_id and page_id from the same teacher list read. Omit url."},
+                  "page_number":{"type":"integer","minimum":1,"maximum":10000,"description":"assignment_page only. Choose a number in available_pages."},
+                  "assignment_id":{"type":"string","description":"submissions only. Use a single observed assignment_list.rows[].assignment_id, plus assignment_title and class_name."},
+                  "assignment_title":STRING,"class_name":STRING} if role == "teacher" else {})}),
         tool("inspect_page","Read a selected/current role page with text, media/resource IDs and a bound snapshot_id. Use page_id from list_pages when multiple tabs exist.",{"page_id":STRING},readonly=True),
         tool("screenshot","Capture selected/current page without waiting indefinitely for fonts. Returns rendering diagnostics with the image.",{"page_id":STRING},readonly=True),
         tool("read_resource","Read original image bytes or an attachment discovered on this page/account; never substitutes a composited page crop. No caller URL, JavaScript, file overwrite or final submission.",

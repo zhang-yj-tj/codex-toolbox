@@ -238,6 +238,68 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     assert.equal((await bridge.inspect(page,context,'student')).frames[1].assignment_structure,undefined);
     await assert.rejects(bridge.browse(page,'teacher',{view:'submissions'}),e=>e.code==='ASSIGNMENT_SELECTION_REQUIRED');
     assert.equal(await listFrame.evaluate(()=>window.clicked),undefined);
+    const scope='courseid=C01&cpi=acct-2';
+    const host='https://mooc1.chaoxing.com';
+    const source=host+'/mooc2-ans/work/list?'+scope+'&courseId=C01';
+    const review=host+'/mooc2-ans/work/mark?'+scope+'&clazzid=4&id=foo1&evaluation=0&from=list&v=1&prePageNum=1';
+    await context.route('**/mooc2-ans/work/mark?*',route=>route.fulfill({contentType:'text/html; charset=utf-8',
+      body:route.request().url()===review ? '<h1>循环作业</h1><span>Python 1班</span>' :
+        '<h1>循环作业二</h1><span>Python 11班</span>'}));
+    await page.goto(host+'/mooc2-ans/mycourse/tch?'+scope+'&clazzid=99');
+    await page.setContent('<iframe src="'+source+'"></iframe>');
+    const workFrame=page.frames()[1];
+    const nativeRow=(n,href,classes)=>'<li id="job'+n+'"><div class="list_li_content"><h3>循环作业</h3><p>'+classes+
+      '</p></div><div>待批阅 1</div><div onclick="window.bad=true"></div><div><a class="jb_btn piyueBtn" href="'+
+      href+'" onclick="window.bad=true">批阅</a></div></li>';
+    await workFrame.setContent('<ul id="works">'+nativeRow(1,review,'Python 1班，Python 2班')+
+      nativeRow(2,review.replace('foo1','foo2'),'Python 11班')+
+      nativeRow(3,review.replace('C01','C99'),'Python 1班')+nativeRow(4,review+'&action=save','Python 1班')+
+      nativeRow(5,review.replace(host,'https://mooc2.chaoxing.com'),'Python 1班')+
+      nativeRow(6,review.replace('/mark?','/save?'),'Python 1班')+nativeRow(7,review+'&id=foo2','Python 1班')+
+      '</ul><div class="pageDiv"><ul><li class="xl-active">1</li><li>2</li><li class="xl-nextPage">下一页</li></ul></div>'+
+      '<script>document.querySelector(".pageDiv ul").addEventListener("click",e=>{'+
+      'document.querySelector(".xl-active").className="";e.target.className="xl-active";'+
+      'setTimeout(()=>{document.querySelector("#works").innerHTML='+JSON.stringify(nativeRow(8,review.replace('foo1','foo8'),'Python 1班'))+
+      ';document.querySelector(".xl-nextPage").classList.add("xl-disabled")},300)})</script>');
+    const initial=await bridge.inspect(page,context,'teacher');
+    const assignments=initial.frames[1].assignment_list;
+    assert.equal(assignments.rows.length,2);
+    assert.deepEqual(assignments.rows[0].classes,['Python 1班','Python 2班']);
+    assert.deepEqual(assignments.available_pages,[2]);
+    const bind={page_id:initial.page_id,assignment_list_id:assignments.list_id};
+    const chosen={view:'submissions',...bind,assignment_id:assignments.rows[0].assignment_id,assignment_title:'循环作业',class_name:'Python 1班'};
+    const navigate=args=>bridge.browse(page,'teacher',args,'background');
+    for (const change of [{assignment_title:'循环'},{class_name:'Python 1'},{assignment_id:assignments.rows[1].assignment_id},
+        {url:host+'/base'},{page_id:'another_page'},{assignment_list_id:'stale'}]) {
+      await assert.rejects(navigate({...chosen,...change}),e=>['ASSIGNMENT_SELECTION_REQUIRED','ASSIGNMENT_LIST_CHANGED'].includes(e.code));
+    }
+    await assert.rejects(bridge.browse(page,'student',chosen,'background'),e=>e.code==='UNSUPPORTED_VIEW');
+    await assert.rejects(bridge.browse(page,'teacher',chosen,'visible'),e=>e.code==='ASSIGNMENT_BACKGROUND_REQUIRED');
+    const opened=await navigate(chosen);
+    assert.notEqual(opened.page_id,initial.page_id);
+    assert.equal(opened.url,review);
+    assert.equal(opened.assignment_selection.source_page_id,initial.page_id);
+    await assert.rejects(navigate({...chosen,assignment_id:assignments.rows[1].assignment_id,class_name:'Python 11班'}),
+      e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
+    const unconfirmed=context.pages().find(p=>p.url()===review.replace('foo1','foo2'));
+    assert.ok(unconfirmed);
+    await unconfirmed.close();
+    assert.equal(await workFrame.evaluate(()=>window.bad),undefined);
+    assert.equal((await bridge.inspect(page,context,'teacher')).frames[1].assignment_list.list_id,bind.assignment_list_id);
+    const turn={...bind,view:'assignment_page',page_number:2};
+    await assert.rejects(navigate({...turn,page_number:3}),e=>e.code==='ASSIGNMENT_PAGE_INVALID');
+    const after=(await navigate(turn)).frames[1].assignment_list;
+    assert.equal(after.current_page,2);
+    assert.deepEqual(after.available_pages,[1]);
+    assert.equal(after.rows.length,1);
+    await assert.rejects(navigate(chosen),e=>e.code==='ASSIGNMENT_LIST_CHANGED');
+    const disabledTurn={...turn,assignment_list_id:after.list_id,page_number:3};
+    await assert.rejects(navigate(disabledTurn),e=>e.code==='ASSIGNMENT_PAGE_INVALID');
+    await workFrame.evaluate(()=>document.querySelector('li[id]').insertAdjacentHTML('afterend',document.querySelector('li[id]').outerHTML));
+    const duplicate=(await bridge.inspect(page,context,'teacher')).frames[1].assignment_list;
+    await assert.rejects(navigate({...chosen,assignment_list_id:duplicate.list_id,assignment_id:duplicate.rows[0].assignment_id}),
+      e=>e.code==='ASSIGNMENT_SELECTION_REQUIRED');
+    await context.pages().find(p=>p.url()===review).close();
     await page.goto('https://passport2.chaoxing.com/login');
     await assert.rejects(bridge.inspect(page,context,'student'),e => e.code === 'LOGIN_REQUIRED');
     await page.close();
