@@ -13,6 +13,8 @@ list_courses 获取课程页；browse 按原生“章节 / 作业 / 班级 / 批
 
 ## 作业预览、图片与附件
 
+服务 0.4.9+ 的教师作业列表 inspect_page 附带脱敏 assignment_structure，用于诊断未识别的批阅入口；其结构不是可直接提交的动作，无法绑定指定作业及班级时不得猜测点击。
+
 个人空间课程页同时出现“我学的课”和“我教的课”时，使用 list_courses 返回的 page_id 调用 browse(view="taught_courses")。此入口需要服务 0.4.8+ 且 health.teacher_course_navigation=true。taught_courses_confirmed=false 表示尚未确认教师列表已加载，使用同一 page_id 调用 inspect_page 核对所选标签及课程或空列表，不能据此认定切换成功或没有课程。班级菜单 classes 在进入具体课程后使用。
 
 服务需 0.4.4+，health.page_resources=true、source_images=true、native_teacher_review=true、quiet_browser=true 与 empty_page_recovery=true。多标签、原生题名打开新页，或 PAGE_SELECTION_REQUIRED 时，先 list_pages 按标题/路径选择 page_id，再把它传给 inspect_page、browse、screenshot；避免按页面数组顺序猜测或因歧义要求重登。共享后台没有页面且 page_recovery_required=true 或 PAGE_REQUIRED 时，先使用 list_courses 或带受支持 URL 的 browse 恢复只读页，再绑定所需页面。教师预览 view-work 与批阅 review-work 已支持。

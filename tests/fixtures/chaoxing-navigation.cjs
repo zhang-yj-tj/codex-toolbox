@@ -215,6 +215,29 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     assert.match((await bridge.inspect(page,context,'teacher')).frames[1].text,/Fixture enrollment/);
     await page.frames()[1].evaluate(()=>document.body.insertAdjacentHTML('beforeend','<span>我教的课</span>'));
     await assert.rejects(bridge.browse(page,'teacher',{view:'taught_courses'}),e=>e.code==='NAVIGATION_AMBIGUOUS');
+    await page.goto('https://mooc1.chaoxing.com/mycourse/teacher-fixture');
+    await page.setContent('<iframe src="/mooc2-ans/work/list?token=privateValue"></iframe>');
+    const listFrame = page.frames()[1];
+    await listFrame.setContent('<div>全部班级</div><div hidden>批阅</div>' +
+      '<ul><li class="work-row" data-id="123456"><h3>PrivateTitle</h3><span>PrivateClass</span>' +
+      '<a href="/work/list?key=privateValue" onclick="review(this,123456)">批阅</a></li>' +
+      '<li><h3>PrivateTitle</h3><span>AnotherClass</span><button onclick="submit()">批阅</button></li></ul>' +
+      '<nav><a aria-current="page">1</a><a onclick="go(2)">2</a><a>下一页</a></nav>' +
+      '<script>document.addEventListener("click",()=>window.clicked=true)</script>');
+    const structure = (await bridge.inspect(page,context,'teacher')).frames[1].assignment_structure;
+    assert.equal(structure.visible_review_count,2);
+    const button = structure.nodes[structure.review[0][0]];
+    assert.equal(button.handler,'review');
+    assert.deepEqual(button.args,['this','number']);
+    assert.deepEqual(button.link,{path:'/work/list',keys:['key']});
+    assert.ok(structure.nodes.some(n=>n.classes.includes('work-row')));
+    assert.equal(structure.page_candidates.length,2);
+    assert.equal(structure.filters.length,1);
+    assert.equal(structure.next.length,1);
+    assert.doesNotMatch(JSON.stringify(structure),/privateValue|123456|PrivateTitle|PrivateClass|AnotherClass/);
+    assert.equal((await bridge.inspect(page,context,'student')).frames[1].assignment_structure,undefined);
+    await assert.rejects(bridge.browse(page,'teacher',{view:'submissions'}),e=>e.code==='ASSIGNMENT_SELECTION_REQUIRED');
+    assert.equal(await listFrame.evaluate(()=>window.clicked),undefined);
     await page.goto('https://passport2.chaoxing.com/login');
     await assert.rejects(bridge.inspect(page,context,'student'),e => e.code === 'LOGIN_REQUIRED');
     await page.close();

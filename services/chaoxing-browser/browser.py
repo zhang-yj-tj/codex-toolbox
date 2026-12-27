@@ -607,6 +607,7 @@ class Browser:
                 "RESOURCE_ENCODING_UNSUPPORTED":"Text resource is not UTF-8; no text encoding was guessed",
                 "NAVIGATION_NOT_FOUND":"Native course navigation was not found; inspect the page or provide its read-page URL",
                 "NAVIGATION_AMBIGUOUS":"Multiple native navigation targets match; inspect the page instead of guessing",
+                "ASSIGNMENT_SELECTION_REQUIRED":"Inspect assignment_structure on the teacher work list. This template requires a bound assignment and class before review navigation",
                 "NAVIGATION_NOT_READY":"Requested list did not become readable; inspect the page, login expiry is not assumed",
                 "NAVIGATION_FAILED":"Read-page navigation failed; inspect actual browser state, login expiry is not assumed",
                 "NAVIGATION_HTTP_ERROR":"The provider rejected the requested read page; login expiry is not assumed",

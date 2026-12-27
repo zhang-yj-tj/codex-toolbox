@@ -297,6 +297,69 @@ function studentLinks(frameURL, rows) {
   }
   return result;
 }
+function teacherWorkList(page,frame) {
+  return allowed(frame.url()) && familyOf(page.url()) === familyOf(frame.url()) &&
+    /^\/mooc2-ans\/work\/list\/?$/.test(new URL(frame.url()).pathname);
+}
+// Template diagnostics only. Never return raw DOM, event code, attribute values,
+// query values, form contents, assignment text or student data in this field.
+function assignmentStructure() {
+  const visible = el => el.getClientRects().length && getComputedStyle(el).visibility === 'visible' &&
+    (!el.checkVisibility || el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}));
+  const label = el => (el.innerText || '').trim();
+  const names = values => [...values].filter(v => /^[a-zA-Z_][a-zA-Z_-]{0,45}$/.test(v)).slice(0,8);
+  const node = el => {
+    const info = {tag:el.localName, classes:names(el.classList), attributes:names(el.getAttributeNames())};
+    const handler = el.getAttribute('onclick');
+    if (handler) {
+      const match = /^\s*(?:return\s+)?([a-zA-Z_][a-zA-Z_]{0,45})\s*\(([^()]*)\)\s*;?\s*$/.exec(handler);
+      info.handler = match ? match[1] : 'compound';
+      if (match) info.args = match[2].split(',').slice(0,12).map(arg => {
+        const value=arg.trim();
+        if (!value || value==='this') return value || 'empty';
+        if (/^\d+$/.test(value)) return 'number';
+        return /^(['"])\d+\1$/.test(value) ? 'quoted-number' : 'other';
+      });
+    }
+    const href = el.getAttribute('href');
+    if (href) {
+      try {
+        const url=new URL(href,location.href);
+        const path=url.pathname.split('/').slice(0,9).map(s=>
+          /^(?:mooc2-ans|work|library|list|review|view|mark|review-work|view-work)?$/i.test(s)?s:'*').join('/');
+        info.link=url.origin===location.origin ? {path,keys:names(url.searchParams.keys())} : 'other';
+      } catch { info.link='invalid'; }
+    }
+    return info;
+  };
+  // Indices join a control to its visible siblings/ancestors without a reusable selector.
+  const elements = new Map();
+  function describe(el) {
+    if (!elements.has(el)) elements.set(el,{index:elements.size,...node(el)});
+    return elements.get(el);
+  }
+  function path(el) {
+    const chain=[];
+    for (let p=el; p && p!==document.body && chain.length<8; p=p.parentElement) {
+      const current=describe(p);
+      chain.push(current.index);
+      current.children=[...p.children].filter(visible).slice(0,12).map(child=>describe(child).index);
+      if (p.children.length>12) break;
+    }
+    return chain;
+  }
+  const targets = [...document.querySelectorAll('body *')].filter(el => {
+    if (el.children.length>24 || !visible(el) || !/^(批阅|全部班级|下一页|上一页|[0-9]{1,3})$/.test(label(el))) return false;
+    return ![...el.children].some(child=>visible(child)&&label(child)===label(el));
+  });
+  const reviews = targets.filter(el=>label(el)==='批阅');
+  const pager = targets.filter(el=>/^[0-9]{1,3}$/.test(label(el)) &&
+    el.parentElement && [...el.parentElement.children].filter(c=>visible(c)&&/^\d+$/.test(label(c))).length>=2);
+  const result={visible_review_count:reviews.length,review:reviews.slice(0,1).map(path),
+    filters:targets.filter(el=>label(el)==='全部班级').slice(0,1).map(path),
+    page_candidates:pager.slice(-2).map(path),next:targets.filter(el=>label(el)==='下一页').slice(0,1).map(path)};
+  return JSON.stringify({...result,nodes:[...elements.values()]});
+}
 async function inspectOnce(page, context, role) {
   if (loginPage(page)) throw new BridgeError('LOGIN_REQUIRED', 'The role browser is on a login page; complete login there');
   const frames = [];
@@ -402,6 +465,10 @@ async function inspectOnce(page, context, role) {
           required_scores:[...document.querySelectorAll('.mark_answer_score .questionScore')].map(el=>({id:el.id,name:el.name,value:el.value}))},review_status:document.getElementById('status')?.value || null} : {})});
     }, {index, role}), value=>value.index===index && ['links','images','rows','controls','actions'].every(k=>Array.isArray(value[k])));
     data.url = frame.url();
+    if (role === 'teacher' && teacherWorkList(page,frame)) {
+      data.assignment_structure = readers.frameData(await frame.evaluate(assignmentStructure),
+        value=>Array.isArray(value.nodes) && Array.isArray(value.review));
+    }
     // Task links require the row's course, class, cpi and origin checks below.
     // A generic anchor is not proof of that binding, even on an official host.
     data.links = data.links.filter(l => readURL(l.url) && !taskURL(new URL(l.url)));
@@ -566,6 +633,9 @@ async function browse(page, role, args) {
   validateBrowse(role,args);
   if (args.url) {
     await gotoReadPage(page,args.url);
+  }
+  if (role === 'teacher' && args.view === 'submissions' && page.frames().some(frame=>teacherWorkList(page,frame))) {
+    throw new BridgeError('ASSIGNMENT_SELECTION_REQUIRED','Inspect the assignment list before choosing a review target');
   }
   if (args.view === 'taught_courses') {
     return openTaughtCourses(page);
