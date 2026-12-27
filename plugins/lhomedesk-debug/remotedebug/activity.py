@@ -32,6 +32,17 @@ class ActivityEvent:
     revoke: bool = False
 
 
+def message_forms(text):
+    """Keep literal names in play when interpreting optional emphasis and punctuation."""
+    text = text.strip()
+    forms = {text, text.rstrip('。！!').rstrip(' \t')}
+    for value in tuple(forms):
+        if len(value) > 4 and value.startswith('**') and value.endswith('**'):
+            body = value[2:-2].strip(' \t')
+            forms.update((body, body.rstrip('。！!').rstrip(' \t')))
+    return forms
+
+
 def revoked(record):
     item = record['payload'].get('item')
     if not isinstance(item, dict) or item.get('type') != 'UserMessage' or not item.get('client_id'):
@@ -41,7 +52,8 @@ def revoked(record):
         return False
     text = parts[0].get('text')
     return (isinstance(text, str) and parts[0].get('type') == 'text'
-            and text.strip().rstrip('。！!') in ('撤销远控授权', '撤销远程授权', '取消远控授权', '停止远控', '不要再连接', '先不要连接'))
+            and not message_forms(text).isdisjoint(
+                ('撤销远控授权', '撤销远程授权', '取消远控授权', '停止远控', '不要再连接', '先不要连接')))
 
 
 def _local_path(value: str | Path) -> Path:
