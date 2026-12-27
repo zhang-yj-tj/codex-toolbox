@@ -264,7 +264,7 @@ function redirectShape(raw,entry) {
   const hosts=['mooc1','mooc2-ans','mooc1-ans','mooc2','i','passport2','passport','sso'];
   const paths=['/course/isNewCourse','/mooc2-ans/mycourse/tch','/mooc2-ans/mycourse/stu',
     '/mycourse/teachercourse','/mycourse/studentcourse','/base','/login'];
-  const keys=new Set(['courseId','courseid','clazzid','clazzId','classId','classid','cpi','enc','enc2','t',
+  const keys=new Set(['courseId','courseid','clazzid','clazzId','classId','classid','cpi','enc','enc2','t','id',
     'pageHeader','v','hideHead','perspectiveType','single','edit','ut','openc','role','type','isTeacher','from','fid']);
   function comparison(names,expected) {
     const values=names.flatMap(k=>url.searchParams.getAll(k));
@@ -272,9 +272,26 @@ function redirectShape(raw,entry) {
     if (values.length!==1) return 'duplicate';
     return values[0]===expected ? 'match' : 'different';
   }
-  const fields=[];
+  // This diagnostic dictionary is deliberately independent of navigation.
+  // Never emit unrecognized names, even when they look like safe identifiers.
+  const tokens=new Set(['course','mycourse','mooc2-ans','isNewCourse','tch','stu','teachercourse','studentcourse',
+    'visit','stucoursemiddle','courses','list','studentstudy','work','base','login']);
+  function form(text) {
+    if (!text) return 'empty';
+    if (/^[a-z]+$/.test(text)) return 'lower';
+    if (/^[a-z]+(?:[A-Z][a-z]*)+$/.test(text)) return 'camel';
+    if (/^\d+$/.test(text)) return 'number';
+    return 'other';
+  }
+  const path=paths.includes(url.pathname)?url.pathname:'other';
+  const parts=path==='other' ? url.pathname.slice(1).split('/',7) : [];
+  const segments=parts.slice(0,6).map(part=>[tokens.has(part)?part:form(part),part.length]);
+  const fields=[],unknownKeys=[],sameCourseAt=[];
+  const course=entry.searchParams.get('courseId')??entry.searchParams.get('courseid');
   for (const [name,value] of url.searchParams) {
     if (fields.length===16) break;
+    if (!keys.has(name)) unknownKeys.push([fields.length+1,form(name),name.length]);
+    if (value===course) sameCourseAt.push(fields.length+1);
     let type='other';
     if (!value) type='empty';
     else if (/^-?\d+$/.test(value)) type='int';
@@ -283,8 +300,8 @@ function redirectShape(raw,entry) {
     fields.push([keys.has(name) ? name : '?',type,value.length]);
   }
   return {family,host:hosts.find(h=>url.hostname===h+'.'+family)||'other',
-    path:paths.includes(url.pathname)?url.pathname:'other',
-    courseId:comparison(['courseId','courseid'],entry.searchParams.get('courseId')??entry.searchParams.get('courseid')),
+    path,segments,moreSegments:parts.length>6,unknownKeys,sameCourseAt,
+    courseId:comparison(['courseId','courseid'],course),
     cpi:comparison(['cpi'],entry.searchParams.get('cpi')),fields,omitted:url.searchParams.size-fields.length};
 }
 function validateBrowse(role, args) {

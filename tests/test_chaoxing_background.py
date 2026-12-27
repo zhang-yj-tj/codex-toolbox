@@ -46,6 +46,15 @@ class BackgroundTests(unittest.TestCase):
                        {"fields":[["enc","private",32]]},{"cpi":"private"},{"fields":[["enc","word","private"]]}]:
             self.assertNotIn("fields=",run({**shape,**change}))
         self.assertNotIn("fields=",run(shape,"LOGIN_REQUIRED"))
+        extended={**shape,"path":"other","segments":[["course",6],["camel",11],["empty",0]],
+                  "fields":[["?","int",9],["id","int",1],["cpi","int",9]],"moreSegments":False,
+                  "sameCourseAt":[1],"unknownKeys":[[1,"camel",10]]}
+        self.assertIn("segments=course/camel(11)/empty(0) course_equal_at=1 fields=?camel(10):int(9),id:int(1)",run(extended))
+        for change in [{"segments":[["private",7]]},{"segments":[["course",7]]},{"segments":[["camel","private"]]},
+                       {"unknownKeys":[[1,"private",10]]},{"unknownKeys":[[2,"word",3]]},{"sameCourseAt":[0]},
+                       {"sameCourseAt":[True]},{"sameCourseAt":["private"]},{"sameCourseAt":[1,1]},
+                       {"moreSegments":"private"},{"moreSegments":True},{"segments":[["other",1]]*7}]:
+            self.assertNotIn("fields=",run({**extended,**change}))
 
     def test_session_checkpoint_is_private_bound_and_logout_revokes_recovery(self):
         generation = self.browser.account_generation()

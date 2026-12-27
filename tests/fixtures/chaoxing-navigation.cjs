@@ -186,7 +186,8 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
       await redirected.close();
       // Only literal template tokens, parameter shapes and equality flags can
       // reach the caller. Provider-controlled text must never become an error.
-      for (destination of [landing+'&privateKey=SensitiveFixtureValue#privateFragment',
+      for (destination of ['https://mooc1.xuexitong.com/course/privatePath/?privateKey=100&id=7&cpi=345',
+          landing+'&privateKey=SensitiveFixtureValue#privateFragment',
           landing.replace('courseid=100','courseid=100&courseId=999').replace('cpi=345','cpi=13794'),
           'https://privateSubdomain.xuexitong.com/privatePath?privateKey=SensitiveFixtureValue',
           'https://privateDomain.invalid/privatePath?privateKey=SensitiveFixtureValue']) {
@@ -196,7 +197,16 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
           assert.equal(report.code,'COURSE_REDIRECT_REFUSED');
           assert.doesNotMatch(JSON.stringify(report),/private|SensitiveFixtureValue|13794|123456789|dddddddd|courseid=|https:/i);
           if (destination.includes('privateDomain.invalid')) assert.equal(shape,undefined);
-          else if (destination.includes('privateSubdomain')) {
+          else if (destination.includes('/course/privatePath/')) {
+            assert.equal(shape.path,'other');
+            assert.deepEqual(shape.segments,[['course',6],['camel',11],['empty',0]]);
+            assert.equal(shape.moreSegments,false);
+            assert.deepEqual(shape.unknownKeys,[[1,'camel',10]]);
+            assert.deepEqual(shape.sameCourseAt,[1]);
+            assert.equal(shape.courseId,'absent');
+            assert.equal(shape.cpi,'match');
+            assert.deepEqual(shape.fields,[['?','int',3],['id','int',1],['cpi','int',3]]);
+          } else if (destination.includes('privateSubdomain')) {
             assert.equal(shape.path,'other');
             assert.equal(shape.host,'other');
             assert.equal(shape.courseId,'absent');

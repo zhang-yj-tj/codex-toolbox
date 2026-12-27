@@ -32,7 +32,7 @@ def redirect_summary(shape):
     hosts=("mooc1","mooc2-ans","mooc1-ans","mooc2","i","passport2","passport","sso","other")
     paths=("/course/isNewCourse","/mooc2-ans/mycourse/tch","/mooc2-ans/mycourse/stu",
            "/mycourse/teachercourse","/mycourse/studentcourse","/base","/login","other")
-    keys=("courseId","courseid","clazzid","clazzId","classId","classid","cpi","enc","enc2","t","pageHeader","v",
+    keys=("courseId","courseid","clazzid","clazzId","classId","classid","cpi","enc","enc2","t","id","pageHeader","v",
           "hideHead","perspectiveType","single","edit","ut","openc","role","type","isTeacher","from","fid","?")
     states=("absent","duplicate","match","different")
     fields=shape.get("fields")
@@ -50,6 +50,45 @@ def redirect_summary(shape):
             return ""
         labels.append(f"{key}:{kind}({size})")
     prefix=f"{shape['host']}.{shape['family']}{shape['path']} courseId={shape['courseId']} cpi={shape['cpi']}"
+    if "segments" in shape:
+        forms=("lower","camel","number","empty","other")
+        literals=("course","mycourse","mooc2-ans","isNewCourse","tch","stu","teachercourse","studentcourse",
+                  "visit","stucoursemiddle","courses","list","studentstudy","work","base","login")
+        segments=shape["segments"]
+        unknown=shape.get("unknownKeys")
+        matches=shape.get("sameCourseAt")
+        more=shape.get("moreSegments")
+        if (not isinstance(segments,list) or len(segments)>6 or type(more) is not bool or
+                not isinstance(unknown,list) or len(unknown)>16 or not isinstance(matches,list) or len(matches)>16 or
+                any(type(i) is not int or not 1<=i<=len(fields) for i in matches) or sorted(set(matches))!=matches):
+            return ""
+        route=[]
+        for part in segments:
+            if not isinstance(part,list) or len(part)!=2:
+                return ""
+            name,size=part
+            if type(size) is not int or not 0<=size<=3000000:
+                return ""
+            if name in literals and len(name)==size:
+                route.append(name)
+            elif name in forms:
+                route.append(f"{name}({size})")
+            else:
+                return ""
+        if (shape["path"]=="other")!=bool(route) or (more and len(route)!=6):
+            return ""
+        if route:
+            prefix+=" segments="+"/".join(route)+("/..." if more else "")
+        if matches:
+            prefix+=" course_equal_at="+",".join(map(str,matches))
+        indices=[i for i,item in enumerate(fields,1) if item[0]=="?"]
+        if len(indices)!=len(unknown):
+            return ""
+        for index,record in zip(indices,unknown):
+            if (not isinstance(record,list) or len(record)!=3 or type(record[0]) is not int or record[0]!=index or
+                    record[1] not in forms or type(record[2]) is not int or not 0<=record[2]<=3000000):
+                return ""
+            labels[index-1]=f"?{record[1]}({record[2]})"+labels[index-1][1:]
     return prefix+" fields="+",".join(labels)+f" omitted={omitted}"
 
 
