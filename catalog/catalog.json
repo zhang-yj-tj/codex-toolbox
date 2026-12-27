@@ -42,11 +42,11 @@
     },
     {
       "id": "git-publisher",
-      "version": "0.3.7",
+      "version": "0.3.8",
       "title": "我的 Git 发布器",
       "description": "独立GitHub/Gogs发布与仓库查重，Issue、PR、分支与Release；维护项目默认关闭独立CI自动触发，保留手动校验。",
       "path": "plugins/git-publisher",
-      "sha256": "23feaebf8468d89970a1032f7f07f3295d67a6a8ffbbaccf473073d71753ddf7",
+      "sha256": "3f4942ad84f19bf4410ddbf4e1bad5830dd45fa4036f49382d89b5ad74152072",
       "platforms": [
         "windows"
       ],

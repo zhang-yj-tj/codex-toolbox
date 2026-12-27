@@ -4,6 +4,7 @@ import hashlib,json,re
 from .remote import git
 from .sanitize import PATTERNS,DB_SUFFIXES,TEXT_SUFFIXES,SKIP_DIRS,PRIVATE_NAMES,findings
 from .ci_policy import workflow_path,private_named_workflow,Unsupported
+from . import market_exe
 
 BASE='66c9470a501fcf7db5ad8e56c63fa3650929b6a8'
 ARCHIVES=json.loads(Path(__file__).with_name('market-archives.json').read_text(encoding='utf-8'))['archives']
@@ -27,7 +28,9 @@ def scan_path(path):
     relative=Path(path);name=relative.name;parts=relative.parts;ext=relative.suffix.lower()
     if any(part in SKIP_DIRS for part in parts[:-1]) or (PRIVATE_NAMES.search(name) and ext not in ('.py','.pyi','.js','.mjs','.cjs','.ts','.tsx','.jsx','.go','.md') and not workflow_path(path)) or (any(part in ('data','storage','runtime','cache') for part in parts[:-1]) and ext in ('.json','.jsonl','.csv','.tsv','.txt')) or ext in DB_SUFFIXES or ext in ('.dpapi','.pem','.key','.p12','.pfx','.log') or name.startswith('.env') and not name.endswith(('.example','.sample','.template')):
         raise ValueError('MARKETPLACE_SENSITIVE_PATH: '+path)
-    if ext not in TEXT_SUFFIXES and ext not in ('.diff','.zip','.tgz','.whl','') and name not in ('.gitignore','.gitattributes'):
+    if ext == '.exe' and path not in market_exe.PINS:
+        raise ValueError('MARKETPLACE_EXE_REVIEW_REQUIRED: '+path)
+    if ext not in TEXT_SUFFIXES and ext not in ('.diff','.zip','.tgz','.whl','.exe','') and name not in ('.gitignore','.gitattributes'):
         raise ValueError('MARKETPLACE_FILE_UNINSPECTABLE: '+path)
     return ext
 
@@ -58,7 +61,7 @@ def audit(repo,head,remote_heads,secrets):
                 yield oid,output[begin:end];offset=end+1
         for oid,(path,size) in blobs.items():
             ext=scan_path(path)
-            if size>32*1024*1024 or (ext not in ('.zip','.tgz','.whl') and size>2*1024*1024):
+            if size>32*1024*1024 or (ext not in ('.zip','.tgz','.whl','.exe') and size>2*1024*1024):
                 raise ValueError('MARKETPLACE_FILE_TOO_LARGE: '+path)
             if total+size>4*1024*1024 and batch:
                 yield from read_batch(batch);batch=[];total=0
@@ -66,6 +69,9 @@ def audit(repo,head,remote_heads,secrets):
         if batch:yield from read_batch(batch)
     for oid,data in payloads():
         path,size=blobs[oid];ext=scan_path(path)
+        if ext == '.exe':
+            market_exe.inspect(data,path,secrets)
+            continue
         if ext in ('.zip','.tgz','.whl'):
             if hashlib.sha256(data).hexdigest()!=ARCHIVES.get(path):
                 raise ValueError('MARKETPLACE_ARCHIVE_REVIEW_REQUIRED: verify the exact vendor archive and pin its reviewed SHA-256: '+path)
