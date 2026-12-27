@@ -134,6 +134,30 @@ class ChatApprovalTests(unittest.TestCase):
         self.write('**授权只读查看 测试机001**')
         self.assertTrue(self.consume('watch'))
 
+    def test_natural_device_specific_instructions_and_refusals(self):
+        for text in ('你帮我连接测试机001检查更新', '请通过 SSH 连接「测试机001」，读取日志并修复',
+                     '你直接连上测试机001看看问题', '帮我接入测试机001进行排查'):
+            self.write(text)
+            self.assertTrue(self.consume(), text)
+            self.write('撤销远控授权')
+        for text in ('测试机001连接不上', '你不要连接测试机001', '如果你连接测试机001会怎样',
+                     '请连接测试机0012检查更新', '你能连接测试机001吗？',
+                     '请连接测试机001，先别操作', '例如请连接测试机001',
+                     '请连接测试机001之前先确认', '你以前连接测试机001时发生了什么',
+                     '请连接测试机001，但不需要真的连', '你连接测试机001要等我同意'):
+            self.write(text)
+            self.assertFalse(self.consume(), text)
+        self.rows.append({'name':'其他机', 'target':'987654321'})
+        self.write('请连接测试机001和其他机')
+        self.assertFalse(self.consume())
+
+    def test_natural_short_reply_still_requires_specific_question(self):
+        self.write('没问题')
+        self.assertFalse(self.consume())
+        self.ask()
+        self.write('可以的')
+        self.assertTrue(self.consume())
+
     def test_decorated_names_cannot_silently_change_the_target(self):
         for alias in ('**测试机001**', '测试机001！', '「测试机001」'):
             self.rows = [self.rows[0], dict(name=alias, target='987654321')]

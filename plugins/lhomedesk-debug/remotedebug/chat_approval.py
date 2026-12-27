@@ -17,7 +17,10 @@ COMMAND = re.compile(
     r'((?:(?:(?:通过|使用)[ \t]*)?(?i:SSH)[ \t]*)?(?:重新)?连接|只读查看)[ \t]*(\S[^\r\n]*)'
 )
 QUESTION = re.compile(r'允许我(通过[ \t]*(?i:SSH)[ \t]*连接|只读查看)[ \t]*「([^「」\r\n]+)」吗[？?]')
-CONSENT = {'允许', '同意', '可以', '授权'}
+CONSENT = {'允许', '同意', '可以', '授权', '可以的', '没问题', '好的', '行', '同意了'}
+NATURAL_ACTION = re.compile(r'(?:我希望|麻烦)?(?:请你|请|你|帮我|我允许|我同意|授权|允许|同意)(?:\s|帮我|再|先|直接|去|为我|可以|通过\s*(?i:SSH)|使用\s*(?i:SSH))*(?:连接|连上|接入|登录|登陆|远程查看|只读查看|只读观看)')
+NATURAL_DENY = re.compile(r'(?:不要|不许|不准|不能|不可以|不可|不需要|不必|不再|禁止|拒绝|暂不|暂时不|先别|别连接|无需|无须|不用|撤销|取消|等我|待我|稍后|以后|先问|先确认|确认后|先请示|先征求|经我同意|获得授权|尚未|没说|假如|如果|假设|例如|比如|解释|示例|演示|怎么|如何|能否|是否|[?？“”‘’"\r\n])')
+NATURAL_WATCH = re.compile(r'(?:只读|观看|远程查看)')
 LABEL = 'chat-scope-v1'
 
 
@@ -40,6 +43,12 @@ def _instruction(text, question):
             continue
         mode = 'watch' if match[1] == '只读查看' else 'ssh'
         names.update(_device_names(match[2]))
+    # Keep the real message for resolution against the live device directory.
+    # Do not infer consent from questions, conditions, quotations, or refusals.
+    natural = text.strip()
+    if NATURAL_ACTION.match(natural) and not NATURAL_DENY.search(natural):
+        mode = 'watch' if NATURAL_WATCH.search(natural) else 'ssh'
+        names.add('\0' + natural)
     if names:
         # Only an exact pre-upgrade instruction can rehabilitate an unbound 0.1.7 marker.
         legacy = LEGACY_COMMAND.fullmatch(text.strip())
@@ -166,7 +175,20 @@ class ChatReader(ActivityReader):
         for key, (stamp, kind, names, legacy_name) in reversed(self.instructions.items()):
             if mode != kind:
                 continue
-            matches = [d for d in devices if d.get('target') in names or d.get('name') in names]
+            def identifies(device):
+                for value in (device.get('target'), device.get('name')):
+                    if not isinstance(value, str) or not value:
+                        continue
+                    if value in names:
+                        return True
+                    for phrase in names:
+                        if not phrase.startswith('\0'):
+                            continue
+                        # Avoid matching a device name as part of a longer identifier.
+                        if re.search(r'(?<![A-Za-z0-9_-])' + re.escape(value) + r'(?![A-Za-z0-9_-])', phrase[1:]):
+                            return True
+                return False
+            matches = [d for d in devices if identifies(d)]
             if len(matches) != 1 or matches[0].get('target') != target:
                 continue
             marker = plain_path(directory / key)
