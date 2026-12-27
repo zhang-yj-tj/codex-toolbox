@@ -640,6 +640,33 @@ async function checkedList(page,args) {
   }
   return list;
 }
+const pagerAssets={
+  stylesheet:/\.css$/i,script:/\.js$/i,font:/\.(?:woff2?|ttf|otf)$/i,
+  image:/\.(?:png|gif|jpe?g|webp|svg|ico)$/i
+};
+function pagerRead(request,frame,source,number) {
+  if (request.method()!=='GET' || request.frame()!==frame || !allowed(request.url())) return false;
+  const url=new URL(request.url()),params=url.searchParams;
+  const type=request.resourceType();
+  if (url.origin===source.origin && url.pathname===source.pathname && ['document','xhr','fetch'].includes(type)) {
+    const keys=['courseid','clazzid','cpi','recycle','pid','status','pages','size','selectClassid','search','v','topicid',
+      'perspectiveType','courseId','classId','clazzId','openc','ut','userId','enc2','t'];
+    return [...params.keys()].every(k=>keys.includes(k) && params.getAll(k).length===1) &&
+      ['courseid','cpi'].every(k=>source.searchParams.getAll(k).length===1 && params.get(k)===source.searchParams.get(k)) &&
+      ['clazzid','selectClassid','status','search','size'].every(k=>!source.searchParams.has(k) || params.get(k)===source.searchParams.get(k)) &&
+      (!params.has('courseId') || params.get('courseId')===source.searchParams.get('courseid')) &&
+      (!params.has('pages') || params.get('pages')===String(number));
+  }
+  // Only native static resource loads count. An XHR with a CSS/JS suffix is
+  // still an arbitrary endpoint. No action parameters or encoded path tricks.
+  if (!Object.hasOwn(pagerAssets,type) || !pagerAssets[type].test(url.pathname) ||
+      !/^\/[a-zA-Z0-9_./-]+$/.test(url.pathname) ||
+      !/\/(?:css|js|scripts|styles|static|assets|images|fonts|resources|res|plugins|lib|libs|vendor)\//i.test(url.pathname) ||
+      /(?:delete|remove|submit|publish|upload|update|save|logout|savescore|markscore)/i.test(url.pathname)) return false;
+  return !params.size || /^\?[\d_.-]{1,24}$/.test(url.search) ||
+    (params.size<=3 && [...params].every(([key,value])=>/^(?:v|ver|version|t|_t|_|timestamp)$/.test(key) &&
+      params.getAll(key).length===1 && /^[a-zA-Z0-9_.-]{1,64}$/.test(value)));
+}
 async function turnAssignmentPage(page,list,number) {
   const {frame,source,summary}=list;
   if (!summary.available_pages.includes(number)) throw new BridgeError('ASSIGNMENT_PAGE_INVALID','Choose an available page');
@@ -647,15 +674,28 @@ async function turnAssignmentPage(page,list,number) {
   const numeric=pager.filter({hasText:new RegExp('^\\s*'+number+'\\s*$')});
   const target=await numeric.count() ? numeric : frame.locator('div.pageDiv:visible > ul:visible > li.xl-nextPage:visible');
   if (await target.count()!==1 || !list.visibleKeys.length) throw new BridgeError('ASSIGNMENT_PAGE_INVALID','Page control is ambiguous');
-  // The delegated pager has no href. Only allow GET reads back to this list.
+  // The delegated pager may replace the frame document and rebuild its
+  // controls from external CSS and JS. Scope this read to its original frame.
   const guard=route=>{
-    const request=route.request(),url=new URL(request.url());
-    if (request.method()==='GET' && url.origin===source.origin && url.pathname===source.pathname &&
-        ['courseid','cpi'].every(k=>url.searchParams.get(k)===source.searchParams.get(k))) return route.fallback();
+    try {
+      if (pagerRead(route.request(),frame,source,number)) return route.fallback();
+    } catch { /* Early navigations may not have a bound frame. */ }
     return route.abort();
   };
-  await page.route('**/*',guard);
+  // Playwright route handlers see the first URL of a redirect chain. Stop
+  // redirects at the response in this tab, before Chrome sends the next hop.
+  const cdp=await page.context().newCDPSession(page);
+  let interceptionFailed=false;
+  cdp.on('Fetch.requestPaused',event=>{
+    const {requestId,responseStatusCode}=event;
+    const redirect=[301,302,303,307,308].includes(responseStatusCode);
+    const outcome=redirect ? cdp.send('Fetch.failRequest',{requestId,errorReason:'BlockedByClient'}) :
+      cdp.send('Fetch.continueRequest',{requestId});
+    outcome.catch(()=>{interceptionFailed=true;});
+  });
   try {
+    await page.route('**/*',guard);
+    await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Response'}]});
     const clicked=await target.evaluate((el,{number,current})=>{
       const active=el.parentElement.querySelectorAll(':scope > li.xl-active');
       if (active.length!==1 || active[0].innerText.trim()!==String(current) ||
@@ -669,6 +709,7 @@ async function turnAssignmentPage(page,list,number) {
     let previous=null;
     while (Date.now()<deadline) {
       await page.waitForTimeout(180);
+      if (interceptionFailed) break;
       if (!teacherWorkList(page,frame) || frame.isDetached()) break;
       try {
         const next=await assignmentList(page,frame);
@@ -676,14 +717,17 @@ async function turnAssignmentPage(page,list,number) {
             ['courseid','cpi'].some(k=>next.source.searchParams.get(k)!==source.searchParams.get(k))) break;
         const now=next.summary;
         if (now.current_page && ![number,summary.current_page].includes(now.current_page)) break;
-        if (now.current_page===number && next.visibleKeys.length &&
+        if (now.current_page===number && next.visibleKeys.length && await frame.evaluate(()=>document.readyState==='complete') &&
             hash(next.visibleKeys)!==hash(list.visibleKeys)) {
           if (previous===now.list_id) return now.list_id;
           previous=now.list_id;
         } else previous=null;
       } catch (error) { if (!transientFrame(error)) throw error; }
     }
-  } finally { await page.unroute('**/*',guard); }
+  } finally {
+    await cdp.detach().catch(()=>{});
+    await page.unroute('**/*',guard);
+  }
   throw new BridgeError('ASSIGNMENT_PAGE_INVALID','Page change could not be confirmed');
 }
 async function openAssignment(page,args,mode) {

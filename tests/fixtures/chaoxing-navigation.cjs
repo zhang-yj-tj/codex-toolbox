@@ -566,6 +566,62 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     await assert.rejects(navigate(readonlyTurn),e=>e.code==='ASSIGNMENT_LIST_CHANGED');
     await assert.rejects(navigate({...blockedSelection,assignment_list_id:readback.list_id}),e=>e.code==='ASSIGNMENT_SELECTION_REQUIRED');
     assert.equal(context.pages().length,tabCount);
+    // A real list turn replaces the iframe document. Its native pager depends
+    // on fresh CSS and a script, so swapping innerHTML alone misses this bug.
+    const requested=[],escaped=[];
+    const assets='https://static.chaoxing.com/mooc2-ans';
+    const second=source+'&pages=2&size=7&search=';
+    const pagerHTML='<div class="pageDiv"><ul><li class="xl-active">1</li><li>2</li></ul></div>';
+    const listPage=(id,count)=>'<ul id="works">'+displayRow(id,count)+'</ul>';
+    const goToSecond=async()=>{
+      await workFrame.setContent(listPage(60,'8 待批')+pagerHTML+
+        '<script>document.querySelector(".pageDiv ul").addEventListener("click",()=>location.assign('+JSON.stringify(second)+'))</script>');
+      const current=(await bridge.inspect(page,context,'teacher')).frames[1].assignment_list;
+      return navigate({...turn,assignment_list_id:current.list_id});
+    };
+    await context.route('**/mooc2-ans/**',route=>{
+      const request=route.request(),url=new URL(request.url());
+      if (url.href===second && request.method()==='GET') {
+        requested.push('list');
+        return route.fulfill({contentType:'text/html; charset=utf-8',body:
+          '<style>.pageDiv{display:none}</style><link rel="stylesheet" href="/mooc2-ans/css/work.css?v=2026">'+
+          listPage(61,'58 待批')+'<div class="pageDiv"></div>'+
+          '<link rel="stylesheet" href="/mooc2-ans/css/redirect.css">'+
+          '<script src="https://other.invalid/mooc2-ans/js/external.js"></script>'+
+          '<script src="'+assets+'/js/pager.js?t=1234"></script>'+
+          '<script>for(const url of ["/mooc2-ans/work/publish","/mooc2-ans/work/save.js","/mooc2-ans/js/helper.js?action=save",'+
+          '"/mooc2-ans/work/list?'+scope+'&pages=2&action=save","/mooc2-ans/work/list?'+scope+'&cpi=wrong",'+
+          '"https://other.invalid/mooc2-ans/js/help.js"]){fetch(url).catch(()=>{})}'+
+          'fetch("/mooc2-ans/work/list?'+scope+'",{method:"POST"}).catch(()=>{})</script>'});
+      }
+      if (url.pathname==='/mooc2-ans/css/work.css' && !url.searchParams.has('save')) {
+        requested.push('css');
+        return route.fulfill({contentType:'text/css',body:'body .pageDiv{display:block}'});
+      }
+      if (url.pathname==='/mooc2-ans/css/redirect.css') {
+        requested.push('redirect');
+        return route.fulfill({status:302,headers:{location:'https://other.invalid/mooc2-ans/work/save'}});
+      }
+      if (url.href===assets+'/js/pager.js?t=1234') {
+        requested.push('script');
+        return route.fulfill({contentType:'text/javascript',body:
+          'setTimeout(()=>{document.querySelector(".pageDiv").innerHTML='+
+          JSON.stringify('<ul><li>1</li><li class="xl-active">2</li><li>3</li></ul>')+'},350)'});
+      }
+      escaped.push([request.method(),url.pathname]);
+      return route.abort();
+    });
+    const redirected=[];
+    page.on('request',r=>{if (r.redirectedFrom()) redirected.push(new URL(r.url()).pathname);});
+    const realTurn=(await goToSecond()).frames[1].assignment_list;
+    assert.deepEqual(requested.sort(),['css','list','redirect','script']);
+    assert.deepEqual(redirected,[]);
+    assert.deepEqual(escaped,[]);
+    assert.equal(realTurn.current_page,2);
+    assert.deepEqual(realTurn.available_pages,[1,3]);
+    assert.deepEqual(realTurn.rows,[]);
+    assert.equal(realTurn.visible_rows.length,1);
+    assert.equal(realTurn.visible_rows[0].pending,58);
     await context.pages().find(p=>p.url()===review).close();
     await page.goto('https://passport2.chaoxing.com/login');
     await assert.rejects(bridge.inspect(page,context,'student'),e => e.code === 'LOGIN_REQUIRED');
