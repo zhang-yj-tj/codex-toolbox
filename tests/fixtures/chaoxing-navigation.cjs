@@ -184,6 +184,38 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
       const redirected=await open(different);
       await assert.rejects(bridge.browse(redirected,'teacher',different,'background'),e=>e.code==='COURSE_REDIRECT_REFUSED');
       await redirected.close();
+      // Only literal template tokens, parameter shapes and equality flags can
+      // reach the caller. Provider-controlled text must never become an error.
+      for (destination of [landing+'&privateKey=SensitiveFixtureValue#privateFragment',
+          landing.replace('courseid=100','courseid=100&courseId=999').replace('cpi=345','cpi=13794'),
+          'https://privateSubdomain.xuexitong.com/privatePath?privateKey=SensitiveFixtureValue',
+          'https://privateDomain.invalid/privatePath?privateKey=SensitiveFixtureValue']) {
+        const blocked=await open(fresh);
+        await assert.rejects(bridge.browse(blocked,'teacher',fresh,'background'),e=>{
+          const report=bridge.failure(e),shape=report.redirect_shape;
+          assert.equal(report.code,'COURSE_REDIRECT_REFUSED');
+          assert.doesNotMatch(JSON.stringify(report),/private|SensitiveFixtureValue|13794|123456789|dddddddd|courseid=|https:/i);
+          if (destination.includes('privateDomain.invalid')) assert.equal(shape,undefined);
+          else if (destination.includes('privateSubdomain')) {
+            assert.equal(shape.path,'other');
+            assert.equal(shape.host,'other');
+            assert.equal(shape.courseId,'absent');
+          } else if (destination.includes('courseId=999')) {
+            assert.equal(shape.courseId,'duplicate');
+            assert.equal(shape.cpi,'different');
+          } else {
+            assert.equal(shape.family,'xuexitong.com');
+            assert.equal(shape.host,'mooc2-ans');
+            assert.equal(shape.path,'/mooc2-ans/mycourse/tch');
+            assert.equal(shape.courseId,'match');
+            assert.equal(shape.cpi,'match');
+            assert.deepEqual(shape.fields.at(-1),['?','word',21]);
+            assert.deepEqual(shape.fields[3],['enc','hex',32]);
+          }
+          return true;
+        });
+        await blocked.close();
+      }
       for (destination of ['https://outside.invalid/logout',landing.replace('courseid=100','courseid=101'),
           landing.replace('cpi=345','cpi=346'),landing.replace('xuexitong.com','chaoxing.com')]) {
         const rejected=await open(fresh);

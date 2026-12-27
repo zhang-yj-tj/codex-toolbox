@@ -24,6 +24,35 @@ _session_spec.loader.exec_module(_sessions)
 ROOT = Path(__file__).resolve().parent
 
 
+def redirect_summary(shape):
+    """Rebuild the public diagnostic from fixed labels, never from bridge error text."""
+    if not isinstance(shape,dict):
+        return ""
+    domains=("chaoxing.com","xuexitong.com")
+    hosts=("mooc1","mooc2-ans","mooc1-ans","mooc2","i","passport2","passport","sso","other")
+    paths=("/course/isNewCourse","/mooc2-ans/mycourse/tch","/mooc2-ans/mycourse/stu",
+           "/mycourse/teachercourse","/mycourse/studentcourse","/base","/login","other")
+    keys=("courseId","courseid","clazzid","clazzId","classId","classid","cpi","enc","enc2","t","pageHeader","v",
+          "hideHead","perspectiveType","single","edit","ut","openc","role","type","isTeacher","from","fid","?")
+    states=("absent","duplicate","match","different")
+    fields=shape.get("fields")
+    omitted=shape.get("omitted")
+    if (shape.get("family") not in domains or shape.get("host") not in hosts or shape.get("path") not in paths or
+            shape.get("courseId") not in states or shape.get("cpi") not in states or
+            not isinstance(fields,list) or len(fields)>16 or type(omitted) is not int or not 0<=omitted<=1000000):
+        return ""
+    labels=[]
+    for item in fields:
+        if not isinstance(item,list) or len(item)!=3:
+            return ""
+        key,kind,size=item
+        if key not in keys or kind not in ("int","hex","word","other","empty") or type(size) is not int or not 0<=size<=3000000:
+            return ""
+        labels.append(f"{key}:{kind}({size})")
+    prefix=f"{shape['host']}.{shape['family']}{shape['path']} courseId={shape['courseId']} cpi={shape['cpi']}"
+    return prefix+" fields="+",".join(labels)+f" omitted={omitted}"
+
+
 class BrowserEndpoint(str):
     def __new__(cls, url, mode):
         value = super().__new__(cls, url)
@@ -625,5 +654,9 @@ class Browser:
                 "UNSUPPORTED_PAGE":"Browser operation failed on the current page; inspect its template and role browser"
             }
             code = result.get("code") if result.get("code") in messages else "UNSUPPORTED_PAGE"
+            if code == "COURSE_REDIRECT_REFUSED":
+                detail = redirect_summary(result.get("redirect_shape"))
+                if detail:
+                    raise ValueError(code + ": " + detail)
             raise ValueError(code + ": " + messages[code])
         return result["result"]

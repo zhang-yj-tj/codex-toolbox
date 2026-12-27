@@ -30,6 +30,23 @@ class BackgroundTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_redirect_diagnostic_rejects_raw_or_forged_protocol_data(self):
+        shape = {"family":"xuexitong.com","host":"mooc2-ans","path":"/mooc2-ans/mycourse/tch",
+                 "courseId":"match","cpi":"different","fields":[["enc","hex",32],["perspectiveType","empty",0]],"omitted":0}
+        def run(data,code="COURSE_REDIRECT_REFUSED"):
+            payload = {"ok":False,"code":code,"error":"private-provider-output","redirect_shape":data}
+            with patch.object(self.browser,"package",return_value="fixture"),patch.object(self.browser,"node",return_value="node"), \
+                 patch.object(subprocess,"run",return_value=SimpleNamespace(returncode=1,stdout=json.dumps(payload))):
+                with self.assertRaises(ValueError) as error:
+                    self.browser._bridge({"operation":"browse"})
+            self.assertNotIn("private",str(error.exception))
+            return str(error.exception)
+        self.assertIn("courseId=match cpi=different fields=enc:hex(32),perspectiveType:empty(0)",run(shape))
+        for change in [{"host":"private"},{"path":"/private"},{"fields":[["private","word",32]]},
+                       {"fields":[["enc","private",32]]},{"cpi":"private"},{"fields":[["enc","word","private"]]}]:
+            self.assertNotIn("fields=",run({**shape,**change}))
+        self.assertNotIn("fields=",run(shape,"LOGIN_REQUIRED"))
+
     def test_session_checkpoint_is_private_bound_and_logout_revokes_recovery(self):
         generation = self.browser.account_generation()
         store = module._sessions.SessionStore(self.data, generation)

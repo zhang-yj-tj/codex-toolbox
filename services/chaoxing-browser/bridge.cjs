@@ -256,6 +256,37 @@ function courseDestination(raw,entry,role) {
     params.size===fields.length && fields.every(key=>params.has(key)) &&
     params.get('courseid')===entry.searchParams.get('courseId') && params.get('cpi')===entry.searchParams.get('cpi');
 }
+// Do not copy request URLs, arbitrary query names, fragments or provider text
+// into an error. Unknown tokens can themselves contain a signature or identity.
+function redirectShape(raw,entry) {
+  if (!allowed(raw)) return null;
+  const url=new URL(raw),family=familyOf(raw);
+  const hosts=['mooc1','mooc2-ans','mooc1-ans','mooc2','i','passport2','passport','sso'];
+  const paths=['/course/isNewCourse','/mooc2-ans/mycourse/tch','/mooc2-ans/mycourse/stu',
+    '/mycourse/teachercourse','/mycourse/studentcourse','/base','/login'];
+  const keys=new Set(['courseId','courseid','clazzid','clazzId','classId','classid','cpi','enc','enc2','t',
+    'pageHeader','v','hideHead','perspectiveType','single','edit','ut','openc','role','type','isTeacher','from','fid']);
+  function comparison(names,expected) {
+    const values=names.flatMap(k=>url.searchParams.getAll(k));
+    if (!values.length) return 'absent';
+    if (values.length!==1) return 'duplicate';
+    return values[0]===expected ? 'match' : 'different';
+  }
+  const fields=[];
+  for (const [name,value] of url.searchParams) {
+    if (fields.length===16) break;
+    let type='other';
+    if (!value) type='empty';
+    else if (/^-?\d+$/.test(value)) type='int';
+    else if (/^[a-f0-9]+$/i.test(value)) type='hex';
+    else if (/^[a-zA-Z0-9_-]+$/.test(value)) type='word';
+    fields.push([keys.has(name) ? name : '?',type,value.length]);
+  }
+  return {family,host:hosts.find(h=>url.hostname===h+'.'+family)||'other',
+    path:paths.includes(url.pathname)?url.pathname:'other',
+    courseId:comparison(['courseId','courseid'],entry.searchParams.get('courseId')??entry.searchParams.get('courseid')),
+    cpi:comparison(['cpi'],entry.searchParams.get('cpi')),fields,omitted:url.searchParams.size-fields.length};
+}
 function validateBrowse(role, args) {
   if (Object.hasOwn(args,'new_page') && (args.new_page!==true || !['teacher','student'].includes(role) ||
       Object.keys(args).some(key=>!['new_page','url'].includes(key)) || !courseEntry(args.url,role))) {
@@ -844,7 +875,12 @@ async function readNewCourse(page,role,args,mode) {
   if (!identity.session) throw new BridgeError(identity.conflict?'SESSION_UID_CONFLICT':'LOGIN_REQUIRED','The requested account could not be confirmed');
   // Tab-scoped interception only. Chrome pauses every HTTP redirect hop, too.
   const cdp=await context.newCDPSession(page);
-  let refusal=null;
+  let refusal=null,shape=null;
+  function blocked() {
+    const error=new BridgeError(refusal,'Course navigation refused');
+    if (refusal==='COURSE_REDIRECT_REFUSED' && shape) error.redirect_shape=shape;
+    return error;
+  }
   const reads=route=>route.request().method()==='GET' ? route.fallback() : route.abort();
   try {
     await page.route('**/*',reads);
@@ -858,11 +894,12 @@ async function readNewCourse(page,role,args,mode) {
       const result=permit ? cdp.send('Fetch.continueRequest',{requestId}) :
         cdp.send('Fetch.failRequest',{requestId,errorReason:'BlockedByClient'});
       result.catch(()=>{refusal ||= 'COURSE_REQUEST_UNCONFIRMED';});
+      if (top && refusal==='COURSE_REDIRECT_REFUSED' && !shape) shape=redirectShape(request.url,entry);
     });
     await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*',resourceType:'Document',requestStage:'Request'}]});
     try { await gotoReadPage(page,entry.href); }
     catch (error) {
-      if (refusal) throw new BridgeError(refusal,'Course navigation was blocked before readback');
+      if (refusal) throw blocked();
       if (teacherLanding(entry) && error.code==='NAVIGATION_HTTP_ERROR') {
         throw new BridgeError('COURSE_LINK_UNCONFIRMED','The provider rejected the observed course link');
       }
@@ -870,7 +907,7 @@ async function readNewCourse(page,role,args,mode) {
     }
     if (await humanAuthentication(page,false)) throw new BridgeError('LOGIN_REQUIRED','Authentication is required');
     const result=await inspect(page,context,role);
-    if (refusal) throw new BridgeError(refusal,'Course navigation refused');
+    if (refusal) throw blocked();
     if (!courseDestination(page.url(),entry,role) || result.url!==page.url() || result.session!==identity.session) {
       throw new BridgeError('COURSE_BINDING_CHANGED','Course, account or site family changed before readback');
     }
@@ -1259,6 +1296,9 @@ async function main() {
   process.exit(0);
 }
 function failure(error) {
+  if (error instanceof BridgeError && error.code==='COURSE_REDIRECT_REFUSED' && error.redirect_shape) {
+    return {ok:false,code:error.code,error:'Course navigation refused',redirect_shape:error.redirect_shape};
+  }
   if (error instanceof BridgeError || error instanceof readers.ReadError) return {ok:false,code:error.code,error:error.message};
   if (error?.name === 'TimeoutError') return {ok:false,code:'PAGE_TIMEOUT',error:'The browser page or navigation timed out; login expiry is not assumed'};
   if (transientFrame(error)) return {ok:false,code:'PAGE_NOT_READY',error:'A frame navigated while being read; no automatic write retry'};
