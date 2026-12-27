@@ -24,8 +24,16 @@ description: Use for Windows desktop-app GUI tasks, including opening apps, insp
 5. `list_windows` 选择任务目标 → `claim_window` 得到独占租约。多个聊天/服务器进程共享同一当前用户 broker，窗口及其所有者对话框组只能一个聊天占有。不抢别的聊天窗口，不修改全局当前窗口。
 6. `inspect_window` 取得短期 snapshot_id/element_id，只用返回的 `patterns` 操作。shared 下普通 Edit/RichEdit/WinForms Edit 与标准按钮支持后台消息；**UIA provider 可能自行聚焦，shared 下其纯 UIA 写入会被技术性拒绝**，`provider_patterns` 仅说明上游能力，不代表可写。用专用应用接口完成，必要时说明兼容性限制；不偷偷改模式。
 7. 写入用稳定 request_id。重复同一请求读取原回执，不换 ID 重发 unknown。已出现干扰、超时或结果不明时停止该窗口的写入，核对回执/控件/文件；不能用重复点击尝试“修好”。completed 仅表示 provider 返回，仍需读回真实业务效果。不得自动换成真实鼠标、键盘、剪贴板、SetFocus 或抢前台。
-8. 只截取拥有窗口的 `screenshot`，用本地看图能力实际查看；空白、不支持、最小化截图如实说明，不恢复/激活窗口来截图。截图、输入输出和记录位于本聊天目录。
+8. 检查一旦出现 `stopped`、`possible_interference` 或 `desktop_changed`，停止该窗口操作并释放租约，不自动重新认领。只对仍可操作的自有窗口调用 `screenshot`，用本地看图能力实际查看。若中心单色或返回 `uniform_or_unavailable_do_not_claim_visual_verification`，不能依据截图回执判断页面状态。空白、不支持、最小化截图如实说明，不恢复或激活窗口来截图。
 9. 结束时保留用户文件；只有任务明确允许关闭时 `close_window`，随后核对窗口/保存对话框，不能强杀或丢弃未保存内容。`release_window` 不关软件，`close_session` 不终止进程或删除产物。释放 private 会话前必须处理其剩余窗口，必要时沿用本聊天凭据恢复会话。
+
+## 独立的后台 Edge 或 Chrome
+
+普通网页优先用隔离浏览器。确需 Windows 任务栏窗口时，在持续 stdio MCP 的 `shared` 会话用 `launch_app` 指定实际安装的标准浏览器路径以及 `browser_url`。仅用 HTTP(S) 地址，不带凭据、其他启动参数或工作目录。使用本机 Node.js 20+ 和同一工具库隔离浏览器的固定离线依赖。窗口为独立临时配置，不继承个人登录。单次 CLI 请求不能维持此连接。
+
+确认 `page_ready` 和干扰标志，用返回的进程号与 `list_windows` 中的标题、程序和窗口逐一核对，再 `claim_window`。在 `inspect_window` 的 `auto` 或 `browser` 模式下，只对最新快照中明确允许 `invoke` 的页面元素执行 `control`。未知结果查原回执和页面，不换请求重试。页面变化后重新检查。标题变化时先核对原操作结果，确认仍是本会话同一进程再认领。前台、最小化、其他聊天或非本 MCP 创建的浏览器不能使用此写入路径。共享 UIA 保护不变。
+
+受管网页的 `screenshot` 仅返回网页视口，不含浏览器工具栏、扩展弹窗或系统对话框。实际查看图片。任务完成后保存结果，明确关窗并读回，再释放租约、结束会话。关闭 stdio 服务会结束临时浏览器，不能用于保留未保存的页面工作。参数和限制见 [README](../../README.md)。
 
 ## 自有 Python/Tk 程序的 shared 接入
 

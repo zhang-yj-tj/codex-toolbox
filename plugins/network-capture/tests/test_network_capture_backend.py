@@ -135,7 +135,9 @@ class ConfigurationTests(unittest.TestCase):
                 backend.load_config(path)
 
     def test_no_user_wireshark_config_or_tls_keylog_environment(self):
-        with tempfile.TemporaryDirectory() as temp, mock.patch.dict(os.environ, {
+        # Never clear the host process environment on cleanup. In particular,
+        # inherited empty Git config values must survive in Windows children.
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(os, "environ", {**os.environ,
             "SSLKEYLOGFILE": "not-a-real-keylog", "WIRESHARK_CONFIG_DIR": "user-config",
             "WIRESHARK_DATA_DIR": "user-data",
         }):

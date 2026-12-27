@@ -11,6 +11,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+if __package__:
+    from ._fixture_env import fixture_env
+else:
+    from _fixture_env import fixture_env
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins/toolbox-manager"))
 from toolbox.cli import main
@@ -55,9 +60,7 @@ class NetworkCaptureManagerTests(unittest.TestCase):
         self.installed = False
         self.source_receipt = False
         self.calls = []
-        environment = patch.dict(os.environ, {"CODEX_HOME": str(self.codex_home)})
-        environment.start()
-        self.addCleanup(environment.stop)
+        self.enterContext(fixture_env({"CODEX_HOME": str(self.codex_home)}))
         refresh = patch.object(self.manager, "_refresh_market_source", return_value="a" * 40)
         refresh.start()
         self.addCleanup(refresh.stop)

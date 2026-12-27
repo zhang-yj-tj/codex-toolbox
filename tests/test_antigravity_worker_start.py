@@ -9,6 +9,11 @@ import time
 import unittest
 from unittest.mock import patch
 
+if __package__:
+    from ._fixture_env import fixture_env
+else:
+    from _fixture_env import fixture_env
+
 
 PLUGIN = Path(__file__).resolve().parents[1] / 'plugins/antigravity-bridge'
 sys.path.insert(0, str(PLUGIN))
@@ -61,6 +66,11 @@ print(json.dumps({'event':'result','result':{'status':'SUCCESS','response':'Synt
     def calls(self):
         return self.script.with_suffix('.calls').read_text(encoding='utf-8').splitlines()
 
+    def wait_for_worker_exit(self, queued):
+        # The parent reaper writes one more file after the worker has exited.
+        name = self.engine.worker_receipt_name(queued['task_id'], queued['turn'], queued['worker_pid'], 'exit')
+        self.wait_for(lambda: 'exit_code' in self.engine.store.read(name, {}))
+
     def test_second_real_worker_survives_prior_turn_lock_beyond_two_seconds(self):
         ident = self.first_round()
         duplicate = None
@@ -69,6 +79,8 @@ print(json.dumps({'event':'result','result':{'status':'SUCCESS','response':'Synt
             queued = self.engine.launch(ident, 'second', context='reuse')
             self.assertEqual(queued['state'], 'queued')
             pid = queued['worker_pid']
+            # A terminal receipt can precede worker exit and file release.
+            self.addCleanup(self.wait_for_worker_exit, queued)
             def waiting():
                 status = self.engine.status(ident)
                 return status if status.get('worker_progress', {}).get('phase') == 'waiting_task_lock' else None
@@ -104,8 +116,9 @@ def fail_claim(self,value):
 Store.save_task=fail_claim
 ''', encoding='utf-8')
         search = os.pathsep.join([str(self.base), str(PLUGIN)])
-        with patch.dict(os.environ, {'PYTHONPATH': search}):
+        with fixture_env({'PYTHONPATH': search}):
             queued = self.engine.launch(ident, 'second', context='reuse')
+        self.addCleanup(self.wait_for_worker_exit, queued)
         self.assertEqual(queued['turn'], 2)
         final = self.wait_for(lambda: self.terminal(ident))
         self.assertEqual(final['state'], 'failed', final.get('error'))

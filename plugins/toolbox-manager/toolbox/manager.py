@@ -335,7 +335,7 @@ class Manager:
             codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser().resolve()
             relative = f"plugins/cache/{MARKET}/{plugin_id}/{prepared['version']}"
             cache = inside(codex_home, relative)
-            if plugin_id in {"network-capture", "isolated-browser", "antigravity-bridge", "plugin-importer", "git-publisher", "owner-ops"}:
+            if plugin_id in {"network-capture", "isolated-browser", "antigravity-bridge", "plugin-importer", "git-publisher", "owner-ops", "lhomedesk-debug"}:
                 # This cache will be used to execute a component-specific
                 # command. Refuse redirected cache directories even when
                 # their destination remains inside CODEX_HOME.
@@ -642,6 +642,11 @@ class Manager:
             for key, value in state["services"].items()},
             "recovery_pending": (self.home / "transaction.json").exists()}
 
+    def lhomedesk_chat(self, request, thread_id):
+        """For the host client already serving the chat, never an MCP or CLI argument."""
+        from .lhomedesk import LHomeDeskChat
+        return LHomeDeskChat(self, request, thread_id)
+
     def verify(self, plugin_id):
         state = self.state()
         if plugin_id not in state["plugins"]:
@@ -664,6 +669,13 @@ class Manager:
             result["capture_readiness"] = self._capture_readiness(item)
         elif plugin_id == "isolated-browser":
             result["browser_onboarding"] = self._browser_onboarding(item)
+        elif plugin_id == "lhomedesk-debug":
+            result["chat_binding"] = {
+                "state": "unverified_outside_host",
+                "next_check": "Check health(check_connection_context=true) in the affected chat. "
+                              "The owning client can use Manager.lhomedesk_chat(request, current_thread_id).check().",
+                "if_missing": "Use the owning client's same-version repair, or save work and fully restart "
+                              "the client before resuming that chat. Do not replay an unknown install."}
         return result
 
     def rollback(self, plugin_id, register=False):

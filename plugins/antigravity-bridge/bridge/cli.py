@@ -234,7 +234,15 @@ class Runner:
             raise ValueError('CLI_JSON_UNAVAILABLE: empty/invalid output; no automatic repeat') from None
 
     def auth(self):
-        result = self.run(['login', '--status'], timeout=15, idle=15)
+        try:
+            result = self.run(['login', '--status'], timeout=15, idle=15)
+        except (ValueError, subprocess.TimeoutExpired) as error:
+            if isinstance(error, ValueError) and not str(error).startswith(('TURN_TIMEOUT:', 'IDLE_TIMEOUT:')):
+                raise
+            # This CLI invocation never carries a prompt or starts a model turn.
+            return {'signed_in': None, 'state_known': False, 'exit_code': None,
+                    'phase': 'account_status', 'error_code': 'AUTH_STATUS_TIMEOUT',
+                    'status': 'Account check timed out. Keep the current login and check status again.'}
         status = clean(result['stdout'])[:300]
         signed_out = re.search(r'\b(?:not (?:signed|logged) in|(?:signed|logged) out|not authenticated|no (?:active )?(?:login|session|account))\b',
                                status + '\n' + result['stderr'], re.I)

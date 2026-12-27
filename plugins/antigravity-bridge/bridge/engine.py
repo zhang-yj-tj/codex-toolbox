@@ -237,7 +237,7 @@ class Engine:
         value = copy.deepcopy(value)
         self.legacy_round(value)
         self.restore_round_paths(value)
-        result = {k: v for k, v in value.items() if k not in {'request_digest', 'assessment_digest', 'original_request', 'routing', 'launch_receipts', 'last_launch_digest', 'quota'}}
+        result = {k: v for k, v in value.items() if k not in {'request_digest', 'assessment_digest', 'original_request', 'routing', 'launch_receipts', 'last_launch_digest', 'quota', 'pending_launch_digest'}}
         result['text_only'] = value.get('text_only', False)
         result['user_request_path'] = str(Path(value['shared_dir']) / 'user-request.txt')
         result['rounds'] = [{k: v for k, v in row.items() if k not in {'response', 'normalized_response', 'artifacts', 'assessment_digest', 'quota'}} for row in value['rounds']]
@@ -258,6 +258,10 @@ class Engine:
         result['continuation']={'assessment_required':pending,'assessment_turn':row['turn'] if row else None,
                                 'next_action':'task_status' if value['state'] in ACTIVE else ('assess_task' if pending else 'none') if halted else 'assess_task OR start_task/continue_task with inline assessment' if pending else 'start_task/continue_task WITHOUT assessment or observation',
                                 'already_assessed':bool(row and not pending)}
+        if value.get('launch_preflight') and not halted and value['state'] not in ACTIVE:
+            result['continuation']['next_action'] = 'Check account_status, then retry the same request_id and arguments. No new turn was queued.'
+        elif halted and result.get('launch_preflight'):
+            result['launch_preflight']['retry_same_request'] = False
         if value['state'] == 'needs_capability':
             # Older task receipts contain only the stderr notice and public tool events.
             # Project the diagnosis without changing the receipt or losing its assessment.
@@ -400,6 +404,8 @@ class Engine:
                 raise ValueError('TASK_IN_PROGRESS: inspect the existing turn; do not start another')
             if value['state'].startswith('stopped_') or value['state'] in {'cancelled', 'timed_out', 'failed'}:
                 raise ValueError('TASK_HALTED: preserve this result; do not reset it through a new conversation')
+            if value.get('pending_launch_digest') and value['pending_launch_digest'] != intent:
+                raise ValueError('REQUEST_CONFLICT: retry the pending account check with its original request_id and arguments')
             if assessment:
                 self.assess_locked(value, assessment, observation)
             elif value['turn'] > 0:
@@ -421,9 +427,16 @@ class Engine:
                 return self.view(value)
             authentication = self.runner.auth()
             if authentication.get('signed_in') is None or authentication.get('state_known', True) is False:
-                raise ValueError('AUTH_STATUS_UNAVAILABLE: preserve the current login; no task was started')
+                code = 'AUTH_STATUS_TIMEOUT' if authentication.get('error_code') == 'AUTH_STATUS_TIMEOUT' else 'AUTH_STATUS_UNAVAILABLE'
+                value['pending_launch_digest'] = intent
+                value['launch_preflight'] = {'phase': 'account_status', 'error_code': code, 'task_started': False,
+                                             'queued': False, 'retry_same_request': True, 'checked_at': time.time()}
+                self.store.save_task(value)
+                return self.view(value)
             if not authentication['signed_in']:
                 raise ValueError('LOGIN_REQUIRED: open the visual setup window; do not ask for a password in chat')
+            value.pop('pending_launch_digest', None)
+            value.pop('launch_preflight', None)
             self.restore_round_paths(value)
             for field in ROUND_FIELDS:
                 value.pop(field, None)

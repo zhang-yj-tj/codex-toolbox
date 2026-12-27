@@ -117,6 +117,7 @@ static class NativeLauncher {
             if (!CalledByBrowser()) { Error(output, "NATIVE_BROWSER_UNVERIFIED"); return 1; }
             if (!File.Exists(LocalConfig.Python)) { Error(output, "NATIVE_PYTHON_MISSING"); return 1; }
             if (!File.Exists(LocalConfig.Entry)) { Error(output, "NATIVE_ENTRY_MISSING"); return 1; }
+            if (!File.Exists(LocalConfig.Node)) { Error(output, "NATIVE_RECEIVER_START_FAILED"); return 1; }
             Task<byte[]> incoming = Task.Factory.StartNew(() => ReadFrame(Console.OpenStandardInput(), 16 * 1024));
             try {
                 if (!incoming.Wait(10000)) { Error(output, "NATIVE_REQUEST_TIMEOUT"); return 1; }
@@ -129,6 +130,7 @@ static class NativeLauncher {
             foreach (string arg in args) command.Append(Quote("--native-caller=" + arg)).Append(' ');
             ProcessStartInfo start = new ProcessStartInfo(LocalConfig.Python, command.ToString());
             start.UseShellExecute = false;
+            start.EnvironmentVariables["ISOLATED_BROWSER_NODE"] = LocalConfig.Node;
             start.CreateNoWindow = true;
             start.RedirectStandardInput = true;
             start.RedirectStandardOutput = true;

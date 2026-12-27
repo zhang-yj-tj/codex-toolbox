@@ -2,6 +2,11 @@ from pathlib import Path
 from unittest.mock import patch
 import json,os,shutil,sys,tempfile,unittest
 
+if __package__:
+    from ._fixture_env import fixture_env
+else:
+    from _fixture_env import fixture_env
+
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'plugins/toolbox-manager'))
 from toolbox.antigravity import AntigravityManager,ResourceCatalog,Bridge,installed_bridge,native_rows,NATIVE_SCHEMA,PUBLIC_SOURCE,INTERNAL_SOURCE
@@ -211,7 +216,7 @@ class OptionalTests(unittest.TestCase):
         self.assertEqual(buttons['应用编辑结果']['state'],'disabled')
 
     def test_optional_cli_features_hidden_without_bridge_and_bridge_remains_in_codex_catalog(self):
-        with tempfile.TemporaryDirectory() as temp,patch.dict(os.environ,{'CODEX_HOME':temp}):
+        with tempfile.TemporaryDirectory() as temp,fixture_env({'CODEX_HOME':temp}):
             # A source catalog containing the bridge is not an installation.
             self.assertIsNone(installed_bridge(ROOT,Path(temp)/'manager'))
             help_text=parser(False).format_help();self.assertNotIn('--platform',help_text);self.assertNotIn('antigravity',help_text.lower());self.assertNotIn('uninstall',help_text)
@@ -226,12 +231,12 @@ class OptionalTests(unittest.TestCase):
             self.assertFalse((Path(temp)/'manager').exists())
 
     def test_prepared_but_not_native_installed_does_not_enable_extension(self):
-        with tempfile.TemporaryDirectory() as temp,patch.dict(os.environ,{'CODEX_HOME':temp}):
+        with tempfile.TemporaryDirectory() as temp,fixture_env({'CODEX_HOME':temp}):
             home=Path(temp)/'manager';atomic_json(home/'state.json',{'plugins':{'antigravity-bridge':{'version':'0.1.2','native_registered':False}}})
             self.assertIsNone(installed_bridge(ROOT,home))
 
     def test_verified_enabled_native_bridge_enables_optional_features(self):
-        with tempfile.TemporaryDirectory() as temp,patch.dict(os.environ,{'CODEX_HOME':temp}):
+        with tempfile.TemporaryDirectory() as temp,fixture_env({'CODEX_HOME':temp}):
             root=Path(temp);source=ROOT/'plugins/antigravity-bridge';manifest=json.loads((source/'plugin.json').read_text(encoding='utf8'))
             cache=root/'plugins/cache/codex-toolbox/antigravity-bridge'/manifest['version'];shutil.copytree(source,cache,ignore=shutil.ignore_patterns('__pycache__'))
             config=root/'config.toml';config.write_text('[plugins."antigravity-bridge@codex-toolbox"]\nenabled = true\n',encoding='utf8')

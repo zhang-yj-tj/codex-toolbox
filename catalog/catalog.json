@@ -6,11 +6,11 @@
   "plugins": [
     {
       "id": "lhomedesk-debug",
-      "version": "0.1.4",
+      "version": "0.1.5",
       "title": "LHomeDesk 远程调试（实验版）",
       "description": "双激活入口内网优先、不可达时公网SSO，配合本机完整版审批后SSH调试与只读画面；三小时无真实消息自动断开。",
       "path": "plugins/lhomedesk-debug",
-      "sha256": "65e62e9fa03c67611b9074b9325f1ee0a886483facb01737d956fd6086cc9773",
+      "sha256": "1d7bf3a6a5c7d48ee0f94fe0fb675a729d0e6ed86d74fd7cd652292aab926ca1",
       "platforms": [
         "windows"
       ],
@@ -18,11 +18,11 @@
     },
     {
       "id": "network-capture",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "title": "本机网络抓包台（实验版）",
       "description": "官方抓包依赖检测和串行准备，保留WinPcap；独立采集、实时解析，用户界面手动启停，Codex读取结果。",
       "path": "plugins/network-capture",
-      "sha256": "57c7e63e5005c72e864241b8183d955df9a364a689c4aede98952b95294cb202",
+      "sha256": "d2531d9faf9d401952f2d4c389789828b4f33db622efedf3dfa00d7aab5ac7b2",
       "platforms": [
         "windows"
       ],
@@ -30,11 +30,11 @@
     },
     {
       "id": "git-publisher",
-      "version": "0.3.5",
+      "version": "0.3.6",
       "title": "我的 Git 发布器",
       "description": "独立GitHub/Gogs发布与仓库查重，Issue、PR、分支与Release；维护项目默认关闭独立CI自动触发，保留手动校验。",
       "path": "plugins/git-publisher",
-      "sha256": "60291c0fe3b38b50250768595343cd03112fde9c39e9a4add07bda3274bf7a20",
+      "sha256": "014aec8f3bb7866dfacfd53f1a93f619d695ad08f29680579de044c7e92ad4c3",
       "platforms": [
         "windows"
       ],
@@ -42,11 +42,11 @@
     },
     {
       "id": "antigravity-bridge",
-      "version": "0.1.14",
+      "version": "0.1.15",
       "title": "反重力协作中枢",
       "description": "官方反重力CLI登录、消息与共享文件、插件管理、额度和防卡死；复用用户全信任交接授权，不重复审批；保留真实无头权限限制，使用范围由用户决定。",
       "path": "plugins/antigravity-bridge",
-      "sha256": "27f07d818b5c8e5e90872d52c841ef2e8a41665feaa82ea9abf1b7dd3895249a",
+      "sha256": "0fb7381dc60a4834a28f8138e096bf651fcb7316065c0f8b29ac124426aba7b6",
       "platforms": [
         "windows"
       ],
@@ -54,11 +54,11 @@
     },
     {
       "id": "toolbox-manager",
-      "version": "0.3.8",
+      "version": "0.3.9",
       "title": "工具库管理器",
       "description": "查询、安装及更新Codex插件、可选反重力插件，管理AGENTS.md比较合并、显式应用及原文备份，区分原生登记和依赖就绪。",
       "path": "plugins/toolbox-manager",
-      "sha256": "779887ce3dbfcf3d375ceab2b3f08953ea5a52c22881b224a8109896f5ab56d0",
+      "sha256": "c04ba0be5a4c8632101d0ecda8f3a0bc29054b91692f6e7383deb14162b52fed",
       "platforms": [
         "windows",
         "linux",
@@ -156,11 +156,11 @@
     },
     {
       "id": "mifblender",
-      "version": "0.1.2",
+      "version": "0.1.3",
       "title": "MifBlender · Blender 参数控制",
       "description": "官方 MifBlender 1.5.5 原包接入：建模、材质、节点、动画和渲染；Windows x64/Python 3.12，独立环境，固定禁用生成式。",
       "path": "plugins/mifblender",
-      "sha256": "fb37e123a2d7e9fef9ce0b2785a231b2ab32a437dfb6df15aca6c697509eb179",
+      "sha256": "fdbeca1aa837e44a9fc33ccedf1214b38c483763b6e527f1d25b5205758db0eb",
       "platforms": [
         "windows"
       ],
@@ -252,11 +252,11 @@
     },
     {
       "id": "isolated-browser",
-      "version": "0.1.12",
+      "version": "0.1.13",
       "title": "我的隔离浏览器",
       "description": "普通网页导航、阅读、填表和截图优先入口；多聊天隔离、选定登录复用、网络调试、视频流及指定扩展脚本。",
       "path": "plugins/isolated-browser",
-      "sha256": "8857fe7b508f79bfc7e80ec6977b0efd8429c7946738a021ed2e2453037b2a71",
+      "sha256": "0b5ec7897b204ca2262386aacf7ca3c895e36da597fa11d61234e16800f7a870",
       "platforms": [
         "windows"
       ],
@@ -264,11 +264,11 @@
     },
     {
       "id": "windows-cowork",
-      "version": "0.2.5",
+      "version": "0.2.6",
       "title": "Windows 共用控制器（实验版）",
       "description": "多聊天窗口租约、后台控件与合作式 Tk 宿主；诊断管理员窗口权限，支持单次标准 UAC 原生操作，保留未知回执与前台保护。",
       "path": "plugins/windows-cowork",
-      "sha256": "c6a2992a0f0e89f609994e9d87ad4ef176e6414e9cc3405c5c3835e275ec88d7",
+      "sha256": "51d6e5aa9c5c667e27df1883ec602e8eb3c0565ac8ac02485f15c2bae38d7997",
       "platforms": [
         "windows"
       ],

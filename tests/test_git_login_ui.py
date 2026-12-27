@@ -16,7 +16,7 @@ import unittest
 
 PACKAGE = Path(__file__).resolve().parents[1] / 'plugins/git-publisher'
 sys.path.insert(0, str(PACKAGE))
-from publisher import ui, state
+from publisher import ui, state, login_recovery
 spec = spec_from_file_location('publisher_git_ui_entry_test', PACKAGE / 'main.py')
 entry = module_from_spec(spec)
 spec.loader.exec_module(entry)
@@ -41,6 +41,7 @@ class FakeWindow:
         self.scenario=scenario
         self.variables=[]
         self.entry=[]
+        self.labels=[]
         self.combos=[]
         self.buttons={}
         self.bindings={}
@@ -51,6 +52,7 @@ class FakeWindow:
     def title(self,*args):pass
     def geometry(self,*args):pass
     def minsize(self,*args):pass
+    def winfo_pixels(self,distance):return 320
     def bind(self,name,callback):self.bindings[name]=callback
     def protocol(self,name,callback):self.bindings[name]=callback
     def mainloop(self):self.scenario(self)
@@ -69,12 +71,17 @@ class FakeWindow:
 
 
 class FakeVariable:
-    def __init__(self,parent,value=''):self.value=value;parent.variables.append(self)
+    def __init__(self,parent,value=''):self.value=value;self.writers=[];parent.variables.append(self)
     @staticmethod
     def check():
         if threading.current_thread() is not threading.main_thread():raise AssertionError('Worker accessed Tk')
     def get(self):self.check();return self.value
-    def set(self,value):self.check();self.value=value
+    def trace_add(self,mode,callback):
+        assert mode=='write'
+        self.writers.append(callback)
+    def set(self,value):
+        self.check();self.value=value
+        for callback in self.writers:callback()
 
 
 class FakeWidget:
@@ -82,11 +89,15 @@ class FakeWidget:
         self.root=parent if isinstance(parent,FakeWindow) else parent.root
         self.kind=kind;self.settings=kwargs;self.events={}
         if kind=='entry':self.root.entry.append(self)
+        if kind=='label':self.root.labels.append(self)
         if kind=='combo':self.root.combos.append(self)
         if kwargs.get('command'):self.root.buttons[kwargs['text']]=self
     def pack(self,**kwargs):pass
-    def grid(self,**kwargs):pass
+    def grid(self,**kwargs):self.visible=True
+    def grid_remove(self):self.visible=False
     def columnconfigure(self,*args,**kwargs):pass
+    def rowconfigure(self,*args,**kwargs):pass
+    def winfo_reqheight(self):return 36
     def bind(self,name,callback):self.events[name]=callback
     def configure(self,**kwargs):
         FakeVariable.check();self.settings.update(kwargs)
@@ -94,7 +105,7 @@ class FakeWidget:
 
 
 FAKE_TK=SimpleNamespace(StringVar=FakeVariable,ttk=SimpleNamespace(
-    Frame=FakeWidget,Label=FakeWidget,Button=FakeWidget,
+    Frame=FakeWidget,Label=lambda *a,**k:FakeWidget(*a,kind='label',**k),Button=FakeWidget,
     Combobox=lambda *a,**k:FakeWidget(*a,kind='combo',**k),
     Entry=lambda *a,**k:FakeWidget(*a,kind='entry',**k)))
 
@@ -129,6 +140,89 @@ class GitLoginTests(unittest.TestCase):
             self.assertTrue(result['reused'])
             self.assertFalse(result['window_opened'])
             self.assertEqual(launch.call_count,1)
+
+    def abandoned(self):
+        """Persistent UI record and older synthetic vault, independent of the signed-in desktop."""
+        saved=self.saved()
+        del saved['accounts']['existing-github'],saved['active']['https://github.com']
+        self.store.save_accounts(saved)
+        launcher=ui.load_launcher()
+        root=self.home/'git-publisher'/'interactions'
+        root.mkdir(parents=True)
+        launcher._root=lambda *args:root
+        ident='a'*32
+        scope=launcher._scope(self.home)
+        created=time.time()-5
+        os.utime(self.home/'accounts.dpapi',(created-30,created-30))
+        record={'target':str(self.home),'scope':scope,'worker_pid':11,'worker_start':22,
+                'window_opened':False,'created':created,'updated':time.time(),'state':'unknown',
+                'phase':'finished','error_code':'WORKER_OUTCOME_UNKNOWN','ticket_outcome':'',
+                'device':None,'check_state_access':False}
+        launcher._save(root,{'requests':{launcher._request_hash(scope,'old'):ident},'records':{ident:record}})
+        launcher._atomic(launcher._result_path(root,ident),{'interaction_id':ident,'state':'shown','configured':False})
+        launcher.verify_controller=Mock(return_value=self.home)
+        launcher._process=Mock(return_value=('gone',0))
+        return launcher,root,ident
+
+    def test_dead_window_reconciles_only_explicit_fresh_add_and_never_replays_oauth(self):
+        launcher,root,ident=self.abandoned()
+        vault=(self.home/'accounts.dpapi').read_bytes()
+        old=launcher._registry(root)
+        with patch.object(ui,'load_launcher',return_value=launcher), \
+                patch.object(login_recovery,'_closed_window',return_value=True) as proof, \
+                patch.object(ui,'github_browser_login') as oauth,patch.object(ui,'save_login') as save, \
+                patch.object(launcher.subprocess,'Popen',side_effect=OSError('no test desktop')) as start:
+            self.assertEqual(ui.open_login(self.home,'old',add_account=True)['state'],'unknown')
+            proof.assert_not_called()
+            self.assertEqual(launcher._registry(root),old)
+            result=ui.open_login(self.home,'new',add_account=True)
+            self.assertEqual(result['previous_interaction_id'],ident)
+            self.assertEqual(result['previous_provider_outcome'],'unknown')
+            self.assertEqual(result['error_code'],'WORKER_START_FAILED')
+            self.assertNotEqual(result['interaction_id'],ident)
+            self.assertEqual(ui.open_login(self.home,'new',add_account=True)['interaction_id'],result['interaction_id'])
+            self.assertEqual(ui.open_login(self.home,'old',add_account=True)['interaction_id'],ident)
+            self.assertEqual(start.call_count,1)
+            oauth.assert_not_called()
+            save.assert_not_called()
+        audit=launcher._read(root/(ident+'.closed.json'))
+        self.assertEqual(audit['original'],old['records'][ident])
+        self.assertEqual(audit['receipt'],launcher._ui_result(root,ident))
+        self.assertEqual((self.home/'accounts.dpapi').read_bytes(),vault)
+        self.assertNotIn(SECRET,json.dumps(audit))
+
+    def test_login_recovery_refuses_ambiguous_evidence_or_newer_save(self):
+        launcher,root,ident=self.abandoned()
+        original=launcher._registry(root)
+        for process,closed in [('alive',True),('unknown',True),('gone',False)]:
+            launcher._process.return_value=(process,0)
+            with patch.object(login_recovery,'_closed_window',return_value=closed):
+                self.assertIsNone(login_recovery.reconcile_closed_login(launcher,self.home,'new'))
+            self.assertEqual(launcher._registry(root),original)
+        with patch.object(login_recovery,'_closed_window',return_value=True):
+            for error in ['COMMIT_OUTCOME_UNKNOWN','WINDOW_LAUNCH_OUTCOME_UNKNOWN']:
+                changed=launcher._registry(root)
+                changed['records'][ident]['error_code']=error
+                launcher._save(root,changed)
+                self.assertIsNone(login_recovery.reconcile_closed_login(launcher,self.home,'new'))
+                self.assertEqual(launcher._registry(root),changed)
+            launcher._save(root,original)
+            self.store.save_accounts(self.store.accounts())
+            self.assertIsNone(login_recovery.reconcile_closed_login(launcher,self.home,'new'))
+            self.assertEqual(launcher._registry(root),original)
+            self.assertFalse((root/(ident+'.closed.json')).exists())
+
+    def test_recovery_does_not_release_a_window_changed_during_broker_read(self):
+        launcher,root,ident=self.abandoned()
+        def concurrent(*_):
+            value=launcher._registry(root)
+            value['records'][ident]['error_code']='COMMIT_OUTCOME_UNKNOWN'
+            launcher._save(root,value)
+            return True
+        with patch.object(login_recovery,'_closed_window',side_effect=concurrent):
+            self.assertIsNone(login_recovery.reconcile_closed_login(launcher,self.home,'fresh'))
+        self.assertEqual(launcher.status('old',home=self.home)['error_code'],'COMMIT_OUTCOME_UNKNOWN')
+        self.assertFalse((root/(ident+'.closed.json')).exists())
 
     def test_network_failure_never_opens_or_replaces_saved_accounts(self):
         value=self.saved()
@@ -251,6 +345,7 @@ class GitLoginTests(unittest.TestCase):
             window.pump(lambda: 'prior-owner 已验证并保存' in status.get())
 
             completed_attempt.clear()
+            window.buttons['继续添加账号'].click()
             token.set(unknown_token)
             window.buttons['验证并保存'].click()
             self.assertTrue(completed_attempt.wait(2))
@@ -320,15 +415,33 @@ class GitLoginTests(unittest.TestCase):
             token.set(SECRET)
             window.buttons['验证并保存'].click()
             self.assertEqual(window.entry[1].settings['state'],'disabled')
-            window.bindings['<Return>'](None)
+            window.entry[1].events['<Return>'](None)
             window.pump(lambda:'暂时无法验证' in status.get())
             self.assertEqual(token.get(),SECRET)
+            self.assertIn('HTTPS 地址',status.get())
+            self.assertIn('验证并保存',window.labels[-1].settings['text'])
+            self.assertIn('回车',window.labels[-1].settings['text'])
+            self.assertEqual(window.labels[-2].settings['foreground'],'#a32222')
             window.buttons['验证并保存'].click()
             window.pump(lambda:'new-github 已验证并保存' in status.get())
             self.assertFalse(window.destroyed)
             self.assertEqual(token.get(),'')
-            provider.set('gitea')
+            self.assertIn('new-github',selection.get())
+            self.assertEqual(provider.get(),'GitHub')
+            self.assertIn('已加密',window.labels[-1].settings['text'])
+            self.assertEqual(window.labels[-2].settings['foreground'],'#166534')
+            self.assertNotIn('error_code',reports[-1])
+            self.assertFalse(window.entry[1].visible)
+            self.assertFalse(window.buttons['验证并保存'].visible)
+            self.assertTrue(window.buttons['继续添加账号'].visible)
+            window.buttons['继续添加账号'].click()
+            self.assertEqual(selection.get(),'添加账号')
+            self.assertTrue(window.entry[1].visible)
+            self.assertEqual(window.buttons['取消'].settings['text'],'关闭')
+            self.assertEqual(window.labels[-2].settings['foreground'],'')
+            provider.set('Gitea')
             window.combos[1].events['<<ComboboxSelected>>']()
+            self.assertFalse(window.buttons['在浏览器授权 GitHub'].visible)
             server.set('https://gitea.example.invalid');token.set(SECRET+'-second')
             window.buttons['验证并保存'].click()
             window.pump(lambda:'new-gitea 已验证并保存' in status.get())
@@ -520,6 +633,17 @@ class GitLoginTests(unittest.TestCase):
             button.click()
             authorized.set()
             window.pump(lambda: 'browser-owner 已验证并保存' in status.get())
+            self.assertIn('browser-owner',window.variables[0].get())
+            self.assertEqual(window.buttons['取消'].settings['text'],'完成')
+            self.assertFalse(button.visible)
+            self.assertFalse(window.entry[1].visible)
+            self.assertEqual(button.settings['state'],'disabled')
+            saved=status.get()
+            # Even queued events from now-hidden actions cannot start another login.
+            button.click()
+            window.buttons['验证并保存'].click()
+            window.entry[1].events['<Return>'](None)
+            self.assertEqual(status.get(),saved)
             window.buttons['取消'].click()
 
         window = FakeWindow(scenario)
@@ -531,6 +655,76 @@ class GitLoginTests(unittest.TestCase):
         self.assertEqual(result, {'state':'completed', 'configured':True})
         self.assertEqual(reports[-1], result)
         self.assertNotIn(SECRET, repr(reports))
+
+    def test_missing_cli_and_empty_token_do_not_offer_broken_actions(self):
+        def scenario(window):
+            selection,provider,server,token,status = window.variables
+            cli=window.buttons['复用 GitHub CLI 登录']
+            save=window.buttons['验证并保存']
+            self.assertFalse(cli.visible)
+            self.assertTrue(window.buttons['在浏览器授权 GitHub'].visible)
+            self.assertIn('填写访问令牌',window.labels[-1].settings['text'])
+            self.assertEqual(cli.settings['state'],'disabled')
+            self.assertEqual(save.settings['state'],'disabled')
+            cli.click()
+            self.assertIn('未检测到 GitHub CLI',status.get())
+            token.set(SECRET+' ')
+            self.assertEqual(save.settings['state'],'disabled')
+            self.assertIn('空格',window.labels[-1].settings['text'])
+            window.entry[1].events['<Return>'](None)
+            token.set(SECRET)
+            self.assertEqual(save.settings['state'],'normal')
+            server.set('invalid')
+            self.assertEqual(token.get(),'')
+            self.assertEqual(save.settings['state'],'disabled')
+            self.assertEqual(window.buttons['在浏览器授权 GitHub'].settings['state'],'disabled')
+            server.set('https://enterprise.example.invalid')
+            self.assertNotIn('浏览器授权',status.get())
+            window.buttons['取消'].click()
+        window=FakeWindow(scenario)
+        with patch.dict(sys.modules,{'tkinter':FAKE_TK}),patch.object(ui.shutil,'which',return_value=None), \
+                patch.object(ui,'reuse_github_cli_login') as cli,patch.object(ui,'Client') as client:
+            result=ui.gui(self.home,root_factory=lambda:window)
+        self.assertEqual(result['state'],'cancelled')
+        cli.assert_not_called()
+        client.assert_not_called()
+
+    def test_failed_second_login_is_distinct_from_first_success_and_can_retry(self):
+        reports=[]
+        def scenario(window):
+            selection,provider,server,token,status=window.variables
+            cli=window.buttons['复用 GitHub CLI 登录']
+            token.set(SECRET)
+            window.buttons['验证并保存'].click()
+            window.pump(lambda:'first-owner 已验证并保存' in status.get())
+            self.assertFalse(cli.visible)
+            cli.click()
+            self.assertIn('已验证并保存',status.get())
+            window.buttons['继续添加账号'].click()
+            self.assertEqual(selection.get(),'添加账号')
+            self.assertEqual(token.get(),'')
+            cli.click()
+            window.pump(lambda:'无法复用 GitHub CLI 登录' in status.get())
+            self.assertEqual(window.buttons['取消'].settings['text'],'关闭')
+            self.assertNotIn('暂时无法验证',status.get())
+            self.assertNotIn(SECRET,status.get())
+            self.assertEqual(reports[-1]['error_code'],'AUTHENTICATION_CHECK_UNAVAILABLE')
+            token.set(SECRET+'-other')
+            window.buttons['验证并保存'].click()
+            window.pump(lambda:'平台拒绝访问' in status.get())
+            self.assertNotIn('CLI',status.get())
+            self.assertEqual(token.get(),SECRET+'-other')
+            window.buttons['取消'].click()
+        window=FakeWindow(scenario)
+        with patch.dict(sys.modules,{'tkinter':FAKE_TK}),patch.object(ui.shutil,'which',return_value='gh.exe'), \
+                patch.object(ui,'reuse_github_cli_login',side_effect=ValueError('GH_LOGIN_UNAVAILABLE: '+SECRET)) as cli, \
+                patch.object(ui,'Client') as client:
+            client.return_value.identity.side_effect=['first-owner',ValueError('PERMISSION_DENIED: '+SECRET)]
+            result=ui.gui(self.home,root_factory=lambda:window,on_state=reports.append)
+        cli.assert_called_once()
+        self.assertEqual(result,{'state':'completed','configured':True})
+        self.assertEqual([a['login'] for a in self.store.list_accounts()['accounts']],['first-owner'])
+        self.assertNotIn(SECRET,repr(reports))
 
     def test_absolute_launcher_is_not_a_different_plugins_module(self):
         marker=SimpleNamespace(_plugin=lambda:'another-plugin')

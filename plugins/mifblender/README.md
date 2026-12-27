@@ -16,7 +16,7 @@ python main.py prepare --blender ABSOLUTE_BLENDER_EXE
 
 prepare 创建 `TOOLBOX_HOME/external/mifblender/版本-锁摘要/venv`（默认工具库数据目录），只装官方 wheel，检查全部 31 个固定版本 wheel 的 SHA-256，然后执行上游 setup --no-clients --blender PATH --yes 和 --check。不改官方源码；失败不标记运行环境 ready。setup 阶段失败单独报告，不伪称完整安装。重试复用已准备运行环境；不同锁使用新目录，保留旧文件。不提供自动卸载、数据清理或全局 Python 包安装。
 
-`prepare-runtime` 只准备独立环境，不能称为 Blender 插件已安装。`--wheelhouse PATH` 可使用官方 wheel 缓存，仍强制校验锁摘要。本插件的 services 为空：Blender 内部 add-on 由官方 setup 管理，不冒充本市场的 python-http 服务。
+`prepare-runtime` 只准备独立环境。默认从官方 PyPI 下载锁定的 wheel，逐个校验后离线安装。下载中断时会报告已校验数量，可用相同的 `--home` 重试，复用完整文件。指定 `--wheelhouse PATH` 时只使用给定缓存，仍强制校验锁摘要。Blender 内部 add-on 由官方 setup 单独管理。
 
 随后打开 Blender 的 MifBridge 面板，确认监听；新 Codex 会话通过 MCP 的 mif_call 调用 bl_status。默认只公开 find_tools、mif_call、run_python 三个入口；按需查找其余工具。MCP 启动不自动安装。run_python 可以执行 Blender 进程权限内的 Python，受官方偏好控制，不是受限表达式解释器。配置真实令牌只使用原包受支持机制，默认由本机令牌文件连接，不在市场中保存。
 

@@ -1,3 +1,7 @@
+# network-capture 0.2.2 本机候选
+
+仅调整包内环境隔离测试。原用例退出时会重建整个进程环境，导致 Windows 子进程丢失继承的空 Git 配置值。现在只给被测函数提供独立环境映射。采集、解析、驱动和手动启停入口均不变。已审阅根 AGENTS.md 与分发模板，不需要修改，没有新增人工断点。
+
 # network-capture 0.2.1：依赖安装许可授权说明
 
 复核运行 Skill、README、`plugin.json` → `main.py --prepare-dependencies` → `capture/dependencies.py` 的固定官方安装包、真实 `RunAs` 调用、Npcap 交互许可页、安装进程与回执，以及 `capture/gui.py` 的依赖准备和采集启停入口。本次变更范围为文档及版本标识，运行分支仍由 0.2.0 的检查与测试覆盖。

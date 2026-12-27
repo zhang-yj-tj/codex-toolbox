@@ -219,7 +219,10 @@ api.alarms.onAlarm.addListener(a=>{if(a.name===ALARM)sync();});
 api.runtime.onStartup.addListener(startup);
 api.runtime.onInstalled.addListener(details=>{
   migration=(async()=>{
-    if(details?.reason==='update'&&!['0.1.2','0.1.3'].includes(details.previousVersion)){
+    // Only the legacy manual-pairing releases could have forgotten a source
+    // without recording an explicit pause. A reload of an unpaired MV3
+    // release must not silently opt the user out of first connection.
+    if(details?.reason==='update'&&(!details.previousVersion||/^0\.1\.[01]$/.test(details.previousVersion))){
       const {pairing,instanceId,paused}=await api.storage.local.get(['pairing','instanceId','paused']);
       // The previous extension used a forget button that erased pairing without retaining an opt-out flag.
       if(!pairing&&!instanceId&&typeof paused!=='boolean')await api.storage.local.set({paused:true});
@@ -227,7 +230,6 @@ api.runtime.onInstalled.addListener(details=>{
   })();
   migration.then(startup).catch(()=>{});
 });
-api.action.onClicked.addListener(()=>api.runtime.openOptionsPage());
 api.runtime.onMessage.addListener((message,sender,reply)=>{
   if(sender.id!==api.runtime.id)return false;
   if(message?.type==='sync'){sync(true).then(reply);return true;}

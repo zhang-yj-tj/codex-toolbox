@@ -5,9 +5,15 @@ description: Independently publish projects to GitHub and custom Gogs/Gitea serv
 
 # 安全发布与持续同步
 
+发布预检遇到 `MARKETPLACE_SCAN_REVIEW_REQUIRED` 时，先核对文件、行号和类别。0.3.6 能识别 Python 协议解析中独立的字段标记。其余命中继续审查同一行赋值、拼接、嵌入配置和历史，不用整行豁免或删除扫描规则来发布。
+
+明确添加 GitHub 账号时用 `login(add_account=true, request_id=本次稳定请求号)`。从 0.3.6 起，若旧窗只留下已显示回执，发布器会核对控制器已关闭的原会话、两进程的创建时间和退出状态，以及早于旧窗的本机账号库。只在核对通过且没有已保存的 GitHub 账号时释放失效窗口占用。保留原请求和审计记录，`previous_provider_outcome=unknown` 不代表网页授权失败。前台被拒时提示用户从任务栏进入同一窗口，勿代点授权、清记录或重发原写入。实际登录以账号读回为准。
+
 使用本插件的 `git-publisher` MCP；不依赖 OpenAI GitHub 插件。ENTRY 为本文件相对的 `../../main.py`。工作流及 JSON CLI 见 [操作说明](references/workflow.md)。
 
 ## 安装与登录
+
+浏览器授权、复用 CLI 和个人访问令牌是独立入口。成功页显示本次已保存的账号、平台和地址，此时无需再次验证，点“完成”可结束。仅在需要继续添加时返回表单。CLI 不可用、网络异常、权限不足和身份不符分别处理。后续添加失败不会撤销此前成功保存的账号，按目标身份读回验证。
 
 首次安装由工具库管理器调用本包 `login` 实际检查已有身份，没有任何可用账号时通过已核验的入口启动本机轻量多平台登录窗。首次授权业务尚需认证时也调用相应登录入口。已有有效账号直接复用。`login(add_account=true)` 用于用户明确要求增加账号时打开同一窗口。添加新账号保留同服务器既有默认账号和已确认的发布平台清单。密码、令牌和 Cookie 不进聊天、MCP 参数、源码、命令参数或登录回执。仅 manifest 声明 onboardingSkill 或包已准备不能证明真实窗口已显示。
 

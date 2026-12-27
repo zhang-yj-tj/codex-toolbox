@@ -28,6 +28,14 @@ class LoginCancelled(LoginError):
 
 GITHUB_ORIGIN = 'https://github.com'
 GCM_ERROR = 'GITHUB_BROWSER_AUTH_FAILED'
+LOCAL_CHECK_ERRORS = {
+    'GH_NOT_AVAILABLE': '未检测到 GitHub CLI。请使用浏览器授权或个人访问令牌。',
+    'GH_LOGIN_UNAVAILABLE': '无法复用 GitHub CLI 登录。请确认 CLI 已登录，或改用浏览器授权。',
+    'PERMISSION_DENIED': '平台拒绝访问，请检查账号权限或服务器策略。已保存的账号不受影响。',
+    'API_UNAVAILABLE': '暂时无法验证，请检查网络和 HTTPS 地址后重试。',
+    'API_INVALID_RESPONSE': '服务器未返回有效的账号信息，请检查平台和 HTTPS 地址。',
+    'ACCOUNT_IDENTITY_MISMATCH': '登录身份与所选账号不符。请使用该账号登录，或选择“添加账号”。',
+}
 
 
 def _github_login_name(value):
@@ -289,7 +297,16 @@ def open_login(home, request_id=None, *, add_account=False, require_input=False)
         except Exception:
             return {'state': 'failed', 'configured': False, 'window_requested': False,
                     'window_opened': False, 'error_code': 'CREDENTIAL_LOAD_FAILED'}
-    return load_launcher().launch(purpose='login', home=home, request_id=request_id)
+    launcher = load_launcher()
+    recovered = None
+    if add_account is True:
+        from .login_recovery import reconcile_closed_login
+        recovered = reconcile_closed_login(launcher, home, request_id)
+    result = launcher.launch(purpose='login', home=home, request_id=request_id)
+    if recovered:
+        result.update(previous_interaction_id=recovered, previous_window_closed=True,
+                      previous_provider_outcome='unknown', automatic_retry=False)
+    return result
 
 
 class LoginAttempt:
@@ -339,9 +356,9 @@ class LoginAttempt:
             return
         except Exception as exc:
             code = str(exc).split(':', 1)[0] if isinstance(exc, ValueError) else ''
-            if code in ('AUTH_EXPIRED', 'ACCOUNT_IDENTITY_MISMATCH'):
+            if code == 'AUTH_EXPIRED':
                 code = 'AUTHENTICATION_REJECTED'
-            elif code in ('AUTH_FAILED', 'CREDENTIAL_SAVE_FAILED', 'COMMIT_OUTCOME_UNKNOWN',
+            elif code in LOCAL_CHECK_ERRORS or code in ('AUTH_FAILED', 'CREDENTIAL_SAVE_FAILED', 'COMMIT_OUTCOME_UNKNOWN',
                           'GITHUB_BROWSER_UNAVAILABLE', GCM_ERROR, 'GITHUB_BROWSER_TIMEOUT'):
                 pass
             elif code in ('DPAPI_UNAVAILABLE', 'BUSY'):
@@ -372,6 +389,7 @@ def gui(home, *, root_factory=None, on_state=None):
     root = None
     result = None
     saved_any = False
+    confirmed = False
     busy = False
     poll_id = None
     close_timeout = None
@@ -380,94 +398,189 @@ def gui(home, *, root_factory=None, on_state=None):
         from tkinter import ttk
         root = root_factory()
         root.title('Git 发布器 · 账号登录')
-        root.geometry('505x335')
+        line_width = max(470, root.winfo_pixels('240p'))
         frame = ttk.Frame(root, padding=16)
         frame.pack(fill='both', expand=True)
         frame.columnconfigure(1, weight=1)
         new_account = '添加账号'
-        profiles = {f"{account['provider']} · {account['login']} · {account['origin']}": account
-                    for account in accounts}
+        platforms = {'github': 'GitHub', 'gogs': 'Gogs', 'gitea': 'Gitea'}
+
+        def profile_name(account):
+            return f"{platforms[account['provider']]} · {account['login']} · {account['origin']}"
+
+        profiles = {profile_name(account): account for account in accounts}
         selection = tk.StringVar(root, value=new_account)
-        provider = tk.StringVar(root, value='github')
-        server = tk.StringVar(root, value='https://github.com')
+        provider = tk.StringVar(root, value=platforms['github'])
+        server = tk.StringVar(root, value=GITHUB_ORIGIN)
         token = tk.StringVar(root)
-        github_hint = '可在默认浏览器中授权 GitHub，也可使用个人访问令牌。'
-        token_hint = '个人访问令牌仅在本机验证并加密保存。'
+        cli_available = bool(shutil.which('gh'))
+        github_hint = '浏览器授权无需填写令牌。\n授权完成后会自动验证并保存。'
+        token_hint = '请填写平台的 HTTPS 地址和个人访问令牌。'
         status = tk.StringVar(root, value=github_hint)
         profile = ttk.Combobox(frame, textvariable=selection, values=[new_account, *profiles], state='readonly')
-        provider_box = ttk.Combobox(frame, textvariable=provider, values=['github', 'gogs', 'gitea'], state='readonly')
+        provider_box = ttk.Combobox(frame, textvariable=provider, values=list(platforms.values()), state='readonly')
         server_box = ttk.Entry(frame, textvariable=server)
         token_box = ttk.Entry(frame, textvariable=token, show='*')
         for index, (label, widget) in enumerate((('账号', profile), ('平台', provider_box),
-                                                ('HTTPS 地址', server_box), ('访问令牌', token_box))):
-            ttk.Label(frame, text=label).grid(row=index, column=0, sticky='w', pady=5, padx=(0, 10))
+                                                ('HTTPS 地址', server_box))):
+            ttk.Label(frame, text=label).grid(row=index, column=0, sticky='w', pady=5, padx=(0, 20))
             widget.grid(row=index, column=1, sticky='ew', pady=5)
-        ttk.Label(frame, textvariable=status, wraplength=470).grid(row=4, column=0, columnspan=2, sticky='w', pady=(8, 12))
+        saved_fields = [ttk.Label(frame, wraplength=int(line_width * .7), justify='left') for _ in range(3)]
+        for index, widget in enumerate(saved_fields):
+            widget.grid(row=index, column=1, sticky='w', pady=5)
+        token_label = ttk.Label(frame, text='访问令牌')
+        token_label.grid(row=3, column=0, sticky='w', pady=5, padx=(0, 20))
+        token_box.grid(row=3, column=1, sticky='ew', pady=5)
+        status_label = ttk.Label(frame, textvariable=status, wraplength=line_width, justify='left')
+        status_label.grid(row=4, column=0, columnspan=2, sticky='w', pady=(8, 3))
+        # Reserve both lines up front so retry clicks cannot land on another
+        # action when the message changes between one and two lines.
+        frame.rowconfigure(4, minsize=status_label.winfo_reqheight() + 11)
+        guidance = ttk.Label(frame, wraplength=line_width, justify='left')
+        guidance.grid(row=5, column=0, columnspan=2, sticky='w', pady=(0, 12))
         buttons = ttk.Frame(frame)
-        buttons.grid(row=5, column=0, columnspan=2, sticky='ew')
+        buttons.grid(row=6, column=0, columnspan=2, sticky='ew')
 
-        def update_controls():
+        def message(value, color=''):
+            status_label.configure(foreground=color)
+            status.set(value)
+
+        def error(value):
+            message(value, '#a32222')
+
+        def valid_address():
+            try:
+                return origin(server.get())
+            except ValueError:
+                return None
+
+        def valid_token():
+            value = token.get()
+            return bool(value) and not any(c.isspace() for c in value)
+
+        def update_controls(*unused):
             account = profiles.get(selection.get())
             legacy = account and account.get('credential_source') == 'plugin-importer-gogs'
-            profile.configure(state='disabled' if busy else 'readonly')
+            locked = busy or confirmed
+            profile.configure(state='disabled' if locked else 'readonly')
             provider_box.configure(state='disabled' if busy or account else 'readonly')
             server_box.configure(state='disabled' if busy or account else 'normal')
-            token_box.configure(state='disabled' if busy or legacy else 'normal')
-            save_button.configure(state='disabled' if busy or legacy else 'normal')
-            github = provider.get() == 'github' and server.get().rstrip('/') == GITHUB_ORIGIN
-            for button in (browser_button, gh_button):
-                button.configure(state='normal' if not busy and github else 'disabled')
+            token_box.configure(state='disabled' if locked or legacy else 'normal')
+            address = valid_address()
+            can_save = not locked and not legacy and address and valid_token()
+            save_button.configure(state='normal' if can_save else 'disabled')
+            github = provider.get().lower() == 'github' and address == GITHUB_ORIGIN
+            browser_button.configure(state='normal' if github and not locked else 'disabled',
+                                     default='active' if github and not locked and not can_save else 'normal')
+            gh_button.configure(state='normal' if github and cli_available and not locked else 'disabled')
+            for button, show in ((browser_button, github), (gh_button, github and cli_available)):
+                if show and not confirmed:
+                    button.grid()
+                else:
+                    button.grid_remove()
+            save_button.configure(default='active' if can_save else 'normal')
+            close_button.configure(text='完成' if confirmed else '关闭' if saved_any else '取消',
+                                   default='active' if confirmed else 'normal')
+            if confirmed:
+                hint = '凭据仅保存在本机，已加密。'
+            elif busy:
+                hint = '请等待本次操作完成，无需重复点击。'
+            elif legacy:
+                hint = '请在插件导入器中更新这个账号。'
+            elif token.get() and not valid_token():
+                hint = '访问令牌不能含空格或换行，请修改后重试。'
+            elif can_save:
+                hint = '点击“验证并保存”或按回车键提交令牌。'
+            elif github:
+                hint = '也可填写访问令牌，再点击“验证并保存”。'
+            else:
+                hint = '地址和令牌填好后即可点击“验证并保存”。'
+            guidance.configure(text=hint)
+
+        def render_mode():
+            editor = (profile, provider_box, server_box, token_label, token_box, save_button)
+            receipt = (*saved_fields, add_button)
+            for widget in (editor if confirmed else receipt):
+                widget.grid_remove()
+            for widget in (receipt if confirmed else editor):
+                widget.grid()
+            update_controls()
+
+        def address_changed(*unused):
+            if not busy and not confirmed and selection.get() not in profiles:
+                # Never carry a typed credential to a newly edited destination.
+                token.set('')
+                address = valid_address()
+                if address is None:
+                    error('请填写有效的 HTTPS 地址，不含路径或账号信息。')
+                else:
+                    message(github_hint if provider.get().lower() == 'github' and address == GITHUB_ORIGIN else token_hint)
+            update_controls()
+
+        def add_another():
+            nonlocal confirmed
+            if busy or not confirmed:
+                return
+            confirmed = False
+            selection.set(new_account)
+            provider.set(platforms['github'])
+            choose_provider()
+            render_mode()
 
         def choose_profile(event=None):
-            if busy:
+            if busy or confirmed:
                 return
             account = profiles.get(selection.get())
             token.set('')
             if account:
-                provider.set(account['provider'])
+                provider.set(platforms[account['provider']])
                 server.set(account['origin'])
                 if account.get('credential_source') == 'plugin-importer-gogs':
-                    status.set('该共享 Gogs 密码由插件导入器登录窗管理。')
+                    message('该共享 Gogs 密码由插件导入器登录窗管理。')
                 else:
-                    status.set('将验证并更新该账号的令牌。')
+                    message('将验证并更新该账号的令牌。')
             else:
-                status.set(github_hint if provider.get() == 'github' else token_hint)
+                choose_provider()
+                return
             update_controls()
 
         def choose_provider(event=None):
-            if busy:
+            if busy or confirmed or selection.get() in profiles:
                 return
             token.set('')
-            github = provider.get() == 'github'
+            github = provider.get().lower() == 'github'
             server.set(GITHUB_ORIGIN if github else '')
-            status.set(github_hint if github else token_hint)
+            message(github_hint if github else token_hint)
             update_controls()
 
         def start(method='token'):
             nonlocal busy
-            if busy:
+            if busy or confirmed:
                 return
             account = profiles.get(selection.get())
             if account and account.get('credential_source') == 'plugin-importer-gogs':
                 return
             expected = account['login'] if account else None
             if method != 'token':
-                if provider.get() != 'github' or server.get().rstrip('/') != GITHUB_ORIGIN:
+                if provider.get().lower() != 'github' or valid_address() != GITHUB_ORIGIN:
                     return
                 if method == 'browser':
                     operation = lambda commit: github_browser_login(home, attempt.cancelled, expected, commit=commit)
                 else:
+                    if not cli_available:
+                        error(LOCAL_CHECK_ERRORS['GH_NOT_AVAILABLE'])
+                        return
                     operation = lambda commit: reuse_github_cli_login(home, expected, select=False, commit=commit)
             else:
-                p, s, t = provider.get(), server.get(), token.get()
-                if not s or not t:
-                    status.set('请填写 HTTPS 地址及个人访问令牌。')
+                p, s, t = provider.get().lower(), server.get(), token.get()
+                if not valid_address() or not valid_token():
+                    error('请填写有效的 HTTPS 地址及个人访问令牌。')
                     return
                 operation = lambda commit: save_login(home, p, s, t, expected, select=False, commit=commit)
             if attempt.begin(operation, wait_on_cancel=method == 'browser'):
                 busy = True
-                status.set('正在请求打开 GitHub 授权页面，请留意默认浏览器…'
-                           if method == 'browser' else '正在验证账号，请稍候…')
+                message('正在请求打开 GitHub 授权页面，请留意默认浏览器…'
+                        if method == 'browser' else '正在验证账号，请稍候…')
                 update_controls()
 
         def finish(state, code=None):
@@ -492,7 +605,7 @@ def gui(home, *, root_factory=None, on_state=None):
             if attempt.cancel():
                 finish('completed' if saved_any else 'cancelled')
             elif close_timeout is None:
-                status.set('正在完成加密写入，请稍候…')
+                message('正在完成加密写入，请稍候…')
                 close_button.configure(state='disabled')
                 close_timeout = root.after(5000, lambda: finish('failed', 'COMMIT_OUTCOME_UNKNOWN'))
 
@@ -503,16 +616,17 @@ def gui(home, *, root_factory=None, on_state=None):
                 finish('failed', 'COMMIT_OUTCOME_UNKNOWN')
 
         def drain():
-            nonlocal poll_id, close_timeout, busy, saved_any
+            nonlocal poll_id, close_timeout, busy, saved_any, confirmed
             poll_id = None
             messages = {
                 'AUTH_FAILED': '请检查 HTTPS 地址和令牌格式。',
-                'AUTHENTICATION_REJECTED': '账号身份验证失败，请核对 GitHub 所选账号或访问令牌后重试。',
-                'AUTHENTICATION_CHECK_UNAVAILABLE': '暂时无法验证，请检查网络、权限或本机 GitHub CLI，再重试。',
+                'AUTHENTICATION_REJECTED': '平台未接受当前登录，请核对所选账号或访问令牌后重试。',
+                'AUTHENTICATION_CHECK_UNAVAILABLE': '暂时无法验证账号，请稍后重试。已保存的账号不受影响。',
                 'CREDENTIAL_SAVE_FAILED': '加密保存失败，原有账号已保留，请重试。',
-                'GITHUB_BROWSER_UNAVAILABLE': '找不到 Git Credential Manager，可使用令牌或现有 GitHub CLI 登录。',
+                'GITHUB_BROWSER_UNAVAILABLE': '找不到 Git Credential Manager，请使用个人访问令牌。',
                 GCM_ERROR: 'GitHub 浏览器授权或凭据交接失败，请检查浏览器中的授权结果后重试。',
                 'GITHUB_BROWSER_TIMEOUT': '等待 GitHub 浏览器授权超时，原有账号已保留，可重新打开授权页面。',
+                **LOCAL_CHECK_ERRORS,
             }
             while True:
                 try:
@@ -520,22 +634,31 @@ def gui(home, *, root_factory=None, on_state=None):
                 except queue.Empty:
                     break
                 if event == 'saving':
-                    status.set('账号验证成功，正在加密写入…')
+                    message('账号验证成功，正在加密写入…')
                 elif event == 'saved':
                     saved_any = True
                     token.set('')
                     if close_timeout is not None:
                         finish('completed')
                         return
-                    key = f"{value['provider']} · {value['login']} · {value['origin']}"
+                    key = profile_name(value)
                     profiles[key] = value
                     profile.configure(values=[new_account, *profiles])
-                    selection.set(new_account)
+                    selection.set(key)
+                    provider.set(platforms[value['provider']])
+                    server.set(value['origin'])
+                    platform = platforms[value['provider']]
+                    for widget, text_value in zip(saved_fields, (value['login'], platform, value['origin'])):
+                        widget.configure(text=text_value)
+                    confirmed = True
                     busy = False
                     attempt.ready_for_next()
-                    status.set(f"账号 {value['login']} 已验证并保存，可继续添加或完成。")
-                    close_button.configure(text='完成')
-                    update_controls()
+                    message(f"账号 {value['login']} 已验证并保存。", '#166534')
+                    render_mode()
+                    if on_state:
+                        # Clear any previous failed attempt. Only closing the
+                        # window may publish a terminal interaction receipt.
+                        on_state({'state': 'shown', 'configured': False})
                 elif event == 'error':
                     if value == 'COMMIT_OUTCOME_UNKNOWN':
                         finish('failed', value)
@@ -545,32 +668,42 @@ def gui(home, *, root_factory=None, on_state=None):
                         close_timeout = None
                         finish('completed' if saved_any else 'cancelled')
                         return
-                    status.set(messages[value])
-                    if value == 'AUTHENTICATION_REJECTED':
+                    error(messages[value])
+                    if value in ('AUTHENTICATION_REJECTED', 'ACCOUNT_IDENTITY_MISMATCH'):
                         token.set('')
                     busy = False
                     update_controls()
                     if on_state:
-                        on_state({'state': 'shown', 'configured': False, 'error_code': value})
+                        code = ('AUTHENTICATION_REJECTED' if value == 'ACCOUNT_IDENTITY_MISMATCH'
+                                else 'AUTHENTICATION_CHECK_UNAVAILABLE' if value in LOCAL_CHECK_ERRORS else value)
+                        on_state({'state': 'shown', 'configured': False, 'error_code': code})
             poll_id = root.after(50, drain)
 
         save_button = ttk.Button(buttons, text='验证并保存', command=start)
         browser_button = ttk.Button(buttons, text='在浏览器授权 GitHub', command=lambda: start('browser'))
         gh_button = ttk.Button(buttons, text='复用 GitHub CLI 登录', command=lambda: start('cli'))
         close_button = ttk.Button(buttons, text='取消', command=close)
-        browser_button.pack(side='left', padx=(0, 8))
-        save_button.pack(side='left', padx=(0, 8))
-        gh_button.pack(side='left')
-        close_button.pack(side='right')
+        add_button = ttk.Button(buttons, text='继续添加账号', command=add_another)
+        # Let Tk measure the actual font/DPI before the cooperative host shows
+        # its frame. A fixed width used to clip the last actions at high DPI.
+        buttons.columnconfigure(0, weight=1)
+        buttons.columnconfigure(1, weight=1)
+        browser_button.grid(row=0, column=0, columnspan=1 if cli_available else 2, sticky='ew',
+                            padx=(0, 6 if cli_available else 0), pady=(0, 8))
+        gh_button.grid(row=0, column=1, sticky='ew', padx=(6, 0), pady=(0, 8))
+        save_button.grid(row=1, column=0, sticky='ew', padx=(0, 6))
+        add_button.grid(row=1, column=0, sticky='ew', padx=(0, 6))
+        close_button.grid(row=1, column=1, sticky='ew', padx=(6, 0))
         profile.bind('<<ComboboxSelected>>', choose_profile)
         provider_box.bind('<<ComboboxSelected>>', choose_provider)
-        server_box.bind('<KeyRelease>', lambda event: update_controls())
-        root.bind('<Return>', lambda event: start())
+        server.trace_add('write', address_changed)
+        token.trace_add('write', update_controls)
+        token_box.bind('<Return>', lambda event: start() if valid_token() else None)
         root.bind('<Escape>', close)
         root.protocol('WM_DELETE_WINDOW', close)
-        root.minsize(490, 320)
+        root.minsize(line_width + 40, 340)
         root.report_callback_exception = callback_error
-        update_controls()
+        render_mode()
         if on_state:
             root.after(0, lambda: on_state({'state': 'shown', 'configured': False}))
         poll_id = root.after(50, drain)

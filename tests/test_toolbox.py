@@ -17,6 +17,11 @@ import urllib.error
 import urllib.request
 import zipfile
 
+if __package__:
+    from ._fixture_env import fixture_env
+else:
+    from _fixture_env import fixture_env
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins/toolbox-manager"))
 from toolbox.catalog import Catalog, validate_market_source
@@ -28,7 +33,15 @@ from toolbox.storage import ToolboxError, atomic_json, download, inside, read_js
 
 def copy_test_repository(destination):
     """Add the removed demo only to the disposable integration-test catalog."""
-    shutil.copytree(ROOT, destination, ignore=shutil.ignore_patterns(".git", "__pycache__", "dist"))
+    # A checkout can contain unrelated, private or locked working directories.
+    # Copy only release inputs, without walking any other root directory.
+    destination.mkdir()
+    ignore = shutil.ignore_patterns(".git", "__pycache__", ".pytest_cache", "dist")
+    for name in (".agents", ".github", "catalog", "docs", "plugins", "services", "schemas", "tests"):
+        shutil.copytree(ROOT / name, destination / name, ignore=ignore)
+    for name in ("main.py", "README.md", "LICENSE", "SECURITY.md", "CONTRIBUTING.md",
+                 ".gitignore", ".gitattributes", "AGENTS.md"):
+        shutil.copy2(ROOT / name, destination / name)
     fixture = read_json(destination / "tests/fixtures/echo-catalog.json")
     catalog_path = destination / "catalog/catalog.json"
     catalog = read_json(catalog_path)
@@ -44,9 +57,7 @@ class ToolboxTests(unittest.TestCase):
         self.base = Path(self.temporary.name)
         self.repo, self.home = self.base / "source", self.base / "app-data"
         self.codex_home = self.base / "codex-home"
-        environment = patch.dict(os.environ, {"CODEX_HOME": str(self.codex_home)})
-        environment.start()
-        self.addCleanup(environment.stop)
+        self.enterContext(fixture_env({"CODEX_HOME": str(self.codex_home)}))
         copy_test_repository(self.repo)
         self.manager = Manager(self.repo, self.home)
         refresh = patch.object(Manager, "_refresh_market_source", return_value="a" * 40)
@@ -746,7 +757,7 @@ class NativeCodexTests(unittest.TestCase):
             real_which = shutil.which
             def which(command):
                 return executable if command == "codex" else real_which(command)
-            with patch.dict(os.environ, {"CODEX_HOME": str(base / "codex-config")}), patch("toolbox.manager.shutil.which", side_effect=which):
+            with fixture_env({"CODEX_HOME": str(base / "codex-config")}), patch("toolbox.manager.shutil.which", side_effect=which):
                 grill = manager.install("grill-me", register=True)
                 self.assertEqual(grill["registration"]["status"], "registered", grill)
                 cached = manager._codex(["plugin", "add", f"grill-me@{MARKET}", "--json"])

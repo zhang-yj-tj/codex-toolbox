@@ -1,6 +1,7 @@
 """Build a bounded source-only export; never copy Git history or live databases."""
+from collections import deque
 from pathlib import Path
-import hashlib,json,os,re,sqlite3
+import hashlib,io,json,os,re,sqlite3,tokenize
 from .remote import git
 from .state import atomic,digest
 from .ci_policy import MANUAL_ONLY,inspect_workflows,workflow_path,private_named_workflow,Unsupported
@@ -21,6 +22,34 @@ ASSIGN=re.compile(r'''(?ix)["']?\b((?:[a-z0-9]+[_-])?(?:password|passwd|pwd|api[
 ENV_ASSIGN=re.compile(r'(?im)^\s*([A-Z0-9_]*(?:PASSWORD|PASSWD|API_KEY|TOKEN|CLIENT_SECRET|SECRET_KEY|USERNAME|DB_USER)[A-Z0-9_]*)\s*=\s*([A-Za-z0-9_@.!/+:-]+)\s*(?:#.*)?$')
 NUMERIC_SECRET=re.compile(r'''(?ix)["']?\b(?:password|passwd|pwd|api[_-]?key|(?:access[_-])?token)\b["']?\s*[:=]\s*\d+''')
 
+FIELD_METHODS={'startswith','endswith','removeprefix','removesuffix','partition','rpartition','split','rsplit'}
+FIELD_LITERAL=re.compile(r'''(?:[bBrR]{0,2})(["'])[\w-]+[:=]\1''')
+
+def python_field_delimiters(text):
+    """Locate standalone protocol markers used as the first method argument.
+
+    Never exempt an entire line, quoted configuration, comment, interpolated
+    value, or concatenation. Ambiguous input keeps the stricter scan.
+    """
+    # Keep tokenizer row numbers aligned with findings() and audit() below.
+    if re.search(r'\r(?!\n)|[\v\f\x1c-\x1e\x85\u2028\u2029]',text):return {}
+    positions={};recent=deque(maxlen=3);pending=None
+    try:
+        for token in tokenize.generate_tokens(io.StringIO(text).readline):
+            if token.type==tokenize.ERRORTOKEN:return {}
+            if token.type in (tokenize.NL,tokenize.COMMENT):continue
+            if pending and token.string in (')',','):
+                row,col=pending
+                positions.setdefault(row,[]).append(col)
+            pending=None
+            if (token.type==tokenize.STRING and len(recent)==3 and recent[0]=='.'
+                    and recent[1] in FIELD_METHODS and recent[2]=='(' and FIELD_LITERAL.fullmatch(token.string)):
+                pending=(token.end[0],token.end[1]-2)
+            recent.append(token.string)
+    except (tokenize.TokenError,SyntaxError,UnicodeError):
+        return {}
+    return positions
+
 def safe(root,relative):
     root=Path(root).resolve()
     if not isinstance(relative,str) or not relative or Path(relative).is_absolute() or '..' in Path(relative).parts or '\\' in relative:raise ValueError('Use a relative project path')
@@ -34,10 +63,19 @@ def safe(root,relative):
 
 def findings(text,path,known_secrets=()):
     result=[]
+    fields={}
+    if Path(path).suffix.lower() in ('.py','.pyi') and ASSIGN.search(text):
+        fields=python_field_delimiters(text)
     for number,line in enumerate(text.splitlines(),1):
         kinds=[kind for kind,pattern in PATTERNS if pattern.search(line)]
         if NUMERIC_SECRET.search(line):kinds.append('numeric-credential')
-        for match in ASSIGN.finditer(line):
+        assignment_line=line
+        if number in fields:
+            chars=list(line)
+            for position in fields[number]:
+                if position<len(chars) and chars[position] in ':=':chars[position]='_'
+            assignment_line=''.join(chars)
+        for match in ASSIGN.finditer(assignment_line):
             if not PLACEHOLDER.fullmatch(match[2]):kinds.append('literal-'+match[1].lower())
         for match in ENV_ASSIGN.finditer(line):
             if match[2] not in ('None','null','true','false','True','False') and not PLACEHOLDER.fullmatch(match[2].strip().strip('"\'')):kinds.append('environment-credential')

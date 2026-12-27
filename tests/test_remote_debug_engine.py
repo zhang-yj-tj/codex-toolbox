@@ -17,6 +17,11 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+if __package__:
+    from ._fixture_env import fixture_env
+else:
+    from _fixture_env import fixture_env
+
 PLUGIN = Path(__file__).resolve().parents[1] / 'plugins/lhomedesk-debug'
 sys.path.insert(0, str(PLUGIN))
 spec = importlib.util.spec_from_file_location('lhomedesk_debug_test_entry', PLUGIN / 'main.py')
@@ -27,7 +32,7 @@ from remotedebug.activation import (ActivationError, ActivationManager, DEFAULT_
 from remotedebug.approval import ApprovalError, ApprovalManager, IDLE_SECONDS
 from remotedebug.activity import ActivityEvent, ActivityError
 from remotedebug.state import StateError
-from remotedebug import runtime
+from remotedebug import activity, runtime
 from test_remote_debug_activation import encoded, fixture as activation_fixture, URL as ACTIVATION_URL
 
 SIGNAL = 'wss://debug.example.test/signal'
@@ -154,6 +159,51 @@ class EngineTests(unittest.TestCase):
     def connect(self, request='request1', mode='ssh', thread=THREAD, target=TARGET, approval=None, cancelled=None):
         return self.call('connect', {'target': target, 'mode': mode, 'request_id': request}, thread,
                          approval, cancelled)['session']
+
+    def test_diagnostic_checks_metadata_without_activating_or_disclosing_identity(self):
+        check = {'check_connection_context': True}
+        self.assertNotIn('connection_context', self.call('health'))
+        self.assertFalse(self.source.queues)
+        self.assertEqual(self.call('health', check, thread=None)['connection_context']['activity'], 'NO_THREAD_ID')
+        response = self.call('health', check)
+        self.assertEqual(response['connection_context'],
+                         {'host_thread': True, 'form_elicitation': False, 'activity': 'verified'})
+        self.assertNotIn(THREAD, repr(response))
+        self.assertFalse(self.approvals._threads)
+        self.source.invalid.add(THREAD)
+        self.assertEqual(self.call('health', check)['connection_context']['activity'], 'NO_ACTIVITY_SOURCE')
+        for invalid in ({'check_connection_context': 1}, {'threadId': THREAD}, {'form_elicitation': True}):
+            with self.assertRaisesRegex(entry.DebugError, 'INVALID_ARGUMENTS'):
+                self.call('health', invalid)
+        self.assertFalse(self.bridge.calls or self.worker.calls or self.prompts or self.approvals._grants)
+
+    def test_diagnostic_does_not_renew_a_grant_or_trigger_another_prompt(self):
+        ident = self.connect()
+        grant = self.engine.connections[ident]['grant']
+        self.source.advance(IDLE_SECONDS - 1)
+        independent = SimpleNamespace(poll=lambda: [ActivityEvent(self.source.wall, 2)])
+        with patch.object(self.approvals, '_reader_factory', return_value=independent):
+            self.call('health', {'check_connection_context': True})
+        self.source.advance(2)
+        self.assertFalse(self.approvals.valid(grant))
+        self.assertEqual(len(self.prompts), 1)
+
+    def test_native_package_uses_own_home_when_filtered_and_rejects_conflicts(self):
+        home = Path(self.tmp.name).resolve() / 'fixture'
+        root = home / 'plugins/cache/codex-toolbox/lhomedesk-debug' / entry.VERSION
+        (root / 'remotedebug').mkdir(parents=True)
+        manifest = root / 'plugin.json'
+        manifest.write_text(json.dumps({'name': 'lhomedesk-debug', 'version': entry.VERSION}), encoding='utf-8')
+        with patch.object(activity, '__file__', str(root / 'remotedebug/activity.py')):
+            with fixture_env({'CODEX_HOME': ''}):
+                self.assertEqual(activity.ActivityReader(None, THREAD).home, home)
+            with fixture_env({'CODEX_HOME': str(home.parent)}):
+                with self.assertRaises(ActivityError):
+                    activity.ActivityReader(None, THREAD)
+            manifest.write_text('{}', encoding='utf-8')
+            with fixture_env({'CODEX_HOME': str(home)}):
+                with self.assertRaises(ActivityError):
+                    activity.ActivityReader(None, THREAD)
 
     def test_explicit_approval_required_prior_to_first_connection(self):
         with self.assertRaises(ApprovalError) as denied:
@@ -654,6 +704,14 @@ class StdioTests(unittest.TestCase):
         self.reply(nonce2, 'decline', False)
         self.assertFalse(self.result(3)['granted'])
 
+    def test_health_reports_negotiated_form_capability_without_requesting_approval(self):
+        for methods, supported in (({}, True), ({'form': {}}, True), ({'url': {}}, False), ({'form': None}, False)):
+            self.initialize({'elicitation': methods})
+            with patch.object(self.engine, 'dispatch', return_value={'connection_context': {}}):
+                self.req(2, 'tools/call', {'name': 'health', 'arguments': {'check_connection_context': True}})
+                self.assertIs(self.result(2)['connection_context']['form_elicitation'], supported)
+        self.assertFalse(self.engine.approvals)
+
     def test_missing_form_elicitation_fails_closed(self):
         self.initialize({'elicitation': {'url': {}}})
         self.req(2, 'tools/call', {'name': 'connect'})
@@ -821,7 +879,7 @@ class RuntimeTests(unittest.TestCase):
         process = FakeProcess(respond=True)
         worker = runtime.BrowserWorker(self.home, {'node_path': 'fixture-node'})
         original_parent = dict(os.environ)
-        with patch.dict(os.environ, injected), \
+        with fixture_env(injected), \
                 patch.object(runtime, 'prepare_playwright', return_value=self.home), \
                 patch.object(runtime, 'locate_browser', return_value='fixture-browser'), \
                 patch.object(runtime.subprocess, 'Popen', return_value=process) as spawn, \

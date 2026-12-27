@@ -1,4 +1,22 @@
-# windows-cowork 0.2.5 受限环境的会话恢复说明（Issue #32）
+# windows-cowork 0.2.6 后台浏览器、截图和会话恢复
+
+## 在独立 Edge 或 Chrome 窗口中点击
+
+网页操作优先使用隔离浏览器。需要在当前 Windows 桌面保留独立任务栏窗口时，可以通过持续连接的 stdio MCP 操作本次新建的网页。使用临时浏览器配置，未登录，不连接个人浏览器、外部调试端口或其他聊天的窗口。一般桌面功能不依赖 Node。
+
+1. 准备 `shared` 会话。将标准安装位置的 `msedge.exe` 或 `chrome.exe` 绝对路径和 `browser_url` 传给 `launch_app`。仅支持 HTTP(S)，不带账号、密码、自定义启动参数或工作目录。每次写入使用稳定的 `request_id`。
+2. 核对启动回执的 `page_ready`、`pid` 和干扰标志，再用 `list_windows` 找到这个进程的唯一目标，检查标题和任务栏资格。用 `claim_window` 取得租约。窗口在导航前已经绑定会话，释放租约不会把操作权交给其他聊天。
+3. `inspect_window` 使用默认的 `auto` 或显式的 `browser`。对最新检查中允许 `invoke` 的按钮或同窗链接调用 `control`。每次有效点击后重新检查页面和业务状态。旧快照、被替换的元素、链接或表单目标变化、前台和最小化窗口均不能继续点击。标题变化时先检查操作结果，用原会话重新核对进程和窗口再认领。
+4. `screenshot` 返回 `source=browser_viewport` 的网页可见区域 PNG，不包括浏览器工具栏、扩展弹窗或 Windows 对话框。实际查看画面后再判断结果。原有非受管窗口仍走原生截图与质量检查。
+5. 保存所需结果后，向已获准关闭的任务窗口发 `close_window`，读回已关闭，再释放租约和结束会话。仅释放租约或调用 `close_session` 不会替你关闭浏览器。临时浏览器及其页面连接随 stdio 服务退出而结束，不能用于存放未保存工作。
+
+浏览器路径需要本机 Node.js 20+（可用 `ISOLATED_BROWSER_NODE` 指定本地绝对路径）和同一工具库中隔离浏览器随附的 Playwright Core 1.66.0。读取已核验摘要的本地归档，无需联网安装。缺失时按返回的错误检查依赖。普通共享窗口的纯 UIA 写入仍受限制。个人浏览器、系统权限页面、跨窗口跳转和下载不属于此接口的操作范围。
+
+## 原生窗口的诊断
+
+只读检查在固定的 DPI 缩放模式下比较鼠标位置。出现 `possible_interference` 或 `desktop_changed` 时，检查停止，原窗口租约拒绝后续截图和操作。释放租约，不要自动重试。彩色边框包围的单色画面会提示内容无法核实。
+
+首次构建在独立临时目录内编译。较深的运行目录会使用短缓存名，校验仍采用完整摘要。若仍无法为 .NET 启动预留足够路径长度，会在创建进程前返回 `HELPER_PATH_TOO_LONG`。
 
 `health` 成功后，宿主文件沙箱仍可能禁止共享 broker 持久目录的必要写入。旧版 0.2.3 的同进程 `Engine.prepare_session()` 可能抛出 `sqlite3.OperationalError: attempt to write a readonly database`，stdio 可能只返回 `WINDOWS_COWORK_INTERNAL_ERROR`。0.2.4 起的结构化诊断见下文。健康检查不能确认实际运行身份拥有 broker 的必要访问权或 DPAPI 能力。
 
@@ -6,7 +24,7 @@
 
 `new_session` 中的 `DPAPI_UNAVAILABLE` 属于另一阶段。此时 `prepare_session` 可能已生成票据；单独核对本次事务是否回滚、是否已有 session 或窗口。确认无 session/窗口且失败事务已回滚，才可在宿主批准的原 Windows 用户上下文中新建独立会话，保留原失败记录和旧票据的既有有效期。票据绑定原进程，不能跨进程传入，未知结果也不能通过新票据重发。DPAPI 不可用时禁止明文替代或绕过系统保护。授权恢复路径详见 [同一插件入口回退](skills/control-windows/references/installed-entry.md)。
 
-本版仅补充运行说明。历史 0.2.3 真实观察已记录只读错误、宿主批准原上下文后正常创建及完成后台测试，以及必要目录权限恢复后另遇 DPAPI 失败的两阶段证据。当前文档改动没有执行新的生产会话、改变身份或数据库权限。实际运行仍依赖宿主的正规授权和当前账号的 DPAPI 支持。
+0.2.5 的运行说明记录了历史 0.2.3 的只读错误、原账户创建会话和后台测试，以及目录权限恢复后另遇 DPAPI 失败的两阶段证据。实际运行仍依赖宿主的正规授权和当前账号的 DPAPI 支持。
 
 # windows-cowork 0.2.4 会话票据错误诊断（Issue #32）
 

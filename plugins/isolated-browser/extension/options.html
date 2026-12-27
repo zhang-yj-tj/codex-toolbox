@@ -1,4 +1,13 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>本地登录同步</title><style>
 body{font:16px/1.65 system-ui;background:#f5f7fb;color:#182334;max-width:720px;margin:48px auto;padding:24px}main{background:white;padding:32px;border-radius:16px}h1{margin:0 0 16px;font-size:25px}button{padding:10px 18px;margin:8px 8px 8px 0;border:0;border-radius:8px;background:#175cd3;color:white;cursor:pointer}button:disabled{opacity:.5}#pause{background:#526174}#status{white-space:pre-wrap;background:#f5f7fb;border-radius:8px;padding:16px}small{color:#536174}
-</style></head><body><main><h1>当前浏览器配置 · 登录同步</h1><p>在隔离浏览器的 Codex 对话中选择并准备当前浏览器后，本扩展将自动连接。安装即可使用，无需填写连接资料。</p><p id="status" role="status">正在检查连接和同步状态…</p><button id="sync">立即同步</button><button id="pause">停用扩展同步</button><small><p>同步使用当前浏览器配置的官方 Cookie 接口，经加密传给本机隔离浏览器。同步的变化会保留在隔离会话中。站点仍可能因会话过期、验证码或设备绑定要求重新认证。</p></small></main><script src="options.js"></script></body></html>
+body{min-width:340px}button{font:inherit;font-size:14px}button:focus-visible{outline:3px solid #9ec5ff;outline-offset:2px}
+#status{overflow-wrap:anywhere}small{display:block;margin-top:12px}
+@media(max-width:540px){body{margin:0;padding:0;font-size:14px}main{padding:18px;border-radius:0}h1{font-size:19px;margin:0}#status{padding:12px;margin:12px 0}button{padding:9px 13px}}
+</style></head><body><main>
+<h1>当前浏览器配置 · 登录同步</h1>
+<p id="status" role="status" aria-live="polite">正在检查连接和同步状态…</p>
+<button id="sync" type="button" disabled>立即同步</button>
+<button id="pause" type="button" disabled>停用扩展同步</button>
+<small>扩展通过浏览器的 Cookie 接口读取当前配置，经加密传给本机隔离浏览器。同步成功后，网站仍可能要求登录。</small>
+</main><script src="options.js"></script></body></html>

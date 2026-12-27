@@ -57,14 +57,32 @@ def observation():
     return result[0]
 
 
+def read_cursor(u):
+    # The bundled UIA provider enables per-monitor DPI awareness at import.
+    # Use the same coordinate space for both samples on our observer thread.
+    point=w.POINT()
+    try:
+        change=u.SetThreadDpiAwarenessContext
+    except AttributeError:
+        raise ValueError('INPUT_OBSERVATION_UNAVAILABLE') from None
+    change.argtypes=[ctypes.c_void_p];change.restype=ctypes.c_void_p
+    previous=change(-3)  # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE
+    if not previous:raise ValueError('INPUT_OBSERVATION_UNAVAILABLE')
+    try:
+        if not u.GetCursorPos(ctypes.byref(point)):raise ValueError('INPUT_OBSERVATION_UNAVAILABLE')
+        return point.x,point.y
+    finally:
+        if not change(previous):raise ValueError('INPUT_OBSERVATION_UNAVAILABLE')
+
+
 def observe_current():
     u=ctypes.WinDLL('user32');u.GetForegroundWindow.restype=w.HWND
-    class Point(ctypes.Structure):_fields_=[('x',w.LONG),('y',w.LONG)]
     class Input(ctypes.Structure):_fields_=[('size',w.UINT),('tick',w.DWORD)]
-    point=Point();value=Input(ctypes.sizeof(Input),0)
-    u.GetCursorPos(ctypes.byref(point));u.GetLastInputInfo(ctypes.byref(value))
+    cursor=read_cursor(u);value=Input(ctypes.sizeof(Input),0)
+    if not u.GetLastInputInfo(ctypes.byref(value)):
+        raise ValueError('INPUT_OBSERVATION_UNAVAILABLE')
     from cowork.backend import Desktops
-    return {'foreground':u.GetForegroundWindow(),'cursor':(point.x,point.y),'input':value.tick,'desktop':Desktops().input()}
+    return {'foreground':u.GetForegroundWindow(),'cursor':cursor,'input':value.tick,'desktop':Desktops().input()}
 
 
 def main(args):
@@ -175,14 +193,23 @@ def main(args):
 
 if __name__=='__main__':
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-    args={};before=observation()
+    args={};before=None
     try:
+        before=observation()
         args=json.loads(sys.stdin.buffer.read(1000001));data=main(args)
         answer={'ok':True,'data':data}
     except Exception as error:
         code=str(error) if isinstance(error,ValueError) else 'WINDOWS_MCP_UIA_PROVIDER_ERROR'
         if not code.isupper() or len(code)>100:code='WINDOWS_MCP_UIA_PROVIDER_ERROR'
         answer={'ok':False,'error':code,'mutation_may_have_run':bool(args.get('_may_have_run'))}
-    after=observation();activity=after['input']!=before['input'];focus=after['foreground']!=before['foreground'];cursor=after['cursor']!=before['cursor']
-    answer.update(desktop_changed=after['desktop']!=before['desktop'],foreground_changed=focus,cursor_changed=cursor,input_activity_observed=activity,possible_interference=(focus or cursor) and not activity)
+    try:
+        after=observation() if before else None
+    except (ValueError,OSError):
+        after=None
+    if after is None:
+        answer.update(possible_interference=True,desktop_changed=False,foreground_changed=False,
+                      cursor_changed=False,input_activity_observed=False)
+    else:
+        activity=after['input']!=before['input'];focus=after['foreground']!=before['foreground'];cursor=after['cursor']!=before['cursor']
+        answer.update(desktop_changed=after['desktop']!=before['desktop'],foreground_changed=focus,cursor_changed=cursor,input_activity_observed=activity,possible_interference=(focus or cursor) and not activity)
     print(json.dumps(answer,ensure_ascii=True))

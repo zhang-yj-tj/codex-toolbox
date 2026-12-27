@@ -1,4 +1,25 @@
 {
+  "candidate_0_1_5": {
+    "scope": "Local source only. The remaining top-level results describe 0.1.4.",
+    "version": "0.1.5",
+    "native_app_server": "codex-cli 0.180.0-alpha.5",
+    "fixture": "Disposable CODEX_HOME, local test Git marketplace, persistent test thread and loopback response provider.",
+    "same_thread_missing_reproduced": true,
+    "tools_after_repair": 9,
+    "next_turn_connect_exposed": true,
+    "health_verified_host_thread_form_and_activity": true,
+    "isolated_approval_test": {
+      "scope": "Real host protocol and approval code with synthetic controller, activation and blocked device worker.",
+      "default_allow": false,
+      "decline": "APPROVAL_DENIED",
+      "cancel": "APPROVAL_DENIED",
+      "timeout_seconds": 120,
+      "timeout": "APPROVAL_DENIED",
+      "device_calls": 0
+    },
+    "user_desktop_form_verified": false,
+    "real_remote_connection_attempted": false
+  },
   "status": "validated-for-experimental-marketplace",
   "version": "0.1.4",
   "full_repository_suite": {

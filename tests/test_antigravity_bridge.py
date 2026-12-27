@@ -13,6 +13,11 @@ import threading
 import time
 import unittest
 
+if __package__:
+    from ._fixture_env import fixture_env
+else:
+    from _fixture_env import fixture_env
+
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / 'plugins/antigravity-bridge'
 sys.path.insert(0, str(PLUGIN))
@@ -442,6 +447,61 @@ else:
                 self.assertEqual(receipt.read_bytes(), before)
                 self.assertEqual(self.fake.models, models)
                 self.assertEqual(set(self.engine.task(ident)['launch_receipts']), {digest('A'), digest('B')})
+
+    def test_auth_timeout_is_not_a_model_timeout(self):
+        runner = Runner(['synthetic-cli'])
+        for error in (ValueError('TURN_TIMEOUT: synthetic'), ValueError('IDLE_TIMEOUT: synthetic'),
+                      subprocess.TimeoutExpired(['login', '--status'], 15)):
+            with self.subTest(kind=type(error).__name__), patch.object(runner, 'run', side_effect=error):
+                result = runner.auth()
+                self.assertIsNone(result['signed_in'])
+                self.assertFalse(result['state_known'])
+                self.assertEqual(result['phase'], 'account_status')
+                self.assertEqual(result['error_code'], 'AUTH_STATUS_TIMEOUT')
+                self.assertNotIn('TURN_TIMEOUT', json.dumps(result))
+        with patch.object(runner, 'run', side_effect=ValueError('AGY_NOT_FOUND: missing')):
+            with self.assertRaisesRegex(ValueError, 'AGY_NOT_FOUND'):
+                runner.auth()
+
+    def test_auth_timeout_durable_readback_then_retry_only_once(self):
+        ident = self.create()['task_id']
+        unknown = {'signed_in': None, 'state_known': False, 'error_code': 'AUTH_STATUS_TIMEOUT'}
+        with patch.object(self.fake, 'auth', return_value=unknown):
+            pending = self.start(ident)
+        self.assertEqual((pending['state'], pending['turn']), ('prepared', 0))
+        self.assertEqual(self.fake.models, 0)
+        read = Engine(self.engine.home, self.fake).status(ident)
+        self.assertEqual(pending['launch_preflight'], read['launch_preflight'])
+        self.assertFalse(read['launch_preflight']['task_started'])
+        self.assertFalse(read['launch_preflight']['queued'])
+        self.assertNotIn('pending_launch_digest', read)
+        self.assertNotIn('launch_receipts', self.engine.task(ident))
+        with self.assertRaisesRegex(ValueError, 'REQUEST_CONFLICT'):
+            self.start(ident, feedback='different')
+        queued = self.start(ident)
+        self.assertNotIn('launch_preflight', queued)
+        self.assertEqual(queued['turn'], 1)
+        self.assertEqual(self.engine.run(ident)['state'], 'completed')
+        self.assertEqual(self.start(ident)['turn'], 1)
+        self.assertEqual(self.fake.models, 1)
+
+    def test_preflight_cancellation_and_inline_review_do_not_restart(self):
+        ident = self.create()['task_id']
+        self.start(ident)
+        self.engine.run(ident)
+        args = dict(request_id='second', assessment='unchanged', observation='Checked output')
+        with patch.object(self.fake, 'auth', return_value={'signed_in': None, 'state_known': False}):
+            for _ in range(2):
+                outcome = self.start(ident, **args)
+                self.assertEqual((outcome['turn'],outcome['no_progress']), (1, 1))
+        self.assertEqual(self.start(ident, **args)['turn'], 2)
+        self.assertEqual(self.fake.models, 1)
+        other = self.create(request_id='other', original_request='another review')['task_id']
+        with patch.object(self.fake, 'auth', return_value={'signed_in': None}):
+            self.start(other)
+        self.assertFalse(self.engine.cancel(other)['launch_preflight']['retry_same_request'])
+        with self.assertRaisesRegex(ValueError, 'TASK_HALTED'):
+            self.start(other)
 
     def test_launch_preflight_does_not_record_unexecuted_request(self):
         task = self.create()
@@ -1322,7 +1382,7 @@ time.sleep(10)
         script = self.base / 'cli.py'
         script.write_text('import json,os\nprint(json.dumps({"command":{"data":{"groups":[{"name":"Gemini","buckets":[{"remaining_fraction":0.29}]}]}},"env_leaked": "OPENAI_API_KEY" in os.environ}))\n')
         runner = Runner([sys.executable, str(script)])
-        with patch.dict(os.environ, {'OPENAI_API_KEY': 'synthetic-never-forward'}):
+        with fixture_env({'OPENAI_API_KEY': 'synthetic-never-forward'}):
             raw = runner.data([])
         self.assertFalse(raw['env_leaked'])
         self.assertEqual(runner.quota()['buckets'][0]['remaining_percent'], 29)

@@ -1,3 +1,11 @@
+# lhomedesk-debug 0.1.5  当前聊天检查
+
+针对 #51 核对插件与 MCP 清单、两份 Skill 及隐式选择策略、stdio 协商、health、activity、approval、connect 和设备工作进程。原有九个工具保持不变。只读诊断复用同一活动判定，独立读取当前聊天的记录。原生环境过滤 CODEX_HOME 时，核验实际包所属目录。身份、目录、表单或活动来源缺失均不会授权连接。
+
+按所有者的既有要求保留 LHD-CONNECT-01 的本人勾选。LHD-IDLE-01 保持三小时过期规则，工具诊断不续期。LHD-PLATFORM-AUTH-01 和 LHD-END-01 保留认证、主机身份与自有会话清理限制。新增、移除及未决的人工审批均为 0。无新增依赖、后台任务、设备连接或认证入口。根 AGENTS.md 和分发 docs/templates/AGENTS.md 已覆盖安装与加载区分、宿主审批和有效期，本次不改变设备能力、触发条件及权限，均无需为此修改。
+
+实际 app-server 在临时持久聊天复现已安装但当前服务缺失，同一客户端恢复后提供全部九项工具。真实宿主接收了合成设备的表单，默认拒绝，拒绝、取消及等待 120 秒均无设备调用。客户端测试只使用回环固定回复与隔离配置，未验证真实设备、用户桌面弹窗或其他机器。
+
 # lhomedesk-debug 0.1.4  宿主探测与审批表单兼容
 
 复核 plugin.json、mcp.json、两份 Skill 及自动选择策略、main.py 的 Stdio 和 Engine、remotedebug 的 approval、activity、activation、login、runtime、state，以及 worker.cjs 的设备、SSH 和只读画面路径。无新增依赖、服务或安装动作。原版与候选版在非 UTF-8 管道均能列出九项工具。旧版两项资源查询返回 -32601，新版返回空列表。宿主列出连接工具与某一聊天实际取得工具属于不同验证，未将探测告警认定为工具缺失的根因。

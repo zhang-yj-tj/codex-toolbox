@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from . import VERSION
+
 
 MAX_FILE_BYTES = 256 * 1024 * 1024
 MAX_LINE_BYTES = 16 * 1024 * 1024
@@ -54,6 +56,33 @@ def _ordinary_path(path: Path, *, directory: bool = False) -> os.stat_result:
     return info
 
 
+def _host_home() -> Path:
+    """Native stdio can filter CODEX_HOME. Bind to the running package, never search homes."""
+    configured = os.environ.get("CODEX_HOME")
+    package = _local_path(__file__).absolute().parents[1]
+    suffix = ("plugins", "cache", "codex-toolbox", "lhomedesk-debug")
+    if package.parts[-5:-1] != suffix:
+        return _local_path(configured).expanduser() if configured else Path.home() / ".codex"
+    try:
+        home = package.parents[4]
+        if package.name != VERSION:
+            raise ActivityError("Native plugin version does not match its directory.")
+        current = home
+        for part in (*suffix, VERSION, "remotedebug"):
+            current /= part
+            _ordinary_path(current, directory=True)
+        _ordinary_path(home, directory=True)
+        _ordinary_path(package / "plugin.json")
+        manifest = json.loads((package / "plugin.json").read_bytes())
+        if not isinstance(manifest, dict) or manifest.get("name") != suffix[-1] or manifest.get("version") != VERSION:
+            raise ActivityError("Native plugin identity is unavailable.")
+        if configured and not home.samefile(_local_path(configured).expanduser()):
+            raise ActivityError("Native plugin and host storage disagree.")
+        return home
+    except (OSError, ValueError, IndexError, RecursionError):
+        raise ActivityError("Native host storage could not be verified.") from None
+
+
 def _record(line: bytes) -> dict:
     try:
         obj = json.loads(line)
@@ -89,7 +118,7 @@ class ActivityReader:
     """
 
     def __init__(self, codex_home: str | Path | None, thread_id: str):
-        configured = codex_home or os.environ.get("CODEX_HOME") or Path.home() / ".codex"
+        configured = codex_home or _host_home()
         self.home = Path(os.path.abspath(_local_path(configured).expanduser()))
         self.thread_id = thread_id
         self._path: Path | None = None

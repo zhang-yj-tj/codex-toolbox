@@ -10,6 +10,11 @@ import threading
 import time
 
 
+class _FlashInfo(ctypes.Structure):
+    _fields_ = [('cbSize', wintypes.UINT), ('hwnd', wintypes.HWND), ('dwFlags', wintypes.DWORD),
+                ('uCount', wintypes.UINT), ('dwTimeout', wintypes.DWORD)]
+
+
 def _present_for_user(root):
     """Request normal activation of this process's own visible Tk frame once."""
     user32 = ctypes.WinDLL('user32')
@@ -19,6 +24,8 @@ def _present_for_user(root):
         ('IsWindowVisible', wintypes.BOOL, [wintypes.HWND]),
         ('GetForegroundWindow', wintypes.HWND, []),
         ('SetForegroundWindow', wintypes.BOOL, [wintypes.HWND]),
+        ('SetWindowTextW', wintypes.BOOL, [wintypes.HWND, wintypes.LPCWSTR]),
+        ('FlashWindowEx', wintypes.BOOL, [ctypes.POINTER(_FlashInfo)]),
     ):
         fn = getattr(user32, name)
         fn.argtypes, fn.restype = argtypes, restype
@@ -30,10 +37,17 @@ def _present_for_user(root):
     if (user32.GetWindowThreadProcessId(frame, ctypes.byref(owner)) != threading.get_native_id()
             or owner.value != os.getpid()):
         return False
+    # The taskbar belongs to the native host frame, not the embedded Tk child.
+    user32.SetWindowTextW(frame, 'Git 发布器 · 账号登录')
     if user32.GetForegroundWindow() != frame:
         # Windows may decline this request. Keep the ordinary taskbar window.
         user32.SetForegroundWindow(frame)
-    return user32.GetForegroundWindow() == frame
+    verified = user32.GetForegroundWindow() == frame
+    if not verified:
+        # FLASHW_TRAY only. Do not force focus or set a topmost window.
+        info = _FlashInfo(ctypes.sizeof(_FlashInfo), frame, 2, 3, 0)
+        user32.FlashWindowEx(ctypes.byref(info))
+    return verified
 
 
 def main(argv=None):

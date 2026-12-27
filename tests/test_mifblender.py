@@ -1,4 +1,5 @@
 from pathlib import Path
+import hashlib
 import importlib.util
 import json
 import os
@@ -7,6 +8,11 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+
+if __package__:
+    from ._fixture_env import fixture_env
+else:
+    from _fixture_env import fixture_env
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / "plugins/mifblender"
@@ -17,7 +23,7 @@ spec.loader.exec_module(entry)
 
 class MifBlenderTests(unittest.TestCase):
     def test_generation_off_cannot_be_reenabled_by_inherited_environment(self):
-        with patch.dict(os.environ, {"MIF_GENERATIVE": "on", "MIF_ALLOW_GENERATIVE": "1",
+        with fixture_env({"MIF_GENERATIVE": "on", "MIF_ALLOW_GENERATIVE": "1",
                                      "MIF_PREVIEW_BACKENDS": "web", "PYTHONPATH": "untrusted"}):
             env = entry.child_env()
         self.assertEqual(env["MIF_GENERATIVE"], "off")
@@ -85,6 +91,45 @@ class MifBlenderTests(unittest.TestCase):
             self.assertIn("--require-hashes", command)
             self.assertIn("--only-binary=:all:", command)
             self.assertIn("https://pypi.org/simple", command)
+            self.assertFalse((entry.runtime(directory) / "ready.json").exists())
+
+    def test_download_timeout_counts_only_complete_wheels_and_resumes_offline(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            files = root / "wheels"
+            files.mkdir()
+            records = [{"wheel": f"{name}.whl", "sha256": hashlib.sha256(name.encode()).hexdigest()}
+                       for name in ("alpha", "beta")]
+            (root / "UPSTREAM.json").write_text(json.dumps({"wheel_records": records}), encoding="utf-8")
+            (files / "alpha.whl").write_bytes(b"alpha")
+            (files / "beta.whl").write_bytes(b"be")
+            (files / "unknown.whl").write_bytes(b"beta")
+            with patch.object(entry, "ROOT", root), patch.object(entry.subprocess, "run",
+                    side_effect=subprocess.TimeoutExpired(["pip"], 900)) as run:
+                with self.assertRaisesRegex(ValueError, "timeout.*1/2 verified.*not marked ready"):
+                    entry.download_wheels(root, ["pip"])
+                self.assertIn("--require-hashes", run.call_args.args[0])
+                self.assertIn("--no-cache-dir", run.call_args.args[0])
+                self.assertFalse((root / "ready.json").exists())
+                (files / "beta.whl").write_bytes(b"beta")
+                self.assertEqual(entry.download_wheels(root, ["pip"]), files)
+                self.assertEqual(run.call_count, 1)
+
+    def test_download_success_requires_every_hash_and_install_stays_offline(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(entry, "check_platform"), \
+                patch.object(entry, "create_venv"), patch.object(entry.subprocess, "run",
+                    return_value=subprocess.CompletedProcess([], 0)) as run:
+            with self.assertRaisesRegex(ValueError, "incomplete or mismatched hashes"):
+                entry.prepare_runtime(directory)
+            self.assertFalse((entry.runtime(directory) / "ready.json").exists())
+            with patch.object(entry, "download_wheels", return_value=Path(directory)), \
+                    patch.object(entry, "verify_runtime", side_effect=ValueError("version mismatch")):
+                with self.assertRaisesRegex(ValueError, "version mismatch"):
+                    entry.prepare_runtime(directory)
+            args = run.call_args.args[0]
+            for option in ("install", "--no-index", "--find-links", "--require-hashes"):
+                self.assertIn(option, args)
+            self.assertNotIn("--index-url", args)
             self.assertFalse((entry.runtime(directory) / "ready.json").exists())
 
     def test_addon_failure_cannot_report_complete(self):

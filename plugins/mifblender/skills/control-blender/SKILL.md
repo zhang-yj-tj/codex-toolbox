@@ -3,6 +3,10 @@ name: control-blender
 description: Control Blender through MifBlender for modeling, materials, shader and geometry nodes, rigging, animation, simulation, lighting and rendering. Inspect and verify scene results, or set up this connector after an explicit installation request.
 ---
 
+## 动画格式下的静帧写出
+
+使用 `bl_render_still` 且 `write_still=true` 前，先用 `bl_render_info` 读回场景输出格式及相关颜色、视频编码设置。若 `fileFormat` 为 `FFMPEG`，Blender 不能用该动画格式写单张图片：记录原设置，通过 `bl_set_render_settings` 临时切换到所需静帧格式（如 `file_format='PNG'`），再渲染并检查 `wroteFile`、文件和实际画面。无论渲染成功或失败，都按已读取的原值恢复格式与受影响设置，再用 `bl_render_info` 核对；恢复不完整时明确报告，不擅自保存场景。遇到错误先读回实际状态，不盲目重放写文件操作。其他视频格式是否兼容按当前 Blender 实测判断，不把文件扩展名当成输出格式。
+
 # MifBlender · Blender 参数控制
 
 这是原创接入 Skill；官方 MifBlender 1.5.5 原包保持不变。入口 ENTRY 为本 Skill 的 `../../main.py`。允许按任务自动选择，普通建模、材质、节点、动画和渲染不增加例行确认。

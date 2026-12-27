@@ -11,6 +11,11 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+if __package__:
+    from ._fixture_env import fixture_env
+else:
+    from _fixture_env import fixture_env
+
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'plugins/isolated-browser'))
@@ -34,9 +39,7 @@ class ChromeRegistrationTests(unittest.TestCase):
         self.profile = self.data / 'Default'
         self.profile.mkdir(parents=True)
         self.extension_id = 'a' * 32
-        env = patch.dict(os.environ, {'LOCALAPPDATA': str(self.local)})
-        env.start()
-        self.addCleanup(env.stop)
+        self.enterContext(fixture_env({'LOCALAPPDATA': str(self.local)}))
         self.write_state({'Default': {}}, ['Default'])
         self.write_entry(self.old)
 
@@ -155,13 +158,23 @@ class ChromeRegistrationTests(unittest.TestCase):
         self.manifest(self.prepared)
         retained = self.prepared.parent.parent / ('0.1.3-' + 'b' * 64) / 'chromium'
         retained.mkdir(parents=True)
-        self.manifest(retained)
+        self.write_json(retained / 'manifest.json', {'version': '0.1.3'})
         self.write_entry(retained)
         result = chrome_load.inspect_chromium_registration(self.package, self.prepared, self.extension_id, browser='edge')
         self.assertEqual(result['state'], 'persistent_path_present')
         self.assertEqual(result['path_kind'], 'retained_persistent')
+        self.assertEqual(result['registered_extension_version'], '0.1.3')
+        self.assertNotIn(str(self.local), json.dumps(result))
         self.assertEqual(result['evidence'], 'edge_preferences')
         self.assertFalse(result['source_binding_verified'])
+        self.write_json(retained / 'manifest.json', {'version': '0.1.5'})
+        mismatch = chrome_load.inspect_chromium_registration(self.package, self.prepared, self.extension_id, browser='edge')
+        self.assertNotIn('registered_extension_version', mismatch)
+        self.write_entry(self.prepared)
+        self.write_json(self.prepared / 'manifest.json', {'version': '0.1.4'})
+        matching = chrome_load.inspect_chromium_registration(self.package, self.prepared, self.extension_id, browser='edge')
+        self.assertEqual(matching['registered_extension_version'], '0.1.4')
+        self.assertEqual(matching['path_kind'], 'prepared_persistent')
         self.assertEqual(self.inspect()['state'], 'unknown')
         self.write_entry(self.old)
         result = chrome_load.inspect_chromium_registration(self.package, self.prepared, self.extension_id, browser='edge')

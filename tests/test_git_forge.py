@@ -5,6 +5,11 @@ from unittest.mock import patch
 import copy,importlib.util,io,json,os,subprocess,sys,tempfile,unittest
 from urllib.parse import urlsplit,parse_qs
 from urllib.error import HTTPError
+
+if __package__:
+    from ._fixture_env import fixture_env
+else:
+    from _fixture_env import fixture_env
 ROOT=Path(__file__).resolve().parents[1];PLUGIN=ROOT/'plugins/git-publisher';sys.path.insert(0,str(PLUGIN))
 sys.path.insert(0,str(ROOT/'plugins/toolbox-manager'))
 from publisher.forge import Forge
@@ -384,7 +389,7 @@ class BridgeTests(unittest.TestCase):
  def test_content_pinning_and_stdin_cli_without_connector_or_secret_arguments(self):
   from toolbox.storage import tree_digest
   self.assertEqual(publisher_bridge.tree(PLUGIN),tree_digest(PLUGIN));self.assertEqual(publisher_bridge.verify_root(PLUGIN,tree_digest(PLUGIN)),PLUGIN.resolve())
-  with tempfile.TemporaryDirectory() as temporary,patch.dict(os.environ,{'GIT_PUBLISHER_HOME':temporary}):
+  with tempfile.TemporaryDirectory() as temporary,fixture_env({'GIT_PUBLISHER_HOME':temporary}):
    result=publisher_bridge.invoke('health',{},publisher_root=PLUGIN)
   self.assertFalse(result['openai_github_required']);self.assertEqual(result['version'],json.loads((PLUGIN/'plugin.json').read_text(encoding='utf-8'))['version'])
  @unittest.skipUnless(os.name=='nt','git-publisher installation is Windows-only')
