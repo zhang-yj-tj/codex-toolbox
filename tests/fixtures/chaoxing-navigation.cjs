@@ -585,6 +585,8 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
         requested.push('list');
         return route.fulfill({contentType:'text/html; charset=utf-8',body:
           '<style>.pageDiv{display:none}</style><link rel="stylesheet" href="/mooc2-ans/css/work.css?v=2026">'+
+          '<link rel="stylesheet" href="/mooc2-ans/css/masked.css?privateField=maskedProviderValue">'+
+          '<link rel="stylesheet" href="/mooc2-ans/hiddenDirectory/masked.css">'+
           listPage(61,'58 待批')+'<div class="pageDiv"></div>'+
           '<link rel="stylesheet" href="/mooc2-ans/css/redirect.css">'+
           '<script src="https://other.invalid/mooc2-ans/js/external.js"></script>'+
@@ -622,6 +624,32 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     assert.deepEqual(realTurn.rows,[]);
     assert.equal(realTurn.visible_rows.length,1);
     assert.equal(realTurn.visible_rows[0].pending,58);
+    const report=realTurn.diagnostics;
+    const css=report.asset_policy.stylesheet;
+    assert.equal(css.permitted,2);
+    assert.equal(css.unknown_directory,1);
+    assert.equal(css.unsupported_query,1);
+    assert.equal(css.has_rules,1);
+    assert.equal((css.no_sheet||0)+(css.empty_rules||0)+(css.opaque_sheet||0),3);
+    assert.deepEqual(report.asset_policy.script,{unsupported_origin:1,permitted:1});
+    assert.doesNotMatch(JSON.stringify(report),/privateField|maskedProviderValue|hiddenDirectory|masked\.css|https:|other\.invalid|redirect\.css/);
+    assert.equal(report.pager_layout[0].list.positive_area,true);
+    await workFrame.evaluate(()=>{
+      const ul=document.querySelector('.pageDiv ul');
+      ul.style.height='0px';
+      ul.addEventListener('click',()=>window.unexpectedTurn=true);
+    });
+    const clipped=(await bridge.inspect(page,context,'teacher')).frames[1].assignment_list;
+    assert.equal(clipped.current_page,2);
+    assert.ok(clipped.available_pages.includes(3));
+    assert.equal(clipped.list_id,realTurn.list_id);
+    const layout=clipped.diagnostics.pager_layout[0];
+    assert.equal(layout.list.height,0);
+    assert.equal(layout.list.positive_area,false);
+    assert.equal(layout.controls[2].positive_area,true);
+    assert.equal(layout.controls[2].numeric,true);
+    await assert.rejects(navigate({...turn,page_number:3,assignment_list_id:clipped.list_id}),e=>e.code==='ASSIGNMENT_PAGE_INVALID');
+    assert.equal(await workFrame.evaluate(()=>window.unexpectedTurn),undefined);
     await context.pages().find(p=>p.url()===review).close();
     await page.goto('https://passport2.chaoxing.com/login');
     await assert.rejects(bridge.inspect(page,context,'student'),e => e.code === 'LOGIN_REQUIRED');

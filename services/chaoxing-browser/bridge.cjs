@@ -519,7 +519,29 @@ function readAssignmentDOM() {
   const current=active.length===1 ? number(active[0]) : null;
   const pages=enabled.map(number).filter(n=>n && n!==current);
   if (current && !pages.includes(current+1) && enabled.filter(el=>el.matches('.xl-nextPage')).length===1) pages.push(current+1);
-  return JSON.stringify({source:location.href,rows,current,pages:current ? [...new Set(pages)] : [],stages,controlSlots});
+  // No DOM text, CSS selectors, resource URLs or query names in the public
+  // report. A floated child can be visible even when its parent has no area.
+  const geometry=el=>{
+    const box=el.getBoundingClientRect(),style=getComputedStyle(el);
+    return {width:Math.round(box.width),height:Math.round(box.height),positive_area:box.width>0 && box.height>0,
+      display:['none','contents','inline','block','inline-block','list-item','flex','grid'].includes(style.display)?style.display:'other',
+      visible:visible(el),hidden:style.visibility!=='visible',transparent:Number(style.opacity)===0};
+  };
+  const pagerLayout=[...document.querySelectorAll('div.pageDiv > ul')].slice(0,3).map(ul=>({
+    container:geometry(ul.parentElement),list:geometry(ul),
+    controls:[...ul.children].filter(el=>el.tagName==='LI').slice(0,16).map(el=>({
+      ...geometry(el),active:el.classList.contains('xl-active'),next:el.classList.contains('xl-nextPage'),
+      numeric:!!number(el),disabled:el.matches('.xl-disabled,[disabled],[aria-disabled="true"]')
+    }))
+  }));
+  const assets=[...document.querySelectorAll('link[rel~="stylesheet"][href],script[src]')].slice(0,128).map(el=>{
+    if (el.tagName==='SCRIPT') return {type:'script',url:el.src};
+    let state='no_sheet';
+    try { if (el.sheet) state=el.sheet.cssRules.length ? 'has_rules' : 'empty_rules'; }
+    catch { state='opaque_sheet'; }
+    return {type:'stylesheet',url:el.href,state};
+  });
+  return JSON.stringify({source:location.href,rows,current,pages:current ? [...new Set(pages)] : [],stages,controlSlots,pagerLayout,assets});
 }
 const reviewKeys=['courseid','clazzid','id','cpi','evaluation','from','v','prePageNum'];
 // Diagnostic labels only. Never merge these names into the navigation keys.
@@ -608,11 +630,19 @@ async function assignmentList(page,frame) {
   const source=new URL(frame.url()),outer=new URL(page.url());
   if (raw.source!==source.href) throw new BridgeError('PAGE_NOT_READY','Work list changed while reading');
   const page_id=await readers.pageId(page), identity=await session(page.context(),page);
-  const {stages,controlSlots,...evidence}=raw;
+  const {stages,controlSlots,pagerLayout,assets,...evidence}=raw;
   const list_id=hash([page_id,identity,outer.href,evidence]);
   const diagnostics={dom:stages,account_bound:!!identity,outer_same_origin:outer.origin===source.origin,
     outer_teacher_path:outer.pathname==='/mooc2-ans/mycourse/tch',links:{parsed:0,extra_keys:0},bindings:{},value_shapes:{},
-    extra_key_shapes:[],extra_key_groups_omitted:0};
+    extra_key_shapes:[],extra_key_groups_omitted:0,pager_layout:pagerLayout,asset_policy:{stylesheet:{},script:{}}};
+  // Existing links can predate interception. Report policy classification and
+  // sheet attachment separately; neither is a request history or provider error.
+  for (const {type,url,state} of assets) {
+    if (!['stylesheet','script'].includes(type)) continue;
+    const counts=diagnostics.asset_policy[type],reason=pagerAssetPolicy(type,url);
+    counts[reason]=(counts[reason]||0)+1;
+    if (type==='stylesheet' && ['no_sheet','has_rules','empty_rules','opaque_sheet'].includes(state)) counts[state]=(counts[state]||0)+1;
+  }
   // Display evidence is never a selection. Keep the exact-key gate on both
   // initial review navigation and destination verification.
   const rows=[],visible_rows=[],visibleKeys=[];
@@ -657,15 +687,19 @@ function pagerRead(request,frame,source,number) {
       (!params.has('courseId') || params.get('courseId')===source.searchParams.get('courseid')) &&
       (!params.has('pages') || params.get('pages')===String(number));
   }
-  // Only native static resource loads count. An XHR with a CSS/JS suffix is
-  // still an arbitrary endpoint. No action parameters or encoded path tricks.
-  if (!Object.hasOwn(pagerAssets,type) || !pagerAssets[type].test(url.pathname) ||
-      !/^\/[a-zA-Z0-9_./-]+$/.test(url.pathname) ||
-      !/\/(?:css|js|scripts|styles|static|assets|images|fonts|resources|res|plugins|lib|libs|vendor)\//i.test(url.pathname) ||
-      /(?:delete|remove|submit|publish|upload|update|save|logout|savescore|markscore)/i.test(url.pathname)) return false;
-  return !params.size || /^\?[\d_.-]{1,24}$/.test(url.search) ||
+  return pagerAssetPolicy(type,url.href)==='permitted';
+}
+function pagerAssetPolicy(type,raw) {
+  if (!allowed(raw)) return 'unsupported_origin';
+  const url=new URL(raw),params=url.searchParams;
+  if (!Object.hasOwn(pagerAssets,type) || !pagerAssets[type].test(url.pathname)) return 'unsupported_suffix';
+  if (!/^\/[a-zA-Z0-9_./-]+$/.test(url.pathname)) return 'encoded_path';
+  if (!/\/(?:css|js|scripts|styles|static|assets|images|fonts|resources|res|plugins|lib|libs|vendor)\//i.test(url.pathname)) return 'unknown_directory';
+  if (/(?:delete|remove|submit|publish|upload|update|save|logout|savescore|markscore)/i.test(url.pathname)) return 'action_path';
+  const cacheOnly=!params.size || /^\?[\d_.-]{1,24}$/.test(url.search) ||
     (params.size<=3 && [...params].every(([key,value])=>/^(?:v|ver|version|t|_t|_|timestamp)$/.test(key) &&
       params.getAll(key).length===1 && /^[a-zA-Z0-9_.-]{1,64}$/.test(value)));
+  return cacheOnly ? 'permitted' : 'unsupported_query';
 }
 async function turnAssignmentPage(page,list,number) {
   const {frame,source,summary}=list;
