@@ -313,7 +313,8 @@ class Stdio:
             self.pending[ident] = result
         try:
             self.send({'jsonrpc': '2.0', 'id': ident, 'method': 'elicitation/create', 'params': {
-                'mode': 'form', 'message': '允许本聊天连接设备 ' + prompt['target_id'] +
+                **({} if self.client.get('protocolVersion') == '2025-06-18' else {'mode': 'form'}),
+                'message': '允许本聊天连接设备 ' + prompt['target_id'] +
                     ' 进行 SSH 调试及只读画面查看吗？连续三小时没有用户消息或正常助手回复后自动断开。',
                 'requestedSchema': {'type': 'object', 'properties': {'allow_connection': {
                     'type': 'boolean', 'title': '允许此聊天连接指定设备', 'default': False}}, 'required': ['allow_connection']}}})
@@ -393,10 +394,16 @@ class Stdio:
                         continue
                     if method == 'initialize':
                         self.client = request.get('params', {})
-                        value = {'protocolVersion': '2025-11-25', 'capabilities': {'tools': {}},
+                        requested = self.client.get('protocolVersion')
+                        protocol = requested if requested in ('2025-06-18', '2025-11-25') else '2025-11-25'
+                        value = {'protocolVersion': protocol, 'capabilities': {'tools': {}},
                                  'serverInfo': {'name': 'lhomedesk-debug', 'version': VERSION}}
                     elif method == 'tools/list':
                         value = {'tools': tools()}
+                    elif method == 'resources/list':
+                        value = {'resources': []}
+                    elif method == 'resources/templates/list':
+                        value = {'resourceTemplates': []}
                     elif method == 'ping':
                         value = {}
                     elif method == 'tools/call':

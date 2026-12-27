@@ -1,3 +1,16 @@
+# lhomedesk-debug 0.1.4  宿主探测与审批表单兼容
+
+复核 plugin.json、mcp.json、两份 Skill 及自动选择策略、main.py 的 Stdio 和 Engine、remotedebug 的 approval、activity、activation、login、runtime、state，以及 worker.cjs 的设备、SSH 和只读画面路径。无新增依赖、服务或安装动作。原版与候选版在非 UTF-8 管道均能列出九项工具。旧版两项资源查询返回 -32601，新版返回空列表。宿主列出连接工具与某一聊天实际取得工具属于不同验证，未将探测告警认定为工具缺失的根因。
+
+| 编号 | 最终行为和依据 |
+|---|---|
+| LHD-CONNECT-01 | 修改后保留。main.py 的 Stdio.approve 与 remotedebug/approval.py 的 ensure 仍要求本人明确勾选。按宿主协议协商两种表单格式，默认拒绝，取消、超时、身份或活动缺失均不授权。沿用所有者的真实审批决定。 |
+| LHD-IDLE-01 | 原样保留。activity.py、approval.py、Engine.sweep 维持同一聊天、用户、主控、服务和目标绑定，三小时无真实消息撤销并断开。 |
+| LHD-PLATFORM-AUTH-01 | 原样保留。SSO、MFA、主机身份和宿主审核为外部机制。首装与失效仍由同一官方登录入口处理，不更换账号或复制凭据。 |
+| LHD-END-01 | 原样保留。只关闭插件自有会话，不锁屏，允许休眠，观看离开回执不当作远端确认。 |
+
+本次版本只保留一项包内连接审批，新增 0，删除 0。仓库根 AGENTS.md 无需修改，现有 UTF-8 管道、非激活与发布要求足够。docs/templates/AGENTS.md 无需修改，设备能力、用户授权与默认结束策略均不变。本机全局规则未改。
+
 # lhomedesk-debug 0.1.3：首装登录与后续认证兜底
 
 所有者明确要求全部有账号的插件首次安装即引导本机可视化登录；有效登录复用，未完成时在真正需要认证的操作前兜底，不要求用户复制命令或在聊天提供秘密。首装激活沿既有内网优先/公网兜底，真实SSO_LOGIN_REQUIRED由模型调用已核验同实现CLI --login，不再只给用户复制命令；现MCP确无login工具，不能编造。官方SSO/DPAPI/来源绑定与MFA保留，设备连接批准和3小时空闲断开完全不变。这里只改运行Skill编排与发行版本，未修改激活、权限或远控协议；官方浏览器显示边界如实说明。

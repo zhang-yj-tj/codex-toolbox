@@ -611,6 +611,17 @@ class StdioTests(unittest.TestCase):
         self.assertIn('允许本聊天连接设备', prompt['params']['message'])
         return prompt['id']
 
+    def test_june_client_uses_legacy_form_without_mode_and_requires_explicit_consent(self):
+        self.req(1, 'initialize', {'protocolVersion': '2025-06-18', 'capabilities': {'elicitation': {}}})
+        self.assertEqual(self.recv()['result']['protocolVersion'], '2025-06-18')
+        self.req(2, 'tools/call', {'name': 'connect'})
+        prompt = self.recv()
+        self.assertEqual(prompt['method'], 'elicitation/create')
+        self.assertNotIn('mode', prompt['params'])
+        self.assertIs(prompt['params']['requestedSchema']['properties']['allow_connection']['default'], False)
+        self.reply(prompt['id'], 'accept', False)
+        self.assertFalse(self.result(2)['granted'])
+
     def reply(self, nonce, action, allow):
         self.send({'jsonrpc': '2.0', 'id': nonce, 'result': {'action': action, 'content': {'allow_connection': allow}}})
 
@@ -707,7 +718,9 @@ class ActualStdioTests(unittest.TestCase):
             reader.start()
             try:
                 requests = [
-                    {'id': 1, 'method': 'initialize', 'params': {'clientInfo': {'name': '中文客户端'}}},
+                    {'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-06-18', 'clientInfo': {'name': '中文客户端'}}},
+                    {'id': 4, 'method': 'resources/list'},
+                    {'id': 5, 'method': 'resources/templates/list'},
                     {'id': 2, 'method': 'tools/list'},
                     {'id': 3, 'method': 'tools/call', 'params': {'name': 'health'}},
                     {'id': '中文编号', 'method': 'ping'},
@@ -725,6 +738,11 @@ class ActualStdioTests(unittest.TestCase):
                     self.assertEqual(reply['id'], request['id'])
                     if request['id'] == 1:
                         self.assertEqual(reply['result']['serverInfo']['name'], 'lhomedesk-debug')
+                        self.assertEqual(reply['result']['protocolVersion'], '2025-06-18')
+                    if request['id'] == 4:
+                        self.assertEqual(reply['result'], {'resources': []})
+                    if request['id'] == 5:
+                        self.assertEqual(reply['result'], {'resourceTemplates': []})
                     if request['id'] == 2:
                         self.assertIn('connect', [item['name'] for item in reply['result']['tools']])
                     if request['id'] == 3:

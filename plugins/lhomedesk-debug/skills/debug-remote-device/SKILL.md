@@ -7,6 +7,8 @@ description: Debug a user-selected LHomeDesk device through SSH and optionally a
 
 在远程调试、查服务、读日志和排查另一台设备时主动选择。先读取 `health`，激活后用 `list_devices` 确认目标，不能根据设备名称猜 ID，也不连接当前主控本机。
 
+当前聊天缺少工具时，分别核实市场登记、官方 app-server 的 `mcpServerStatus/list` 结果以及当前聊天可用工具。宿主已列出 `connect` 但当前聊天缺失时，明确报告这一区别，不循环重装、不把资源列表为空当成插件未启动。
+
 激活采用已保存或默认的双入口：优先内网，不可达才回退公网 SSO；公网会话可复用，但不发送给内网。回退和刷新不是聊天活动，不延长三小时批准期限。内外入口指向同一已批准服务与主控身份时，切换入口本身不重复申请设备批准；服务或主控真正改变仍按原绑定规则处理。必要时按 [激活引导](../setup-remote-debug/SKILL.md) 完成正规公网登录。
 
 `connect` 默认 SSH，需稳定 `request_id`。工具通过宿主 MCP elicitation 向真实用户说明目标及“SSH 调试＋只读画面”范围；只在接受且明确勾选后连接。拒绝、取消、超时、宿主不支持、缺少可信聊天身份或活动记录时不连接。不要用命令行、另一个插件、自造批准参数、伪造 Origin 或另一聊天的授权绕过。
