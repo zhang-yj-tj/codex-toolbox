@@ -128,6 +128,47 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
         bridge.navigationPage(context,[ownedA,ownedB],{role,browser_mode,operation,args});
       await assert.rejects(open(fresh),e=>e.code==='LOGIN_REQUIRED');
       await context.addCookies([{name:'_uid',value:'fixture-only',domain:'.xuexitong.com',path:'/',secure:true}]);
+      const portal='https://i.xuexitong.com/base?t=course&folder=0';
+      const isolated={new_page:true,url:portal};
+      for (const url of [portal+'&save=1',portal+'&folder=0',portal.replace('folder=0','folder=1'),
+          portal.replace('https:','http:'),portal.replace('i.','i.fake.'),portal+'#submit',
+          portal.replace('/base','/base/logout'),portal.replace('i.','mooc1.'),portal.replace('i.','user:pass@i.')]) {
+        await assert.rejects(open({...isolated,url}),e=>e.code==='UNSUPPORTED_URL');
+      }
+      await assert.rejects(open(isolated,'student'),e=>e.code==='UNSUPPORTED_URL');
+      await assert.rejects(open(isolated,'teacher','visible'),e=>e.code==='PAGE_REQUIRED');
+      await assert.rejects(open({...isolated,page_id:'otherTab'}),e=>e.code==='UNSUPPORTED_URL');
+      await assert.rejects(open({...isolated,view:'taught_courses'}),e=>e.code==='UNSUPPORTED_URL');
+      assert.equal(context.pages().length,count+2);
+      let portalPage='<iframe src="https://mooc1.xuexitong.com/visit/interaction"></iframe>';
+      await context.route('https://i.xuexitong.com/base?*',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:portalPage}));
+      for (const family of ['xuexitong.com','chaoxing.com']) {
+        const launch={...isolated,url:portal.replace('xuexitong.com',family)};
+        if (family==='chaoxing.com') {
+          await context.route('https://i.chaoxing.com/base?t=course&folder=0',route=>route.fulfill({contentType:'text/html; charset=utf-8',
+            body:'<a href="#" onclick="document.querySelector(\x27iframe\x27).src=\x27https://mooc1.chaoxing.com/visit/interaction\x27;return false">课程</a><iframe></iframe>'}),{times:1});
+        }
+        const independent=await open(launch);
+        const result=await bridge.browse(independent,'teacher',launch,'background');
+        assert.equal(result.url,launch.url);
+        assert.ok(result.page_id);
+        assert.ok(result.frames.some(f=>f.text.includes('我学的课') && f.text.includes('我教的课')));
+        const selected=await bridge.navigationPage(context,[ownedA,ownedB,independent],request('inspect',{page_id:result.page_id}));
+        assert.equal(selected,independent);
+        assert.equal(await bridge.browse(selected,'teacher',{view:'taught_courses',page_id:result.page_id},'background'),true);
+        assert.match((await bridge.inspect(selected,context,'teacher')).frames[1].text,/Fixture teaching/);
+        assert.deepEqual([ownedA.url(),ownedB.url()],preserved);
+        await selected.close();
+      }
+      for (const url of ['https://i.chaoxing.com/base','https://i.xuexitong.com/base?save=1',
+          'https://mooc1.xuexitong.com/mooc-ans/mycourse/teachercourse']) {
+        portalPage='<script>location.replace('+JSON.stringify(url)+')</script>';
+        const blocked=await open(isolated);
+        await assert.rejects(bridge.browse(blocked,'teacher',isolated,'background'),e=>e.code==='COURSE_REDIRECT_REFUSED');
+        await blocked.close();
+      }
+      assert.equal(posts,0);
+      assert.deepEqual([ownedA.url(),ownedB.url()],preserved);
       for (const url of [course+'&save=1',course+'&next=https://outside.invalid',course+'&courseId=100',
           course.replace('/isNewCourse','/isNewCourse/delete'),course.replace('/course/isNewCourse','/work/publish'),
           course.replace('edit=true','edit=save'),course.replace('cpi=345','cpi=abc'),course.replace('mooc1.','passport2.'),

@@ -7,7 +7,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VERSION = "0.4.16"
+VERSION = "0.4.17"
 VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 
 
@@ -75,6 +75,8 @@ def call(home, role, operation, arguments):
         raise ValueError("Update and restart chaoxing-browser before requesting an independent course page")
     if operation == "browse" and arguments.get("new_page") is True and "/mooc2-ans/mycourse/tch?" in str(arguments.get("url")) and health.get("native_teacher_course_page") is not True:
         raise ValueError("Update and restart chaoxing-browser for the observed native teacher course URL")
+    if operation == "browse" and arguments.get("new_page") is True and "/base?" in str(arguments.get("url")) and health.get("independent_teacher_portal") is not True:
+        raise ValueError("Update and restart chaoxing-browser for independent teacher course portals")
     return request("/call",{"role":role,"operation":operation,"arguments":arguments})["result"]
 
 
@@ -111,7 +113,7 @@ def tools(role):
         tool("list_pages","List owned Chaoxing pages with stable page_id values; does not focus, close or navigate tabs.",readonly=True),
         tool("browse","Open a recognized read-page URL or click a native course section. Returns chapters, homework, links and material text.",
              {"page_id":STRING,"url":STRING,
-              "new_page":{"type":"boolean","enum":[True],"description":"Background only. Pass only new_page=true and an observed /course/isNewCourse URL or the complete native teacher /mooc2-ans/mycourse/tch URL. Recheck course and class before reusing the returned page_id."},
+              "new_page":{"type":"boolean","enum":[True],"description":"Background only. Pass only new_page=true and an observed /course/isNewCourse URL, the complete native teacher /mooc2-ans/mycourse/tch URL or the teacher i-host /base?t=course&folder=0 portal. Recheck course and class before reusing the returned page_id."},
               "view":{"type":"string","enum":["chapters","assignments"] + (["taught_courses","classes","submissions","assignment_page"] if role == "teacher" else [])},
               **({"assignment_list_id":{"type":"string","description":"Use assignment_list.list_id and page_id from the same teacher list read. Omit url."},
                   "page_number":{"type":"integer","minimum":1,"maximum":10000,"description":"assignment_page only. Choose a number in available_pages."},

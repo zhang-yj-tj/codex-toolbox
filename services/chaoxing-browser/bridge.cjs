@@ -229,8 +229,12 @@ async function inactivePage(browser,context,args) {
 const navigationLabels = {courses:'课程',taught_courses:'我教的课',chapters:'章节',assignments:'作业',classes:'班级',submissions:'批阅',assignment_page:'作业分页'};
 // The generic legacy reader also handles entire menu prefixes. New tabs accept
 // only this native course-list link and its observed, identity-bound landing page.
+function teacherPortal(raw,role) {
+  return role==='teacher' && allowed(raw) && raw===courseURL(familyOf(raw),true);
+}
 function courseEntry(raw,role) {
   if (typeof raw!=='string' || !readURL(raw) || /[#\s\\]/.test(raw)) return false;
+  if (teacherPortal(raw,role)) return true;
   const url=new URL(raw),params=url.searchParams;
   if (role==='teacher' && teacherLanding(url)) return true;
   return url.hostname==='mooc1.'+familyOf(raw) && url.pathname==='/course/isNewCourse' &&
@@ -249,6 +253,10 @@ function courseDestination(raw,entry,role) {
   if (!allowed(raw) || familyOf(raw)!==familyOf(entry.href)) return false;
   const url=new URL(raw),params=url.searchParams;
   if (url.href===entry.href) return true;
+  if (teacherPortal(entry.href,role)) {
+    const family=familyOf(entry.href);
+    return raw===courseURL(family) || raw==='https://i.'+family+'/base';
+  }
   if (teacherLanding(entry)) return false;
   if (role==='teacher' && !teacherLanding(url)) return false;
   const fields=['courseid','clazzid','cpi','enc','t','pageHeader','v','hideHead','perspectiveType'];
@@ -762,9 +770,12 @@ async function inspect(page, context, role) {
     }
   }
 }
+function coursePortalURL(page,raw) {
+  return allowed(raw) && familyOf(raw)===familyOf(page.url()) &&
+    /^\/visit\/interaction\/?$/.test(new URL(raw).pathname);
+}
 function coursePortal(page, frame) {
-  return allowed(frame.url()) && familyOf(frame.url()) === familyOf(page.url()) &&
-    /^\/visit\/interaction\/?$/.test(new URL(frame.url()).pathname);
+  return coursePortalURL(page,frame.url());
 }
 async function readViewReady(page, view) {
   for (const frame of page.frames()) {
@@ -839,9 +850,9 @@ async function openTaughtCourses(page) {
   }
   return false;
 }
-async function clickNavigation(page, label) {
+async function clickNavigation(page, label, frames=page.frames()) {
   const exact = new RegExp('^\\s*' + label + '(?:\\s*[（(]?\\s*\\d+\\s*[）)]?)?\\s*$');
-  for (const frame of [...page.frames()].reverse()) {
+  for (const frame of [...frames].reverse()) {
     if (!allowed(frame.url())) continue;
     // Prefer semantic navigation; onclick div/li/span are used by real course shells.
     for (const selector of ['a,button,[role="tab"],[role="menuitem"],[role="link"]', 'li[onclick],div[onclick],span[onclick]']) {
@@ -888,6 +899,7 @@ async function waitReadView(page, view) {
 async function readNewCourse(page,role,args,mode) {
   if (mode!=='background' || page.url()!=='about:blank') throw new BridgeError('PAGE_REQUIRED','An unused background tab is required');
   const entry=new URL(args.url),context=page.context();
+  const portal=teacherPortal(entry.href,role);
   const identity=readers.accountIdentity(await context.cookies(),familyOf(entry.href));
   if (!identity.session) throw new BridgeError(identity.conflict?'SESSION_UID_CONFLICT':'LOGIN_REQUIRED','The requested account could not be confirmed');
   // Tab-scoped interception only. Chrome pauses every HTTP redirect hop, too.
@@ -911,7 +923,7 @@ async function readNewCourse(page,role,args,mode) {
       const result=permit ? cdp.send('Fetch.continueRequest',{requestId}) :
         cdp.send('Fetch.failRequest',{requestId,errorReason:'BlockedByClient'});
       result.catch(()=>{refusal ||= 'COURSE_REQUEST_UNCONFIRMED';});
-      if (top && refusal==='COURSE_REDIRECT_REFUSED' && !shape) shape=redirectShape(request.url,entry);
+      if (!portal && top && refusal==='COURSE_REDIRECT_REFUSED' && !shape) shape=redirectShape(request.url,entry);
     });
     await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*',resourceType:'Document',requestStage:'Request'}]});
     try { await gotoReadPage(page,entry.href); }
@@ -923,10 +935,29 @@ async function readNewCourse(page,role,args,mode) {
       throw error;
     }
     if (await humanAuthentication(page,false)) throw new BridgeError('LOGIN_REQUIRED','Authentication is required');
+    if (portal) {
+      // Some personal spaces ignore t=course until the native course menu is
+      // selected. Use only the new tab and never repeat a click after dispatch.
+      const deadline=Date.now()+10000;
+      let clicked=false;
+      while (Date.now()<deadline) {
+        if (refusal) throw blocked();
+        if (!courseDestination(page.url(),entry,role) || await session(context,page)!==identity.session) {
+          throw new BridgeError('COURSE_BINDING_CHANGED','Course portal identity changed');
+        }
+        const loaded=page.frames().some(frame=>coursePortal(page,frame));
+        if (loaded && await readViewReady(page,'courses')) break;
+        if (!clicked && !loaded) clicked=await clickNavigation(page,'课程',[page.mainFrame()]);
+        await page.waitForTimeout(150);
+      }
+    }
     const result=await inspect(page,context,role);
     if (refusal) throw blocked();
     if (!courseDestination(page.url(),entry,role) || result.url!==page.url() || result.session!==identity.session) {
       throw new BridgeError('COURSE_BINDING_CHANGED','Course, account or site family changed before readback');
+    }
+    if (portal && !result.frames.some(f=>coursePortalURL(page,f.url) && f.text.includes('我学的课') && f.text.includes('我教的课'))) {
+      throw new BridgeError('NAVIGATION_NOT_READY','The native course portal did not show both role tabs');
     }
     if (teacherLanding(entry) && !result.frames.some(f=>f.index===0 && f.text.includes('作业') && f.text.includes('章节'))) {
       throw new BridgeError('COURSE_LINK_UNCONFIRMED','The observed native link did not return a readable teacher course');
