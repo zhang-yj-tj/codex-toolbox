@@ -353,7 +353,14 @@ function handleSSHEvent(session, value) {
     if (session.pending && value.bytes === session.pending.bytes) finishPending(session, 'acknowledged');
     else void failSession(session, 'INPUT_ACK_UNEXPECTED');
   } else if (value.event === 'error') {
-    void failSession(session, value.code === 'host_key_changed' ? 'HOST_KEY_CHANGED' : 'SSH_FAILED');
+    // Never copy server messages or unchecked error text into a tool receipt.
+    const known = ['invalid_command', 'input_too_large', 'input_queue_full', 'queue_full',
+      'invalid_data', 'heartbeat_timeout', 'handshake_timeout', 'agent_replaced',
+      'peer_disconnected', 'ssh_disconnected', 'gateway_unavailable', 'ssh_gateway_error',
+      'server_busy', 'target_unavailable', 'source_unavailable', 'device_unavailable',
+      'policy_disabled', 'authentication_required', 'connection_used', 'invalid_request'];
+    const reason = known.includes(value.code) ? value.code.toUpperCase() : 'SSH_FAILED';
+    void failSession(session, value.code === 'host_key_changed' ? 'HOST_KEY_CHANGED' : reason);
   }
 }
 

@@ -6,7 +6,7 @@
 
 ## 使用条件
 
-0.1.8 通过当前聊天核验本人授权。`health` 可传入 `{"check_connection_context":true}` 诊断当前聊天身份和活动源。`form_elicitation` 仅反映旧客户端能力，不参与授权。检查不连接设备、不返回消息、不延长批准期限。
+0.1.9 通过当前聊天核验本人授权。`health` 可传入 `{"check_connection_context":true}` 诊断当前聊天身份和活动源。`form_elicitation` 仅反映旧客户端能力，不参与授权。检查不连接设备、不返回消息、不延长批准期限。
 
 宿主启动插件时可能过滤 `CODEX_HOME`。按原生市场布局安装的插件只核验自身包所属的主目录，检查名称、版本、路径和该聊天精确的活动记录。显式主目录与原生目录冲突时停止。不会搜索其他用户或聊天的数据。
 
@@ -73,6 +73,12 @@ python -B <插件根目录>/main.py --login
 | `send_ssh` / `read_ssh` | 交互终端输入及有界输出 |
 | `capture_screen` | 已批准只读观看连接的实际活动视频帧 |
 | `connection_status` / `disconnect` | 状态与幂等关闭 |
+
+### 用已有 SSH 授权向 Windows 发送一个文件
+
+仅当任务明确包含传输该文件、远端为 Windows 的 cmd 且已装 Python 3.10 或更高版本时使用。在已核验的本机入口加 `--upload-file <本机文件绝对路径>`，同样指定 `--local-session <设备>` 和新的 `--request-id <请求号>`。每次使用独立的 SSH 终端，不能借用其他聊天的通道。文件最大 24 MiB。按用户要求限定文件与目标，不自动传凭据、配置库或目录。
+
+接收位置为目标当前用户的 `%LOCALAPPDATA%\CodexToolbox\lhomedesk-debug\incoming\<SHA256>\<原文件名>`。通过 SSH 发送定长数据块，每次等待带标识的远端摘要。完整摘要一致才返回 `uploaded`。传完后核对 `disconnect` 为 `closed`。不覆盖已有成品、不自动运行接收的文件、不另开端口。传输中断后先核对会话状态，同一文件再次发送时先读回已存长度及摘要，通过后才续传。出现 `QUEUE_FULL`、回执缺失、进度冲突或摘要不符时停止，不能把终端输入确认当成传输完成。需要更换文件时按新摘要单独处理。
 
 SSH 使用官方同源 WebSocket 和内置 SSH 传输；未实现 exec、SFTP、端口转发或管理员提升。输入 `acknowledged` 只表示接收，不是命令成功或退出码。未知结果不重放。主机指纹变化时明确拒绝，不自动接受新身份。
 

@@ -221,6 +221,8 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
                     if target == '999999999':
                         self.send_frame({'event':'error','code':'host_key_changed','message':'sensitive-auth-diagnostic',
                                          'fingerprint':'raw-fixture-fingerprint'})
+                    elif target == '999999998':
+                        self.send_frame({'event':'error','code':'queue_full','message':'sensitive-auth-diagnostic'})
                     elif target != '888888888':
                         self.send_frame({'event':'status','state':'connected'})
                         self.send_frame({'event':'output','data':'你好 ' + target + '\r\n'})
@@ -363,6 +365,12 @@ class WorkerFixture(unittest.TestCase):
         self.assertEqual(self.result('status',session='ssh1')['state'], 'failed')
         inputs = [e['command']['data'] for e in self.server.events if e.get('target') == '222222222' and e.get('command',{}).get('op') == 'input']
         self.assertEqual(inputs, ['中文🙂\r', 'no-ack'])
+
+    def test_ssh_queue_limit_is_distinct_and_sanitized(self):
+        self.addCleanup(self.rpc, 'close', session='busyqueue')
+        result = self.rpc('connect', session='busyqueue', target='999999998', mode='ssh')
+        self.assertEqual(result['error'], 'QUEUE_FULL')
+        self.assertNotIn('sensitive', str(result))
 
     def test_host_key_and_cancel(self):
         self.addCleanup(self.rpc, 'close', session='hostkey')

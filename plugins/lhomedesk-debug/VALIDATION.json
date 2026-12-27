@@ -1,4 +1,5 @@
 {
+  "candidate_0_1_9": {"scope":"Authorized Windows SSH upload, terminal flow control, SHA-256 verification, interruption and prefix validation. Real source ZIP transferred and closed with a matching digest."},
   "candidate_0_1_8": {"scope":"Continuity across reconnects, interruption, revocation, scope isolation, expiration and exclusive use. Live validation tracked separately."},
   "candidate_0_1_7": {
     "scope": "Synthetic current-chat command matching and production engine callbacks with fixture devices, replay protection, mode separation, cancellation and idle expiry.",

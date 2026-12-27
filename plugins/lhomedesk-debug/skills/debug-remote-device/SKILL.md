@@ -21,6 +21,12 @@ description: Debug a user-selected LHomeDesk device via SSH or read-only screen 
 
 收到 `connection` 且状态为 `connected` 后，使用同一进程的逐行 UTF-8 JSON。例 `{"name":"read_ssh","offset":0,"limit":4096}`、`{"name":"send_ssh","text":"hostname\r","request_id":"unique-01"}`、`{"name":"connection_status"}` 和 `{"name":"disconnect"}`。不传 session、聊天标识、授权值、凭据。终端输出按 next_offset 读取。先确认回执再操作，不重新发起结果未知的写入。结束读回 closed。意外退出时先核对是否已有活动连接，再从同一聊天用新请求号重连。不要接管旧会话或重放回执未知的写入。
 
+### 用已有 SSH 授权向 Windows 发送一个文件
+
+仅当任务明确包含传输该文件、远端为 Windows 的 cmd 且已装 Python 3.10 或更高版本时使用。在已核验的本机入口加 `--upload-file <本机文件绝对路径>`，同样指定 `--local-session <设备>` 和新的 `--request-id <请求号>`。每次使用独立的 SSH 终端，不能借用其他聊天的通道。文件最大 24 MiB。按用户要求限定文件与目标，不自动传凭据、配置库或目录。
+
+接收位置为目标当前用户的 `%LOCALAPPDATA%\CodexToolbox\lhomedesk-debug\incoming\<SHA256>\<原文件名>`。通过 SSH 发送定长数据块，每次等待带标识的远端摘要。完整摘要一致才返回 `uploaded`。传完后核对 `disconnect` 为 `closed`。不覆盖已有成品、不自动运行接收的文件、不另开端口。传输中断后先核对会话状态，同一文件再次发送时先读回已存长度及摘要，通过后才续传。出现 `QUEUE_FULL`、回执缺失、进度冲突或摘要不符时停止，不能把终端输入确认当成传输完成。需要更换文件时按新摘要单独处理。
+
 批准绑定当前系统用户、聊天、激活服务、本地主控及目标设备，不跨账号、目标或聊天复用。相同绑定在活动期内复用。计入当前聊天真实用户消息和正常助手回复；工具调用、心跳、轮询、系统注入和其他聊天不续期。连续三小时无活动先撤销授权，关闭本插件自己的 SSH 和画面；后来一条消息不恢复旧批准。不要为了续期自动发送空话。停止和关闭不需要再次批准。插件进程退出释放连接及互斥锁，不改变最后一条真实消息的时间。
 
 优先 `send_ssh` 和 `read_ssh`。这是交互 PTY 输入/输出，`acknowledged` 仅表示输入被接收，**不表示命令执行成功或退出码为零**。按输出实际判断；命令必须在用户的调试任务内。稳定请求 ID 去重；`unknown` 或超时先读状态，不重发可能执行过的输入。无 exec、SFTP、端口转发或管理员提升能力，不虚构这些接口。原生主机身份变更拒绝连接，由用户通过客户端正规机制核实，插件不自动接受新指纹。

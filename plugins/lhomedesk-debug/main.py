@@ -435,14 +435,15 @@ def main():
     parser.add_argument('--public-url', help='Public HTTPS activation address for manual login')
     parser.add_argument('--local-session', metavar='DEVICE', help='Chat-authorized SSH for one signed Codex shell session')
     parser.add_argument('--request-id', help='Stable request identity for --local-session')
+    parser.add_argument('--upload-file', type=Path, help='Transfer one selected file to the Windows SSH inbox')
     args = parser.parse_args()
-    if args.local_session is not None or args.request_id is not None:
+    if args.local_session is not None or args.request_id is not None or args.upload_file is not None:
         if (not args.local_session or not re.fullmatch('[A-Za-z0-9_-]{1,128}', args.request_id or '')
                 or args.stdio or args.health or args.login or args.home != default_home()
                 or any(v is not None for v in (args.activation_url, args.lan_url, args.public_url))):
             raise DebugError('INVALID_ARGUMENTS')
         from remotedebug.local_session import run_local
-        return run_local(Engine, args.home, args.local_session, args.request_id, error_code)
+        return run_local(Engine, args.home, args.local_session, args.request_id, error_code, args.upload_file)
     if args.login:
         if args.stdio or (args.activation_url is not None and (args.lan_url is not None or args.public_url is not None)):
             raise DebugError('INVALID_ARGUMENTS')

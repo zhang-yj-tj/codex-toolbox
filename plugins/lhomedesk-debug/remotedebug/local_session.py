@@ -65,8 +65,11 @@ def parse_action(raw, session):
     return {'name': name, 'arguments': dict(obj, session=session)}
 
 
-def run_local(engine_type, home, selection, request_id, error_code):
+def run_local(engine_type, home, selection, request_id, error_code, upload_file=None):
     thread, host_pid = verify_host()
+    if upload_file is not None:
+        from .upload import source, transfer
+        artifact = source(upload_file)
     engine = engine_type(home)
     def watch_parent():
         while not engine.stopped.wait(1):
@@ -85,6 +88,13 @@ def run_local(engine_type, home, selection, request_id, error_code):
                           'request_id': request_id}})
         session = connected['session']
         emit({'event': 'connection', 'state': connected['state']})
+        if upload_file is not None:
+            try:
+                transfer(call, session, artifact, emit)
+            finally:
+                result = call({'name': 'disconnect', 'arguments': {'session': session}})
+                emit({'event': 'disconnect', 'state': result['state']})
+            return
         while True:
             raw = sys.stdin.buffer.readline(131073)
             if not raw or len(raw) > 131072 or not raw.endswith(b'\n'):
