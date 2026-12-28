@@ -14,6 +14,8 @@ from .storage import ToolboxError, inside, mutation_lock, read_json
 
 SERVER = "lhomedesk-debug"
 PLUGIN = f"{SERVER}@{MARKET}"
+INIT_CLOSED = "MCP startup failed: handshaking with MCP server failed: connection closed: initialize response"
+REPAIRABLE = {"missing", "initialization_closed"}
 
 
 class LHomeDeskChat:
@@ -36,8 +38,19 @@ class LHomeDeskChat:
         if not rows:
             return None
         row = rows[0]
-        if (row.get("name") != SERVER or row.get("pluginId") != PLUGIN or row.get("toolsError")
+        if row.get("name") != SERVER or row.get("pluginId") != PLUGIN:
+            raise ToolboxError("Unexpected server identity")
+        # A retired entrypoint can close stdio before initialize returns any identity.
+        # Only the owning thread may report this failure. Global discovery must be live.
+        if (current and row.get("runtimeStatus") == "failed" and row.get("environmentId") == "local"
+                and row.get("authStatus") == "unsupported" and row.get("httpOrigin") is None
+                and row.get("serverInfo") is None and row.get("tools") == {}
+                and row.get("toolsError") in (INIT_CLOSED, INIT_CLOSED + ": connection closed: initialize response")):
+            return row
+        if (row.get("toolsError")
                 or current and row.get("runtimeStatus") != "connected"
+                or not current and row.get("runtimeStatus") not in (None, "connected")
+                or row.get("authStatus") == "notLoggedIn"
                 or row["serverInfo"]["name"] != SERVER or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", row["serverInfo"]["version"])
                 or not isinstance(row["tools"], dict) or not {"connect", "list_devices", "health"} <= row["tools"].keys()
                 or row["tools"]["health"]["annotations"].get("readOnlyHint") is not True):
@@ -48,6 +61,8 @@ class LHomeDeskChat:
         row = self._inventory(current=True)
         if row is None:
             return {"state": "missing"}
+        if row.get("runtimeStatus") == "failed":
+            return {"state": "initialization_closed"}
         properties = row["tools"]["health"]["inputSchema"]["properties"]
         context = "check_connection_context" in properties
         result = self.request("mcpServer/tool/call", {
@@ -110,11 +125,11 @@ class LHomeDeskChat:
         return manifest, item["version"], item["source_sha256"]
 
     def check(self, *, repair=False):
-        """Read-only by default. An authorized repair can refresh only an absent binding."""
+        """Refresh an absent binding or a verified closed initialization once, on request."""
         phase = "thread_inventory"
         try:
             status = self._probe()
-            if status["state"] != "missing" or repair is not True:
+            if status["state"] not in REPAIRABLE or repair is not True:
                 return status
             with mutation_lock(self.manager.home):
                 if self.attempted:
@@ -129,7 +144,7 @@ class LHomeDeskChat:
                 if not isinstance(loaded, list) or loaded.count(self.thread) != 1:
                     return {"state": "thread_not_loaded"}
                 status = self._probe()
-                if status["state"] != "missing":
+                if status["state"] not in REPAIRABLE:
                     return status
                 self.attempted = True
                 try:

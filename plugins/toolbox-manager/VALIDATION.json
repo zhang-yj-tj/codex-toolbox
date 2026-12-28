@@ -20,8 +20,18 @@
     "new_manual_approval_checkpoints": 0,
     "production_client_modified": false
   },
-  "version": "0.4.1",
-  "status": "onboarding-integration",
+  "version": "0.4.2",
+  "status": "lhomedesk-binding-repair",
+  "release_0_4_2": {
+    "issue": 51,
+    "targeted_suite": "tests/test_lhomedesk_chat.py",
+    "tests_passed": 10,
+    "isolated_host": "Synthetic stdio plugin in disposable CODEX_HOME with a local model endpoint",
+    "reproduction": "Missing old entrypoint produced failed status, unsupported auth, no server info, empty tools and a closed initialize response. External CLI plugin update and a new turn left the same binding failed.",
+    "owning_client": "Same-version plugin/install restored connected status and the health tool in the original synthetic thread. The next turn reused the process.",
+    "production_client_recovery_verified": false,
+    "new_manual_approval_checkpoints": 0
+  },
   "repository_suite_version": "0.3.5",
   "release_0_4_1": {
     "scope": "Add verified native login onboarding for colab-compute while preserving update-all and existing plugins.",

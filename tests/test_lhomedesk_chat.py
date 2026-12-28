@@ -21,6 +21,7 @@ ID = f"{NAME}@{MARKET}"
 VERSION = "1.2.3"
 SOURCE = "https://example.invalid/fixture.git"
 THREAD = "current-fixture"
+HANDSHAKE = "MCP startup failed: handshaking with MCP server failed: connection closed: initialize response"
 
 
 class ChatBindingTests(unittest.TestCase):
@@ -67,6 +68,10 @@ class ChatBindingTests(unittest.TestCase):
         self.health = {"plugin": NAME, "version": VERSION, "window_opened": False, "private": "omit-me",
                        "connection_context": {"host_thread": True, "form_elicitation": True, "activity": "verified"}}
         self.loaded = [THREAD]
+        self.failed = {"name": NAME, "pluginId": ID, "environmentId": "local", "runtimeStatus": "failed",
+                       "authStatus": "unsupported", "httpOrigin": None, "serverInfo": None, "tools": {},
+                       "toolsError": HANDSHAKE + ": connection closed: initialize response"}
+        self.failed_binding = False
         self.visible = False
         self.behavior = "ok"
         self.calls = []
@@ -79,6 +84,8 @@ class ChatBindingTests(unittest.TestCase):
                 return {"rpc_error": -32603}
             if self.behavior == "partial":
                 return {"data": [], "nextCursor": "more"}
+            if self.failed_binding and params.get("threadId"):
+                return {"data": [self.failed]}
             return {"data": [self.row] if self.visible or not params.get("threadId") else []}
         if method == "plugin/installed":
             return self.inventory
@@ -87,6 +94,7 @@ class ChatBindingTests(unittest.TestCase):
         if method == "plugin/install":
             if self.behavior != "lost_before":
                 self.visible = True
+                self.failed_binding = False
             if self.behavior == "changed_after":
                 self.plugin["enabled"] = False
             if self.behavior.startswith("lost_"):
@@ -125,6 +133,45 @@ class ChatBindingTests(unittest.TestCase):
                 health = [args for method, args in self.calls if method == "mcpServer/tool/call"]
                 self.assertEqual(health, [{"threadId": THREAD, "server": NAME, "tool": "health",
                                            "arguments": {"check_connection_context": True}}] * 2)
+
+    def test_closed_initialization_recovers_once_after_verified_readback(self):
+        self.failed_binding = True
+        self.assertEqual(self.chat.check(), {"state": "initialization_closed"})
+        self.assertFalse(self.installs())
+        self.behavior = "lost_after"
+        self.assertTrue(self.chat.check(repair=True)["recovered"])
+        self.assertEqual(self.chat.check(repair=True)["state"], "tools_ready")
+        self.assertEqual(self.installs(), [{"pluginName": NAME, "marketplacePath": str(self.manifest)}])
+
+    def test_only_exact_local_initialize_closure_is_repairable(self):
+        self.failed_binding = True
+        for key, value in (("name", "other"), ("pluginId", NAME + "@other"), ("environmentId", "remote"),
+                           ("httpOrigin", "https://example.invalid"), ("authStatus", "notLoggedIn"),
+                           ("authStatus", "unknown"), ("runtimeStatus", "starting"), ("serverInfo", self.row["serverInfo"]),
+                           ("tools", self.tools), ("tools", None), ("toolsError", "authentication required"),
+                           ("toolsError", HANDSHAKE + ": unexpected"), ("toolsError", None)):
+            with self.subTest(key=key), patch.dict(self.failed, {key: value}):
+                self.assertEqual(self.chat.check(repair=True)["state"], "unverified")
+        self.assertFalse(self.installs())
+
+    def test_closed_initialization_still_requires_verified_global_identity_and_thread(self):
+        self.failed_binding = True
+        with patch.dict(self.row, self.failed, clear=True):
+            self.assertEqual(self.chat.check(repair=True)["state"], "unverified")
+        for changed in ({"authStatus": "notLoggedIn"}, {"runtimeStatus": "failed"}):
+            with patch.dict(self.row, changed):
+                self.assertEqual(self.chat.check(repair=True)["state"], "unverified")
+        with patch.dict(self.row["serverInfo"], {"version": "0.0.1"}):
+            self.assertEqual(self.chat.check(repair=True)["state"], "installation_unverified")
+        self.loaded = ["other"]
+        self.assertEqual(self.chat.check(repair=True)["state"], "thread_not_loaded")
+        self.assertFalse(self.installs())
+        self.loaded = [THREAD]
+        self.behavior = "lost_before"
+        with patch.dict(self.failed, {"toolsError": HANDSHAKE}):
+            for _ in range(2):
+                self.assertEqual(self.chat.check(repair=True), {"state": "unconfirmed", "retry": False})
+        self.assertEqual(len(self.installs()), 1)
 
     def test_loss_before_dispatch_and_installation_drift_do_not_replay(self):
         for behavior in ("lost_before", "changed_after"):
