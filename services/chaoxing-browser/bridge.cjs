@@ -575,6 +575,13 @@ function readAssignmentDOM() {
     controlSlots.push(matched);
     extraSlots.push(signals);
     const anchor=links[0];
+    // Only count fixed conditions. No attributes or provider text are exposed.
+    if (anchor.tagName!=='A' || !anchor.hasAttribute('href')) stages.bad_anchor=(stages.bad_anchor||0)+1;
+    if (anchor.matches('[download],[disabled],[aria-disabled="true"],[ping]')) stages.inactive_link=(stages.inactive_link||0)+1;
+    if (anchor.closest('form')) stages.inside_form=(stages.inside_form||0)+1;
+    if (anchor.closest('[contenteditable="true"]')) stages.inside_editor=(stages.inside_editor||0)+1;
+    if (anchor.querySelector('button,input,form,a[href]')) stages.nested_controls=(stages.nested_controls||0)+1;
+    if (row.querySelectorAll('a.jb_btn.piyueBtn[href]').length!==1) stages.multiple_native_links=(stages.multiple_native_links||0)+1;
     const native=anchor.tagName==='A' && anchor.hasAttribute('href') && !anchor.matches('[download],[disabled],[aria-disabled="true"],[ping]') &&
       !anchor.closest('form,[contenteditable="true"]') && !anchor.querySelector('button,input,form,a[href]') &&
       row.querySelectorAll('a.jb_btn.piyueBtn[href]').length===1;
@@ -745,21 +752,50 @@ function assignmentLink(source,outer,href) {
 }
 // The observed template is evidence for one isolated GET, never a normal
 // selection, readURL destination, persisted grading snapshot or URL builder.
-function nativeReadCandidate(row,source,outer,signals) {
+function nativeReadCandidate(row,source,outer,signals,counts) {
   const url=new URL(row.href),p=url.searchParams;
-  if (!row.native || row.classes.length!==1 || !/^[A-Za-z0-9]+=\d*(?:&[A-Za-z0-9]+=\d*){10}$/.test(url.search.slice(1)) ||
-      p.size!==11 || new Set([...p.keys()].map(k=>k.toLowerCase())).size!==11 || row.href!==url.href ||
-      !['courseid','clazzid','id','cpi','evaluation','v','prePageNum','topicid','perspectiveType'].every(k=>/^\d{1,20}$/.test(p.get(k)||'')) ||
-      p.get('from')!=='' || !/^[1-9]\d{0,19}$/.test(p.get('clazzid')) || !/^[1-9]\d{0,19}$/.test(p.get('id'))) return false;
-  const extra=[...p.keys()].filter(k=>!reviewKeys.includes(k) && !['topicid','perspectiveType'].includes(k));
-  if (extra.length!==1 || !/^[A-Za-z]{11}$/.test(extra[0]) || !/^\d{1,20}$/.test(p.get(extra[0])) ||
-      /action|delete|remove|submit|write|post|publish|upload|update|save|score|grade|return|reset|edit|revoke|send|logout|token|secret|session|cookie|redirect|callback|password|auth/i.test(extra[0])) return false;
+  const keys=[...p.keys()],wire=url.search.slice(1);
+  const extra=keys.filter(k=>!reviewKeys.includes(k) && !['topicid','perspectiveType'].includes(k));
   const observed=new Map(signals.map(([index,status])=>[index,status]));
-  const keys=[...p.keys()];
-  return ['topicid','perspectiveType'].every(key=>source.searchParams.getAll(key).length===1 &&
-    source.searchParams.get(key)===p.get(key) && observed.get(keys.indexOf(key))==='match') &&
-    outer.searchParams.getAll('perspectiveType').length===1 &&
-    ['',p.get('perspectiveType')].includes(outer.searchParams.get('perspectiveType'));
+  // Failure counts overlap. All labels and positions are fixed, never taken
+  // from an untrusted parameter, selector, URL, assignment title or class.
+  counts.examined++;
+  const failed=counts.rejected;
+  let accepted=true;
+  function requireCheck(ok,label) {
+    if (!ok) { failed[label]=(failed[label]||0)+1; accepted=false; }
+  }
+  requireCheck(row.native,'anchor');
+  requireCheck(row.classes.length===1,'single_class');
+  requireCheck(/^[A-Za-z0-9]+=\d*(?:&[A-Za-z0-9]+=\d*){10}$/.test(wire),'wire_format');
+  requireCheck(p.size===11,'field_count');
+  requireCheck(new Set(keys.map(k=>k.toLowerCase())).size===11,'distinct_fields');
+  requireCheck(row.href===url.href,'canonical_link');
+  const fixed=['courseid','clazzid','id','cpi','evaluation','v','prePageNum','topicid','perspectiveType'];
+  fixed.forEach((key,index)=>requireCheck(/^\d{1,20}$/.test(p.get(key)||''),'numeric_'+(index+1)));
+  requireCheck(p.get('from')==='','blank_slot');
+  requireCheck(/^[1-9]\d{0,19}$/.test(p.get('clazzid')),'positive_class');
+  requireCheck(/^[1-9]\d{0,19}$/.test(p.get('id')),'positive_work');
+  requireCheck(extra.length===1,'extension_count');
+  if (extra.length===1) {
+    requireCheck(/^[A-Za-z]{11}$/.test(extra[0]),'extension_form');
+    requireCheck(/^\d{1,20}$/.test(p.get(extra[0])),'extension_numeric');
+    requireCheck(!/action|delete|remove|submit|write|post|publish|upload|update|save|score|grade|return|reset|edit|revoke|send|logout|token|secret|session|cookie|redirect|callback|password|auth/i.test(extra[0]),'extension_policy');
+  }
+  for (const [index,key] of ['topicid','perspectiveType'].entries()) {
+    const prefix=index===0?'first_':'second_';
+    requireCheck(source.searchParams.getAll(key).length===1,prefix+'frame_unique');
+    requireCheck(source.searchParams.get(key)===p.get(key),prefix+'frame_match');
+    requireCheck(observed.get(keys.indexOf(key))==='match',prefix+'control_match');
+  }
+  requireCheck(outer.searchParams.getAll('perspectiveType').length===1,'outer_unique');
+  requireCheck(['',p.get('perspectiveType')].includes(outer.searchParams.get('perspectiveType')),'outer_match');
+  if (!accepted) {
+    if (wire.includes('%')) counts.wire.encoded++;
+    if (wire.split('&').some(part=>!part.includes('='))) counts.wire.bare++;
+    if (wire.split('&').some(part=>!part)) counts.wire.empty_segment++;
+  }
+  return accepted;
 }
 async function assignmentList(page,frame) {
   const raw=readers.frameData(await frame.evaluate(readAssignmentDOM),v=>Array.isArray(v.rows)&&Array.isArray(v.pages));
@@ -782,14 +818,18 @@ async function assignmentList(page,frame) {
   // Display evidence is never a selection. Keep the exact-key gate on both
   // initial review navigation and destination verification.
   const rows=[],visible_rows=[],visibleKeys=[],readOnly=[];
+  const probe=diagnostics.native_selection={examined:0,scope_rejected:0,session_rejected:0,exact_template:0,
+    rejected:{},wire:{encoded:0,bare:0,empty_segment:0},candidate:0,duplicate_target:0,duplicate_label:0,eligible:0};
   for (const [index,row] of raw.rows.entries()) {
     const binding=classifyAssignmentLink(source,outer,row.href,diagnostics,controlSlots[index],extraSlots[index]);
-    if (!binding || !identity) continue;
+    if (!binding) { probe.scope_rejected++; continue; }
+    if (!identity) { probe.session_rejected++; continue; }
     const {key,exact}=binding,{title,classes,pending}=row;
     visibleKeys.push(key);
     visible_rows.push({title,classes,pending,current_page:raw.current});
     if (exact) rows.push({...row,key,assignment_id:hash([list_id,key])});
-    if (!exact && nativeReadCandidate(row,source,outer,extraSlots[index])) {
+    if (exact) probe.exact_template++;
+    if (!exact && nativeReadCandidate(row,source,outer,extraSlots[index],probe)) {
       const query=new URL(row.href).searchParams;
       const classBinding={};
       for (const [origin,scope,name] of [['outer',outer,'clazzid'],['frame',source,'clazzid'],['filter',source,'selectClassid']]) {
@@ -800,8 +840,15 @@ async function assignmentList(page,frame) {
       readOnly.push({...row,key,classBinding,assignment_id:hash(['readonly',list_id,key])});
     }
   }
-  const candidates=readOnly.filter(row=>visibleKeys.filter(k=>k[0]===row.key[0] && k[1]===row.key[1]).length===1 &&
-    visible_rows.filter(r=>r.title===row.title && r.classes.includes(row.classes[0])).length===1);
+  probe.candidate=readOnly.length;
+  const candidates=readOnly.filter(row=>{
+    const uniqueTarget=visibleKeys.filter(k=>k[0]===row.key[0] && k[1]===row.key[1]).length===1;
+    const uniqueLabel=visible_rows.filter(r=>r.title===row.title && r.classes.includes(row.classes[0])).length===1;
+    if (!uniqueTarget) probe.duplicate_target++;
+    if (!uniqueLabel) probe.duplicate_label++;
+    return uniqueTarget && uniqueLabel;
+  });
+  probe.eligible=candidates.length;
   diagnostics.accepted=rows.length;
   diagnostics.distinct_targets=new Set(rows.map(row=>row.assignment_id)).size;
   diagnostics.duplicate_rows=rows.length-diagnostics.distinct_targets;

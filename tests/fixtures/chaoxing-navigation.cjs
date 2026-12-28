@@ -802,6 +802,9 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     };
     const isolated=await showNative(observedRead);
     assert.equal(isolated.read_only_rows.length,1);
+    assert.equal(isolated.diagnostics.native_selection.examined,1);
+    assert.deepEqual(isolated.diagnostics.native_selection.rejected,{});
+    assert.equal(isolated.diagnostics.native_selection.eligible,1);
     assert.equal(isolated.rows.length,0);
     assert.equal(isolated.diagnostics.links.exact_keys,0);
     assert.deepEqual(isolated.read_only_rows[0].class_scope,{outer:'different',frame:'absent',filter:'different'});
@@ -841,6 +844,46 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     assert.equal(context.pages().length,tabState);
     const wrongRead=await showNative(observedRead,'Python 1班，Python 2班');
     assert.equal(wrongRead.read_only_rows.length,0);
+    assert.equal(wrongRead.diagnostics.native_selection.rejected.single_class,1);
+    const controlsOnly='<input type="hidden" name="topicid" value="77"><input type="hidden" id="perspectiveType" value="51">';
+    const probeNative=async(html,wrap=false)=>{
+      const rows='<ul>'+html+'</ul>';
+      await teacherFrame.setContent(controlsOnly+(wrap?'<form>'+rows+'</form>':rows)+
+        '<div class="pageDiv"><ul><li class="xl-active">2</li></ul></div>');
+      return (await bridge.inspect(page,context,'teacher')).frames[1].assignment_list;
+    };
+    const candidateRow=nativeRow(95,observedRead,classLabel);
+    const wrapped=await probeNative(candidateRow,true);
+    assert.deepEqual(wrapped.read_only_rows,[]);
+    assert.equal(wrapped.diagnostics.dom.inside_form,1);
+    assert.equal(wrapped.diagnostics.native_selection.rejected.anchor,1);
+    const duplicated=await probeNative(candidateRow+nativeRow(96,observedRead,classLabel));
+    assert.deepEqual(duplicated.read_only_rows,[]);
+    assert.equal(duplicated.diagnostics.native_selection.duplicate_target,2);
+    assert.equal(duplicated.diagnostics.native_selection.duplicate_label,2);
+    assert.equal(duplicated.diagnostics.native_selection.eligible,0);
+    for (const [invalid,reasons] of [
+      [observedRead.replace('clazzid=444555','clazzid=0'),['positive_class']],
+      [observedRead.replace('id=3000333','id=0'),['positive_work']],
+      [observedRead.replace('from=&','from&'),['wire_format']],
+      [observedRead.replace('opaqueField','deleteScore'),['extension_policy']],
+      [observedRead.replace('opaqueField','newField'),['extension_form']],
+      [observedRead.replace('1234883','text'),['extension_numeric','wire_format']],
+      [observedRead.replace('topicid=77','topicid=88'),['first_frame_match','first_control_match']],
+      [observedRead.replace('perspectiveType=51','perspectiveType=52'),['second_frame_match','second_control_match']],
+      [observedRead.replace('id=3000333','id=notNumeric'),['numeric_3','positive_work']],
+      [observedRead+'&duplicateToken=456700',['field_count','distinct_fields','extension_count']]
+    ]) {
+      const rejected=await showNative(invalid);
+      assert.deepEqual(rejected.read_only_rows,[]);
+      const counts=rejected.diagnostics.native_selection;
+      assert.equal(counts.examined,1);
+      assert.equal(counts.eligible,0);
+      for (const reason of reasons) assert.equal(counts.rejected[reason],1);
+      assert.doesNotMatch(JSON.stringify(counts),/opaqueField|deleteScore|newField|duplicateToken|topicid|perspectiveType|courseid|clazzid|3000333|1234883|444555|456700|https:/);
+    }
+    assert.equal((await showNative(observedRead.replace('from=&','from&'))).diagnostics.native_selection.wire.bare,1);
+    assert.equal((await showNative(observedRead.replace('opaqueField','%6FpaqueField'))).diagnostics.native_selection.wire.encoded,1);
     for (const bad of [observedRead+'&topicid=77',observedRead+'&action=save',observedRead.replace('opaqueField','deleteScore'),
         observedRead.replace('topicid=77','topicid=88'),observedRead.replace('perspectiveType=51','perspectiveType=52'),
         observedRead.replace('id=3000333','id=xxx'),observedRead.replace('1234883','save'),observedRead.replace('opaqueField','%6DaskedToken'),
