@@ -4119,7 +4119,11 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
             nativeReplies.length===1 && nativeReplies[0]===mine),
           paired_dd:Number(!!mine && mine.previousElementSibling?.tagName==='DT' && mine.parentElement.tagName==='DL' &&
             mine.parentElement.querySelectorAll(':scope > dd').length===1),
-          local_parent:Number(!!block && section.contains(block) && block===section.querySelector('.mark_answer')),
+          // This essay wrapper need not carry an answer selector. The
+          // unique labelled definition and its sibling DLs belong to this
+          // question itself; never climb out through an arbitrary wrapper.
+          local_parent:Number(!!block && block.parentElement===section && block.tagName==='DIV' &&
+            !block.matches(standard+','+stem+',.mark_answer_score,.teacher-comment,.analysis,[contenteditable]')),
           direct_dd:Math.min(20,block?.querySelectorAll(':scope > dl > dd').length||0),
           sibling_dd:Math.min(20,[...block?.children||[]].filter(n=>n!==mine?.parentElement && n.matches('dl') && n.querySelector('dd')).length),
           plain_cell:Number(!!mine && !mine.querySelector('dd,dt,dl')),

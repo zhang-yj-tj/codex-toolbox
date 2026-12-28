@@ -1615,10 +1615,10 @@ async function checkResponseReplay(context) {
       '<div class="mark_answer"><dl hidden class="mark_color_mark_Pic_student_Ans"><dt><i>学生答案：</i></dt><dd class="stu Answer"><div class="Attach" data="obj_sample_15">'+
       '<img src="/images/icon.png"><span>源代码</span></div><button>题目批语</button></dd></dl>'+
       '<dl><dt><i>参考答案：</i></dt><dd>参考示例</dd></dl><div class="mark_answer_score"><div class="Attach" data="ignore_12345">教师下载</div></div></div><div class="file-Attach" data="placeholder_123"><div>无法确认.py</div></div></div>'+
-      '<div class="mark_item"><h3 class="mark_name">3（论述题，5分）界面截图</h3><div class="mark_answer">'+
+      '<div class="mark_item"><h3 class="mark_name">3（论述题，5分）界面截图</h3><div class="mark_answer_wrapper">'+
       '<dl class="mark_color_mark_Pic_student_Ans"><dt><i>学生答案：</i></dt><dd class="stu_AnswerPlatform extra"><p><img class="ans_img" src="/images/no-rule.png"></p></dd></dl>'+
       '<dl class="mark_color_hidden_Answer_Text_Wrap"><dt><i>参考答案：</i><span>隐藏的参考区域</span><img src="/images/icon-key.png"></dt></dl>'+
-      '<div class="mark_answer_score"><img src="/images/rubric.png">评分</div></div></div>'+
+      '</div><div class="mark_answer"><div class="mark_answer_score"><img src="/images/rubric.png">评分</div></div></div>'+
       '<div class="mark_item"><h3 class="mark_name">4（论述题，5分）冲突</h3><div class="mark_answer">'+
       '<dl class="mark_color_mark_Pic_student_Ans"><dt><i>学生答案：</i></dt><dd class="stu_Answer"><img class="ans_img" src="/images/duplicate.png"></dd></dl>'+
       '<dl><dt><i>学生答案：</i></dt><dd class="stu_Answer"><img class="ans_img" src="/images/other.png"></dd></dl></div></div>'+
