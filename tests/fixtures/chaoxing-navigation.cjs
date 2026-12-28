@@ -1457,6 +1457,7 @@ async function checkResponseReplay(context) {
       assert.deepEqual(escaped,[]);
       const exact=unboundHref.replace('clazzid=0','clazzid='+boundClass);
       const byAlias=exact.replace('&id=3000333','&workId=3000333');
+      const nativePair=exact.replace('id=3000333','id=3000334');
       const blockedDestinations=[
         [byAlias,'nav_work','absent','equal',1],
         [byAlias.replace('workId=','workid='),'nav_work','absent','equal',1],
@@ -1479,6 +1480,15 @@ async function checkResponseReplay(context) {
       ];
       for (const [target,negative,shape,alias,equivalent] of blockedDestinations) {
         const blockedInline=inlineDoc();
+        if (target===nativePair) {
+          blockedInline.body=blockedInline.body.replace('nativeClassMenu(this,event)','nativeClassMenu(this,event,3000334,76543219)')
+            .replace('class="selected"', 'class="selected" data-workid="3000334"');
+          blockedInline.body+='<input type="hidden" name="workId" value="3000333">'+
+            '<table><thead><tr><th>学生姓名</th><th>班级</th><th>状态</th><th>操作</th></tr></thead><tbody>'+
+            '<tr><td>privateName</td><td>Python 1班</td><td>待批阅</td><td><a href="/mooc2-ans/work/library/review-work?courseid=121&amp;cpi=322&amp;workId=3000334&amp;clazzid=76543219">批阅</a></td></tr>'+
+            '<tr><td>privateName</td><td>Python 2班</td><td>待批阅</td><td><a href="/mooc2-ans/work/library/review-work?courseid=121&amp;cpi=322&amp;workId=3000333&amp;clazzid=76543219">批阅</a></td></tr>'+
+            '</tbody></table><template><script>fetch("/mooc2-ans/work/save",{method:"POST"})</script></template>';
+        }
         const extra=target===byAlias ?
           'fetch("/mooc2-ans/work/list?privateProbe=neverRender").catch(()=>{});'+
           'const xhr=new XMLHttpRequest();xhr.open("GET","/mooc2-ans/work/list?opaqueField=fake");xhr.send();'+
@@ -1498,6 +1508,23 @@ async function checkResponseReplay(context) {
             assert.equal(observed.navigation.work_shape,shape);
             assert.equal(observed.navigation.work_alias,alias);
             assert.equal(observed.navigation.alias_bound,equivalent);
+          }
+          if (target===nativePair) {
+            const bits=observed.navigation.binding;
+            for (const key of ['raw_title','raw_group','raw_scope','raw_table','raw_pending','hidden_source',
+                'attribute_target','handler_target','raw_handler_target','handler_class','raw_review_target','live_review_target']) {
+              assert.equal(bits[key],1,key);
+            }
+            for (const key of ['raw_review_source','live_review_source','attribute_source','hidden_target','native_target']) {
+              assert.equal(bits[key],0,key);
+            }
+            assert.equal(observed.navigation.work_shape,'different');
+            assert.equal(observed.navigation.alias_bound,0);
+            assert.doesNotMatch(JSON.stringify(report),/76543219|3000334|3000333|privateName|workId|Python|nativeClassMenu|https:|salt|snapshot_id/);
+          }
+          if (target===exact) {
+            assert.equal(observed.navigation.binding.raw_table,0);
+            assert.equal(observed.navigation.binding.raw_review_source,0);
           }
           if (target===exact || target===byAlias) {
             assert.equal(observed.navigation.opt_external,0);

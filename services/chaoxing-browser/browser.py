@@ -56,6 +56,20 @@ def review_probe_summary(probe, *, option=False):
                     and nav.get("work_shape") in shapes and nav.get("work_alias") in shapes
                     and all(type(nav.get(k)) is int and nav[k] in (0,1) for k in ("rest_same","alias_bound"))):
                 receipt += f' work_shape={nav["work_shape"]} work_alias={nav["work_alias"]} rest_same={nav["rest_same"]} alias_bound={nav["alias_bound"]}'
+                bits = nav.get("binding")
+                keys = ("hidden","attribute","handler","raw_handler","raw_review","live_review")
+                flags = ("raw_title","raw_group","raw_scope","raw_table","raw_pending","handler_class")
+                fields = [*flags,"native_target",*(key+suffix for key in keys for suffix in ("_source","_target"))]
+                if (probe["stage"] == "NAVIGATION" and nav["nav_get"] == nav["nav_class"] == nav["nav_course"] ==
+                        nav["nav_cpi"] == nav["nav_unique"] == 1 and nav["work_shape"] in ("equal","different")
+                        and nav["work_alias"] == "absent" and isinstance(bits,dict)
+                        and all(type(bits.get(k)) is int and 0 <= bits[k] <= 1 for k in fields)):
+                    receipt = "stage=NAVIGATION " + " ".join(f"{k}={probe[k]}" for k in ("get_allowed","closed","blocked"))
+                    receipt += " " + " ".join(f"{k}={nav[k]}" for k in limits)
+                    receipt += f' work_shape={nav["work_shape"]} work_alias=absent rest_same={nav["rest_same"]} alias_bound=0'
+                    receipt += " " + " ".join(f"{k}={bits[k]}" for k in flags)
+                    receipt += " " + " ".join(f"{k}={bits[k+'_source']}{bits[k+'_target']}" for k in keys)
+                    receipt += f' native_target={bits["native_target"]}'
     return receipt
 
 

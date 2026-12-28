@@ -72,6 +72,17 @@ class BackgroundTests(unittest.TestCase):
             self.assertNotIn("alias_bound=",receipt(change))
         self.assertNotIn("opt_xhr=",receipt({"opt_xhr":"private"}))
 
+        binding={"raw_title":1,"raw_group":1,"raw_scope":1,"raw_table":1,"raw_pending":1,
+                 "handler_class":1,"native_target":0,"private":"private"}
+        for field in ("hidden","attribute","handler","raw_handler","raw_review","live_review"):
+            binding[field+"_source"]=1
+            binding[field+"_target"]=0
+        details={"work_shape":"different","work_alias":"absent","alias_bound":0,"binding":binding}
+        self.assertIn("raw_review=10 live_review=10 native_target=0",receipt(details))
+        self.assertLess(len(receipt(details)),500)
+        self.assertNotIn("raw_review=",receipt({**details,"binding":{**binding,"raw_title":"private"}}))
+        self.assertNotIn("raw_review=",receipt({**details,"nav_class":0}))
+
     def test_redirect_diagnostic_rejects_raw_or_forged_protocol_data(self):
         shape = {"family":"xuexitong.com","host":"mooc2-ans","path":"/mooc2-ans/mycourse/tch",
                  "courseId":"match","cpi":"different","fields":[["enc","hex",32],["perspectiveType","empty",0]],"omitted":0}
