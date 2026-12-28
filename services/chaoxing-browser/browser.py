@@ -133,6 +133,16 @@ def review_probe_summary(probe, *, option=False):
                                 if all(x.get("cause") in reasons for x in parts):
                                     receipt += " stops=" + ",".join(
                                         str(i)+"_"+x["cause"] for i,x in enumerate(parts,1) if x["cause"]!="PASS")
+                                    scope=observed.get("native_scope")
+                                    vocab={"field":("SUBMIT","COMMIT"),"control":("AMBIGUOUS","CONFLICT","HIDDEN","CHOICE","BUTTON","OTHER"),
+                                           "form":("MARK_GET","NON_GET","EXTERNAL","OTHER","NONE"),
+                                           "label":("SUBMISSION_FILTER","REVIEW_FILTER","WRITE_LABEL","NONE"),
+                                           "branch":("WRITE_REF","MARK_ROUTE","NAV_QUERY","QUERY_REF","UNKNOWN")}
+                                    flags=("changed","statusUse","otherGet","otherPost")
+                                    if (isinstance(scope,dict) and all(scope.get(k) in v for k,v in vocab.items())
+                                            and valid(scope,dict.fromkeys(flags,1)) and any(x["cause"]=="ACTIVE" for x in parts)):
+                                        receipt += " native=" + "/".join(scope[k] for k in vocab)
+                                        receipt += " refs=" + "".join(str(scope[k]) for k in flags)
                             text = ",".join(f'{part["name"]}/{part["shape"]}/{part["where"]}' for part in parts)
                             if len(receipt)+len(text)>415:
                                 # Fixed-width, position-preserving form for long templates.

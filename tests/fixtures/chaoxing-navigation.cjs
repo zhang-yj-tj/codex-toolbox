@@ -1797,7 +1797,16 @@ async function checkResponseReplay(context) {
         answer=entry;
         await assert.rejects(navigate(rosterArgs),error=>{
           const form=bridge.failure(error).review_probe.navigation.native_form;
-          if (entry.body.includes('id="submit" name="submit" value="true"')) assert.equal(form.parts[0].cause,'ACTIVE');
+          if (entry.body.includes('id="submit" name="submit" value="true"')) {
+            assert.equal(form.parts[0].cause,'ACTIVE');
+            assert.equal(form.native_scope.field,'SUBMIT');
+            assert.equal(form.native_scope.control,'HIDDEN');
+            assert.equal(form.native_scope.branch,'NAV_QUERY');
+          }
+          if (entry.body.includes('id="commit" name="commit" value="true"')) {
+            assert.equal(form.native_scope.field,'COMMIT');
+            assert.equal(form.native_scope.control,'HIDDEN');
+          }
           if (entry.body.includes('id="sessionId"')) assert.equal(form.parts[5].cause,'SESSION');
           if (entry.body.includes('id="userId"')) assert.equal(form.parts[5].cause,'IDENTITY');
           if (entry.body.includes('id="submitGrade"')) assert.equal(form.parts[0].cause,'OPERATION');

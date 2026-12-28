@@ -114,6 +114,13 @@ class BackgroundTests(unittest.TestCase):
             self.assertIn("stops=1_"+code,receipt({**scoped,"native_form":switch}))
         forged={**reasons,"parts":[{**gated["parts"][0],"cause":"sensitive_untrusted_value"}]}
         self.assertNotIn(" stops=",receipt({**scoped,"native_form":forged}))
+        proof={"field":"SUBMIT","control":"HIDDEN","form":"NONE","label":"NONE","branch":"NAV_QUERY",
+               "changed":0,"statusUse":1,"otherGet":1,"otherPost":0}
+        armed={**gated,"native_scope":proof,"parts":[{**gated["parts"][0],"cause":"ACTIVE"}]}
+        self.assertIn("native=SUBMIT/HIDDEN/NONE/NONE/NAV_QUERY refs=0110",receipt({**scoped,"native_form":armed}))
+        for k in proof:
+            forged={**armed,"native_scope":{**proof,k:"privateData"}}
+            self.assertNotIn(" native=",receipt({**scoped,"native_form":forged}))
         for broken in ({**gated,"checks":"privateValue"},{**gated,"parts":[{**gated["parts"][0],"checks":"999999"}]}):
             self.assertNotIn(" gates=",receipt({**scoped,"native_form":broken}))
         for key in ("kind","usage","disposition","attached"):

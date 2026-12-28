@@ -1747,7 +1747,52 @@ async function probeClassAnchor(cdp,contextId,title,label,target,optionGate,sour
                 !n.closest('table,[role=grid],[contenteditable]') && n.textContent.length<=120000);
             const rawHandler=marked.length===1 && marked[0].getAttribute('onclick')===lockedHandler &&
               lockedHandler?.length<=160 ? lockedHandler : '';
-            const sourceForms={roles,rawHandler,bodyScripts:roots.map(n=>n.textContent).join('\n').slice(0,400000),sameControl:await Promise.all(nativePairs.map(encode)),
+            // These four fixed words are the only candidates. Inspect the
+            // inert, authored page and live chrome, never answers or form
+            // values. Retain only a role and a submit-button association.
+            const stateUI=(root,key)=>{
+              const matches=[...root.querySelectorAll('input,select,button')].filter(el=>
+                (el.name||el.id)===key && !el.closest('table,[role=grid],template,[contenteditable],textarea'));
+              if (matches.length!==1) return ['AMBIGUOUS','NONE','NONE'];
+              const el=matches[0];
+              const kind=el.matches('input[type=hidden]')?'HIDDEN':
+                el.matches('input[type=checkbox],input[type=radio],select')?'CHOICE':
+                el.matches('button,input[type=submit],input[type=button]')?'BUTTON':'OTHER';
+              const owner=el.closest('form');
+              let method='NONE';
+              if (el.hasAttribute('form')) method='EXTERNAL';
+              else if (owner) {
+                method='OTHER';
+                const raw=owner.getAttribute('action')||destination;
+                if (URL.canParse(raw,destination)) {
+                  const site=new URL(raw,destination);
+                  if (site.origin===doc.origin && site.pathname===doc.pathname && !site.username && !site.password &&
+                      !site.hash && !owner.querySelector('[formaction],[formmethod]')) {
+                    method=owner.method==='get'?'MARK_GET':'NON_GET';
+                  } else if (owner.method!=='get') method='NON_GET';
+                }
+              }
+              const words=new Set();
+              for (const n of [...root.querySelectorAll('label[for],[aria-controls],[data-filter-for]')].slice(0,160)) {
+                if (![n.getAttribute('for'),n.getAttribute('aria-controls'),n.getAttribute('data-filter-for')].includes(key) ||
+                    n.closest('table,[role=grid],[contenteditable],textarea,template')) continue;
+                for (const cell of [n,...n.querySelectorAll('li,[role=option],[role=menuitem],option')].slice(0,18)) {
+                  const word=cell.textContent.trim();
+                  if (/^(?:已提交|未提交|已交|未交|待批阅|已批阅|提交|保存|提交成绩)$/.test(word)) words.add(word);
+                }
+              }
+              const label=words.has('提交')||words.has('保存')||words.has('提交成绩')?'WRITE_LABEL':
+                (words.has('已提交')&&words.has('未提交')) || (words.has('已交')&&words.has('未交'))?'SUBMISSION_FILTER':
+                words.has('待批阅') && words.has('已批阅')?'REVIEW_FILTER':'NONE';
+              return [kind,method,label];
+            };
+            const fixedStates=[];
+            for (const [key] of nativePairs) {
+              if (!/^(?:submit|commit)$/i.test(key)) continue;
+              const raw=stateUI(sourceTree,key),live=stateUI(document,key);
+              fixedStates.push([await encode(key),JSON.stringify(raw)===JSON.stringify(live) ? raw : ['CONFLICT','NONE','NONE']]);
+            }
+            const sourceForms={roles,fixedStates,rawHandler,bodyScripts:roots.map(n=>n.textContent).join('\n').slice(0,400000),sameControl:await Promise.all(nativePairs.map(encode)),
               declared:await Promise.all(nativeKeys.map(encode)),script:await Promise.all([...declaredKeys].map(encode)),
               selectedLink:await Promise.all(declaredUrls.slice(0,2).map(encode)),getForms};
             return {guard:await encode(value),evidence,digests,sourceForms,
@@ -1838,6 +1883,7 @@ async function probeClassAnchor(cdp,contextId,title,label,target,optionGate,sour
             const tag=value=>hash([salt,value]);
             return {
               usage:controls,
+              inspectState:key=>controls.facts(key,known.fixedStates.find(([digest])=>digest===tag(key))?.[1]),
               linked:key=>known.roles.find(([digest])=>digest===tag(key))?.[2]||'absent',
               role:key=>known.roles.find(([digest])=>digest===tag(key))?.[1]||'absent',
               field:(key,value)=>known.sameControl.includes(tag([key,value])) ? 'bound' :
@@ -1920,7 +1966,7 @@ function nativeReadChain(scripts,handler) {
       }
     }
   }
-  return key=>{
+  const inspectKey=key=>{
     if (!/^[A-Za-z_][A-Za-z0-9_]{0,39}$/.test(key)) return 'none';
     const getter=new RegExp(String.raw`(?:document\.getElementById\(\s*["']`+key+String.raw`["']\s*\)\.value|(?:jQuery|\$)\(\s*["']#`+key+String.raw`["']\s*\)\.val\(\s*\))`);
     const query=new RegExp('[?&]'+key+'=');
@@ -1941,6 +1987,54 @@ function nativeReadChain(scripts,handler) {
     }
     return found;
   };
+  // Single-pass, local syntactic evidence. Do not parse new URLs, issue
+  // requests, invoke handlers or evaluate provider code. No result is used by
+  // the read gate. Absence of a recognized write pattern is never permission.
+  inspectKey.facts=(key,ui)=>{
+    if (!/^(?:submit|commit)$/i.test(key) || !ui) return null;
+    const [control,form,label]=ui;
+    const field=/^submit$/i.test(key)?'SUBMIT':'COMMIT';
+    const getter=new RegExp(String.raw`(?:document\.getElementById\(\s*["']`+key+String.raw`["']\s*\)\.value|(?:jQuery|\$)\(\s*["']#`+key+String.raw`["']\s*\)\.val\(\s*\))`);
+    const query=new RegExp('[?&]'+key+'=');
+    const setter=new RegExp(String.raw`(?:document\.getElementById\(\s*["']`+key+String.raw`["']\s*\)\.value\s*=(?!=)|(?:jQuery|\$)\(\s*["']#`+key+String.raw`["']\s*\)\.val\(\s*[^)\s])`);
+    const write=/(?:\b(?:fetch|XMLHttpRequest|sendBeacon|markAction|checkPass|submitScore|saveScore|saveMark|submitMark)\s*\(|\.(?:ajax|post|submit|requestSubmit)\s*\(|\/(?:save|submit|delete|update|publish)\b)/i;
+    const nav=/(?:\blocation(?:\.href)?\s*=(?!=)|\blocation\.(?:assign|replace)\s*\()/;
+    const status=/(?:已提交|未提交|已交|未交|待批阅|已批阅)/;
+    const statusCheck=body=>{
+      const compare=expr=>new RegExp('(?:if|switch)\\s*\\(\\s*!?\\s*'+expr+'\\s*(?:[)=!<>])').test(body);
+      if (compare(getter.source)) return true;
+      const alias=new RegExp(String.raw`(?:^|;)\s*(?:var|let|const)\s+([A-Za-z_]\w{0,39})\s*=\s*`+getter.source+String.raw`\s*;`).exec(body)?.[1];
+      return !!alias && compare(alias);
+    };
+    let called=0,sink=0,risk=0,changed=0,bypass=0,statusUse=0,otherGet=0,otherPost=0;
+    for (const body of snippets) {
+      if (!getter.test(body) || !query.test(body)) continue;
+      called=1;
+      if (nav.test(body)) sink=1;
+      if (write.test(body)) risk=1;
+      if (setter.test(body)) changed=1;
+      if (/(?:\/work\/mark\?|["']mark\?)/.test(body)) bypass=1;
+    }
+    let scanned=0;
+    for (const source of scripts) {
+      if (!source || source.length>700000) continue;
+      for (const m of source.matchAll(/\bfunction(?:\s+[A-Za-z_$]\w{0,63})?\s*\([^()]{0,350}\)\s*\{/g)) {
+        if (++scanned>1600) break;
+        const start=m.index+m[0].length,tail=source.slice(start,start+18000),end=tail.indexOf('}');
+        if (end<0) continue;
+        const frag=tail.slice(0,end);
+        if (getter.test(frag) && status.test(frag) && statusCheck(frag)) statusUse=1;
+        if (setter.test(frag)) changed=1;
+        if (!getter.test(frag) || !query.test(frag)) continue;
+        if (write.test(frag)) otherPost=1;
+        if (!snippets.includes(frag) && nav.test(frag) && /\/work\/mark\?/.test(frag)) otherGet=1;
+      }
+    }
+    const branch=risk?'WRITE_REF':called && sink && bypass?'MARK_ROUTE':called && sink?'NAV_QUERY':called?'QUERY_REF':'UNKNOWN';
+    return {field,control,form,label,branch,changed,statusUse,otherGet,otherPost};
+  };
+  return inspectKey;
+
 }
 // This is an attempted navigation, never an authorization to follow it.
 // A second document, alias collision or modified opaque field rules out a
@@ -2183,6 +2277,12 @@ function frozenReviewNavigation(source) {
               /^(?:.*)(?:Type|Kind|Mode|Style|Flag|Level)$/.test(k)?'display':
               /(?:status|state|order|sort|page|filter|search|find|query|time|date|range|max|min|begin|end)/i.test(k)?'search_term':'unclassified';
             const steps=[boundControl(k),echoed(k),scalar(k),!protectedField(k),!blockedKey(k)];
+            if (blockedKey(k) && /^(?:submit|commit)$/i.test(k) && where==='bound' &&
+                /^true$/.test(v) && menuShape && echoed(k) && counts.nav_mark && counts.nav_origin &&
+                counts.template.bodyless && observed.inspectState) {
+              const profile=observed.inspectState(k);
+              if (profile) summary.native_scope=profile;
+            }
             const cause=stateReason(k);
             summary.parts.push({name,shape,where,semantic,role,kind,usage,disposition,attached,cause,checks:steps.map(Number).join('')});
             const labeled=where==='bound' && nativeFilter(k) && /^(?:|[0-9]|-1|true|false)$/.test(v);
