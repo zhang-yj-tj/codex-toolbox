@@ -1159,7 +1159,9 @@ async function checkResponseReplay(context) {
         'fetch("/mooc2-ans/work/save",{method:"POST"}).catch(()=>{});'+
         'fetch("/mooc2-ans/js/work/fake.js").catch(()=>{});'+
         'fetch("/mooc2-ans/work/submit",{method:"DELETE"}).catch(()=>{});'+
-        'setTimeout(()=>{localStorage.getItem("not-a-real-key")},1);'});});
+        'setTimeout(()=>{localStorage.getItem("not-a-real-key")},1);'+
+        'setTimeout(()=>{jQuery(".not-a-real-control")},2);'+
+        'setTimeout(()=>{confidentialMissingIdentifier()},3);'});});
     await context.route(ownedStyle,route=>{files.push('style');return route.fulfill({contentType:'text/css',body:'h1{display:block}'});});
     await context.route(redirectAsset,route=>{files.push('redirect');return route.fulfill({status:302,headers:{location:host+'/mooc2-ans/work/delete'}});});
     await context.route('**/mooc2-ans/work/{confidentialPath,save,delete,submit,leak}*',route=>{
@@ -1178,6 +1180,10 @@ async function checkResponseReplay(context) {
       '<script>const decoy=\'<script src="/mooc2-ans/portal/work/js/spoof.js">\';document.write(decoy+"<\\/script>")</script>'+
       '<script>const hidden=document.createElement("script");hidden.src="/mooc2-ans/portal/work/js/comment.js";document.head.append(hidden);</script>'+
       '<script src="https://other.invalid/mooc2-ans/js/external.js"></script>'+
+      '<script src="/mooc2-ans/js/unlisted.js?v=privateValue&credential=privateField"></script>'+
+      '<script src="/mooc2-ans/js/opaqueField.do"></script>'+
+      '<link rel="stylesheet" href="/mooc2-ans/opaqueDirectory/theme.css">'+
+      '<script>setTimeout(()=>{throw new TypeError("confidentialMissingIdentifier")},20);</script>'+
       '<form method="post" action="/mooc2-ans/work/submit"></form>'+
       '<script>try{window.open("https://other.invalid/popup");document.forms[0].submit()}catch{}'+
       'const script=document.createElement("script");script.src="/mooc2-ans/js/work/notDeclared.js";document.body.append(script);</script>'};
@@ -1194,6 +1200,15 @@ async function checkResponseReplay(context) {
     assert.equal(facts.received_stylesheet,2);
     assert.equal(facts.redirect_blocked,1);
     assert.ok(facts.denied_requests.some(group=>group.method==='POST'));
+    for (const reason of ['action_path','unsupported_query','unsupported_suffix','unknown_directory','unsupported_origin','unsafe_reference']) {
+      assert.ok(facts.declaration_denials.some(item=>item.reason===reason),reason);
+    }
+    assert.ok(facts.denied_requests.some(group=>group.reason==='action_path' && group.type==='script'));
+    assert.ok(facts.denied_requests.some(group=>group.reason==='undeclared' && group.type==='script'));
+    assert.ok(facts.script_exceptions.some(item=>item.kind==='ReferenceError' && item.dependency==='jQuery' && item.source==='native_script'));
+    assert.ok(facts.script_exceptions.some(item=>item.kind==='ReferenceError' && item.dependency==='unclassified'));
+    assert.ok(facts.script_exceptions.some(item=>item.kind==='TypeError' && item.source==='document'));
+    assert.doesNotMatch(JSON.stringify(facts),/confidentialMissingIdentifier|privateValue|privateField|opaqueDirectory|credential|unlisted|jQuery\(|not-a-real-control|https:/);
     // Chromium can suppress an opaque-origin non-simple request before a
     // Playwright route exists. Assert the network boundary independently.
     assert.deepEqual(released,[]);

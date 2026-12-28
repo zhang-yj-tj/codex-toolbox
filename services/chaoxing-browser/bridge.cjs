@@ -1002,23 +1002,41 @@ async function turnAssignmentPage(page,list,number) {
 }
 // The dynamic probe is a single, bounded observation. No live student API
 // template has been confirmed; not even a same-origin XHR is forwarded.
-function nativeAsset(raw,type,base) {
-  if (!['script','stylesheet'].includes(type) || !allowed(raw)) return false;
+function reviewAssetPolicy(raw,type,base) {
+  if (!['script','stylesheet'].includes(type) || !allowed(raw)) return 'unsupported_origin';
   const url=new URL(raw);
-  if (url.origin!==base || url.username || url.password || url.hash || !url.pathname.startsWith('/mooc2-ans/')) return false;
-  if (/(?:submit|grade|delete|remove|publish|upload|update|save|logout|score|returnwork|commit|withdraw|revoke|reset|write|destroy|modify|insert|toggle|undo|send|approve|reject|dispatch|export|download|import|redirect|callback)/i.test(url.pathname)) return false;
-  return pagerAssetPolicy(type,raw)==='permitted';
+  if (url.origin!==base || url.username || url.password || url.hash || !url.pathname.startsWith('/mooc2-ans/')) return 'unsupported_origin';
+  if (/(?:submit|grade|delete|remove|publish|upload|update|save|logout|score|returnwork|commit|withdraw|revoke|reset|write|destroy|modify|insert|toggle|undo|send|approve|reject|dispatch|export|download|import|redirect|callback)/i.test(url.pathname)) return 'action_path';
+  return pagerAssetPolicy(type,raw);
 }
 function reviewAssetResponse(kind,request,responseStatusCode,responseHeaders) {
   return request.method==='GET' && responseStatusCode===200 && !responseHeaders.some(h=>/^(?:refresh|location|content-disposition)$/i.test(h.name)) &&
     responseHeaders.some(h=>/^content-type$/i.test(h.name) && (kind==='script' ?
           /^(?:text|application)\/(?:javascript|x-javascript|ecmascript)(?:\s*;|$)/i : /^text\/css(?:\s*;|$)/i).test(h.value));
 }
-function reviewTraffic(base) {
-  const declared=new Map(),used=new Set(),parsed=new Set();
+function reviewTraffic(documentURL) {
+  const base=new URL(documentURL).origin;
+  const declared=new Map(),used=new Set(),parsed=new Set(),loaded=new Set(),excluded=new Map();
   const summary={sandbox_opaque:1,declared_script:0,declared_stylesheet:0,blocked_asset_template:0,
     received_script:0,received_stylesheet:0,redirect_blocked:0,security_error:0,script_error:0,
-    denied_requests:[],omitted:0};
+    denied_requests:[],declaration_denials:[],script_exceptions:[],omitted:0};
+  function tally(groups,fields) {
+    const match=groups.find(item=>Object.keys(fields).every(key=>fields[key]===item[key]));
+    if (match) match.count=Math.min(9999,match.count+1);
+    else if (groups.length<24) groups.push({...fields,count:1});
+    else summary.omitted++;
+  }
+  function classifyError(details) {
+    // Sandboxed external scripts may carry the exception only in CDP
+    // text. Match fixed tokens locally and discard all descriptions.
+    const firstLine=(details.exception?.description || details.text || '').slice(0,128).replace(/^Uncaught /,'');
+    const kind=/^(ReferenceError|TypeError|SecurityError|SyntaxError|RangeError|EvalError|URIError):/.exec(firstLine)?.[1] || 'other';
+    const location=details.stackTrace?.callFrames?.[0]?.url || details.url;
+    const source=loaded.has(location) ? 'native_script' : location===documentURL ? 'document' : 'unknown';
+    const missing=/^ReferenceError: (\$|jQuery|Zepto|Vue|layer|layui|axios|require|define|Swiper) is not defined(?:\r?\n|$)/.exec(firstLine);
+    const dependency=missing ? (missing[1]==='$' ? 'dollar' : missing[1]) : 'unclassified';
+    tally(summary.script_exceptions,{source,kind,dependency});
+  }
   function discover(markup) {
     if (markup.length>3000000) return;
     // Suppress inert markup and strings in inline scripts before collecting
@@ -1030,10 +1048,24 @@ function reviewTraffic(base) {
       const type=/^<script\b/i.test(tag) ? 'script' : 'stylesheet';
       if (type==='stylesheet' && !/\srel\s*=\s*["']stylesheet["']/i.test(tag)) continue;
       const ref=(type==='script' ? /\ssrc\s*=\s*["']([^"'<>]+)["']/i : /\shref\s*=\s*["']([^"'<>]+)["']/i).exec(tag);
-      if (!ref || /[\\#\x00-\x20]|(?:^|\/)\.{1,2}\/|%/i.test(ref[1]) || !URL.canParse(ref[1],base)) continue;
-      const href=new URL(ref[1].replace(/&amp;/g,'&'),base).href;
-      if (!nativeAsset(href,type,base)) { summary.blocked_asset_template++; continue; }
-      if (declared.size>=64 || declared.has(href)) continue;
+      if (!ref) continue;
+      if (/[\\#\x00-\x20]|(?:^|\/)\.{1,2}\/|%/i.test(ref[1]) || !URL.canParse(ref[1],documentURL)) {
+        tally(summary.declaration_denials,{type,reason:'unsafe_reference'});
+        continue;
+      }
+      const href=new URL(ref[1].replace(/&amp;/g,'&'),documentURL).href;
+      const reason=reviewAssetPolicy(href,type,base);
+      if (reason!=='permitted') {
+        excluded.set(href,reason);
+        summary.blocked_asset_template++;
+        tally(summary.declaration_denials,{type,reason});
+        continue;
+      }
+      if (declared.has(href)) continue;
+      if (declared.size>=64) {
+        tally(summary.declaration_denials,{type,reason:'limit'});
+        continue;
+      }
       declared.set(href,type);
       summary['declared_'+type]++;
     }
@@ -1051,12 +1083,12 @@ function reviewTraffic(base) {
       const form=/^\d+$/.test(s)?'n':/^[A-Za-z]+$/.test(s)?'a':'x';
       return form+Math.min(s.length,64);
     }).join('/');
-    const group=summary.denied_requests.find(item=>item.method===method && item.type===type && item.shape===shape);
-    if (group) group.count++;
-    else if (summary.denied_requests.length<24) summary.denied_requests.push({method,type,shape,count:1});
-    else summary.omitted++;
+    const reason=!['script','stylesheet'].includes(type) ? 'network_gate' :
+      excluded.get(url.href) || (!declared.has(url.href) ? 'undeclared' : declared.get(url.href)!==type ? 'type_mismatch' :
+      used.has(url.href) ? 'already_used' : !parsed.has(url.href) ? 'non_parser' : 'network_gate');
+    tally(summary.denied_requests,{method,type,shape,reason});
   }
-  return {summary,declared,used,parsed,discover,blocked};
+  return {summary,declared,used,parsed,loaded,discover,blocked,classifyError};
 }
 // Fetch.getResponseBody returns decoded bytes. Re-fulfill that same paused
 // response: Chromium can ignore header edits on continueResponse after a read.
@@ -1087,7 +1119,7 @@ async function readNativeReview(page,list,args,mode) {
   if (mode!=='background') throw new BridgeError('ASSIGNMENT_BACKGROUND_REQUIRED','Use a background review tab');
   const row=matches[0],context=page.context();
   const dynamic=args.view==='review_dynamic_readonly';
-  const origin=list.source.origin,traffic=reviewTraffic(origin);
+  const origin=list.source.origin,traffic=reviewTraffic(row.href);
   if (dynamic && (row.key[1]!=='0' || !list.identity || list.frame.isDetached() ||
       !/^[1-9]\d{0,19}$/.test(list.source.searchParams.get('clazzid')||'') ||
       list.source.searchParams.getAll('clazzid').length!==1 ||
@@ -1138,6 +1170,8 @@ async function readNativeReview(page,list,args,mode) {
     await cdp.send('Network.setCacheDisabled',{cacheDisabled:true});
     if (!dynamic) await cdp.send('Emulation.setScriptExecutionDisabled',{value:true});
     else {
+      cdp.on('Runtime.exceptionThrown',event=>traffic.classifyError(event.exceptionDetails));
+      await cdp.send('Runtime.enable');
       await tab.routeWebSocket('**/*',socket=>socket.close());
       tab.on('pageerror',error=>{
         if (error.name==='SecurityError') traffic.summary.security_error++;
@@ -1196,7 +1230,10 @@ async function readNativeReview(page,list,args,mode) {
       } else if (event.resourceType==='Document') {
         block(probe.http_class===3 ? 'REDIRECT' : responseStatusCode===200 ? 'HTML_POLICY' : 'HTTP_STATUS');
       }
-      if (asset) traffic.summary['received_'+kind]++;
+      if (asset) {
+        traffic.summary['received_'+kind]++;
+        if (kind==='script') traffic.loaded.add(request.url);
+      }
       if (dynamic && [301,302,303,307,308].includes(responseStatusCode)) traffic.summary.redirect_blocked++;
       let operation;
       if (dynamic && (permit || asset)) {
