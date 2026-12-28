@@ -1554,7 +1554,8 @@ async function checkResponseReplay(context) {
     assert.equal(linked.answer_preview.questions.length,15);
     assert.equal(linked.answer_preview.questions[1].response,'print(1)');
     assert.equal(linked.answer_preview.questions[1].answer_source,'STUDENT_LABEL');
-    assert.doesNotMatch(JSON.stringify(linked.answer_preview),/禁止混入|work\/delete|4111151|fetch\(/);
+    assert.equal(linked.answer_preview.questions[1].reference_answer,'禁止混入');
+    assert.doesNotMatch(JSON.stringify(linked.answer_preview),/work\/delete|4111151|fetch\(/);
     assert.equal(linked.answer_preview.write_enabled,false);
     for (const key of ['workAnswerId','workid','clazzid','courseid','cpi']) {
       conflictField='<input type="hidden" name="'+key+'" value="888888">';
@@ -1563,6 +1564,33 @@ async function checkResponseReplay(context) {
       assert.equal(denied.answer_preview,undefined);
       assert.doesNotMatch(JSON.stringify(denied.roster.answer_probe),/print\(|测试甲|禁止混入|888888/);
     }
+    await context.unroute(mixedCaseDestination);
+    // The native teacher panel is not the student's answer. Scope the two
+    // inline labels independently even when an editor sits beside them.
+    await context.route(mixedCaseDestination,r=>r.fulfill({contentType:'text/html;charset=utf-8',body:
+      '<input type="hidden" name="courseid" value="121"><input type="hidden" name="clazzid" value="76543219">'+
+      Array.from({length:15},(_,i)=>'<div class="mark_item"><h3 class="mark_name">'+(i+1)+'（'+(i<13?'单选题，5分':'编程题，17.5分')+'）题面</h3>'+
+        (i<13?'<ul class="mark_option"><li>A. True</li><li>B. False</li></ul>'+
+           '<div class="mark_answer"><span>学生答案：</span><b>A</b><span>正确答案：</span><b>B</b></div>':
+           '<div class="mark_answer"><div>快速打分</div><p>题目批语</p><span>相似度查询</span><textarea>私人教师评语</textarea>'+
+           '<input type="hidden" value="invalidStudent"><div hidden>privateAccount</div></div>')+
+        '<script>fetch("/work/delete")</script></div>').join('')}));
+    const separated=await navigate(filteredArgs);
+    const material=separated.answer_preview;
+    assert.equal(material.questions.length,15);
+    const firstChoice=material.questions[0];
+    assert.equal(firstChoice.question_type,'单选题');
+    assert.equal(firstChoice.max_score,5);
+    assert.deepEqual(firstChoice.options,['A. True','B. False']);
+    assert.equal(firstChoice.response,'A');
+    assert.equal(firstChoice.reference_answer,'B');
+    assert.equal(material.questions[13].max_score,17.5);
+    assert.equal(material.questions[13].response,'');
+    assert.equal(material.questions[14].answer_source,'UNRESOLVED');
+    assert.equal(material.materials_incomplete,true);
+    assert.equal(separated.roster.answer_probe.binding.blocked,2);
+    assert.ok(material.question_layouts.length>=2);
+    assert.doesNotMatch(JSON.stringify(material),/快速打分|题目批语|相似度查询|私人教师评语|invalidStudent|privateAccount|fetch\(|work\/delete/);
     await context.unroute(mixedCaseDestination);
     await context.unroute(boundAnswer);
     customRows='';
@@ -1622,7 +1650,7 @@ async function checkResponseReplay(context) {
     await context.unroute(pagerURL);
     await teacherFrame.evaluate(()=>document.querySelector('span.banji_select_name_text').textContent='Python 2班');
     await assert.rejects(navigate(liveArgs),e=>bridge.failure(e).selection_stage==='HEADER_LABEL');
-    assert.deepEqual(directHits,Array(51).fill('GET'));
+    assert.deepEqual(directHits,Array(52).fill('GET'));
     // The official selector sends a six-field document GET and drops the
     // shell class, page, perspective and search parameters on this template.
     const compactSrc=listUrl+'&clazzid=99&status=0&v=2&size=12&search=&recycle=0';
@@ -1662,7 +1690,7 @@ async function checkResponseReplay(context) {
     const compactRoster=await navigate(compactArgs);
     assert.deepEqual(compactRoster.roster.visible_pending.map(item=>item.display_name),['sample']);
     assert.deepEqual(compactHits,['GET']);
-    assert.deepEqual(directHits,Array(52).fill('GET'));
+    assert.deepEqual(directHits,Array(53).fill('GET'));
     await teacherFrame.evaluate(()=>document.querySelector('#perspectiveType').value='53');
     assert.deepEqual((await bridge.inspect(page,context,'teacher')).frames[1].assignment_list.read_only_rows,[]);
     await context.unroute(compactScope);

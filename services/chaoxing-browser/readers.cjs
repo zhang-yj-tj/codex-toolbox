@@ -111,7 +111,7 @@ async function resources(page,role,expectedIdentity){
         (r.kind==='attachment'?!/^[a-zA-Z0-9_-]{8,128}$/.test(r.object_id):!owned(r.source)) ||
         (r.kind==='file'&&!directFileURL(r.source)))continue;
     const resource_id=hash([pid,role,identity,frame.url(),index,r]);
-    result.push({...r,label:'第'+r.number+'题'+(r.part==='response'?'作答':'题干')+(r.kind==='image'?'图片':'附件'),
+    result.push({...r,label:'第'+r.number+'题'+(({response:'作答',prompt:'题干',reference:'参考',option:'选项'})[r.part]||'未分类')+(r.kind==='image'?'图片':'附件'),
       resource_id,frame,frame_index,page_id:pid,snapshot:true});
    }
    continue;

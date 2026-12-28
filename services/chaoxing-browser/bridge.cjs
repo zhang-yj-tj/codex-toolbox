@@ -3902,15 +3902,46 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
       exam.proof=classic?'DESTINATION':direct?'BOUND_NATIVE_ROW':'UNCONFIRMED';
       if (!classic && !direct) return {exam};
       if (questions.length>120) return {exam,reason:'LIMIT'};
+      const ignore='button,input,textarea,select,[contenteditable],[hidden],[aria-hidden=true],.mark_answer_score,.mark_answer_comment,.mark_answer_tips,.score,.teacher-comment,.teacherComment,.markingBox,.edui-editor,.kark_comment_box';
+      const teacher=/快速打分|题目批语|相似度查询|相似度检测|教师评语|教师点评|教师批语|我的评分|批阅意见|保存批语|常用批语|得分[：:]|提交并进入下一份/;
+      const studentTag=/(?:我的答案|学生答案|学生作答|考生答案|我的作答|考生作答|学生的答案|学员答案|作答内容)\s*[：:]/;
+      const standardTag=/(?:正确答案|标准答案|参考答案|参考作答|正确选项)\s*[：:]/;
+      const boundary=/(?:我的答案|学生答案|学生作答|考生答案|我的作答|考生作答|学生的答案|学员答案|作答内容|正确答案|标准答案|参考答案|参考作答|正确选项|答案解析|解析|教师评语|教师点评|题目批语|快速打分|相似度查询|得分)\s*[：:]/g;
+      const standard='.correctAnswer,.standardAnswer,.rightAnswer,.referenceAnswer,.mark_answer_correct,.mark_answer_right,.standard-answer';
+      const skip=ignore+',.answer-analysis,.mark_answer_analysis,.answerAnalysis,.analysis';
+      const redact=value=>value.replace(/(?:https?:\/\/|\/\/(?:www\.|[a-z0-9.-]+\.(?:cn|com|net)\/))\S+/ig,'[链接]')
+        .replace(/(?:token|cookie|password|sessionid|authorization|signature|access_key)\s*[:=]\s*\S+/ig,'[凭据]')
+        .replace(/(?:姓名|学号|手机号|身份证号|工号|账号)\s*[：:]\s*[^\s，,]{1,70}/g,'[身份信息]');
       const text=el=>{
+        if (!el) return '';
         const copy=el.cloneNode(true);
-        for (const child of copy.querySelectorAll('button,input,textarea,select,[contenteditable],[hidden],.mark_answer_score,.answer-analysis,.correctAnswer,.standardAnswer')) child.remove();
-        for (const child of copy.querySelectorAll('.mark_answer_analysis,.mark_answer_right,.mark_answer_correct,.mark_answer_comment,.mark_answer_tips,.rightAnswer,.referenceAnswer,.answerAnalysis,.analysis,.score,.teacher-comment,[aria-hidden=true]')) child.remove();
+        for (const child of copy.querySelectorAll(skip)) child.remove();
         for (const br of copy.querySelectorAll('br')) br.replaceWith('\n');
-        for (const p of copy.querySelectorAll('p,div,pre,li')) p.append('\n');
-        return (copy.textContent||'').trim().slice(0,12000);
+        for (const p of copy.querySelectorAll('p,div,pre,li,dd,tr')) p.append('\n');
+        return redact((copy.textContent||'').trim()).slice(0,12000);
       };
-      const resources=[],list=[];
+      // Record the question-local shape, never values of inputs, hrefs,
+      // handlers, hidden fields or arbitrary identifiers from rich text.
+      const layout=q=>{
+        const map=new Map(),nodes=[];
+        const safeClass=/^(?:mark|answer|option|stem|question|subject|student|stu|attach|file|choice|select|correct|right|wrong|my|reference|result|teacher|score|text|editor|type|topic|item|title|label|file|analysis|data|content|name|test|show|img|small|icon|error|check|clearfix|num|line|fl|fr|ans|gap|word|detail|sort|box|code|radio|list|table|pic|read|view|hide|hidden|choose|answercon|color|gray|con|info|infor|wrap|full|total|unit|t|b|l|r)$/i;
+        for(const el of [q,...q.querySelectorAll('*')].slice(0,115)){
+          const parent=map.get(el.parentElement)??-1;
+          const tag=/^(?:div|h[1-6]|p|ul|li|ol|dd|dt|dl|em|span|strong|b|i|br|a|img|input|textarea|table|tr|td|pre|code|label|select|small|font|u|section)$/i.test(el.tagName)?el.tagName:'OTHER';
+          const role=[...el.classList].join('_').replace(/([a-z])([A-Z])/g,'$1_$2').split(/[-_\s]+/).filter(v=>safeClass.test(v)).slice(0,6).join('_');
+          const flags=['checked','selected','download','data','data-src','data-original','data-objectid','objectid','href','src','onclick','disabled','readonly','hidden'].filter(k=>el.hasAttribute(k));
+          if(el.tagName==='INPUT' && ['checkbox','radio','text','hidden','button'].includes(el.type))flags.push(el.type);
+          const raw=[...el.childNodes].filter(n=>n.nodeType===3).map(n=>n.nodeValue).join(' ').trim();
+          const hint=teacher.test(raw)?'REVIEW':studentTag.test(raw)?'STUDENT':standardTag.test(raw)?'REFERENCE':
+            !raw?'':el.closest(skip)?'CONTROL':/^[A-H][.、:]?$/.test(raw)?'LETTER':'TEXT';
+          map.set(el,nodes.length);
+          nodes.push([parent,tag,role,flags.join(','),hint]);
+        }
+        return {nodes,truncated:q.querySelectorAll('*').length>=115};
+      };
+      const resources=[],list=[],patterns=[];
+      const places=new Set();
+      const shapes=new Map();
       let limit=80000,missing=exam.frames+exam.embedded;
       const collect=(el,number,part)=>{
         if (el.matches('img,'+files+',a[href]')) {
@@ -3920,9 +3951,11 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
         const nodes=[...el.querySelectorAll('img,'+files+',a[href]')];
         for (const n of nodes) {
           if (n.closest('[hidden],.standardAnswer,.answer-analysis,.correctAnswer,.mark_answer_score,.mark_answer_analysis,.mark_answer_right,.mark_answer_correct,.mark_answer_comment,.mark_answer_tips,.rightAnswer,.referenceAnswer,.answerAnalysis,.analysis,.score,.teacher-comment,[aria-hidden=true]')) continue;
+          if (places.has(n)) continue;
+          places.add(n);
           if (resources.length>=100) {missing++;continue;}
           const kind=n.tagName==='IMG'?'image':n.matches('a[href]')?'file':'attachment';
-          const raw=kind==='image'?(n.getAttribute('data-original')||n.getAttribute('data-src')||n.getAttribute('src')):
+          const raw=kind==='image'?(n.getAttribute('data-original')||n.getAttribute('data-src')||n.getAttribute('data-url')||n.getAttribute('src')):
             kind==='file'?n.getAttribute('href'):n.getAttribute('data');
           if (!raw || raw.length>4096) {missing++;continue;}
           if (kind==='attachment') {
@@ -3934,42 +3967,66 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
           }
         }
       };
+      const unique=(root,selector)=>{
+        const all=[...root.querySelectorAll(selector)].filter(el=>!el.querySelector(selector) && !el.closest(skip));
+        return all.length===1?all[0]:null;
+      };
+      const optionSelector='.mark_letter li,.mark_option li,.mark_options li,.stem_answer .clearfix,.mark_select li,.option-list li,.answerOptions li,.options li,ul.Cy_ul li,.question-options li';
       for (const [index,section] of questions.entries()) {
-        const header=section.querySelector(stem);
-        const candidates=[...section.querySelectorAll(student)].filter(el=>!el.querySelector(student) &&
-          !el.closest('[hidden],.standardAnswer,.answer-analysis,.correctAnswer,.mark_answer_score'));
-        let bodyKind='STUDENT_FIELD';
-        if (!candidates.length && !nativeItems.includes(section)) {
-          const labels=[...section.querySelectorAll('span,strong,em,b,p,div')].filter(el=>!el.children.length &&
-            /^(?:我的答案|学生答案|学生作答|考生答案|我的作答)[：:]?$/.test(el.textContent.trim()));
-          exam.answer_labels+=labels.length;
-          if (labels.length===1 && labels[0].nextElementSibling?.matches('div,p,pre,code,span') &&
-              !labels[0].nextElementSibling.closest('[hidden],.standardAnswer,.answer-analysis,.correctAnswer,.mark_answer_score'))
-            candidates.push(labels[0].nextElementSibling);
-        }
-        if (!candidates.length && nativeItems.includes(section)) {
-          const panel=section.querySelector('.mark_answer');
-          if (panel.closest('[hidden],.correctAnswer,.standardAnswer,.answer-analysis,.mark_answer_score')) {exam.blocked++;continue;}
-          const copy=panel.cloneNode(true);
-          for (const child of copy.querySelectorAll('[hidden],.standardAnswer,.answer-analysis,.correctAnswer,.mark_answer_score,.mark_answer_analysis,.mark_answer_right,.mark_answer_correct,.mark_answer_comment,.mark_answer_tips,.rightAnswer,.referenceAnswer,.answerAnalysis,.analysis,.score,.teacher-comment,[aria-hidden=true]')) child.remove();
-          const raw=text(copy);
-          const labeled=/^(?:我的答案|学生答案|学生作答|考生答案|我的作答)\s*[：:]/.test(raw);
-          const mixed=/(?:正确答案|标准答案|参考答案|答案解析|教师评语|教师点评|我的评分|批阅意见)\s*[：:]/.test(raw);
-          if (mixed) {exam.blocked++;continue;}
-          bodyKind=labeled?'STUDENT_LABEL':'MARK_ANSWER';
-          candidates.push(copy);
-        }
-        if (candidates.length!==1 || header.contains(candidates[0]) || candidates[0].contains(header)) {exam.blocked++;continue;}
-        const reply=candidates[0],prompt=text(header),response=text(reply).replace(/^(?:我的答案|学生答案|学生作答|考生答案|我的作答)\s*[：:]\s*/,'');
-        if ((!prompt && !header.querySelector('img')) || (limit-=prompt.length+response.length)<0) {exam.blocked++;continue;}
-        const number=index+1;
+        const number=index+1,header=section.querySelector(stem),nativeItem=nativeItems.includes(section);
+        const prompt=text(header);
+        const info=prompt.slice(0,110);
+        const question_type=info.match(/(?:单选题|多选题|判断题|填空题|简答题|程序题|编程题|程序设计题|代码题|应用题|计算题|论述题|名词解释|其它题|其他题)/)?.[0]||null;
+        const points=info.match(/(?:[（(【\s,，]|满分[：:]?)\s*(\d{1,3}(?:\.\d{1,2})?)\s*分(?:[）)】\s,，]|$)/)?.[1];
+        const max_score=points!==undefined?Number(points):null;
+        const raw=section.cloneNode(true);
+        for(const n of raw.querySelectorAll(stem+','+skip))n.remove();
+        // A reference cell without a printed label must still terminate
+        // student text. Preserve its contents solely in the reference field.
+        for(const n of raw.querySelectorAll(standard))n.replaceWith('\n标准答案：\n');
+        const transcript=text(raw);
+        // Read the original provider's distinct labels. Stop before the
+        // next answer, teacher rubric or grading UI, including inline spans.
+        const values=[...transcript.matchAll(boundary)];
+        const extract=label=>{
+          const found=values.flatMap((m,i)=>label.test(m[0])?[transcript.slice(m.index+m[0].length,values[i+1]?.index??transcript.length).split(teacher)[0].trim()]:[]);
+          return found.length===1?found[0]:'';
+        };
+        const explicit=unique(section,student);
+        const reference=unique(section,standard);
+        const reply=explicit && !explicit.closest(standard) && !explicit.querySelector(standard) && !standardTag.test(text(explicit)) && !teacher.test(text(explicit))?explicit:null;
+        const response=reply?text(reply).replace(/^(?:我的答案|学生答案|学生作答|考生答案|我的作答)\s*[：:]\s*/,''):extract(studentTag);
+        const correct=reference&&!teacher.test(text(reference))?text(reference).replace(/^(?:正确答案|标准答案|参考答案)\s*[：:]\s*/,''):extract(standardTag);
+        const bodyKind=reply?'STUDENT_FIELD':response?'STUDENT_LABEL':'UNRESOLVED';
+        exam.answer_labels+=Number(studentTag.test(transcript));
+        let options=[...section.querySelectorAll(optionSelector)].filter(el=>!el.closest(skip+','+student+','+standard) && !el.closest('.mark_answer'));
+        if(!options.length)options=[...section.querySelectorAll('li,dd,p')].filter(el=>!el.closest(skip+','+student+','+standard+',.mark_answer') &&
+          /^[A-H]\s*[.、．:：]/.test(el.textContent.trim()) && !el.querySelector('li,dd,p'));
+        const choices=options.slice(0,12).map(el=>text(el).slice(0,1600));
+        const safePrompt=!teacher.test(prompt)?prompt:'';
+        const visible=transcript.split('\n').map(v=>v.trim()).filter(v=>v&&!teacher.test(v)&&!/^(?:评分|分数|满分|批阅|评语|删除|添加批语|操作|保存|重置|查看相似度)/.test(v)).join('\n');
+        const residual=nativeItem?visible.slice(0,3500):'';
+        if (!response || !(safePrompt || header.querySelector('img'))) exam.blocked++;
+        if ((limit-=safePrompt.length+response.length+correct.length+choices.join('').length+residual.length)<0) {missing++;break;}
         collect(header,number,'prompt');
-        collect(reply,number,'response');
-        if (bodyKind==='MARK_ANSWER' || !response || response.length===12000 || prompt.length===12000) missing++;
-        list.push({number,prompt,response,answer_source:bodyKind,image_count:Math.min(100,reply.querySelectorAll('img').length),
-          file_count:Math.min(100,reply.querySelectorAll(files+',a[href]').length)});
+        for(const el of options)collect(el,number,'option');
+        if(reply)collect(reply,number,'response');
+        if(reference)collect(reference,number,'reference');
+        // The teacher panel often sits beside the answer. Preserve every
+        // question-local material not already attributed to a known field.
+        collect(section,number,'unclassified');
+        const shape=layout(section);
+        const sig=JSON.stringify(shape.nodes);
+        if(!shapes.has(sig) && patterns.length<18){
+          shapes.set(sig,patterns.length+1);
+          patterns.push({id:patterns.length+1,nodes:shape.nodes,truncated:shape.truncated});
+        }
+        if (bodyKind==='UNRESOLVED' || response.length===12000 || prompt.length===12000 || !correct) missing++;
+        list.push({number,prompt:safePrompt,response,answer_source:bodyKind,question_type,max_score,options:choices,
+          reference_answer:correct,structure:shapes.get(sig)||null,unclassified_visible:residual,
+          image_count:Math.min(100,section.querySelectorAll('img').length),file_count:Math.min(100,section.querySelectorAll(files+',a[href]').length)});
       }
-      return {exam,questions:list,resources,missing};
+      return {exam,questions:list,resources,missing,patterns};
     })
   });
   await guard();
@@ -3979,13 +4036,13 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
     if (result?.value?.exam) check.binding=result.value.exam;
     return {check};
   }
-  const {exam,questions,resources,missing}=result.value;
+  const {exam,questions,resources,missing,patterns}=result.value;
   check.binding=exam;
   if (!questions) {check.stage='DESTINATION_SCOPE';return {check};}
   check.stage=questions.length?'READ_ONLY_ANSWER':'ANSWER_TEMPLATE';
   const snapshot=hash([identity,args.assignment_id,args.class_name,answer,name,markup]);
   const preview={review_read_only:true,display_name:name,scope_confirmed:true,questions,snapshot_id:snapshot,
-    binding_source:exam.proof,write_enabled:false,
+    binding_source:exam.proof,write_enabled:false,question_layouts:patterns,
     source:'NATIVE_REVIEW_RESPONSE',materials_incomplete:!!(missing || resources.length || exam.blocked || !questions.length)};
   if (resources.length) {
     const saved=await readers.answerSnapshot(context,target,identity,snapshot,resources);
