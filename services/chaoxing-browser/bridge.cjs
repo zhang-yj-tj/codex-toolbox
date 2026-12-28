@@ -1314,6 +1314,64 @@ async function probeClassAnchor(cdp,contextId,title,label,target) {
         const anchor=locate();
         // Observe only this selector's controlled node or adjacent native
         // menu. Keep the original anchor and all identifiers in this world.
+        const positive=value=>/^[1-9]\d{0,19}$/.test(value||'');
+        const readHidden=()=>{
+          const fields=[...document.querySelectorAll('input[type="hidden"]')].filter(n=>
+            !n.closest('table,textarea,[contenteditable],[role="grid"]') &&
+            [n.id,n.name].some(key=>['clazzid','clazzId','selectClassid'].includes(key)));
+          return fields.length===1 && positive(fields[0].value) ? {field:fields[0],value:fields[0].value} : null;
+        };
+        const initialClass=readHidden();
+        // Only compare literal native statements. Never evaluate a handler or
+        // return the URL, argument, attribute, hidden value or class label.
+        const bind=(entry,menu,marked)=>{
+          const current=readHidden();
+          const stable=!!current && current.field===initialClass?.field && current.value===initialClass.value;
+          const signal={hidden_stable:Number(stable),selected_singleton:Number(marked),
+            own_equal:0,parent_equal:0,handler_equal:0,native_work_equal:0,conflict:0,
+            selector_bound:0,native_mark_ready:0,offline_candidate:0};
+          const keys=['data-clazzid','data-clazz-id','data-classid','data-class-id','clazzid','classid'];
+          const same=(value,field)=>{
+            if (!positive(value) || !stable || value!==current.value) signal.conflict=1;
+            else signal[field]=1;
+          };
+          const parent=entry.parentElement;
+          const area=parent && parent!==menu && parent.children.length===1 ? [entry,parent] : [entry];
+          for (const item of area) {
+            const names=keys.filter(k=>item.hasAttribute(k));
+            if (names.length>1) signal.conflict=1;
+            if (names.length===1) same(item.getAttribute(names[0]),item===entry ? 'own_equal' : 'parent_equal');
+          }
+          const handlers=area.filter(n=>n.hasAttribute('onclick')).map(n=>n.getAttribute('onclick').trim());
+          const raw=(entry.getAttribute('href')||'').trim();
+          const placeholder=/^(?:#|javascript:\s*(?:void\s*\(\s*0\s*\))?\s*;?)?$/i.test(raw);
+          if (!placeholder && /^javascript:/i.test(raw)) handlers.push(raw.slice(11).trim());
+          else if (!placeholder) {
+            const doc=new URL(destination);
+            const dest=URL.canParse(raw,document.baseURI) ? new URL(raw,document.baseURI) : null;
+            const scoped=dest && dest.protocol==='https:' && dest.origin===doc.origin &&
+              !dest.username && !dest.password && !dest.hash && !/[#\\\s]/.test(raw) &&
+              !entry.matches('[download],[ping],[target],[formaction]') && dest.pathname===doc.pathname &&
+              [...doc.searchParams.keys()].every(k=>doc.searchParams.getAll(k).length===1 &&
+                dest.searchParams.getAll(k).length===1 && (k==='clazzid' || dest.searchParams.get(k)===doc.searchParams.get(k))) &&
+              dest.searchParams.size===doc.searchParams.size && ['courseid','cpi','id'].every(k=>positive(doc.searchParams.get(k)));
+            if (scoped) same(dest.searchParams.get('clazzid'),'native_work_equal');
+            else signal.conflict=1;
+          }
+          if (handlers.length>1) signal.conflict=1;
+          if (handlers.length===1) {
+            const match=/^(?:return[ \t]+)?(?:selectClass|selectClazz|changeClass|changeClazz|switchClass|switchClazz)\s*\(\s*(['"]?)([1-9]\d{0,19})\1\s*\)\s*;?$/.exec(handlers[0]);
+            if (match) same(match[2],'handler_equal');
+            else signal.conflict=1;
+          }
+          const selector=marked && stable && !signal.conflict &&
+            (signal.own_equal || signal.parent_equal || signal.handler_equal || signal.native_work_equal);
+          signal.selector_bound=Number(!!selector);
+          signal.native_mark_ready=Number(!!selector && !!signal.native_work_equal && !handlers.length);
+          signal.offline_candidate=Number(stable && marked && placeholder && !signal.conflict && !handlers.length &&
+            !entry.matches('[download],[target],[ping],[disabled],[aria-disabled="true"]'));
+          return signal;
+        };
         const shape=()=>{
           if (!anchor?.isConnected || window.origin!=='null' || location.href!==destination) return null;
           const visible=node=>node.getClientRects().length>0 && getComputedStyle(node).visibility==='visible' &&
@@ -1346,9 +1404,11 @@ async function probeClassAnchor(cdp,contextId,title,label,target) {
           }
           const attrs=['data-clazzid','data-clazz-id','data-classid','data-class-id','clazzid','classid'];
           const candidates=new Set();
+          let owner;
           for (const menu of scope) {
             if (menu.closest(excluded) || menu.contains(anchor) || !visible(menu)) continue;
             state.visible++;
+            owner=menu;
             const nodes=menu.querySelectorAll('a,div,span,li,[role="option"],[role="menuitem"]');
             if (nodes.length>400) return null;
             for (const node of nodes) {
@@ -1367,6 +1427,9 @@ async function probeClassAnchor(cdp,contextId,title,label,target) {
             const ids=attrs.filter(name=>entry.hasAttribute(name)).map(name=>entry.getAttribute(name));
             if (ids.length===1 && /^[1-9]\d{0,19}$/.test(ids[0])) state.positive++;
             else if (ids.length) state.conflict++;
+          }
+          if (state.visible===1 && state.items===1 && state.matching===1) {
+            state.binding=bind([...candidates][0],owner,state.selected===1);
           }
           return state;
         };
@@ -1398,6 +1461,7 @@ async function probeClassAnchor(cdp,contextId,title,label,target) {
     await new Promise(resolve=>setTimeout(resolve,650));
     const after=await read();
     const exposed=after.visible===1 && !before.visible;
+    if (!exposed) delete after.binding;
     return {before,after,opened:Number(exposed || (!before.expanded && after.expanded)),
       unique_positive_candidate:Number(exposed && after.matching===1 && after.positive===1 && !after.conflict)};
   } finally {

@@ -1339,6 +1339,36 @@ async function checkResponseReplay(context) {
         assert.equal(result.class_probe.blocked_requests.non_get,0);
         assert.doesNotMatch(JSON.stringify(result),/666555444|555777|22222222|1000000|机密往届班级|Python|snapshot_id|javascript:/);
       }
+      const boundClass='76543219';
+      const classHidden='<input type="hidden" name="clazzid" value="'+boundClass+'">';
+      const nativeLink=unboundHref.replace('clazzid=0','clazzid='+boundClass);
+      const singleMenu=(attrs,wrapper='',href='#',extra='',script='')=>classDoc(
+        classHidden+extra+'<div class="banji_select"><a href="#" aria-controls="classOpt">Python 1班</a>'+
+        '<div id="classOpt" style="display:none"><div '+wrapper+'><a href="'+href+'" class="selected" '+attrs+'><span>Python 1班</span></a></div></div></div>',
+        activate+'document.querySelector("#classOpt").style.display="block";'+script+'});');
+      const assignments=[
+        [singleMenu(''),null],
+        [singleMenu('','data-clazzid="'+boundClass+'"'),'parent_equal'],
+        [singleMenu('onclick="changeClazz(\''+boundClass+'\')"'),'handler_equal'],
+        [singleMenu('','',nativeLink),'native_work_equal'],
+        [singleMenu('data-classid="'+boundClass+'"'),'own_equal'],
+        [singleMenu('onclick="selectClazz(76543219);fetch(\'/mooc2-ans/work/save\')"'),null],
+        [singleMenu('data-classid="1234"','data-clazzid="'+boundClass+'"'),null],
+        [singleMenu('','','#',classHidden),null],
+        [singleMenu('','',nativeLink.replace('id=3000333','id=3000334')),null],
+        [singleMenu('data-clazzid="'+boundClass+'"','','#','','document.querySelector("input").value="888777";'),null],
+      ];
+      for (const [menuDoc,expected] of assignments) {
+        answer=menuDoc;
+        const result=await navigate(classArgs),binding=result.class_probe.custom_menu.after.binding;
+        assert.equal(binding.selector_bound,Number(!!expected));
+        if (expected) assert.equal(binding[expected],1);
+        assert.equal(binding.native_mark_ready,Number(expected==='native_work_equal'));
+        assert.equal(result.class_probe.activations,1);
+        assert.equal(result.verified,false);
+        assert.equal(result.class_probe.blocked_requests.non_get,0);
+        assert.doesNotMatch(JSON.stringify(result),/76543219|888777|3000333|selectClazz|changeClazz|Python|https:|snapshot_id/);
+      }
       for (answer of [
         classDoc(classLink+classLink,activate+'});'),
         classDoc('<a href="#">Python 2班</a>',activate+'});'),
@@ -1350,13 +1380,13 @@ async function checkResponseReplay(context) {
         await assert.rejects(navigate(classArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
         assert.equal(context.pages().length,tabState);
       }
-      assert.equal(probes.length,beforeClass+13);
+      assert.equal(probes.length,beforeClass+13+assignments.length);
       assert.ok(probes.every(Boolean));
       assert.deepEqual(released,[]);
       assert.deepEqual(escaped,[]);
       answer=classDoc(classLink,activate+'location.assign("'+sink+'/write");});');
       await assert.rejects(navigate(classArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
-      assert.equal(probes.length,beforeClass+14);
+      assert.equal(probes.length,beforeClass+14+assignments.length);
       assert.equal(context.pages().length,tabState);
       assert.deepEqual(canaryHits,[]);
     } finally {
