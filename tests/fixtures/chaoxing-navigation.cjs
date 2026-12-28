@@ -1143,7 +1143,7 @@ async function checkResponseReplay(context) {
     const probeRoster=()=>{
       const gate=bridge.rosterRequests(directURL,{loaded:new Set([scriptURL])},'main');
       gate.declare(scriptURL,{body:'xhr.open("GET","'+actual+'")'});
-      const observe=(url=actual,changes={})=>gate.observe({documentURL:directURL,type:'XHR',frameId:'main',
+      const observe=(url=actual,changes={})=>gate.observe({documentURL:directURL,type:'XHR',frameId:'main',requestId:'native-event-a',
         request:{url,method:'GET'},initiator:{type:'script',stack:{callFrames:[{url:scriptURL}]}},...changes});
       const capture=(url=actual,props={})=>gate.interceptedRequest({url:()=>url,method:()=>'GET',postData:()=>null,
         isNavigationRequest:()=>false,resourceType:()=>'xhr',redirectedFrom:()=>null,...props});
@@ -1180,6 +1180,35 @@ async function checkResponseReplay(context) {
       assert.equal(check.gate.result.gate,reason);
       assert.doesNotMatch(JSON.stringify(check.gate.result),/https:|onlyMine|76543219|3000333/);
     }
+    const failedXHR={requestId:'native-event-a',type:'XHR',blockedReason:'inspector'};
+    for (const reason of ['inspector','csp']) {
+      const {gate,observe}=probeRoster();
+      observe();
+      gate.failed({...failedXHR,blockedReason:reason});
+      assert.equal(gate.result.route_seen,0);
+      assert.equal(gate.result.wire_block,reason.toUpperCase());
+      assert.equal(gate.take(),actual);
+      assert.equal(gate.take(),null);
+      assert.doesNotMatch(JSON.stringify(gate.result),/native-event|https:|onlyMine|76543219|3000333/);
+    }
+    for (const change of [
+      x=>x.failed({...failedXHR,requestId:'foreign'}),
+      x=>x.failed({...failedXHR,type:'Document'}),
+      x=>x.failed({...failedXHR,blockedReason:undefined,errorText:'net::ERR_FAILED',corsErrorStatus:{}}),
+      x=>x.failed({...failedXHR,blockedReason:'other'}),
+      x=>{x.failed(failedXHR);x.external(failedXHR);},
+      x=>{x.external(failedXHR);x.failed(failedXHR);},
+      x=>{x.failed(failedXHR);x.failed(failedXHR);},
+      x=>{x.failed(failedXHR);x.observe(actual,{redirectResponse:{status:302}});},
+      x=>{x.failed(failedXHR);x.observe(actual,{requestId:'native-event-b'});},
+      x=>{x.failed(failedXHR);x.capture(actual.replace('workid=3000333','workid=3000334'))?.();}
+    ]) {
+      const check=probeRoster();
+      check.observe();
+      change({...check,failed:check.gate.failed,external:check.gate.external});
+      assert.equal(check.gate.take(),null);
+      assert.doesNotMatch(JSON.stringify(check.gate.result),/native-event|foreign|https:|onlyMine|76543219|3000333/);
+    }
     let listEvent=actual,listResponse,method='GET',repeatRequest=false,redirectList=false,wrongClass=false;
     await context.route(scriptURL,r=>r.fulfill({contentType:'application/javascript',body:
       'function observeOther(){const extra=new XMLHttpRequest();extra.open("GET","/mooc2-ans/work/getCount?courseid=121&clazzid=76543219&workId=3000333&cpi=322");extra.send()}observeOther();'+
@@ -1204,8 +1233,11 @@ async function checkResponseReplay(context) {
     assert.deepEqual(loaded.roster.visible_pending.map(row=>row.display_name),['sample']);
     assert.deepEqual(requestsOut,['GET']);
     assert.equal(loaded.dynamic_evidence.bootstrap.closed,1);
-    assert.equal(loaded.dynamic_evidence.bootstrap.route_seen,1);
-    assert.equal(loaded.dynamic_evidence.bootstrap.route_aborted,1);
+    // Inspector denial precedes routing. This synthetic page must return
+    // precisely one read, with the original sandboxed XHR never leaving.
+    assert.equal(loaded.dynamic_evidence.bootstrap.wire_block,'INSPECTOR');
+    assert.equal(loaded.dynamic_evidence.bootstrap.route_seen,0);
+    assert.equal(loaded.dynamic_evidence.bootstrap.route_aborted,0);
     assert.ok([0,1].includes(loaded.dynamic_evidence.bootstrap.route_first));
     assert.equal(loaded.dynamic_evidence.bootstrap.list_handler,'mark-list');
     assert.equal(loaded.dynamic_evidence.bootstrap.work_field,'LOWER');

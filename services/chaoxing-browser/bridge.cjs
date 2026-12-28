@@ -2664,6 +2664,8 @@ function rosterRequests(href,traffic,mainFrameId) {
   const result={groups,omitted:0,gate:'UNOBSERVED',attempts:0,read_get:0,closed:0};
   const scripts=new Map();
   let budget=4000000,approved=null,intercepted=null,consumed=false;
+  let approvedId=null,unsafe=false;
+  result.wire_block='NONE';
   result.route_seen=0;
   result.route_first=0;
   result.route_aborted=0;
@@ -2765,8 +2767,10 @@ function rosterRequests(href,traffic,mainFrameId) {
     result.page_limit=Number(p.get('size'));
     result.gate='CAPTURED';
     approved=req.url;
+    approvedId=event.requestId;
   }
   function observe(event) {
+    if (!consumed && approvedId && event.requestId===approvedId) unsafe=true;
     if (consumed || !mainFrameId || event.frameId!==mainFrameId || event.documentURL!==href || !['Fetch','XHR','Preflight','Document'].includes(event.type) ||
         !URL.canParse(event.request.url)) return;
     const req=event.request,url=new URL(req.url),params=url.searchParams;
@@ -2812,23 +2816,39 @@ function rosterRequests(href,traffic,mainFrameId) {
       if (!consumed && result.route_seen===1) result.route_aborted=1;
     };
   }
+  // Chromium reports renderer-side CSP and inspector denials before
+  // a Playwright route can exist. An ordinary loadingFailed (including
+  // CORS after an HTTP response) cannot establish the no-send condition.
+  function failed(event) {
+    if (consumed || !approvedId || event.requestId!==approvedId || event.type!=='XHR') return;
+    if (result.wire_block!=='NONE') {unsafe=true;return;}
+    if (event.blockedReason==='inspector' || event.blockedReason==='csp') {
+      result.wire_block=event.blockedReason==='inspector'?'INSPECTOR':'CSP';
+    } else result.wire_block=event.corsErrorStatus?'CORS':'UNPROVEN';
+  }
+  function external(event) {
+    if (!consumed && approvedId && event.requestId===approvedId) unsafe=true;
+  }
   function take() {
     if (consumed) return null;
     consumed=true;
     let target=null;
     if (approved) {
-      if (!result.route_seen) result.gate='ROUTE_MISSING';
+      if (unsafe) result.gate='TRANSPORT_SEEN';
+      else if (!result.route_seen && ['INSPECTOR','CSP'].includes(result.wire_block)) target=approved;
+      else if (!result.route_seen) result.gate='ROUTE_MISSING';
       else if (result.route_seen!==1) result.gate='ROUTE_AMBIGUOUS';
       else if (approved!==intercepted) result.gate='ROUTE_MISMATCH';
       else if (!result.route_aborted) result.gate='ROUTE_UNCONFIRMED';
       else target=approved;
     }
     approved=null;
+    approvedId=null;
     intercepted=null;
     scripts.clear();
     return target;
   }
-  return {result,observe,declare,interceptedRequest,take};
+  return {result,observe,declare,interceptedRequest,failed,external,take};
 }
 
 // A CSP-sandboxed XHR has an opaque origin. Let only the platform's
@@ -3264,11 +3284,18 @@ async function readNativeReview(page,list,args,mode,landing=null) {
   }
   try {
     // Ignore service workers and cache. Only the exact native top-level GET
-    // can leave this tab. Never replay the link or follow a redirect.
+    // and declared static assets may leave this tab. Never follow redirects.
     const cdp=await context.newCDPSession(tab);
     if (roster && landing) {
       const {frameTree}=await cdp.send('Page.getFrameTree');
       bootstrap=rosterRequests(row.href,traffic,frameTree.frame.id);
+      cdp.on('Network.loadingFailed',bootstrap.failed);
+      for (const name of ['requestWillBeSentExtraInfo','responseReceived','responseReceivedExtraInfo','dataReceived','loadingFinished','requestServedFromCache']) {
+        cdp.on('Network.'+name,bootstrap.external);
+      }
+      // Apply this before the provider document. The fixed template
+      // includes the native pagination names in that exact order.
+      await cdp.send('Network.setBlockedURLs',{urls:[origin+'/mooc2-ans/work/*?*pages=*&size=*']});
     }
     // A declared URL alone cannot authorize a script-created element, a
     // preload or a URL hidden in a comment. Only the native HTML parser
