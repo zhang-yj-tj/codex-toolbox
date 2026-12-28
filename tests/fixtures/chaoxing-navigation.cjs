@@ -1313,6 +1313,32 @@ async function checkResponseReplay(context) {
       const domOnly=await navigate(classArgs);
       assert.equal(domOnly.class_probe.after.matching,1);
       assert.equal(domOnly.class_probe.blocked_requests.get,0);
+      const vendorMenu=(id,attrs,extra='')=>classDoc(
+        '<div class="banji_select_box"><a href="javascript:;" aria-expanded="false" '+(id ? 'aria-controls="menu"' : '')+'>Python 1班</a>'+
+        '<div id="menu" class="classDropdown" style="display:none"><div><a href="#" '+attrs+'><span>Python 1班</span></a></div>'+
+        '<div><span data-classid="555777">机密往届班级</span></div>'+extra+'</div></div>',
+        activate+'a.setAttribute("aria-expanded","true");document.getElementById("menu").style.display="block";});'+
+        'document.querySelector("#menu a").addEventListener("click",()=>fetch("/mooc2-ans/work/save",{method:"POST"}));');
+      for (const [controlled,attrs,extra,expected] of [
+        [true,'data-clazzid="666555444"','',1],
+        [false,'data-class-id="666555444"','',1],
+        [false,'data-id="666555444"','',0],
+        [true,'data-classid="666555444" data-clazzid="1000000"','',0],
+        [true,'data-classid="666555444"','<div data-classid="22222222">Python 1班</div>',0],
+      ]) {
+        answer=vendorMenu(controlled,attrs,extra);
+        const result=await navigate(classArgs),menu=result.class_probe.custom_menu;
+        assert.equal(menu.before.visible,0);
+        assert.equal(menu.after.visible,1);
+        assert.equal(menu.after.expanded,1);
+        assert.equal(menu.opened,1);
+        assert.equal(menu.after.controlled,Number(controlled));
+        assert.equal(menu.unique_positive_candidate,expected);
+        assert.equal(result.verified,false);
+        assert.equal(result.class_probe.activations,1);
+        assert.equal(result.class_probe.blocked_requests.non_get,0);
+        assert.doesNotMatch(JSON.stringify(result),/666555444|555777|22222222|1000000|机密往届班级|Python|snapshot_id|javascript:/);
+      }
       for (answer of [
         classDoc(classLink+classLink,activate+'});'),
         classDoc('<a href="#">Python 2班</a>',activate+'});'),
@@ -1324,13 +1350,13 @@ async function checkResponseReplay(context) {
         await assert.rejects(navigate(classArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
         assert.equal(context.pages().length,tabState);
       }
-      assert.equal(probes.length,beforeClass+8);
+      assert.equal(probes.length,beforeClass+13);
       assert.ok(probes.every(Boolean));
       assert.deepEqual(released,[]);
       assert.deepEqual(escaped,[]);
       answer=classDoc(classLink,activate+'location.assign("'+sink+'/write");});');
       await assert.rejects(navigate(classArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
-      assert.equal(probes.length,beforeClass+9);
+      assert.equal(probes.length,beforeClass+14);
       assert.equal(context.pages().length,tabState);
       assert.deepEqual(canaryHits,[]);
     } finally {

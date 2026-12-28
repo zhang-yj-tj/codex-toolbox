@@ -1312,7 +1312,65 @@ async function probeClassAnchor(cdp,contextId,title,label,target) {
           return a;
         };
         const anchor=locate();
-        return {anchor,activate(){
+        // Observe only this selector's controlled node or adjacent native
+        // menu. Keep the original anchor and all identifiers in this world.
+        const shape=()=>{
+          if (!anchor?.isConnected || window.origin!=='null' || location.href!==destination) return null;
+          const visible=node=>node.getClientRects().length>0 && getComputedStyle(node).visibility==='visible' &&
+            !node.closest('[hidden],[aria-hidden="true"],[inert]') &&
+            (!node.checkVisibility || node.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}));
+          const root=anchor.parentElement;
+          const excluded='table,form,textarea,[contenteditable],[role="grid"],[role="row"],[role="cell"]';
+          const state={expanded:Number(anchor.getAttribute('aria-expanded')==='true' ||
+              root?.getAttribute('aria-expanded')==='true'),controlled:0,adjacent:0,visible:0,
+            items:0,matching:0,positive:0,conflict:0,selected:0};
+          const scope=new Set();
+          const control=anchor.getAttribute('aria-controls')||root?.getAttribute('aria-controls');
+          if (control) {
+            const nodes=document.querySelectorAll('#'+CSS.escape(control));
+            if (nodes.length!==1) return state;
+            scope.add(nodes[0]);
+            state.controlled=1;
+          } else {
+            for (const pivot of [anchor,root]) {
+              if (!pivot || pivot.matches('html,body,main') || !pivot.parentElement ||
+                  pivot.parentElement.matches('html,body,main')) continue;
+              for (const next of [pivot.nextElementSibling,pivot.previousElementSibling]) {
+                if (!next || next.contains(anchor) || next.closest(excluded)) continue;
+                const marker=(next.id+' '+next.className+' '+pivot.parentElement.className).slice(0,320);
+                if (next.matches('[role="menu"],[role="listbox"]') ||
+                    /(?:clazz|class|banji|dropdown|select|menu)/i.test(marker)) scope.add(next);
+              }
+            }
+            state.adjacent=scope.size;
+          }
+          const attrs=['data-clazzid','data-clazz-id','data-classid','data-class-id','clazzid','classid'];
+          const candidates=new Set();
+          for (const menu of scope) {
+            if (menu.closest(excluded) || menu.contains(anchor) || !visible(menu)) continue;
+            state.visible++;
+            const nodes=menu.querySelectorAll('a,div,span,li,[role="option"],[role="menuitem"]');
+            if (nodes.length>400) return null;
+            for (const node of nodes) {
+              if (!visible(node) || node.closest(excluded) || node.children.length ||
+                  node.matches('[aria-disabled="true"],[disabled]')) continue;
+              const entry=node.closest('a,li,[role="option"],[role="menuitem"],[data-classid],[data-clazzid],[data-class-id],[data-clazz-id]')||node;
+              if (!menu.contains(entry) || entry===anchor || entry.querySelector('input,button,form,textarea,select')) continue;
+              if (entry.innerText.trim() && entry.innerText.trim().length<=160) candidates.add(entry);
+            }
+          }
+          state.items=candidates.size;
+          for (const entry of candidates) {
+            if (entry.innerText.trim()!==group) continue;
+            state.matching++;
+            if (entry.matches('[aria-selected="true"],[aria-checked="true"],.active,.selected,.current')) state.selected++;
+            const ids=attrs.filter(name=>entry.hasAttribute(name)).map(name=>entry.getAttribute(name));
+            if (ids.length===1 && /^[1-9]\d{0,19}$/.test(ids[0])) state.positive++;
+            else if (ids.length) state.conflict++;
+          }
+          return state;
+        };
+        return {anchor,shape,activate(){
           if (!anchor || locate()!==anchor || !anchor.isConnected) return false;
           HTMLElement.prototype.click.call(anchor);
           return true;
@@ -1329,8 +1387,19 @@ async function probeClassAnchor(cdp,contextId,title,label,target) {
     const {object}=await cdp.send('DOM.resolveNode',{backendNodeId,objectGroup});
     const {listeners}=await cdp.send('DOMDebugger.getEventListeners',{objectId:object.objectId,depth:1,pierce:false});
     if (listeners.filter(listener=>listener.type==='click').length!==1) reject();
+    const read=async()=>{
+      const outcome=await call('function(){return this.shape()}',true);
+      if (outcome.exceptionDetails || !outcome.result.value) reject();
+      return outcome.result.value;
+    };
+    const before=await read();
     const response=await call('function(){return this.activate()}',true);
     if (response.exceptionDetails || response.result.value!==true) reject();
+    await new Promise(resolve=>setTimeout(resolve,650));
+    const after=await read();
+    const exposed=after.visible===1 && !before.visible;
+    return {before,after,opened:Number(exposed || (!before.expanded && after.expanded)),
+      unique_positive_candidate:Number(exposed && after.matching===1 && after.positive===1 && !after.conflict)};
   } finally {
     await cdp.send('Runtime.releaseObjectGroup',{objectGroup}).catch(()=>{});
   }
@@ -1770,15 +1839,14 @@ async function readNativeReview(page,list,args,mode) {
       await cdp.send('Network.setBlockedURLs',{urls:['*']});
       const before=await classControlShape(cdp,reviewWorld,args.class_name);
       if (denied || tab.url()!==row.href) throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Target changed before the read');
-      await probeClassAnchor(cdp,reviewWorld,row.title,args.class_name,row.href);
-      await tab.waitForTimeout(650);
+      const menu=await probeClassAnchor(cdp,reviewWorld,row.title,args.class_name,row.href);
       const after=await classControlShape(cdp,reviewWorld,args.class_name);
       await bound();
       if (denied || tab.url()!==row.href || await session(context,tab)!==list.identity) {
         throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Source or destination changed during the read');
       }
       return {review_read_only:true,tab_closed:true,verified:false,session_confirmed:true,
-        class_probe:{activations:1,before,after,blocked_requests:requests,network_closed:true}};
+        class_probe:{activations:1,before,after,custom_menu:menu,blocked_requests:requests,network_closed:true}};
     }
     // Never borrow the shell/filter class or rely on a matching label or
     // matching zero option. A row without an ID can only return match flags.
