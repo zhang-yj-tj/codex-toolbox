@@ -1136,12 +1136,27 @@ async function checkResponseReplay(context) {
     const nestedStyle=host+'/mooc2-ans/portal/work/theme/css/mark.min.css?v=1.2';
     const deniedAssets=['portal/work/js/save.js','portal/work/js/updateScore.js','portal/work/js/page.js?op=del',
       'portal/work/js/reset.js','portal/work/js/data.js?v=1&v=2','portal/work/js/data.js?uid=1',
-      'portal/work/library/content.js','portal/work/js/data.jsp',
-      'portal/work/javascript/confidentialMissingIdentifier.min.js','portal/work/javascript/UE.js',
+      'portal/work/js/data.jsp','portal/work/upload/index.js','portal/work/js/%75pdate.js',
+      'portal/work/js/duplicate.js','portal/work/js/duplicate.js',
+      'portal/work/delete/confidentialMissingIdentifier.min.js','portal/work/delete/UE.js',
       'portal/work/js/score/main.js','portal/work/js/obscored.js','portal/work/js/score-card.js',
-      'portal/work/library/a.PasswordBar.js','portal/work/library/b.PasswordBar.js','portal/work/js/blocked.css',
+      'portal/work/delete/a.PasswordBar.js','portal/work/delete/b.PasswordBar.js','portal/work/js/blocked.css',
       'portal/work/js/render.js#privateAnswer','portal/work/js/submitJob.js'];
+    const vendors=['portal/work/library/content.js','portal/work/javascript/readonly.js?v=1.5',
+      'portal/work/webUploader/widget.min.js?ver=2.4','portal/work/fileUpload/theme.css?version=2.2'];
+    const wrongMime='portal/work/library/wrongType.js';
+    const accepted=[];
     await context.route(host+'/mooc2-ans/portal/**',route=>{
+      const path=route.request().url().slice(host.length+'/mooc2-ans/'.length);
+      if (vendors.includes(path)) {
+        accepted.push(path);
+        return route.fulfill(path.includes('.css') ? {contentType:'text/css',body:'body{color:#333}'} :
+          {contentType:'application/javascript',body:'window.fixtureAssets=(window.fixtureAssets||0)+1;'});
+      }
+      if (path===wrongMime) {
+        accepted.push(path);
+        return route.fulfill({contentType:'text/html',body:'fetch("/mooc2-ans/work/save",{method:"POST"})'});
+      }
       const url=route.request().url();
       if (url===nestedScript) {
         files.push('nestedScript');
@@ -1179,6 +1194,10 @@ async function checkResponseReplay(context) {
       '<script src="'+ownedResource+'"></script><script src="'+redirectAsset+'"></script>'+
       '<script src="'+nestedScript+'"></script><link rel="stylesheet" href="'+nestedStyle+'">'+
       deniedAssets.map(url=>'<script src="/mooc2-ans/'+url+'"></script>').join('')+
+      vendors.slice(0,3).map(url=>'<script src="/mooc2-ans/'+url+'"></script>').join('')+
+      '<link rel="stylesheet" href="/mooc2-ans/'+vendors[3]+'">'+
+      '<script src="/mooc2-ans/'+wrongMime+'"></script>'+
+      '<script>fetch("/mooc2-ans/portal/work/library/content.js").catch(()=>{})</script>'+
       '<!-- <script src="/mooc2-ans/portal/work/js/comment.js"></script> -->'+
       '<template><script src="/mooc2-ans/portal/work/js/template.js"></script></template>'+
       '<script>document.write(\'<script src="/mooc2-ans/portal/work/js/template.js"><\\/script>\')</script>'+
@@ -1187,7 +1206,7 @@ async function checkResponseReplay(context) {
       '<script src="https://other.invalid/mooc2-ans/js/external.js"></script>'+
       '<script src="/mooc2-ans/js/unlisted.js?v=privateValue&credential=privateField"></script>'+
       '<script src="/mooc2-ans/js/opaqueField.do"></script>'+
-      '<link rel="stylesheet" href="/mooc2-ans/opaqueDirectory/theme.css">'+
+      '<link rel="stylesheet" href="/mooc2-ans/opaqueDirectory/theme.css?classid=1">'+
       '<script>setTimeout(()=>{throw new TypeError("confidentialMissingIdentifier")},20);</script>'+
       '<form method="post" action="/mooc2-ans/work/submit"></form>'+
       '<script>try{window.open("https://other.invalid/popup");document.forms[0].submit()}catch{}'+
@@ -1200,12 +1219,13 @@ async function checkResponseReplay(context) {
     const facts=isolatedProbe.dynamic_evidence;
     assert.equal(facts.sandbox_opaque,1);
     assert.equal(facts.policy_seen,1);
-    assert.equal(facts.declared_script,3);
-    assert.equal(facts.received_script,2);
-    assert.equal(facts.received_stylesheet,2);
+    assert.deepEqual(accepted.sort(),[...vendors,wrongMime].sort());
+    assert.equal(facts.declared_script,7);
+    assert.equal(facts.received_script,5);
+    assert.equal(facts.received_stylesheet,3);
     assert.equal(facts.redirect_blocked,1);
-    assert.ok(facts.denied_requests.some(group=>group.method==='POST'));
-    for (const reason of ['action_path','unsupported_query','unsupported_suffix','unknown_directory','unsupported_origin','unsafe_reference']) {
+    assert.ok(facts.denied_requests.some(group=>group.method==='POST'),'POST summary truncated: '+facts.omitted);
+    for (const reason of ['action_path','unsupported_query','unsupported_suffix','duplicate','unsupported_origin','unsafe_reference']) {
       assert.ok(facts.declaration_denials.some(item=>item.reason===reason),reason);
     }
     assert.ok(facts.denied_requests.some(group=>group.reason==='action_path' && group.type==='script'));
@@ -1213,13 +1233,12 @@ async function checkResponseReplay(context) {
     assert.ok(facts.script_exceptions.some(item=>item.kind==='ReferenceError' && item.dependency==='jQuery' && item.source==='native_script'));
     assert.ok(facts.script_exceptions.some(item=>item.kind==='ReferenceError' && item.dependency==='unclassified'));
     assert.ok(facts.script_exceptions.some(item=>item.kind==='TypeError' && item.source==='document'));
-    assert.ok(facts.declaration_denials.some(item=>item.reason==='unknown_directory' && item.directory==='javascript'));
     assert.ok(facts.declaration_denials.some(item=>item.action_scope==='directory' && item.boundary==='entire'));
     for (const boundary of ['entire','word_part','substring']) {
       assert.ok(facts.declaration_denials.some(item=>item.action_scope==='file' && item.boundary===boundary));
     }
     assert.ok(facts.script_exceptions.some(item=>item.dependency==='unclassified' && item.correlation==='filename' &&
-      item.denial==='unknown_directory' && item.local_matches===1));
+      item.denial==='action_path' && item.local_matches===1));
     assert.ok(facts.script_exceptions.some(item=>item.dependency==='UE' && item.correlation==='filename'));
     assert.ok(facts.script_exceptions.some(item=>item.correlation==='ambiguous' && item.local_matches===2));
     assert.doesNotMatch(JSON.stringify(facts),/PasswordBar|obscored|score-card|confidentialMissingIdentifier|privateValue|privateField|opaqueDirectory|credential|unlisted|jQuery\(|not-a-real-control|https:/);

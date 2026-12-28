@@ -1006,11 +1006,6 @@ const reviewAction=/(?:submit|grade|delete|remove|publish|upload|update|save|log
 function reviewAssetHint(url,reason) {
   const segments=url.pathname.split('/').slice(2);
   const file=segments.pop()||'';
-  if (reason==='unknown_directory') {
-    const directory=segments.some(part=>/^javascript$/i.test(part)) ? 'javascript' :
-      segments.some(part=>/^stylesheet[s]?$/i.test(part)) ? 'stylesheet' : 'other';
-    return {directory};
-  }
   if (reason!=='action_path') return {};
   const actionDir=segments.find(part=>reviewAction.test(part));
   const segment=actionDir || file.replace(/\.(?:js|css)$/i,'');
@@ -1026,14 +1021,34 @@ function reviewAssetPolicy(raw,type,base) {
   if (!['script','stylesheet'].includes(type) || !allowed(raw)) return 'unsupported_origin';
   const url=new URL(raw);
   if (url.origin!==base || url.username || url.password || url.hash || !url.pathname.startsWith('/mooc2-ans/')) return 'unsupported_origin';
-  if (reviewAction.test(url.pathname)) return 'action_path';
-  return pagerAssetPolicy(type,raw);
+  const parts=url.pathname.slice('/mooc2-ans/'.length).split('/');
+  const file=parts.pop();
+  if (!pagerAssets[type].test(file)) return 'unsupported_suffix';
+  if (parts.length>10 || !parts.every(dir=>/^[a-z0-9_-][a-z0-9_.-]{0,79}$/i.test(dir)) ||
+      !/^[a-z0-9_-][a-z0-9_.-]{0,159}$/i.test(file)) return 'encoded_path';
+  // The native page also imports components from versioned vendor paths.
+  // Reject action endpoints, without treating e.g. a file-uploader directory
+  // as permission to call an upload method.
+  if (reviewAction.test(file) || parts.some(dir=>{
+    const action=reviewAction.exec(dir);
+    return action && action[0].length===dir.length;
+  })) return 'action_path';
+  if (!url.search || /^\?[\d_.-]{1,24}$/.test(url.search)) return 'permitted';
+  const params=url.searchParams;
+  const cacheOnly=params.size<=3 && /^\?[a-z0-9_]+=[a-z0-9_.-]+(?:&[a-z0-9_]+=[a-z0-9_.-]+){0,2}$/i.test(url.search) &&
+    [...params].every(([k,v])=>/^(?:v|ver|version|t|_t|_|timestamp)$/.test(k) &&
+      params.getAll(k).length===1 && /^[a-zA-Z0-9_.-]{1,64}$/.test(v));
+  return cacheOnly ? 'permitted' : 'unsupported_query';
 }
 function reviewAssetResponse(kind,request,responseStatusCode,responseHeaders) {
-  return request.method==='GET' && responseStatusCode===200 && !responseHeaders.some(h=>/^(?:refresh|location|content-disposition)$/i.test(h.name)) &&
-    responseHeaders.some(h=>/^content-type$/i.test(h.name) && (kind==='script' ?
-          /^(?:text|application)\/(?:javascript|x-javascript|ecmascript)(?:\s*;|$)/i : /^text\/css(?:\s*;|$)/i).test(h.value));
+  if (request.method!=='GET' || responseStatusCode!==200 ||
+      responseHeaders.some(h=>/^(?:refresh|location|content-disposition)$/i.test(h.name))) return false;
+  const types=responseHeaders.filter(h=>/^content-type$/i.test(h.name));
+  const format=kind==='script' ? /^(?:text|application)\/(?:javascript|x-javascript|ecmascript)(?:\s*;|$)/i :
+    /^text\/css(?:\s*;|$)/i;
+  return types.length===1 && format.test(types[0].value) && !/[\r\n,]/.test(types[0].value);
 }
+
 function reviewTraffic(documentURL) {
   const base=new URL(documentURL).origin;
   const declared=new Map(),used=new Set(),parsed=new Set(),loaded=new Set(),excluded=new Map();
@@ -1078,20 +1093,31 @@ function reviewTraffic(documentURL) {
     const source=markup.replace(/<!--[\s\S]*?(?:-->|$)|<(script|style|textarea|title|template|noscript)\b([^<>]{0,1600})>[\s\S]*?(?:<\/\1\s*>|$)/gi,
       (all,tag,attributes)=>tag?.toLowerCase()==='script' ? '<script'+attributes+'>' : '');
     const tags=source.match(/<(?:script|link)\b[^<>]{1,1600}>/gi)||[];
-    for (const tag of tags.slice(0,160)) {
+    if (tags.length>160) return;
+    const references=new Map();
+    for (const tag of tags) {
       const type=/^<script\b/i.test(tag) ? 'script' : 'stylesheet';
       if (type==='stylesheet' && !/\srel\s*=\s*["']stylesheet["']/i.test(tag)) continue;
       const ref=(type==='script' ? /\ssrc\s*=\s*["']([^"'<>]+)["']/i : /\shref\s*=\s*["']([^"'<>]+)["']/i).exec(tag);
       if (!ref) continue;
-      if (/[\\#\x00-\x20]|(?:^|\/)\.{1,2}\/|%/i.test(ref[1]) || !URL.canParse(ref[1],documentURL)) {
+      const raw=ref[1].replace(/&amp;/g,'&');
+      if (/[\\#\x00-\x20]|(?:^|\/)\.{1,2}\/|%/i.test(raw) || !URL.canParse(raw,documentURL)) {
         tally(summary.declaration_denials,{type,reason:'unsafe_reference'});
         continue;
       }
-      const href=new URL(ref[1].replace(/&amp;/g,'&'),documentURL).href;
+      const href=new URL(raw,documentURL).href;
+      references.set(href,references.has(href) ? null : type);
+    }
+    for (const [href,type] of references) {
+      if (!type) {
+        excluded.set(href,'duplicate');
+        tally(summary.declaration_denials,{type:'asset',reason:'duplicate'});
+        continue;
+      }
       const reason=reviewAssetPolicy(href,type,base);
       if (reason!=='permitted') {
         const url=new URL(href);
-        if (type==='script' && !excluded.has(href) && ['unknown_directory','action_path'].includes(reason) &&
+        if (type==='script' && !excluded.has(href) && reason==='action_path' &&
             /\.js$/i.test(url.pathname)) {
           const stem=url.pathname.split('/').pop().replace(/\.js$/i,'').replace(/(?:[._-](?:min|bundle|\d+))+$/i,'');
           const words=stem.replace(/([a-z])([A-Z])/g,'$1.$2');
@@ -1103,7 +1129,6 @@ function reviewTraffic(documentURL) {
         tally(summary.declaration_denials,{type,reason,...reviewAssetHint(url,reason)});
         continue;
       }
-      if (declared.has(href)) continue;
       if (declared.size>=64) {
         tally(summary.declaration_denials,{type,reason:'limit'});
         continue;
