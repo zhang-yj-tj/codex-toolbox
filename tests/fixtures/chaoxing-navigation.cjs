@@ -1835,6 +1835,23 @@ async function checkResponseReplay(context) {
     assert.equal(checked.verified,true,JSON.stringify(checked));
     const saved=await bridge.verify(officialTab,context,'teacher',{...receiptPlan,native_submit_acknowledged:false});
     assert.equal(saved.verified,false);
+    const hiddenItem={control_id:nativeChoice.key,binding:nativeChoice.binding,purpose:'score',before:'0',after:'6.7'};
+    const probePlan={...receiptPlan,expected:[hiddenItem],native_submit_acknowledged:false};
+    await officialTab.evaluate(()=>{document.querySelector('#score226').value='6.7';});
+    const localOnly=await bridge.verify(officialTab,context,'teacher',probePlan);
+    assert.equal(localOnly.verified,false);
+    assert.equal(localOnly.receipt_probe.stage,'ACK_MISSING');
+    assert.equal(localOnly.receipt_probe.local[0].matched,true);
+    assert.equal(localOnly.readback[0].from,'TOTAL_TERM');
+    assert.equal(localOnly.readback[0].matched,false);
+    assert.equal(localOnly.readback[0].initial,true);
+    assert.equal(localOnly.receipt_probe.readback_get,1);
+    const missingField=await bridge.verify(officialTab,context,'teacher',{...probePlan,
+      expected:[{...hiddenItem,binding:{...hiddenItem.binding,id:'scoreOther'}}]});
+    assert.equal(missingField.verified,false);
+    assert.equal(missingField.readback[0].slots,0);
+    assert.doesNotMatch(JSON.stringify(missingField),/scoreOther|4111151|student-answer|https?:/);
+    await officialTab.evaluate(()=>{document.querySelector('#score226').value='0';});
     assert.deepEqual(sideEffects,[]);
     assert.equal((await officialTab.locator('form').count()),1);
     await officialTab.evaluate(()=>document.querySelector('.student-answer').textContent='changed');
