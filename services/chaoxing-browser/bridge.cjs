@@ -1287,7 +1287,7 @@ async function reviewShell(cdp,executionContextId,className,initial) {
 }
 // Activate a single, re-identified inert class selector. No action, URL,
 // argument or program is accepted from the caller. This phase is offline.
-async function probeClassAnchor(cdp,contextId,title,label,target,optionGate,sourceBody) {
+async function probeClassAnchor(cdp,contextId,title,label,target,optionGate,sourceBody,sources) {
   const objectGroup='review-class-control';
   const reject=()=>{throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Unique native class selector was not confirmed');};
   try {
@@ -1707,13 +1707,44 @@ async function probeClassAnchor(cdp,contextId,title,label,target,optionGate,sour
               }
               return result;
             };
+            // A custom selector may use a hidden native backing input.
+            // Its state still requires independent, authored category labels
+            // on the associated control, outside all editable/student areas.
+            const labeledInputs=root=>{
+              const map=new Map();
+              for (const n of [...root.querySelectorAll('input[type=hidden][id]')].slice(0,128)) {
+                if (!/^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(n.id) || n.closest('form,table,[role=grid],textarea,[contenteditable]')) continue;
+                const name=n.name||n.id;
+                if (name!==n.id || !rawControls.has(name) || n.value!==rawControls.get(name)) continue;
+                const regions=[...root.querySelectorAll('[role=listbox][aria-controls],[role=menu][aria-controls],[data-filter-for]')]
+                  .filter(el=>(el.getAttribute('data-filter-for')||el.getAttribute('aria-controls'))===name);
+                if (regions.length!==1 || regions[0].closest('form,table,[role=grid],[contenteditable]') ||
+                    regions[0].querySelector('form,[formaction],button[type=submit],a[download],textarea,input')) continue;
+                const labels=[...regions[0].querySelectorAll('[role=option],[role=menuitem],li')].map(el=>el.textContent.trim());
+                if (labels.length<2 || labels.length>8 || new Set(labels).size!==labels.length) continue;
+                if (labels.includes('已提交') && labels.includes('未提交') &&
+                    labels.every(t=>['全部','全部状态','已提交','未提交'].includes(t))) map.set(name,'submission');
+                if (labels.includes('已批阅') && labels.some(t=>['待批阅','未批阅'].includes(t)) &&
+                    labels.every(t=>['全部','全部状态','已批阅','未批阅','待批阅'].includes(t))) map.set(name,'marking');
+                if (labels.includes('升序') && labels.includes('降序') && labels.length===2) map.set(name,'sorting');
+              }
+              return map;
+            };
             const authored=identify(sourceTree),rendered=identify(document);
+            const labels=labeledInputs(sourceTree),activeLabels=labeledInputs(document);
             const roles=[];
             for (const [key] of nativePairs) {
               const role=authored.get(key);
-              if (role) roles.push([await encode(key),role===rendered.get(key)?role:'conflict']);
+              const label=labels.get(key);
+              const linked=role==='control' && rendered.get(key)===role && label && label===activeLabels.get(key);
+              if (role) roles.push([await encode(key),role===rendered.get(key)?role:'conflict',linked?label:'absent']);
             }
-            const sourceForms={roles,sameControl:await Promise.all(nativePairs.map(encode)),
+            const roots=[...sourceTree.querySelectorAll('script:not([src])')].slice(0,48)
+              .filter(n=>!n.matches('[type]:not([type="text/javascript"]):not([type="application/javascript"])') &&
+                !n.closest('table,[role=grid],[contenteditable]') && n.textContent.length<=120000);
+            const rawHandler=marked.length===1 && marked[0].getAttribute('onclick')===lockedHandler &&
+              lockedHandler?.length<=160 ? lockedHandler : '';
+            const sourceForms={roles,rawHandler,bodyScripts:roots.map(n=>n.textContent).join('\n').slice(0,400000),sameControl:await Promise.all(nativePairs.map(encode)),
               declared:await Promise.all(nativeKeys.map(encode)),script:await Promise.all([...declaredKeys].map(encode)),
               selectedLink:await Promise.all(declaredUrls.slice(0,2).map(encode)),getForms};
             return {guard:await encode(value),evidence,digests,sourceForms,
@@ -1792,6 +1823,7 @@ async function probeClassAnchor(cdp,contextId,title,label,target,optionGate,sour
             awaitPromise:true,returnByValue:true,objectGroup,timeout:800});
           const data=token.result.value;
           if (token.exceptionDetails || !/^[a-f0-9]{64}$/.test(data?.guard||'')) reject();
+          const controls=nativeReadChain([...sources,data.sourceForms.bodyScripts],data.sourceForms.rawHandler);
           await optionGate(number=>hash([salt,number])===data.guard,number=>{
             const tag=hash([salt,number]);
             const evidence={...data.evidence,unique_native_hidden:Number(data.originalWork===tag),
@@ -1802,6 +1834,8 @@ async function probeClassAnchor(cdp,contextId,title,label,target,optionGate,sour
             const known=data.sourceForms;
             const tag=value=>hash([salt,value]);
             return {
+              usage:controls,
+              linked:key=>known.roles.find(([digest])=>digest===tag(key))?.[2]||'absent',
               role:key=>known.roles.find(([digest])=>digest===tag(key))?.[1]||'absent',
               field:(key,value)=>known.sameControl.includes(tag([key,value])) ? 'bound' :
                 known.declared.includes(tag(key)) ? 'changed' : known.script.includes(tag(key)) ? 'literal' : 'unknown',
@@ -1852,6 +1886,58 @@ async function classControlShape(cdp,contextId,label) {
   });
   if (exceptionDetails || !result.value) throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Isolated control scope changed');
   return result.value;
+}
+// Classify only response bytes already accepted by the parser-only gate.
+// Never evaluate source, make a diagnostics request or return a key, stack,
+// function name, URL, label, or value. Script hints cannot authorize by
+// themselves; the independent semantic label must come from both DOM trees.
+function nativeReadChain(scripts,handler) {
+  const root=/^\s*(?:return\s+)?([A-Za-z_$][A-Za-z0-9_$]{0,63})\s*\([A-Za-z0-9_,\s'\x22]{0,120}\)\s*;?\s*$/.exec(handler||'');
+  const snippets=[];
+  if (root) {
+    const entry=root[1],functions=new Map();
+    for (const source of scripts) {
+      if (!source || source.length>700000) continue;
+      for (const m of source.matchAll(/\bfunction\s+([A-Za-z_$][A-Za-z0-9_$]{0,63})\s*\([^()]{0,350}\)\s*\{/g)) {
+        if (functions.size>500) break;
+        // A restricted straight-line string pattern is supporting evidence
+        // only. It can never authorize a field of unfamiliar purpose.
+        const start=m.index+m[0].length,at=source.slice(start,start+18000).indexOf('}');
+        if (at<0) continue;
+        const body=source.slice(start,start+at);
+        if (/[{\\\x60]|\/\/|\/\*/.test(body)) continue;
+        functions.set(m[1],functions.has(m[1]) ? null : body);
+      }
+    }
+    const first=functions.get(entry);
+    if (first) {
+      snippets.push(first);
+      for (const match of first.matchAll(/(?:^|;)\s*(?:return\s+)?([A-Za-z_$]\w{0,63})\s*\(/g)) {
+        if (snippets.length<8 && functions.get(match[1])) snippets.push(functions.get(match[1]));
+      }
+    }
+  }
+  return key=>{
+    if (!/^[A-Za-z_][A-Za-z0-9_]{0,39}$/.test(key)) return 'none';
+    const getter=new RegExp(String.raw`(?:document\.getElementById\(\s*["']`+key+String.raw`["']\s*\)\.value|(?:jQuery|\$)\(\s*["']#`+key+String.raw`["']\s*\)\.val\(\s*\))`);
+    const query=new RegExp('[?&]'+key+'=');
+    let found='none';
+    for (const body of snippets) {
+      if (!getter.test(body)) continue;
+      found='getter';
+      if (!query.test(body)) continue;
+      found='query';
+      if (!/(?:window\.)?location(?:\.href\s*=|\.(?:assign|replace)\s*\()/.test(body) ||
+          !/["'](?:\/mooc2-ans\/work\/)?mark\?/.test(body) ||
+          /(?:fetch|XMLHttpRequest|ajax|\.post|\.submit|sendBeacon|eval|Function|\/save|\/delete|\/update)\b/i.test(body)) continue;
+      const pair=new RegExp(String.raw`[?&]`+key+String.raw`=["']\s*\+\s*`+getter.source+String.raw`(?=\s*(?:\+|;|\)|$))`);
+      if (pair.test(body)) return 'forward';
+      const alias=new RegExp(String.raw`(?:^|;)\s*(?:const|let|var)\s+([A-Za-z_]\w{0,39})\s*=\s*`+getter.source+String.raw`\s*;`).exec(body)?.[1];
+      if (alias && new RegExp('[?&]'+key+'=["\\x27]\\s*\\+\\s*'+alias+'(?=\\s*(?:\\+|;|\\)|$))').test(body) &&
+          (body.match(new RegExp('\\b'+alias+'\\s*=(?!=)','g'))||[]).length===1) return 'forward';
+    }
+    return found;
+  };
 }
 // This is an attempted navigation, never an authorization to follow it.
 // A second document, alias collision or modified opaque field rules out a
@@ -1954,8 +2040,8 @@ function frozenReviewNavigation(source) {
           // mutation or a filter. Permit only exact display-state terms with
           // independent server and live selector / GET-template evidence.
           const purpose=key=>{
-            if (/^(?:isSubmit|isSubmitted|submitState|submitType|submissionStatus|showSubmitted|isShowSubmit|isShowSubmitted|isUnSubmit|isNotSubmit)$/.test(key)) return 'submission';
-            if (/^(?:isGrade|isGraded|gradeStatus|gradeState|gradeType|showGrade|isShowGrade|isMark|isMarked|isCorrect|isReview|isReviewed|markType|correctType|reviewType)$/.test(key)) return 'marking';
+            if (/^(?:isSubmit|isSubmitted|isSubmited|isNotSubmitted|isUnSubmitted|isUnSubmittedWork|submitState|submitType|submissionStatus|showSubmitted|isShowSubmit|isShowSubmitted|isUnSubmit|isNotSubmit)$/.test(key)) return 'submission';
+            if (/^(?:isGrade|isGraded|isUnGrade|isNotGrade|isShowGraded|gradeStatus|gradeState|gradeType|showGrade|isShowGrade|isMark|isMarked|isCorrect|isReview|isReviewed|markType|correctType|reviewType)$/.test(key)) return 'marking';
             if (/^(?:sortBy|orderType|sortField|orderField|sortDirection|orderDirection)$/.test(key)) return 'sorting';
             if (/^(?:isShowScore|isShowName|showName|isShowClass|isShowAll|isShowMark|isShowAnswer|isShowCorrect|showCorrect|showMark|isShowDetail|showDetail|isHide|isHidden|isOpen|isPreview|isNewVersion|isMooc|isNewMooc|isFromMooc|isFromCourse|isFromExam|isExam|isGroup|isGroupWork|isTeam|isTeamWork|isAnonymous|anonymous|isRandom|isMulti|isMobile|isTeacher|isRead|isReadOnly|isView|isBatch|isSimple|isCloud|isOnline|isOffline|isPaper|isCommon|isExamWork|isCommonWork|isNewWork|isNormal|isPersonal|isClass|isPractice|isDiscuss)$/.test(key)) return 'mode';
             if (/^(?:pageIndex|currentPage|currentPageNum|curPage|pageNo|limit|offset|pageCount|totalPage|totalCount)$/.test(key)) return 'paging';
@@ -1969,7 +2055,10 @@ function frozenReviewNavigation(source) {
             return 'other';
           };
           const roles=new Map(unknown.map(key=>[key,observed.role(key)]));
-          const nativeFilter=k=>roles.get(k)===purpose(k) && ['submission','marking','sorting'].includes(purpose(k));
+          const uses=new Map(unknown.map(key=>[key,observed.usage(key)]));
+          const fromLabel=k=>roles.get(k)==='control' && observed.linked(k)===purpose(k) && uses.get(k)==='forward';
+          const nativeFilter=k=>(roles.get(k)===purpose(k) || fromLabel(k)) &&
+            ['submission','marking','sorting'].includes(purpose(k));
           const forbidden=[...p.keys()].some(k=>k!=='submitStatus' && action.test(k) && !nativeFilter(k));
           const allSafe=(!forbidden && url.href===event.request.url && !url.hash && !event.request.url.includes('#') &&
             !url.username && !url.password && /^[A-Za-z_][A-Za-z0-9_]{0,39}=[A-Za-z0-9_.~-]{0,96}(?:&[A-Za-z_][A-Za-z0-9_]{0,39}=[A-Za-z0-9_.~-]{0,96}){3,23}$/.test(url.search.slice(1)));
@@ -1990,9 +2079,21 @@ function frozenReviewNavigation(source) {
               /^[A-Za-z0-9_.~-]{1,96}$/.test(v) ? 'text' : 'unsupported';
             summary[where==='bound' ? 'hidden' : where]++;
             const role=roles.get(k),semantic=purpose(k);
-            summary.parts.push({name,shape,where,semantic,role});
+            const usage=uses.get(k),attached=observed.linked(k);
+            const disposition=!v?'empty':/^(?:true|false)$/.test(v)?'logical':
+              /^(?:0|1|-1)$/.test(v)?'switch_number':/^\d{1,7}$/.test(v)?'counter':'opaque';
+            const kind=semantic==='action' ?
+              (/submit|commit/i.test(k)?'submission_term':/grade/i.test(k)?'marking_term':
+               /publish|revoke|returnwork|dispatch/i.test(k)?'release_term':/edit|modify|save|update|write|approve|insert|upload/i.test(k)?'change_term':
+               /action|command|operation|handler|method/i.test(k)?'command_term':'blocked') :
+              /^(?:[a-z]\w*)?(?:ID|Id|id)$/.test(k)?'identifier':
+              /^(?:is|has|show|hide|can|allow|need|enable|disable|open|use)[A-Z]/.test(k)?'switch':
+              /^(?:.*)(?:Type|Kind|Mode|Style|Flag|Level)$/.test(k)?'display':
+              /(?:status|state|order|sort|page|filter|search|find|query|time|date|range|max|min|begin|end)/i.test(k)?'search_term':'unclassified';
+            summary.parts.push({name,shape,where,semantic,role,kind,usage,disposition,attached});
             const labeled=where==='bound' && nativeFilter(k) && /^(?:|[0-9]|-1|true|false)$/.test(v);
-            const typed=where==='bound' && role==='get' && observed.exactForm &&
+            const typed=where==='bound' && ((role==='get' && observed.exactForm) ||
+               (role==='control' && usage==='forward')) &&
               ((/^(?:isShowScore|isShowName|isShowClass|isShowAll|isShowDetail|isNewVersion|isNewMooc|isReadOnly)$/.test(k) &&
                 /^(?:true|false|0|1)$/.test(v)) ||
                (/^(?:currentPage|pageIndex|pageNo|offset|limit)$/.test(k) && /^(?:0|[1-9]\d{0,4})$/.test(v)) ||
@@ -2201,6 +2302,8 @@ async function readNativeReview(page,list,args,mode,landing=null) {
   await bound();
   const tab=await context.newPage();
   let sent=false,denied=false,received=false,shellEvidence,frozen=false,reviewWorld,optionEvidence,sourceBody;
+  const candidateScripts=[];
+  let scriptBudget=3000000;
   let stage='SETUP',blockedStage=null,failed=null,transition=null;
   const probe={get_allowed:0,document:0,http_class:0,html:0,closed:0,cookie_header:0,policy_seen:0};
   const sandboxPolicy="sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' "+origin+
@@ -2296,7 +2399,16 @@ async function readNativeReview(page,list,args,mode,landing=null) {
       }
       if (asset) {
         traffic.summary['received_'+kind]++;
-        if (kind==='script') traffic.loaded.add(request.url);
+        if (kind==='script') {
+          traffic.loaded.add(request.url);
+          if (optionOnly && body?.body && body.body.length<=1000000 && candidateScripts.length<24) {
+            const source=body.base64Encoded?Buffer.from(body.body,'base64').toString('utf8'):body.body;
+            if (source.length<=700000 && source.length<=scriptBudget) {
+              scriptBudget-=source.length;
+              candidateScripts.push(source);
+            }
+          }
+        }
       }
       if (dynamic && [301,302,303,307,308].includes(responseStatusCode)) traffic.summary.redirect_blocked++;
       let operation;
@@ -2613,7 +2725,7 @@ async function readNativeReview(page,list,args,mode,landing=null) {
         throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Assignment and class labels changed');
       }
       if (roster && !landing) transition=evidence;
-      const menu=await probeClassAnchor(cdp,reviewWorld,row.title,args.class_name,row.href,optionGate,sourceBody);
+      const menu=await probeClassAnchor(cdp,reviewWorld,row.title,args.class_name,row.href,optionGate,sourceBody,candidateScripts);
       const after=await classControlShape(cdp,reviewWorld,args.class_name);
       await bound();
       if (denied || tab.url()!==row.href || await session(context,tab)!==list.identity) {

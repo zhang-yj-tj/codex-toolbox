@@ -1660,6 +1660,41 @@ async function checkResponseReplay(context) {
         await context.unroute(target);
       }
       assert.deepEqual(nativeReads,['GET','GET']);
+      // Hidden controls require independent read semantics: a class
+      // navigation getter alone can just as easily forward a mutation.
+      const forwardEntry=(markup,field='isSubmited',method='assign')=>{
+        const doc=inlineDoc();
+        doc.body+='<input type="hidden" name="workId" value="3000334">'+markup+
+          '<script>function nativeClassMenu(node,event){event.preventDefault();openRoster();}'+
+          'function openRoster(){const current=document.getElementById("'+field+'").value;'+
+          'location.'+method+'("'+actualTarget.replace(host,'')+'&'+field+'="+current);}</script>';
+        return doc;
+      };
+      const fieldUI='<input type="hidden" name="isSubmited" id="isSubmited" value="0">'+
+        '<div role="listbox" aria-controls="isSubmited"><div role="option">未提交</div><div role="option">已提交</div></div>';
+      const stateRead=actualTarget+'&isSubmited=0',stateHits=[];
+      await context.route(stateRead,r=>{stateHits.push(r.request().method());return r.fulfill(destinationReply);});
+      answer=forwardEntry(fieldUI);
+      const fromNative=await navigate(rosterArgs);
+      assert.equal(fromNative.roster.visible_pending.length,1);
+      assert.deepEqual(stateHits,['GET']);
+      for (const scenario of [forwardEntry(fieldUI.replace('已提交','保存成绩')),
+          forwardEntry(fieldUI.replaceAll('isSubmited','submit'),'submit'),
+          forwardEntry(fieldUI.replaceAll('isSubmited','delete'),'delete'),
+          classEntry(stateRead,fieldUI),forwardEntry(fieldUI+'<script>document.querySelector("[role=option]").textContent="泄露"</script>')]) {
+        answer=scenario;
+        await assert.rejects(navigate(rosterArgs),error=>{
+          const detail=bridge.failure(error).review_probe.navigation.native_form;
+          assert.equal(detail.read,0);
+          assert.equal(detail.forbidden,1);
+          assert.equal(detail.parts[0].shape,'number');
+          assert.ok(['forward','none'].includes(detail.parts[0].usage));
+          assert.doesNotMatch(JSON.stringify(detail),/isSubmited|nativeClassMenu|openRoster|3000334|76543219|https:|泄露/);
+          return true;
+        });
+        assert.deepEqual(stateHits,['GET']);
+      }
+      await context.unroute(stateRead);
       const refusalCases=[
         [classEntry(stateTarget,'<input type="hidden" name="isSubmit" value="0">'),true],
         [classEntry(stateTarget,selector.replace('未提交','提交成绩')),true],
@@ -1699,7 +1734,7 @@ async function checkResponseReplay(context) {
         assert.deepEqual(canaryHits,[]);
       }
       assert.deepEqual(reads,Array(6).fill('GET'));
-      assert.equal(probes.length,beforeRoster+13+gateCases.length+refusalCases.length);
+      assert.equal(probes.length,beforeRoster+19+gateCases.length+refusalCases.length);
       await context.unroute(actualTarget);
       for (answer of [
         classDoc(classLink+classLink,activate+'});'),
@@ -1712,13 +1747,13 @@ async function checkResponseReplay(context) {
         await assert.rejects(navigate(classArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
         assert.equal(context.pages().length,tabState);
       }
-      assert.equal(probes.length,beforeClass+26+refusalCases.length+gateCases.length+assignments.length+optionCases.length+blockedDestinations.length);
+      assert.equal(probes.length,beforeClass+32+refusalCases.length+gateCases.length+assignments.length+optionCases.length+blockedDestinations.length);
       assert.ok(probes.every(Boolean));
       assert.deepEqual(released,[]);
       assert.deepEqual(escaped,[]);
       answer=classDoc(classLink,activate+'location.assign("'+sink+'/write");});');
       await assert.rejects(navigate(classArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
-      assert.equal(probes.length,beforeClass+27+refusalCases.length+gateCases.length+assignments.length+optionCases.length+blockedDestinations.length);
+      assert.equal(probes.length,beforeClass+33+refusalCases.length+gateCases.length+assignments.length+optionCases.length+blockedDestinations.length);
       assert.equal(context.pages().length,tabState);
       assert.deepEqual(canaryHits,[]);
     } finally {

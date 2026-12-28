@@ -138,6 +138,16 @@ def review_probe_summary(probe, *, option=False):
                                     roles_text = ",".join("SMODPFKIAQBHX"[purposes.index(part["semantic"])] +
                                                           "NCGXSROT"[roles.index(part["role"])] for part in parts)
                                 receipt += " roles=" + roles_text
+                                usage = ("none","getter","query","forward")
+                                kinds = ("submission_term","marking_term","release_term","change_term","command_term",
+                                         "blocked","identifier","switch","display","search_term","unclassified")
+                                domains = ("empty","logical","switch_number","counter","opaque")
+                                if len(parts)<=10 and all(x.get("usage") in usage and x.get("kind") in kinds and
+                                        x.get("disposition") in domains and x.get("attached") in roles for x in parts):
+                                    # Preserve the native event order, with no raw identifiers.
+                                    receipt += " chain=" + ",".join(
+                                        "SMRWCXIBDFU"[kinds.index(x["kind"])] + "ELNCO"[domains.index(x["disposition"])] +
+                                        "NGQF"[usage.index(x["usage"])] + "NCGXSROT"[roles.index(x["attached"])] for x in parts)
     return receipt
 
 

@@ -101,6 +101,12 @@ class BackgroundTests(unittest.TestCase):
         self.assertIn("fields=status/minus/bound,other/blank/literal",receipt(scoped))
         typed={**native,"parts":[dict(name="other",shape="number",where="bound",semantic="submission",role="control")]}
         self.assertIn("roles=submission/control",receipt({**scoped,"native_form":typed}))
+        coded={**typed,"parts":[dict(name="other",shape="boolean",where="bound",semantic="action",role="control",
+                  kind="submission_term",usage="forward",disposition="logical",attached="absent")]}
+        self.assertIn("chain=SLFN",receipt({**scoped,"native_form":coded}))
+        for key in ("kind","usage","disposition","attached"):
+            muted={**coded,"parts":[{**coded["parts"][0],key:"privateData"}]}
+            self.assertNotIn(" chain=",receipt({**scoped,"native_form":muted}))
         for altered in ({"semantic":"privateField"},{"role":"privateValue"}):
             flagged={**typed,"parts":[{**typed["parts"][0],**altered}]}
             self.assertNotIn(" roles=",receipt({**scoped,"native_form":flagged}))
