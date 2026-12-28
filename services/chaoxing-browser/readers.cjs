@@ -64,6 +64,15 @@ async function listPages(pages,active){
 }
 // Preserve only inert, scoped pointers across the one-shot bridge calls.
 // No provider HTML, automatic asset loads, scripts, links or grading controls.
+// Only the fixed origin family and static /star4/digest/raster-file
+// template observed under native answer headers and labelled DDs. A different
+// endpoint, image query, userinfo or redirect never inherits its read grant.
+function nativePicture(url){
+ return !url.search && !url.hash && !url.username && !url.password && url.protocol==='https:' && !url.port &&
+   /^(?:p|image|img)\.ananas\.(?:chaoxing\.com|xuexitong\.com)$/i.test(url.hostname) &&
+   /^\/star4\/[a-f0-9]{24,64}\/[a-z0-9_-][a-z0-9_.-]{0,171}\.(?:png|jpe?g|gif|webp)$/i.test(url.pathname) &&
+   !url.pathname.includes('..') && !/(?:^|[-_/.])(?:submit|save|delete|logout|redirect|update|returnwork|publish|score|grade|write|callback)(?:[-_/.]|$)/i.test(url.pathname);
+}
 function reviewAssets(target,assets){
  const origin=new URL(target).origin;
  const report=[];
@@ -75,7 +84,7 @@ function reviewAssets(target,assets){
   const accepted=known && (item.kind==='file'?url.origin===origin&&directFileURL(url.href):item.kind==='image'&&!action&&
    (url.origin===origin?directFileURL(url.href)||/^\/(?:images?|static|ueditorupload|assets)\/[a-z0-9_./-]+\.(?:jpg|jpeg|webp|png|gif)$/i.test(url.pathname):
     /^(?:p\d+|image\d*|img\d*|d\d+|s\d+)\.(?:chaoxing\.com|xuexitong\.com|cldisk\.com)$/i.test(url.hostname) ||
-    /^(?:p|image|img)\.ananas\.(?:chaoxing\.com|xuexitong\.com)$/i.test(url.hostname) &&
+    nativePicture(url) || /^(?:p|image|img)\.ananas\.(?:chaoxing\.com|xuexitong\.com)$/i.test(url.hostname) &&
       /^\/(?:star\d*\/(?:origin|thumb|image)|ananas\/origin)\/[a-z0-9_./-]{6,512}$/i.test(url.pathname)));
   if(!accepted && report.length<32){
    // Never return a hostname, free-form path component, signed field, URL,
@@ -232,7 +241,7 @@ function anonymousGet(raw,limit=LIMIT,redirects=0,family){
    if(options.all)callback(null,addresses);else callback(null,addresses[0].address,addresses[0].family);
   })},response=>{
    if([301,302,303,307,308].includes(response.statusCode)){
-    response.resume();if(redirects>=3)return fail('RESOURCE_HTTP_ERROR');
+    response.resume();if(nativePicture(u)||redirects>=3)return fail('RESOURCE_HTTP_ERROR');
     try{const next=cdnURL(new URL(response.headers.location,u).href);anonymousGet(next.href,limit,redirects+1,family).then(resolve,reject);}catch(error){reject(error);}return;
    }
    if(response.statusCode!==200){response.resume();return fail('RESOURCE_HTTP_ERROR');}

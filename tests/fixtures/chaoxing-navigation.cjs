@@ -1634,6 +1634,31 @@ async function checkResponseReplay(context) {
     });
     assert.equal(sourceMaterial.text,'print(42)\n');
     assert.deepEqual(downloadHits,['GET','GET']);
+    const starAsset='https://p.ananas.chaoxing.com/star4/'+'ace0'.repeat(8)+'/submission_24.jpg';
+    const expectedSession=await readers.pageSession(onlyAssets);
+    const offTemplate=[
+      starAsset+'?token=private',starAsset+'#ref',starAsset.replace('https:','http:'),
+      starAsset.replace('star4','star5'),starAsset.replace('/submission_24.jpg','/save.jpg'),
+      starAsset.replace('/submission_24.jpg','/test.py'),starAsset.replace('/submission_24.jpg','/a/drop.jpg'),
+      starAsset.replace('p.ananas.chaoxing.com','p.ananas.chaoxing.com.example.invalid'),starAsset.replace('https://','https:'+'//sample'+'@')];
+    const starPreview=await readers.answerSnapshot(context,boundAnswer,expectedSession,'f'.repeat(64),
+      [starAsset,...offTemplate].map(source=>({kind:'image',number:14,part:'response',source})));
+    assert.equal(starPreview.resources.length,1,JSON.stringify(starPreview.unavailable_shapes));
+    assert.equal(starPreview.unavailable,offTemplate.length);
+    assert.doesNotMatch(JSON.stringify(starPreview),/private|ace0|https?:|sample@|submission_24/);
+    const starTab=await readers.selectById(context.pages(),starPreview.page_id);
+    let rawGets=0;
+    const recovered=await readers.readResource(starTab,'teacher',starPreview.resources[0].resource_id,async(src,limit,redirects)=>{
+      rawGets++;
+      assert.equal(src,starAsset);
+      assert.equal(redirects,0);
+      assert.equal(limit,4*1024*1024);
+      return {bytes:Buffer.from(bytes.data,'base64'),mime:'image/png'};
+    });
+    assert.equal(recovered.sha256,bytes.sha256);
+    assert.equal(recovered.width,1);
+    assert.equal(rawGets,1);
+    await starTab.close();
     await onlyAssets.close();
     await context.unroute('**/images/submission.png');
     await context.unroute('**/ananas/status/obj_sample_15');
