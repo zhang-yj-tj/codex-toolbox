@@ -3,6 +3,64 @@
 const assert = require('node:assert/strict');
 const {chromium} = require(process.argv[2]);
 const bridge = require('../../services/chaoxing-browser/bridge.cjs');
+// A real loopback HTTP response exercises Chromium's network loader rather
+// than Playwright's synthetic route.fulfill path, which can mask ignored CSP.
+async function checkResponseReplay(context) {
+  const hits=[];
+  const server=require('node:http').createServer((req,res)=>{
+    hits.push(req.method);
+    res.setHeader('Content-Type','text/html; charset=utf-8');
+    res.setHeader('Set-Cookie',['syntheticA=1; HttpOnly','syntheticB=2']);
+    res.setHeader('CoNtEnT-SeCuRiTy-PoLiCy',["default-src 'self' 'unsafe-inline'","base-uri 'none'"]);
+    const bytes=Buffer.from('<h1>模拟</h1><script>document.querySelector("h1").textContent+=":"+window.origin;window.origin="spoof";</script>');
+    const gzip=req.url==='/gzip';
+    const data=gzip ? require('node:zlib').gzipSync(bytes) : bytes;
+    if (gzip) res.setHeader('Content-Encoding','gzip');
+    res.setHeader('Content-Length',data.length);
+    res.end(data);
+  });
+  await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve));
+  const local='http://127.0.0.1:'+server.address().port;
+  const tab=await context.newPage();
+  try {
+    const cdp=await context.newCDPSession(tab);
+    await cdp.send('Network.enable');
+    await cdp.send('Network.setCacheDisabled',{cacheDisabled:true});
+    await tab.route('**/*',r=>r.request().isNavigationRequest() && [local+'/plain',local+'/gzip'].includes(r.request().url()) ?
+      r.continue() : r.abort());
+    const policy="sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'";
+    const seen=[];
+    let cookieSeen=0;
+    cdp.on('Network.responseReceivedExtraInfo',event=>{
+      if (Object.keys(event.headers).some(name=>/^set-cookie2?$/i.test(name))) cookieSeen++;
+    });
+    cdp.on('Fetch.requestPaused',async event=>{
+      if (event.resourceType!=='Document') return cdp.send('Fetch.failRequest',{requestId:event.requestId,errorReason:'BlockedByClient'}).catch(()=>{});
+      const body=await cdp.send('Fetch.getResponseBody',{requestId:event.requestId});
+      const replay=bridge.reviewReplay(event.requestId,event.responseHeaders,body,policy);
+      seen.push({replayed:replay.responseHeaders.some(h=>/^(?:set-cookie|content-length|content-encoding|transfer-encoding)$/i.test(h.name))});
+      await cdp.send('Fetch.fulfillRequest',replay);
+    });
+    await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Response'}]});
+    for (const path of ['/plain','/gzip']) {
+      const response=await tab.goto(local+path,{waitUntil:'domcontentloaded'});
+      const policies=await response.headerValues('content-security-policy');
+      assert.deepEqual(policies.flatMap(entry=>entry.split(/\r?\n/)),["default-src 'self' 'unsafe-inline'","base-uri 'none'",policy]);
+      assert.equal(await tab.locator('h1').innerText(),'模拟:null');
+      const {frame}= (await cdp.send('Page.getFrameTree')).frameTree;
+      const {executionContextId}=await cdp.send('Page.createIsolatedWorld',{frameId:frame.id});
+      const {result}=await cdp.send('Runtime.evaluate',{contextId:executionContextId,expression:'window.origin'});
+      assert.equal(result.value,'null');
+    }
+    assert.deepEqual(hits,['GET','GET']);
+    assert.deepEqual(seen,Array(2).fill({replayed:false}));
+    assert.equal(cookieSeen,2);
+  } finally {
+    await tab.close();
+    server.close();
+  }
+}
+
 (async () => {
   const context = await chromium.launchPersistentContext(process.argv[4], {
     executablePath:process.argv[3],headless:true});
@@ -1077,6 +1135,7 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     assert.equal(isolatedProbe.table_summary.visible_rows,null);
     const facts=isolatedProbe.dynamic_evidence;
     assert.equal(facts.sandbox_opaque,1);
+    assert.equal(facts.policy_seen,1);
     assert.equal(facts.received_script,1);
     assert.equal(facts.received_stylesheet,1);
     assert.equal(facts.redirect_blocked,1);
@@ -1125,7 +1184,8 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     const originalSession=context.newCDPSession;
     for (const [source,scenario,expected] of [
       ['window.origin=location.origin','isolated',null],
-      ['window.origin="null"','nonopaque','ORIGIN'],
+      ['window.origin="null"','nonopaque','CSP_HEADER'],
+      ['window.origin="null"','spoofed','ORIGIN'],
       ['setTimeout(()=>location.hash="privateAnswer",400)','isolated','URL_CHANGED'],
       ['setTimeout(()=>location.href="/mooc2-ans/work/save",400)','isolated','NAVIGATION'],
       ['','unavailable','ORIGIN_CHECK'],
@@ -1135,8 +1195,17 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
       context.newCDPSession=async function(tab) {
         const cdp=await originalSession.call(context,tab);
         const send=cdp.send.bind(cdp);
+        if (scenario==='spoofed') {
+          const go=tab.goto.bind(tab);
+          tab.goto=async (...args)=>{
+            const response=await go(...args);
+            const values=await response.headerValues('content-security-policy');
+            response.headerValues=async ()=>values.map(v=>v.replace('sandbox allow-scripts allow-same-origin;', 'sandbox allow-scripts;'));
+            return response;
+          };
+        }
         cdp.send=async (method,params)=>{
-          if (method==='Fetch.continueResponse' && scenario==='nonopaque') {
+          if (method==='Fetch.fulfillRequest' && ['nonopaque','spoofed'].includes(scenario)) {
             const csp=params.responseHeaders.find(h=>h.name==='Content-Security-Policy');
             csp.value=csp.value.replace('sandbox allow-scripts;', 'sandbox allow-scripts allow-same-origin;');
           }
@@ -1172,6 +1241,7 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     assert.deepEqual(escaped,[]);
     assert.deepEqual(redirected,[]);
     assert.deepEqual(escaped,[]);
+    await checkResponseReplay(context);
     await page.goto('https://passport2.chaoxing.com/login');
     await assert.rejects(bridge.inspect(page,context,'student'),e => e.code === 'LOGIN_REQUIRED');
     await page.close();

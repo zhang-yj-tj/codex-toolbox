@@ -1048,6 +1048,26 @@ function reviewTraffic(base) {
   }
   return {summary,declared,used,discover,blocked};
 }
+// Fetch.getResponseBody returns decoded bytes. Re-fulfill that same paused
+// response: Chromium can ignore header edits on continueResponse after a read.
+function reviewReplay(requestId,headers,body,policy) {
+  const responseHeaders=[];
+  for (const {name,value} of headers) {
+    if (/^(?:set-cookie2?|link|report-to|reporting-endpoints|nel|content-encoding|content-length|transfer-encoding|cache-control|referrer-policy)$/i.test(name)) continue;
+    // CDP can join duplicate field values with LF. Restore each enforcing
+    // policy separately rather than replacing any server restriction.
+    if (/^content-security-policy$/i.test(name)) {
+      for (const part of value.split(/\r?\n/)) responseHeaders.push({name:'Content-Security-Policy',value:part});
+    } else if (/^content-type$/i.test(name) && !body.base64Encoded) {
+      responseHeaders.push({name,value:value.split(';')[0]+'; charset=utf-8'});
+    } else responseHeaders.push({name,value});
+  }
+  responseHeaders.push({name:'Content-Security-Policy',value:policy},
+    {name:'Referrer-Policy',value:'no-referrer'},{name:'Cache-Control',value:'no-store'});
+  return {requestId,responseCode:200,responseHeaders,
+    body:body.base64Encoded ? body.body : Buffer.from(body.body,'utf8').toString('base64')};
+}
+
 async function readNativeReview(page,list,args,mode) {
   const matches=list.candidates.filter(row=>row.assignment_id===args.assignment_id && row.title===args.assignment_title &&
     row.classes.length===1 && row.classes[0]===args.class_name);
@@ -1078,7 +1098,9 @@ async function readNativeReview(page,list,args,mode) {
   const tab=await context.newPage();
   let sent=false,denied=false,received=false;
   let stage='SETUP',blockedStage=null,failed=null;
-  const probe={get_allowed:0,document:0,http_class:0,html:0,closed:0};
+  const probe={get_allowed:0,document:0,http_class:0,html:0,closed:0,cookie_header:0,policy_seen:0};
+  const sandboxPolicy="sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' "+origin+
+    "; style-src 'unsafe-inline' "+origin+"; connect-src "+origin+"; form-action 'none'; base-uri 'none'; frame-src 'none'; worker-src 'none'";
   function block(reason) {
     denied=true;
     blockedStage ||= reason;
@@ -1087,6 +1109,11 @@ async function readNativeReview(page,list,args,mode) {
     // Ignore service workers and cache. Only the exact native top-level GET
     // can leave this tab. Never replay the link or follow a redirect.
     const cdp=await context.newCDPSession(tab);
+    // Fetch can hide Set-Cookie even when the network stack received it.
+    // Retain only the presence bit, never values or account state.
+    if (dynamic) cdp.on('Network.responseReceivedExtraInfo',event=>{
+      if (Object.keys(event.headers).some(name=>/^set-cookie2?$/i.test(name))) probe.cookie_header=1;
+    });
     await cdp.send('Network.enable');
     await cdp.send('Network.setBypassServiceWorker',{bypass:true});
     await cdp.send('Network.setCacheDisabled',{cacheDisabled:true});
@@ -1134,10 +1161,16 @@ async function readNativeReview(page,list,args,mode) {
         request.method==='GET' && responseStatusCode===200 && !responseHeaders.some(h=>/^(?:refresh|location|content-disposition)$/i.test(h.name)) &&
         responseHeaders.some(h=>/^content-type$/i.test(h.name) && (kind==='script' ?
           /^(?:text|application)\/(?:javascript|x-javascript|ecmascript)(?:\s*;|$)/i : /^text\/css(?:\s*;|$)/i).test(h.value));
+      // Chromium may have processed upstream cookies by this point. Do
+      // not replay them, copy their contents or mutate the account cookie jar.
+      if (responseHeaders.some(h=>/^set-cookie2?$/i.test(h.name))) probe.cookie_header=1;
+      let body;
+      if (dynamic && (permit || asset)) {
+        if (permit) stage='BODY_READ';
+        body=await cdp.send('Fetch.getResponseBody',{requestId});
+      }
       if (permit) {
         if (dynamic) {
-          stage='BODY_READ';
-          const body=await cdp.send('Fetch.getResponseBody',{requestId});
           traffic.discover(body.base64Encoded?Buffer.from(body.body,'base64').toString('utf8'):body.body);
         }
         received=true;
@@ -1148,15 +1181,17 @@ async function readNativeReview(page,list,args,mode) {
       }
       if (asset) traffic.summary['received_'+kind]++;
       if (dynamic && [301,302,303,307,308].includes(responseStatusCode)) traffic.summary.redirect_blocked++;
-      const policy=dynamic ? "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' "+origin+
-        "; style-src 'unsafe-inline' "+origin+"; connect-src "+origin+"; form-action 'none'; base-uri 'none'; frame-src 'none'; worker-src 'none'" :
-        "sandbox; default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'";
-      const operation=(permit||asset) ? cdp.send('Fetch.continueResponse',{requestId,responseCode:200,responseHeaders:[
-        ...responseHeaders.filter(h=>!/^set-cookie$/i.test(h.name) && (!dynamic || !/^(?:link|report-to|reporting-endpoints|nel)$/i.test(h.name))),
-        {name:'Content-Security-Policy',value:policy},
-        {name:'Referrer-Policy',value:'no-referrer'},
-        {name:'Cache-Control',value:'no-store'}]}) :
-        cdp.send('Fetch.failRequest',{requestId,errorReason:'BlockedByClient'});
+      let operation;
+      if (dynamic && (permit || asset)) {
+        operation=cdp.send('Fetch.fulfillRequest',reviewReplay(requestId,responseHeaders,body,sandboxPolicy));
+      } else if (permit) {
+        operation=cdp.send('Fetch.continueResponse',{requestId,responseCode:200,responseHeaders:[
+          ...responseHeaders.filter(h=>!/^set-cookie$/i.test(h.name)),
+          {name:'Content-Security-Policy',value:"sandbox; default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'"},
+          {name:'Referrer-Policy',value:'no-referrer'},{name:'Cache-Control',value:'no-store'}]});
+      } else {
+        operation=cdp.send('Fetch.failRequest',{requestId,errorReason:'BlockedByClient'});
+      }
       operation.catch(()=>block('RESPONSE_GATE'));
       } catch {
         block(stage==='BODY_READ' ? 'BODY_READ' : 'RESPONSE_GATE');
@@ -1175,6 +1210,12 @@ async function readNativeReview(page,list,args,mode) {
     stage='SESSION';
     if (await session(context,tab)!==list.identity) throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Native read could not be confirmed');
     if (dynamic) {
+      stage='CSP_HEADER';
+      const policies=await response.headerValues('content-security-policy');
+      if (!policies.some(value=>value.split(/[,\n]/).some(part=>part.trim()===sandboxPolicy))) {
+        throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Isolated response policy was not confirmed');
+      }
+      probe.policy_seen=1;
       stage='ORIGIN_CHECK';
       await tab.waitForTimeout(1400);
       const checkDestination=()=>{
@@ -1394,7 +1435,7 @@ async function readNativeReview(page,list,args,mode) {
     // matching zero option. A row without an ID can only return match flags.
     if (row.key[1]==='0') {
       return {review_read_only:true,tab_closed:true,verified:false,session_confirmed:true,
-        ...(dynamic ? {dynamic_evidence:traffic.summary} : {}),
+        ...(dynamic ? {dynamic_evidence:{...traffic.summary,cookie_header:probe.cookie_header,policy_seen:probe.policy_seen}} : {}),
         identity_evidence:{...proof,class_id_bound:false,class_scope:false},
         class_structure:{source:sourceEvidence,destination:facts.structure,native_link:facts.link,static_scope:facts.scope},
         table_summary:{visible_rows:null,pending_status_rows:null,scope_verified:false}};
@@ -2208,5 +2249,5 @@ function failure(error) {
   if (transientFrame(error)) return {ok:false,code:'PAGE_NOT_READY',error:'A frame navigated while being read; no automatic write retry'};
   return {ok:false,code:'UNSUPPORTED_PAGE',error:'The browser operation failed on the current page; inspect the template and role browser'};
 }
-module.exports = {allowed,readURL,inspect,browse,setFields,verify,execute,failure,readViewReady,selectPage,navigationPage,accountDetails,inactivePage};
+module.exports = {reviewReplay,allowed,readURL,inspect,browse,setFields,verify,execute,failure,readViewReady,selectPage,navigationPage,accountDetails,inactivePage};
 if (require.main === module) main().catch(error => { process.stdout.write(JSON.stringify(failure(error)));process.exit(1); });

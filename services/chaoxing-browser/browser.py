@@ -27,11 +27,11 @@ ROOT = Path(__file__).resolve().parent
 def review_probe_summary(probe):
     """Only fixed failure phases and aggregate counts cross the service boundary."""
     phases = ("SETUP","SOURCE","GET_GATE","RESPONSE","BODY_READ","CONTINUE","RESPONSE_GATE",
-              "HTTP_STATUS","REDIRECT","HTML_POLICY","DOCUMENT","SESSION","ORIGIN_CHECK","URL_CHANGED","ORIGIN","NAVIGATION",
+              "HTTP_STATUS","REDIRECT","HTML_POLICY","DOCUMENT","SESSION","CSP_HEADER","ORIGIN_CHECK","URL_CHANGED","ORIGIN","NAVIGATION",
               "POPUP","EVALUATE","AUTH","MARKERS","SESSION_RECHECK","CLOSE")
     if not isinstance(probe,dict) or probe.get("stage") not in phases:
         return ""
-    fields = {"get_allowed":1,"document":1,"http_class":5,"html":1,"closed":1,
+    fields = {"get_allowed":1,"document":1,"http_class":5,"html":1,"closed":1,"cookie_header":1,"policy_seen":1,
               "scripts":64,"styles":64,"excluded":160,"security":99999,"errors":99999,"blocked":99999}
     if any(type(probe.get(k)) is not int or not 0 <= probe[k] <= limit for k,limit in fields.items()):
         return ""
