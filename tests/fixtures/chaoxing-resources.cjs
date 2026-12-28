@@ -49,7 +49,7 @@ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42
   unsafe=true;await assert.rejects(readers.readResource(preview,'teacher',attachment.resource_id,fetchFixture),e=>e.code==='RESOURCE_ORIGIN_UNSUPPORTED');unsafe=false;
   tooLarge=true;await assert.rejects(readers.readResource(preview,'teacher',attachment.resource_id,fetchFixture),e=>e.code==='RESOURCE_TOO_LARGE');tooLarge=false;assert.equal(downloads,1);
   assert.throws(()=>readers.cdnURL('http://127.0.0.1/file'),e=>e.code==='RESOURCE_ORIGIN_UNSUPPORTED');
-  // d0 only, HTTPS and the native static raster shape. Both the snapshot
+  // d0 and p only, HTTPS and the native static raster shape. Both the snapshot
   // and its later read must be scoped to this teacher and unguessable ID.
   const disk='https://d0.cldisk.com/star4/'+'da12'.repeat(8)+'/response_12.png';
   const invalidDisk=[disk+'?token=private',disk+'#ref',disk.replace('https:','http:'),disk.replace('d0.','d1.'),
@@ -63,7 +63,7 @@ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42
   assert.ok(diskProof.unavailable_shapes.some(s=>s.provider==='CLOUD_DISK'));
   assert.ok(diskProof.unavailable_shapes.some(s=>s.provider==='CLOUD_DISK_DOWNLOAD'));
   assert.doesNotMatch(JSON.stringify(diskProof),/private|da12|https?:|demo@|response_12/);
-  const roles=['D0','D1','D9','D_NUMBER','P_IMAGE','IMAGE','S_NUMBER','NESTED','OTHER'];
+  const roles=['D0','D1','D9','D_NUMBER','P1','IMAGE','S_NUMBER','NESTED','OTHER'];
   const rejected=['d0','d1','d9','d1234','p1','img5','s2','d0.neverexpose','neverexpose'];
   const diagnostic=await readers.answerSnapshot(context,preview.url(),await readers.pageSession(preview),'a'.repeat(64),
     rejected.map(host=>({kind:'image',number:1,part:'response',source:disk.replace('d0.',host+'.')+'?sig=private'})));
@@ -82,6 +82,23 @@ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42
   });
   assert.equal(diskGets,1);assert.equal(diskImage.width,1);assert.equal(diskImage.height,1);
   assert.deepEqual(Buffer.from(diskImage.data,'base64'),diskPng);
+  const pic=disk.replace('d0.','p.');
+  const rejectedPics=[...invalidDisk.map(v=>v.replace('d0.','p.')),pic.replace('p.','p0.'),pic.replace('p.','p1234.'),
+   pic.replace('p.','evil.p.'),pic.replace('p.','p1.'),pic.replace('p.','p9.'),pic.replace('p.','p@p.'),
+   pic.replace('p.','p-alt.'),pic.replace('/response_12.png','/callback.jpg')];
+  const safePics=await readers.answerSnapshot(context,preview.url(),await readers.pageSession(preview),'f'.repeat(64),
+    [pic,...rejectedPics].map(source=>({kind:'image',number:1,part:'response',source})).concat([{kind:'file',number:1,part:'response',source:pic}]));
+  assert.equal(safePics.resources.length,1);
+  assert.equal(safePics.unavailable,rejectedPics.length+1);
+  assert.ok(safePics.unavailable_shapes.some(v=>v.disk_host==='P_NUMBER'));
+  assert.throws(()=>readers.cdnURL(pic),e=>e.code==='RESOURCE_ORIGIN_UNSUPPORTED');
+  const picPage=await readers.selectById(context.pages(),safePics.page_id);
+  const picImage=await readers.readResource(picPage,'teacher',safePics.resources[0].resource_id,async(url,limit,redirects,family,staticAnswerImage)=>{
+   assert.equal(url,pic);assert.equal(redirects,0);assert.equal(limit,4*1024*1024);assert.equal(staticAnswerImage,true);
+   return {bytes:diskPng,mime:'image/png'};
+  });
+  assert.deepEqual(Buffer.from(picImage.data,'base64'),diskPng);
+  await picPage.close();
   await diskPage.close();
   const count=seen.length;await assert.rejects(readers.readResource(preview,'teacher','https://outside.invalid/file'),e=>e.code==='RESOURCE_NOT_FOUND');assert.equal(seen.length,count);
   assert.equal(bridge.readURL('https://mooc1.chaoxing.com/mooc2-ans/work/library/delete'),false);

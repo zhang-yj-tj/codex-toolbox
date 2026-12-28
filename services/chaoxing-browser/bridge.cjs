@@ -6171,6 +6171,15 @@ async function verifyPlatform(page, context, role, plan,trace=null) {
   if (!contextMatched) return {verified:false,reason:'Target identifiers did not match on the reloaded original page'};
   const matched=reviewReceiptFields(current,plan);
   if(trace){
+    if(plan.initial_limits){
+      const limits=current.frames[0]?.review_limits;
+      // Compare the complete ordered initial score set, including untouched
+      // and blank fields. Never disclose the raw scores in the receipt.
+      trace.baseline_equal=!!limits && ['full_score','passing_score','total_score','required_scores','total_terms']
+        .every(k=>Object.hasOwn(limits,k) && JSON.stringify(limits[k])===JSON.stringify(plan.initial_limits[k])) &&
+        ['required_scores','total_terms'].every(k=>Array.isArray(limits[k]) && limits[k].every(x=>
+          typeof x.value==='string' && /^(?:|(?:0|[1-9]\d*)(?:\.\d+)?)$/.test(x.value)));
+    }
     const persisted=current.frames[0]?.review_limits?.total_score;
     trace.official_total=String(persisted??'').trim()!=='' && Number(persisted)===Number(plan.review_policy?.final_score);
   }

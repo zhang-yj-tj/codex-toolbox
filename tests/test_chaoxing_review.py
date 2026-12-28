@@ -21,6 +21,90 @@ def prepare(engine,score='50',**scope):
  snapshot=engine.snapshot('teacher')
  return engine.prepare('teacher',{'snapshot_id':snapshot['snapshot_id'],'kind':'grade','action_id':'f0:a0','context':{'course':'Course','assignment':'Assignment','student':'Student'},'changes':[{'control_id':'f0:c0','value':score}],'max_score':100,**scope})
 
+class PreinputTests(unittest.TestCase):
+ def setUp(self):
+  folder=tempfile.TemporaryDirectory();self.addCleanup(folder.cleanup)
+  self.fail={'verified':False,'receipt_state':'UNKNOWN','native_submit_acknowledged':False,
+      'execution_trace':{'stage':'PENDING_NATIVE_ROW','field':None,'changed':0,'grade_click':0,'provider_posts':0,'receipt':0}}
+  field={'control_id':'f0:c0','slots':1,'from':'CONTROL','observed_type':'EMPTY','exact_initial':True}
+  self.proof={'verified':False,'receipt_probe':{'stage':'ACK_MISSING','live_document':'BOUND','live_identity':True,
+      'acknowledged':False,'readback_get':1,'baseline_equal':True,'local':[field]},'readback':[copy.deepcopy(field)]}
+  test=self
+  class Bound(ReviewBrowser):
+   pending=True
+   def call(self,role,operation,args):
+    if operation=='browse':
+     return {'page_id':'native','account_generation':'fixture-generation','source_binding':{'selection':args,'page_id':'native',
+       'account':'fixture-session','answer_scope':'one','native_evidence':'row','document':'document','material_digest':'material',
+       'destination':core.digest(self.snapshot['url']),'source_context':{'course':'Course','assignment':'Assignment','student':'Student'}}}
+    if operation=='inspect' and not self.pending:raise ValueError('not pending')
+    if operation=='verify':
+     test.assertEqual(args['initial_limits'],self.snapshot['frames'][0]['review_limits'])
+     return copy.deepcopy(test.proof)
+    if operation=='execute':
+     self.writes+=1
+     if self.writes==1:return copy.deepcopy(test.fail)
+     if test.crash:raise TimeoutError()
+     return {'verified':True}
+    return super().call(role,operation,args)
+  self.crash=False
+  self.browser=Bound(value='')
+  self.browser.snapshot.update(page_id='native',native_receipt_required=True)
+  self.engine=core.Engine(folder.name,self.browser)
+  self.engine.open_native_review('teacher',{'view':'review_native_grade','read_only_row':'fixture'})
+  self.first=prepare(self.engine,'83')['operation_id']
+  self.assertEqual(self.engine.execute('teacher',{'operation_id':self.first})['state'],'unknown')
+ def test_explicit_continuation_only_after_confirmed_initial_state(self):
+  self.assertEqual(self.engine.execute('teacher',{'operation_id':self.first})['state'],'unknown')
+  second=prepare(self.engine,'83')['operation_id']
+  self.assertNotEqual(self.first,second)
+  self.assertEqual(prepare(self.engine,'83')['operation_id'],second)
+  self.assertEqual(self.browser.writes,1)
+  self.assertEqual(self.engine.get('teacher',self.first)[1],'unknown')
+  self.browser.pending=False
+  with self.assertRaisesRegex(ValueError,'not pending'):self.engine.execute('teacher',{'operation_id':second})
+  self.browser.pending=True
+  for part,name,value in [('readback','exact_initial',False),('readback','slots',2),('local','observed_type','MISSING'),
+                           ('receipt_probe','baseline_equal',False),('receipt_probe','live_identity',False),('receipt_probe','acknowledged',True)]:
+   obj=self.proof[part][0] if part=='readback' else self.proof['receipt_probe']['local'][0] if part=='local' else self.proof[part]
+   original=obj[name];obj[name]=value
+   with self.assertRaisesRegex(ValueError,'claim'):self.engine.execute('teacher',{'operation_id':second})
+   obj[name]=original
+   self.assertEqual(self.engine.get('teacher',self.first)[1],'unknown')
+  self.assertEqual(self.browser.writes,1)
+  other=prepare(self.engine,'82')['operation_id']
+  with self.assertRaisesRegex(ValueError,'already has a grading attempt'):self.engine.execute('teacher',{'operation_id':other})
+  self.assertEqual(self.engine.execute('teacher',{'operation_id':second})['state'],'completed')
+  self.assertEqual(self.engine.get('teacher',self.first)[1],'stopped_before_input')
+  self.assertEqual(self.engine.get('teacher',self.first)[2],self.fail)
+  self.assertTrue(self.engine.execute('teacher',{'operation_id':self.first})['replayed'])
+  self.assertTrue(self.engine.execute('teacher',{'operation_id':second})['replayed'])
+  self.assertEqual(self.browser.writes,2)
+ def test_claim_transfer_rolls_back_and_lost_new_response_stays_locked(self):
+  second=prepare(self.engine,'83')['operation_id']
+  with self.engine.db() as db:
+   db.execute("CREATE TRIGGER halt BEFORE UPDATE OF state ON operations WHEN NEW.state='executing' BEGIN SELECT RAISE(ABORT,'synthetic interruption'); END")
+  with self.assertRaisesRegex(core.sqlite3.IntegrityError,'synthetic interruption'):
+   self.engine.execute('teacher',{'operation_id':second})
+  with self.engine.db() as db:
+   self.assertEqual(db.execute('SELECT operation_id FROM native_review_claims').fetchone()[0],self.first)
+   db.execute('DROP TRIGGER halt')
+  self.assertEqual(self.engine.get('teacher',self.first)[1],'unknown')
+  self.crash=True
+  self.assertEqual(self.engine.execute('teacher',{'operation_id':second})['state'],'unknown')
+  self.assertEqual(prepare(self.engine,'83')['operation_id'],self.first)
+  self.assertTrue(self.engine.execute('teacher',{'operation_id':second})['replayed'])
+  self.assertEqual(self.browser.writes,2)
+ def test_only_exact_original_preinput_trace_is_eligible(self):
+  self.assertTrue(core.stopped_before_input(self.fail))
+  for k,v in [('stage','CONTROL_BINDING'),('field','f0:c0'),('changed',1),('grade_click',1),('receipt',1),
+              ('provider_posts',1),('changed',False),('stage','BEFORE_SUBMIT_BINDING')]:
+   self.assertFalse(core.stopped_before_input({**self.fail,'execution_trace':{**self.fail['execution_trace'],k:v}}))
+  for invalid in [None,{},dict(self.fail,execution_trace=None),dict(self.fail,native_submit_acknowledged=True),
+                  dict(self.fail,receipt_state='SAVED_ONLY'),dict(self.fail,unexpected_platform_return=True)]:
+   self.assertFalse(core.stopped_before_input(invalid))
+
+
 class ReviewTests(unittest.TestCase):
  def test_native_receipt_rechecks_source_and_claims_the_answer_once(self):
   class BoundBrowser(ReviewBrowser):

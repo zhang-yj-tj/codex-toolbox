@@ -9,7 +9,7 @@ import threading
 import time
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
-VERSION = "0.4.106"
+VERSION = "0.4.107"
 KINDS = {"teacher": {"grade", "return"}, "student": {"draft", "submit"}}
 
 
@@ -51,6 +51,49 @@ def teacher_review_policy(snap, action, controls, changes, args):
     return {'final_score':str(total),'passing_score':str(passing),'return_possible':total<passing,'zero_score':total==0,
             'allow_return':args.get('allow_platform_return') is True,'allow_zero':args.get('allow_zero_grade') is True,
             'incomplete_policy':'complete-missing-grading-first'}
+
+
+def stopped_before_input(result):
+    # This single stage surrounds only the pending-row assertion in the
+    # bridge, before setFields. Counters alone cannot exclude an autosave.
+    return (isinstance(result,dict) and result.get('verified') is False
+            and result.get('receipt_state')=='UNKNOWN' and result.get('native_submit_acknowledged') is False
+            and 'unexpected_platform_return' not in result
+            and encode(result.get('execution_trace')) == encode({
+                'stage':'PENDING_NATIVE_ROW','field':None,'changed':0,
+                'grade_click':0,'provider_posts':0,'receipt':0}))
+
+
+def preinput_owner(db, plan):
+    # Never release an answer into an unclaimed state. Only the identical
+    # original intent, in its still registered tab, can take over this claim.
+    row=db.execute('''SELECT o.id,o.plan,o.result FROM native_review_claims c
+        JOIN operations o ON o.id=c.operation_id WHERE c.answer_scope=?
+        AND o.role='teacher' AND o.state='unknown' ''',(plan['native_scope']['answer_scope'],)).fetchone()
+    if not row or not row[2] or not stopped_before_input(json.loads(row[2])):
+        return None
+    def intent(body):
+        return encode({k:v for k,v in body.items() if k not in ('evidence','preinput_parent')})
+    return row[0] if intent(json.loads(row[1]))==intent(plan) else None
+
+
+def check_initial_fields(plan, evidence):
+    probe=evidence.get('receipt_probe') or {}
+    if (evidence.get('verified') is not False or probe.get('stage')!='ACK_MISSING'
+            or probe.get('acknowledged') is not False or probe.get('readback_get')!=1
+            or probe.get('live_document')!='BOUND' or probe.get('live_identity') is not True
+            or probe.get('baseline_equal') is not True):
+        raise ValueError('Initial native document, totals or account not confirmed; keep original claim')
+    for rows in (probe.get('local'),evidence.get('readback')):
+        if not isinstance(rows,list) or len(rows)!=len(plan['expected']) or not rows:
+            raise ValueError('Missing initial grade evidence; keep original claim')
+        for change,item in zip(plan['expected'],rows):
+            if (item.get('control_id')!=change['control_id'] or item.get('slots')!=1
+                    or item.get('from')!=('TOTAL_TERM' if change.get('binding',{}).get('objective_menu') else 'CONTROL')
+                    or (change['purpose']=='score' and (item.get('exact_initial') is not True
+                         or item.get('observed_type') not in ('EMPTY','ZERO','POSITIVE')))
+                    or (change['purpose']!='score' and item.get('initial') is not True)):
+                raise ValueError('Initial grade value changed or ambiguous; keep original claim')
 
 
 class Engine:
@@ -214,6 +257,13 @@ class Engine:
         if review_policy:plan['review_policy']=review_policy
         if snap.get("page_id"):
             plan["page_id"] = snap["page_id"]
+        if binding:
+            with self.db() as db:
+                parent=preinput_owner(db,plan)
+            if parent:
+                # A fresh preview gives the caller a new explicit operation.
+                # Replaying the old ID always returns its journal entry.
+                plan['preinput_parent']=parent
         op = digest({"role": role, "plan": {k:v for k,v in plan.items() if k != "evidence"}})
         with self.db() as db:
             db.execute("INSERT OR IGNORE INTO operations VALUES (?,?,?,'prepared',NULL)", (op, role, encode(plan)))
@@ -271,8 +321,29 @@ class Engine:
                 current = self.browser.call(role, "inspect", {"page_id":plan["page_id"]} if plan.get("page_id") else {})
             if current["url"] != plan["url"] or current["session"] != plan["session"] or current["fingerprint"] != plan["fingerprint"]:
                 raise ValueError("Stale page/session; inspect and prepare a fresh plan")
+            parent=plan.get('preinput_parent')
+            if parent:
+                with self.db() as db:
+                    if parent!=preinput_owner(db,plan):
+                        raise ValueError('Prior grading claim changed; reconcile the original operation')
+                # checked_native_review just re-read the unique pending row
+                # and exact original fingerprint. Compare an inert GET as well.
+                baseline=current['frames'][0]['review_limits']
+                evidence=self.browser.call(role,'verify',{**plan,'initial_limits':baseline})
+                check_initial_fields(plan,evidence)
+                if plan['account_generation']!=self.browser.account_generation():
+                    raise ValueError('Account changed during initial-state readback')
             with self.db() as db:
-                if plan.get('native_scope'):
+                if parent:
+                    db.execute('BEGIN IMMEDIATE')
+                    if parent!=preinput_owner(db,plan):
+                        raise ValueError('Previous operation is locked; reconcile the original operation')
+                    prior=db.execute("UPDATE operations SET state='stopped_before_input' WHERE id=? AND state='unknown'",(parent,)).rowcount
+                    moved=db.execute('UPDATE native_review_claims SET operation_id=? WHERE answer_scope=? AND operation_id=?',
+                                     (op,plan['native_scope']['answer_scope'],parent)).rowcount
+                    if prior!=1 or moved!=1:
+                        raise ValueError('Original grading claim changed')
+                elif plan.get('native_scope'):
                     # Persist the per-answer receipt and execution claim in one
                     # transaction. A changed plan or reopened tab cannot retry
                     # another operation whose outcome may already be final.
@@ -283,6 +354,8 @@ class Engine:
                     if not owner or owner[0]!=op:
                         raise ValueError("This submission already has a grading attempt; reconcile the prior operation")
                 claimed = db.execute("UPDATE operations SET state='executing' WHERE id=? AND state='prepared'", (op,)).rowcount
+                if parent and claimed!=1:
+                    raise ValueError('Continuation was already claimed')
             if claimed != 1:
                 _, state, result = self.get(role, op)
                 return {"operation_id":op,"state":state,"result":result,"replayed":True}

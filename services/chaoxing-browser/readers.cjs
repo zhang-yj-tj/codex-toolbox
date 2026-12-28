@@ -69,7 +69,7 @@ async function listPages(pages,active){
 // endpoint, image query, userinfo or redirect never inherits its read grant.
 function nativePicture(url){
  return !url.search && !url.hash && !url.username && !url.password && url.protocol==='https:' && !url.port &&
-   (url.hostname==='d0.cldisk.com' || /^(?:p|image|img)\.ananas\.(?:chaoxing\.com|xuexitong\.com)$/i.test(url.hostname)) &&
+   (url.hostname==='d0.cldisk.com' || url.hostname==='p.cldisk.com' || /^(?:p|image|img)\.ananas\.(?:chaoxing\.com|xuexitong\.com)$/i.test(url.hostname)) &&
    /^\/star4\/[a-f0-9]{24,64}\/[a-z0-9_-][a-z0-9_.-]{0,171}\.(?:png|jpe?g|gif|webp)$/i.test(url.pathname) &&
    !url.pathname.includes('..') && !/(?:^|[-_/.])(?:submit|save|delete|logout|redirect|update|returnwork|publish|score|grade|write|callback)(?:[-_/.]|$)/i.test(url.pathname);
 }
@@ -80,7 +80,9 @@ function diskHostRole(host){
  if(label.includes('.'))return 'NESTED';
  if(/^d[0-9]$/.test(label))return label.toUpperCase();
  if(/^d[0-9]+$/.test(label))return 'D_NUMBER';
- if(/^p[0-9]*$/.test(label))return 'P_IMAGE';
+ if(label==='p')return 'P_IMAGE';
+ if(/^p[0-9]$/.test(label))return label.toUpperCase();
+ if(/^p[0-9]+$/.test(label))return 'P_NUMBER';
  if(/^(?:img|image)[0-9]*$/.test(label))return 'IMAGE';
  if(/^s[0-9]+$/.test(label))return 'S_NUMBER';
  return 'OTHER';
@@ -93,7 +95,7 @@ function reviewAssets(target,assets){
   const url=new URL(item.source);
   // The provider's download host is not a session origin. Only a static
   // native raster on that exact host is eligible for an inert answer snapshot.
-  const known=owned(item.source) || (item.kind==='image' && url.hostname==='d0.cldisk.com' && nativePicture(url));
+  const known=owned(item.source) || (item.kind==='image' && nativePicture(url));
   const action=!!url.search && /(?:action|submit|save|delete|logout|redirect|callback|grade|score|write|returnwork)/i.test(url.search);
   const accepted=known && (item.kind==='file'?url.origin===origin&&directFileURL(url.href):item.kind==='image'&&!action&&
    (url.origin===origin?directFileURL(url.href)||/^\/(?:images?|static|ueditorupload|assets)\/[a-z0-9_./-]+\.(?:jpg|jpeg|webp|png|gif)$/i.test(url.pathname):
@@ -233,8 +235,10 @@ async function sameOriginGet(frame,raw,limit=LIMIT){
  if(result.error)throw new ReadError(result.error,'The observed resource could not be read within its origin and size limits');
  return {bytes:Buffer.from(result.data,'base64'),mime:result.mime};
 }
-function cdnURL(raw){
+function cdnURL(raw,staticAnswerImage=false){
  const u=new URL(raw);
+ // A snapshot-only image origin cannot be reused for downloads or redirects.
+ if(staticAnswerImage && u.hostname==='p.cldisk.com' && nativePicture(u))return u;
  if(u.protocol==='http:'&&u.hostname==='d0.cldisk.com')u.protocol='https:';
  if(u.protocol!=='https:'||u.username||u.password||(u.port&&u.port!=='443')||u.hostname.startsWith('.')||!(u.hostname==='d0.cldisk.com'||platformFamily(u.hostname)))throw new ReadError('RESOURCE_ORIGIN_UNSUPPORTED','The download origin is not an inspected HTTPS Chaoxing resource provider');
  return u;
@@ -242,8 +246,8 @@ function cdnURL(raw){
 function privateAddress(address){
  return /^(?:127\.|10\.|0\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(address)||/^(?:::1$|::$|f[cd]|fe[89ab]|::ffff:(?:127\.|10\.|192\.168\.))/i.test(address);
 }
-function anonymousGet(raw,limit=LIMIT,redirects=0,family){
- const u=cdnURL(raw);
+function anonymousGet(raw,limit=LIMIT,redirects=0,family,staticAnswerImage=false){
+ const u=cdnURL(raw,staticAnswerImage && redirects===0);
  family=platformFamily(family)||platformFamily(u.hostname)||'chaoxing.com';
  return new Promise((resolve,reject)=>{
   const fail=code=>reject(new ReadError(code,'The observed HTTPS download failed; credentials and signed URLs were not exposed'));
@@ -284,7 +288,7 @@ async function readResource(page,role,id,download=anonymousGet){
    result={bytes:Buffer.from(match[1],'base64')};
   }else{
    const u=new URL(item.source);
-   result=u.origin===new URL(item.frame.url()).origin?await sameOriginGet(item.frame,item.source):await download(cdnURL(item.source).href,LIMIT,0,family);
+   result=u.origin===new URL(item.frame.url()).origin?await sameOriginGet(item.frame,item.source):await download(cdnURL(item.source,!!item.snapshot).href,LIMIT,0,family,!!item.snapshot);
   }
   if(!Buffer.isBuffer(result.bytes)||!result.bytes.length||result.bytes.length>LIMIT)throw new ReadError('RESOURCE_TOO_LARGE','Image exceeds the bounded source-byte read limit');
   const bytes=result.bytes;

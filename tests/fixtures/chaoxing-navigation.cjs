@@ -1836,11 +1836,14 @@ async function checkResponseReplay(context) {
     const saved=await bridge.verify(officialTab,context,'teacher',{...receiptPlan,native_submit_acknowledged:false});
     assert.equal(saved.verified,false);
     const hiddenItem={control_id:nativeChoice.key,binding:nativeChoice.binding,purpose:'score',before:'0',after:'6.7'};
-    const probePlan={...receiptPlan,expected:[hiddenItem],native_submit_acknowledged:false};
+    const probePlan={...receiptPlan,expected:[hiddenItem],native_submit_acknowledged:false,initial_limits:reading.frames[0].review_limits};
     await officialTab.evaluate(()=>{document.querySelector('#score226').value='6.7';});
     const localOnly=await bridge.verify(officialTab,context,'teacher',probePlan);
     assert.equal(localOnly.verified,false);
     assert.equal(localOnly.receipt_probe.stage,'ACK_MISSING');
+    assert.equal(localOnly.receipt_probe.baseline_equal,true,JSON.stringify(localOnly.receipt_probe));
+    const altered=await bridge.verify(officialTab,context,'teacher',{...probePlan,initial_limits:{...probePlan.initial_limits,total_score:'100'}});
+    assert.equal(altered.receipt_probe.baseline_equal,false);
     assert.equal(localOnly.receipt_probe.live_document,'BOUND');
     assert.equal(localOnly.receipt_probe.live_identity,true);
     assert.equal(localOnly.receipt_probe.local[0].matched,true);
