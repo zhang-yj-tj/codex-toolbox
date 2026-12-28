@@ -470,7 +470,15 @@ function assignmentStructure(publicFields) {
 function readAssignmentDOM() {
   // Match names in the teacher list only. Do not read form values or transport
   // control identifiers. Slot numbers refer to this row's in-memory query order.
-  const controls=new Set([...document.querySelectorAll('input,select')].flatMap(el=>[el.name,el.id]).filter(Boolean));
+  const controls=new Map();
+  for (const el of document.querySelectorAll('input,select')) {
+    const kind=el.tagName==='SELECT' ? 'select' :
+      ['hidden','checkbox','radio','search','text'].includes(el.type) ? el.type : 'other';
+    for (const name of [el.name,el.id]) {
+      if (!name) continue;
+      controls.set(name,controls.has(name) && controls.get(name)!==kind ? 'mixed' : kind);
+    }
+  }
   const controlSlots=[];
   const visible=el=>el.getClientRects().length && getComputedStyle(el).visibility==='visible' &&
     (!el.checkVisibility || el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}));
@@ -504,7 +512,7 @@ function readAssignmentDOM() {
     try {
       let slot=0;
       for (const name of new URL(links[0].href).searchParams.keys()) {
-        if (controls.has(name)) matched.push(slot);
+        if (controls.has(name)) matched.push([slot,controls.get(name)]);
         slot++;
       }
     } catch { /* The normal URL validator rejects invalid links. */ }
@@ -519,6 +527,13 @@ function readAssignmentDOM() {
   const current=active.length===1 ? number(active[0]) : null;
   const pages=enabled.map(number).filter(n=>n && n!==current);
   if (current && !pages.includes(current+1) && enabled.filter(el=>el.matches('.xl-nextPage')).length===1) pages.push(current+1);
+  // A teacher list can contain a page with no native rows and no explicit
+  // empty-state message. This is never evidence of zero pending submissions.
+  const shell=(document.body?.innerText||'').slice(0,12000);
+  const pagerOnly=!!current && pages.length>0 && document.readyState==='complete' && !stages.identified &&
+    !document.querySelector('div.list_li_content,a.jb_btn.piyueBtn,[aria-busy="true"],input[type="password"]') &&
+    ![...document.querySelectorAll('.loading,.loadingDiv,[role="progressbar"]')].some(visible) &&
+    shell.includes('回收站') && /筛选|设置/.test(shell) && !/加载中|请稍候|登录|无权限|访问异常|请求失败/.test(shell);
   // No DOM text, CSS selectors, resource URLs or query names in the public
   // report. A floated child can be visible even when its parent has no area.
   const geometry=el=>{
@@ -541,17 +556,28 @@ function readAssignmentDOM() {
     catch { state='opaque_sheet'; }
     return {type:'stylesheet',url:el.href,state};
   });
-  return JSON.stringify({source:location.href,rows,current,pages:current ? [...new Set(pages)] : [],stages,controlSlots,pagerLayout,assets});
+  return JSON.stringify({source:location.href,rows,current,pages:current ? [...new Set(pages)] : [],stages,controlSlots,pagerLayout,assets,pagerOnly});
 }
 const reviewKeys=['courseid','clazzid','id','cpi','evaluation','from','v','prePageNum'];
 // Diagnostic labels only. Never merge these names into the navigation keys.
-const publicReviewFields=[...reviewKeys,'key','courseId','clazzId','classId','workId','answerId','enc','t','pageHeader','hideHead','perspectiveType','newMooc'];
+const publicReviewFields=[...reviewKeys,'key','courseId','clazzId','classId','workId','answerId','enc','t','pageHeader','hideHead','perspectiveType','newMooc',
+  'recycle','pid','status','pages','size','selectClassid','search','topicid','openc','ut','userId','enc2'];
+function reviewValueShape(value) {
+  if (!value) return 'empty';
+  if (value.length>256) return 'over_limit';
+  if (/^\d+$/.test(value)) return 'digits';
+  if (/^-\d+$/.test(value)) return 'negative';
+  if (/^(?:true|false)$/i.test(value)) return 'boolean_text';
+  if (/^[a-zA-Z0-9_.~-]+$/.test(value)) return 'safe_text';
+  return 'unsupported';
+}
 function countExtraFields(params,diagnostics,source,outer,slots) {
   const counts=new Map();
-  const controlNames=new Set(),positions=new Set(slots);
+  const controlNames=new Map(),positions=new Map(slots);
   let index=0;
   for (const name of params.keys()) {
-    if (positions.has(index++)) controlNames.add(name);
+    if (positions.has(index)) controlNames.set(name,positions.get(index));
+    index++;
     if (!reviewKeys.includes(name)) counts.set(name,(counts.get(name)||0)+1);
   }
   if (counts.size) diagnostics.links.extra_keys++;
@@ -579,6 +605,16 @@ function countExtraFields(params,diagnostics,source,outer,slots) {
       if (!name || !set.has(name)) continue;
       const sources=bucket.sources ||= {};
       sources[origin]=(sources[origin]||0)+1;
+    }
+    // Group by existing redacted shape. Values, control names and unrecognized
+    // labels never leave this read; no diagnostic can qualify a review target.
+    const valueForm=repetitions>1 ? 'duplicate' : reviewValueShape(params.get(name));
+    const values=bucket.value_forms ||= {};
+    values[valueForm]=(values[valueForm]||0)+1;
+    const control=controlNames.get(name);
+    if (['hidden','checkbox','radio','select','search','text','other','mixed'].includes(control)) {
+      const kinds=bucket.control_types ||= {};
+      kinds[control]=(kinds[control]||0)+1;
     }
   }
 }
@@ -630,7 +666,7 @@ async function assignmentList(page,frame) {
   const source=new URL(frame.url()),outer=new URL(page.url());
   if (raw.source!==source.href) throw new BridgeError('PAGE_NOT_READY','Work list changed while reading');
   const page_id=await readers.pageId(page), identity=await session(page.context(),page);
-  const {stages,controlSlots,pagerLayout,assets,...evidence}=raw;
+  const {stages,controlSlots,pagerLayout,assets,pagerOnly,...evidence}=raw;
   const list_id=hash([page_id,identity,outer.href,evidence]);
   const diagnostics={dom:stages,account_bound:!!identity,outer_same_origin:outer.origin===source.origin,
     outer_teacher_path:outer.pathname==='/mooc2-ans/mycourse/tch',links:{parsed:0,extra_keys:0},bindings:{},value_shapes:{},
@@ -657,7 +693,15 @@ async function assignmentList(page,frame) {
   diagnostics.accepted=rows.length;
   diagnostics.distinct_targets=new Set(rows.map(row=>row.assignment_id)).size;
   diagnostics.duplicate_rows=rows.length-diagnostics.distinct_targets;
+  // Bind a rowless native pager to the exact same identity as visible rows.
+  // Unknown templates and loaders must not become usable merely by having a pager.
+  const noRows=!!(identity && pagerOnly && diagnostics.outer_same_origin && diagnostics.outer_teacher_path &&
+    source.searchParams.getAll('pages').length===1 && source.searchParams.get('pages')===String(raw.current) &&
+    ['courseid','cpi'].every(key=>source.searchParams.getAll(key).length===1 && !!source.searchParams.get(key) &&
+      outer.searchParams.getAll(key).length===1 && outer.searchParams.get(key)===source.searchParams.get(key)) &&
+    source.searchParams.getAll('courseId').every(value=>value===source.searchParams.get('courseid')));
   const summary={list_id,current_page:raw.current,available_pages:raw.pages,diagnostics,visible_rows,
+    no_visible_rows_confirmed:noRows,
     rows:rows.map(({title,classes,assignment_id})=>({title,classes,assignment_id}))};
   return {frame,source,identity,page_id,summary,rows,visibleKeys};
 }
@@ -709,7 +753,17 @@ async function turnAssignmentPage(page,list,number) {
   const pager=frame.locator('div.pageDiv > ul > li:visible');
   const numeric=pager.filter({hasText:new RegExp('^\\s*'+number+'\\s*$')});
   const target=await numeric.count() ? numeric : frame.locator('div.pageDiv > ul > li.xl-nextPage:visible');
-  if (await target.count()!==1 || !list.visibleKeys.length) throw new BridgeError('ASSIGNMENT_PAGE_INVALID','Page control is ambiguous');
+  if (await target.count()!==1 || !(list.visibleKeys.length || summary.no_visible_rows_confirmed)) {
+    throw new BridgeError('ASSIGNMENT_PAGE_INVALID','Page control or list scope is ambiguous');
+  }
+  if (summary.no_visible_rows_confirmed) {
+    // Recheck the settled native shell before dispatching a single read.
+    await page.waitForTimeout(350);
+    const repeated=await assignmentList(page,frame);
+    if (!repeated.summary.no_visible_rows_confirmed || repeated.summary.list_id!==summary.list_id) {
+      throw new BridgeError('ASSIGNMENT_LIST_CHANGED','The list is still changing; inspect before turning');
+    }
+  }
   // The delegated pager may replace the frame document and rebuild its
   // controls from external CSS and JS. Scope this read to its original frame.
   const guard=route=>{
@@ -760,8 +814,12 @@ async function turnAssignmentPage(page,list,number) {
             ['courseid','cpi'].some(k=>next.source.searchParams.get(k)!==source.searchParams.get(k))) break;
         const now=next.summary;
         if (now.current_page && ![number,summary.current_page].includes(now.current_page)) break;
-        if (now.current_page===number && next.visibleKeys.length && await frame.evaluate(()=>document.readyState==='complete') &&
-            hash(next.visibleKeys)!==hash(list.visibleKeys)) {
+        const rowless=summary.no_visible_rows_confirmed || now.no_visible_rows_confirmed;
+        const freshRows=next.visibleKeys.length && hash(next.visibleKeys)!==hash(list.visibleKeys);
+        const confirmedTurn=!rowless || (next.source.searchParams.getAll('pages').length===1 &&
+          next.source.searchParams.get('pages')===String(number) && next.source.href!==source.href);
+        if (now.current_page===number && confirmedTurn && (freshRows || now.no_visible_rows_confirmed) &&
+            await frame.evaluate(()=>document.readyState==='complete')) {
           if (previous===now.list_id) return now.list_id;
           previous=now.list_id;
         } else previous=null;
@@ -778,7 +836,8 @@ async function openAssignment(page,args,mode) {
   if (args.view==='assignment_page') {
     const id=await turnAssignmentPage(page,list,args.page_number);
     const snapshot=await inspect(page,page.context(),'teacher');
-    if (!snapshot.frames.some(f=>f.assignment_list?.list_id===id)) {
+    if (!snapshot.frames.some(f=>f.assignment_list?.list_id===id &&
+        (f.assignment_list.visible_rows.length || f.assignment_list.no_visible_rows_confirmed))) {
       throw new BridgeError('ASSIGNMENT_LIST_CHANGED','Page changed before final readback');
     }
     return snapshot;

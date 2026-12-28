@@ -440,7 +440,7 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     assert.equal(diagnostic.links.same_origin,6);
     assert.equal(diagnostic.links.review_path,6);
     assert.equal(diagnostic.links.extra_keys,1);
-    assert.deepEqual(diagnostic.extra_key_shapes,[{key:'?',form:'letters',length:6,repetitions:1,groups:1}]);
+    assert.deepEqual(diagnostic.extra_key_shapes,[{key:'?',form:'letters',length:6,repetitions:1,groups:1,value_forms:{safe_text:1}}]);
     assert.equal(diagnostic.links.exact_keys,5);
     assert.equal(diagnostic.bindings.frame_courseid.different,1);
     assert.equal(diagnostic.bindings.outer_courseid.match,6);
@@ -510,13 +510,13 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     assert.equal(details.links.exact_keys,0);
     assert.equal(details.extra_key_groups_omitted,0);
     assert.deepEqual(details.extra_key_shapes,[
-      {key:'?',form:'alphanumeric',length:7,repetitions:2,groups:2},
-      {key:'?',form:'separators',length:1,repetitions:1,groups:2},
-      {key:'?',form:'non_ascii',length:1,repetitions:1,groups:2},
-      {key:'?',form:'empty',length:0,repetitions:1,groups:2},
-      {key:'?',form:'letters',length:11,repetitions:1,groups:2},
-      {key:'enc',form:'letters',length:3,repetitions:1,groups:2},
-      {key:'?',form:'identifier',length:9,repetitions:1,groups:2},
+      {key:'?',form:'alphanumeric',length:7,repetitions:2,groups:2,value_forms:{duplicate:2}},
+      {key:'?',form:'separators',length:1,repetitions:1,groups:2,value_forms:{safe_text:2}},
+      {key:'?',form:'non_ascii',length:1,repetitions:1,groups:2,value_forms:{safe_text:2}},
+      {key:'?',form:'empty',length:0,repetitions:1,groups:2,value_forms:{safe_text:2}},
+      {key:'?',form:'letters',length:11,repetitions:1,groups:2,value_forms:{safe_text:2}},
+      {key:'enc',form:'letters',length:3,repetitions:1,groups:2,value_forms:{safe_text:2}},
+      {key:'?',form:'identifier',length:9,repetitions:1,groups:2,value_forms:{safe_text:2}},
     ]);
     assert.doesNotMatch(JSON.stringify([details,redacted.assignment_structure]),/secret9|privateValue|secondValue|nonceValue|secretValue|editPrivate|signatureValue|__proto__|隐/);
     const observed=review+'&hiddenShape=maskedOne&opaqueX=maskedTwo&opaqueX=maskedThree&newMooc=maskedFour&perspectiveType=';
@@ -530,13 +530,30 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     assert.equal(linked.assignment_list.list_id,beforeOrigins);
     assert.deepEqual(linked.assignment_list.rows,[]);
     assert.deepEqual(linked.assignment_list.diagnostics.extra_key_shapes,[
-      {key:'?',form:'letters',length:11,repetitions:1,groups:2,sources:{frame_query:2,control:2}},
-      {key:'?',form:'letters',length:7,repetitions:2,groups:2,sources:{outer_query:2,control:2}},
-      {key:'newMooc',form:'letters',length:7,repetitions:1,groups:2},
-      {key:'perspectiveType',form:'letters',length:15,repetitions:1,groups:2,sources:{outer_query:2}}
+      {key:'?',form:'letters',length:11,repetitions:1,groups:2,sources:{frame_query:2,control:2},value_forms:{safe_text:2},control_types:{hidden:2}},
+      {key:'?',form:'letters',length:7,repetitions:2,groups:2,sources:{outer_query:2,control:2},value_forms:{duplicate:2},control_types:{select:2}},
+      {key:'newMooc',form:'letters',length:7,repetitions:1,groups:2,value_forms:{safe_text:2}},
+      {key:'perspectiveType',form:'letters',length:15,repetitions:1,groups:2,sources:{outer_query:2},value_forms:{empty:2}}
     ]);
     assert.doesNotMatch(JSON.stringify([linked.assignment_list.diagnostics,linked.assignment_structure]),
       /hiddenShape|opaqueX|masked|controlSecret|sourceOnly|outerOnly/);
+    // Native form/tag provenance is not proof that the server only reads it.
+    const originOnly=review+'&topicid=123456789&opaqueX=-345&hiddenShape=Masked%20Data&perspectiveType=';
+    await workFrame.setContent('<ul>'+nativeRow(34,originOnly,'Python 1班')+'</ul>'+
+      '<input hidden type="hidden" name="opaqueX" value="formSecret"><input type="password" hidden name="hiddenShape" value="controlSecret">');
+    const probe=(await bridge.inspect(page,context,'teacher')).frames[1].assignment_list;
+    assert.deepEqual(probe.rows,[]);
+    assert.equal(probe.diagnostics.links.exact_keys,0);
+    const groups=probe.diagnostics.extra_key_shapes;
+    assert.equal(groups[0].key,'topicid');
+    assert.deepEqual(groups[0].value_forms,{digits:1});
+    assert.equal(groups[1].key,'?');
+    assert.deepEqual(groups[1].value_forms,{negative:1});
+    assert.deepEqual(groups[1].control_types,{hidden:1});
+    assert.deepEqual(groups[2].control_types,{other:1});
+    assert.deepEqual(groups[2].value_forms,{unsupported:1});
+    assert.deepEqual(groups[3].value_forms,{empty:1});
+    assert.doesNotMatch(JSON.stringify(probe.diagnostics),/123456789|opaqueX|hiddenShape|Masked|controlSecret|formSecret|345|https:/);
     // Extra query names can identify a visible row, never a review target.
     const displayRow=(n,count)=>nativeRow(n,observed.replace('foo1','opaque'+n),'Python 1班，Python 2班')
       .replace('待批阅 1',count);
@@ -683,6 +700,58 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     assert.deepEqual(escaped,[]);
     assert.deepEqual(redirected,[]);
     await assert.rejects(navigate(toThird),e=>e.code==='ASSIGNMENT_LIST_CHANGED');
+    // A teacher's stable native pager may be the sole evidence on a hole in
+    // the list. Do not accept failed rows, a loading shell or a mismatched URL.
+    const fourth=third.replace('pages=3','pages=4'),fifth=third.replace('pages=3','pages=5');
+    const emptyPager='<div class="pageDiv"><ul><li>3</li><li class="xl-active">4</li><li>5</li></ul></div>';
+    const shell='<div>作业设置 筛选 回收站</div>';
+    for (const body of [emptyPager,shell+emptyPager,shell+'<span>加载中</span>'+emptyPager,
+        shell+'<div aria-busy="true"></div>'+emptyPager,shell+'<div class="list_li_content"></div>'+emptyPager,
+        shell+listPage(66,'10 待批').replace('acct-2','wrong-account')+emptyPager]) {
+      await workFrame.evaluate(({body,fourth,wrong})=>{
+        history.replaceState(null,'',wrong ? fourth.replace('pages=4','pages=6') : fourth);
+        document.body.innerHTML=body;
+        window.attempts=0;
+        document.querySelector('.pageDiv ul').addEventListener('click',()=>window.attempts++);
+      },{body,fourth,wrong:body===shell+emptyPager});
+      const weak=(await bridge.inspect(page,context,'teacher')).frames[1].assignment_list;
+      assert.equal(weak.no_visible_rows_confirmed,false);
+      await assert.rejects(navigate({...turn,page_number:5,assignment_list_id:weak.list_id}),e=>e.code==='ASSIGNMENT_PAGE_INVALID');
+      assert.equal(await workFrame.evaluate(()=>window.attempts),0);
+    }
+    await workFrame.evaluate(third=>history.replaceState(null,'',third),third);
+    await workFrame.setContent(listPage(62,'13 待批')+'<div class="pageDiv"><ul><li class="xl-active">3</li><li>4</li></ul></div>'+
+      '<script>document.querySelector(".pageDiv ul").addEventListener("click",()=>location.assign('+JSON.stringify(fourth)+'))</script>');
+    const toFourth=(await bridge.inspect(page,context,'teacher')).frames[1].assignment_list;
+    await context.route(fourth,route=>{
+      assert.equal(route.request().method(),'GET');
+      requested.push('fourth');
+      return route.fulfill({contentType:'text/html; charset=utf-8',body:shell+emptyPager+
+        '<script>document.querySelector(".pageDiv ul").addEventListener("click",()=>location.assign('+JSON.stringify(fifth)+'))</script>'});
+    });
+    await context.route(fifth,route=>{
+      assert.equal(route.request().method(),'GET');
+      requested.push('fifth');
+      return route.fulfill({contentType:'text/html; charset=utf-8',body:listPage(65,'9 待批')+
+        '<div class="pageDiv"><ul><li>4</li><li class="xl-active">5</li><li>6</li></ul></div>'});
+    });
+    const gap=(await navigate({...turn,assignment_list_id:toFourth.list_id,page_number:4})).frames[1].assignment_list;
+    assert.equal(gap.current_page,4);
+    assert.equal(gap.no_visible_rows_confirmed,true);
+    assert.deepEqual(gap.rows,[]);
+    assert.deepEqual(gap.visible_rows,[]);
+    assert.deepEqual(gap.available_pages,[3,5]);
+    await assert.rejects(navigate({...blockedSelection,assignment_list_id:gap.list_id}),e=>e.code==='ASSIGNMENT_SELECTION_REQUIRED');
+    const onward={...turn,assignment_list_id:gap.list_id,page_number:5};
+    await assert.rejects(navigate({...onward,page_number:6}),e=>e.code==='ASSIGNMENT_PAGE_INVALID');
+    const returned=(await navigate(onward)).frames[1].assignment_list;
+    assert.equal(returned.current_page,5);
+    assert.equal(returned.no_visible_rows_confirmed,false);
+    assert.equal(returned.visible_rows[0].pending,9);
+    assert.deepEqual(returned.rows,[]);
+    assert.deepEqual(requested.slice(-2),['fourth','fifth']);
+    assert.deepEqual(escaped,[]);
+    await assert.rejects(navigate(onward),e=>e.code==='ASSIGNMENT_LIST_CHANGED');
     await context.pages().find(p=>p.url()===review).close();
     await page.goto('https://passport2.chaoxing.com/login');
     await assert.rejects(bridge.inspect(page,context,'student'),e => e.code === 'LOGIN_REQUIRED');
