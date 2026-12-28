@@ -64,20 +64,58 @@ async function listPages(pages,active){
 }
 // Preserve only inert, scoped pointers across the one-shot bridge calls.
 // No provider HTML, automatic asset loads, scripts, links or grading controls.
-async function answerSnapshot(context,target,identity,snapshot,assets){
+function reviewAssets(target,assets){
  const origin=new URL(target).origin;
+ const report=[];
  const list=assets.filter(item=>{
   if(item.kind==='attachment')return /^[a-zA-Z0-9_-]{8,128}$/.test(item.object_id);
-  if(!owned(item.source))return false;
   const url=new URL(item.source);
-  if(item.kind==='file')return url.origin===origin&&directFileURL(url.href);
-  return item.kind==='image'&&(!url.search||!/(?:action|submit|save|delete|logout|redirect|callback|grade|score|write|returnwork)/i.test(url.search))&&
+  const known=owned(item.source);
+  const action=!!url.search && /(?:action|submit|save|delete|logout|redirect|callback|grade|score|write|returnwork)/i.test(url.search);
+  const accepted=known && (item.kind==='file'?url.origin===origin&&directFileURL(url.href):item.kind==='image'&&!action&&
    (url.origin===origin?directFileURL(url.href)||/^\/(?:images?|static|ueditorupload|assets)\/[a-z0-9_./-]+\.(?:jpg|jpeg|webp|png|gif)$/i.test(url.pathname):
     /^(?:p\d+|image\d*|img\d*|d\d+|s\d+)\.(?:chaoxing\.com|xuexitong\.com|cldisk\.com)$/i.test(url.hostname) ||
     /^(?:p|image|img)\.ananas\.(?:chaoxing\.com|xuexitong\.com)$/i.test(url.hostname) &&
-      /^\/(?:star\d*\/(?:origin|thumb|image)|ananas\/origin)\/[a-z0-9_./-]{6,512}$/i.test(url.pathname));
+      /^\/(?:star\d*\/(?:origin|thumb|image)|ananas\/origin)\/[a-z0-9_./-]{6,512}$/i.test(url.pathname)));
+  if(!accepted && report.length<32){
+   // Never return a hostname, free-form path component, signed field, URL,
+   // object id or query value. Only fixed hosts and media-template roles.
+   const family=platformFamily(url.hostname);
+   const possible=/^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.cldisk\.com$/i.test(url.hostname);
+   const sub=family?url.hostname.slice(0,-family.length-1):'';
+   const type=url.origin===origin?'SAME':family?/^(?:p|img|image)\.ananas$/i.test(sub)?'ANANAS_PICTURE':
+     /^p\d*$/.test(sub)?'PICTURE':/^(?:img|image)\d*$/.test(sub)?'IMAGE':/^(?:mooc\d+(?:-ans)?|mooc|work)$/.test(sub)?'MOOC':
+     /^((?:p\d*|img\d*|image\d*)\.(?:ananas|pan|cloud|disk|yd))$/.test(sub)?'PLATFORM_CDN':'PLATFORM':
+     possible?'CLOUD_DISK':'OTHER';
+   const vocab=['star','star1','star2','star3','star4','star5','star6','ananas','origin','thumb','image','img','images','static',
+     'ueditorupload','assets','upload','ueditor','url','asset','preview','view','show','download','file','files','resource','resources',
+     'raw','full','original','previewimage','attachment','resize','object','thumbnail','status','photo','work','common','workanswer','worksubmit','data','open','answer','ans','pic'];
+   const tokens=url.pathname.split('/').slice(1,8).map(v=>{
+     if(vocab.includes(v.toLowerCase()))return v.toLowerCase();
+     if(/^[a-fA-F0-9]{24,64}$/.test(v))return 'DIGEST';
+     if(/^\d{1,4}[_x]\d{1,4}$/.test(v))return 'DIMENSION';
+     if(/\.(?:jpe?g|png|gif|bmp|webp)$/i.test(v))return 'IMAGE_FILE';
+     if(/^\d+$/.test(v))return 'NUMBER';
+     return !v?'EMPTY':v.length<=15?'SHORT':v.length<=40?'MEDIUM':'LONG';
+   });
+   const query=[...url.searchParams.keys()].slice(0,10).map(k=>
+     /^(?:width|height|size|quality|resize|imageView|thumbnail|rw|w|h|type|format)$/i.test(k)?'IMAGE':
+     /^(?:enc|token|sig|key|auth|signature|timestamp|expires|sign|t|v)$/i.test(k)?'SIGNED':
+     /^(?:objectid|id|fileid|resourceid|imageid|object|file|fid|uuid)$/i.test(k)?'OBJECT':'OTHER');
+   report.push({number:item.number,part:item.part,kind:item.kind,
+    protocol:url.protocol==='https:'?'HTTPS':url.protocol==='http:'?'HTTP':url.protocol==='data:'?'INLINE':'OTHER',
+    provider:type,segments:family||possible?tokens:[],keys:family||possible?query:[],
+    credentials:Number(!!(url.username||url.password)),port:Number(!!url.port),
+    cause:!known?'ORIGIN':action?'QUERY':url.origin===origin?'SAME_PATH':'STATIC_PATH'});
+  }
+  return accepted;
  });
- if(!list.length)return null;
+ return {list,report};
+}
+async function answerSnapshot(context,target,identity,snapshot,assets){
+ const origin=new URL(target).origin;
+ const {list,report}=reviewAssets(target,assets);
+ if(!list.length)return {resources:[],unavailable:assets.length,unavailable_shapes:report};
  const tab=await context.newPage();
  try{
   const location=origin+'/#review-snapshot-'+snapshot;
@@ -93,7 +131,7 @@ async function answerSnapshot(context,target,identity,snapshot,assets){
   await tab.unroute('**/*');
   const items=await resources(tab,'teacher',identity);
   if(items.length!==list.length)throw new ReadError('RESOURCE_NOT_FOUND','Static reference mismatch');
-  return {page_id:await pageId(tab),resources:publicResources(items),unavailable:assets.length-items.length};
+  return {page_id:await pageId(tab),resources:publicResources(items),unavailable:assets.length-items.length,unavailable_shapes:report};
  }catch{
   await tab.close({runBeforeUnload:false}).catch(()=>{});
   return null;

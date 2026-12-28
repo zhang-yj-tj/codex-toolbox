@@ -1522,6 +1522,9 @@ async function checkResponseReplay(context) {
     assert.equal(staticRead.questions[0].response,'print(17)\n附件');
     assert.equal(staticRead.materials_incomplete,true);
     assert.equal(staticRead.resources.length,2,JSON.stringify(staticRead));
+    assert.equal(staticRead.unavailable_shapes[0].cause,'SAME_PATH');
+    assert.equal(staticRead.unavailable_shapes[0].part,'response');
+    assert.doesNotMatch(JSON.stringify(staticRead.unavailable_shapes),/delete|https?:|chaoxing\.com|objectid|4111151/);
     assert.equal(staticRead.unavailable,1);
     assert.doesNotMatch(JSON.stringify(staticRead),/https?:|test\.py|4111151|\/write|\/work\/delete/);
     const snapshotPage=await readers.selectById(context.pages(),staticRead.page_id);
