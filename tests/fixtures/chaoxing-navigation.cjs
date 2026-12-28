@@ -1768,6 +1768,18 @@ async function checkResponseReplay(context) {
     assert.deepEqual(activeCalls,['GET']);
     await gradePage.close();
     await context.unroute(nativeDestination);
+    await context.route(nativeDestination,r=>r.fulfill({contentType:'text/html;charset=utf-8',body:
+      '<input type="hidden" name="courseid" value="9999"><input type="hidden" name="clazzid" value="76543219">'+
+      '<div class="mark_item"><h3 class="mark_name">原生测试</h3><div class="mark_answer">'+
+      '<div class="student-answer">不公开内容</div><div class="mark_answer_score"><input type="text" readonly class="questionScore"></div></div></div>'+
+      '<meta http-equiv="refresh" content="0;url=/work/delete">'}));
+    const refusedPage=await navigate(openingArgs);
+    assert.equal(refusedPage.control_probe.closed,1,JSON.stringify(refusedPage));
+    assert.equal(refusedPage.control_probe.shape.score_readonly,1);
+    assert.equal(refusedPage.control_probe.response_verified,1);
+    assert.equal(refusedPage.page_id,undefined);
+    assert.doesNotMatch(JSON.stringify(refusedPage),/不公开内容|https?:|workanswerid|测试甲|work\/delete/);
+    await context.unroute(nativeDestination);
     await context.unroute(boundAnswer);
     customRows='';
     await context.unroute(scriptURL);
@@ -1826,7 +1838,7 @@ async function checkResponseReplay(context) {
     await context.unroute(pagerURL);
     await teacherFrame.evaluate(()=>document.querySelector('span.banji_select_name_text').textContent='Python 2班');
     await assert.rejects(navigate(liveArgs),e=>bridge.failure(e).selection_stage==='HEADER_LABEL');
-    assert.deepEqual(directHits,Array(62).fill('GET'));
+    assert.deepEqual(directHits,Array(63).fill('GET'));
     // The official selector sends a six-field document GET and drops the
     // shell class, page, perspective and search parameters on this template.
     const compactSrc=listUrl+'&clazzid=99&status=0&v=2&size=12&search=&recycle=0';
@@ -1866,7 +1878,7 @@ async function checkResponseReplay(context) {
     const compactRoster=await navigate(compactArgs);
     assert.deepEqual(compactRoster.roster.visible_pending.map(item=>item.display_name),['sample']);
     assert.deepEqual(compactHits,['GET']);
-    assert.deepEqual(directHits,Array(63).fill('GET'));
+    assert.deepEqual(directHits,Array(64).fill('GET'));
     await teacherFrame.evaluate(()=>document.querySelector('#perspectiveType').value='53');
     assert.deepEqual((await bridge.inspect(page,context,'teacher')).frames[1].assignment_list.read_only_rows,[]);
     await context.unroute(compactScope);

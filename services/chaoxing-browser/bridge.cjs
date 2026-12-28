@@ -3916,6 +3916,17 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
         full:count('#fullScore'),passing:count('#passingStandard'),objective:count('.totalScore input[type=text]'),
         form_action:Number(!!nativeForm?.getAttribute('action')),comments:count('textarea'),
         handler_declared:Number(/function\s+markAction\s*\(/.test(body))};
+      const numbers='input:not([type=hidden])';
+      const rawControls=[...root.querySelectorAll(numbers)].slice(0,120);
+      const scored=rawControls.filter(el=>el.closest('.mark_answer_score')||el.matches('.questionScore'));
+      const category=(v,names)=>names.find(k=>v===k)||'OTHER';
+      exam.teacher_layout.live_inputs=rawControls.length;
+      exam.teacher_layout.item_inputs=rawControls.filter(el=>el.closest('.mark_item,.mark_item1')).length;
+      exam.teacher_layout.native_facts=scored.slice(0,8).map(x=>({
+        type:category(x.type,['text','number','range','button']),purpose:category((x.name||'').replace(/\d+/g,''),['score','questionScore','fullScore','tmpScore','objectiveScore']),
+        id:category((x.id||'').replace(/\d+/g,''),['score','score_','questionScore','scoreInput','tmpscore','inputScore']),
+        onblur:Number(!!x.getAttribute('onblur')),item_handler:Number(/^\s*markScoreItem\s*\(\s*this\s*,\s*\d+(?:\.\d+)?\s*\)\s*;?\s*$/.test(x.getAttribute('onblur')||'')),
+        max:Number(x.hasAttribute('max')),readonly:Number(x.readOnly),disabled:Number(x.disabled)}));
       exam.answer_keys=Math.min(10,answerFields.length);
       exam.answer_key_match=Number(answerFields.length===1 && !!answer && answerFields[0][1]===answer);
       exam.paired_all=Number(questions.length>0 && nativeItems.length===questions.length && exam.mark_answer===questions.length);
@@ -4258,6 +4269,7 @@ async function nativeReviewStamp(tab) {
 
 async function openNativeAnswer(context,bound,identity,args,guard) {
   const {target,scope,proof,verifyDocument}=bound;
+  let phase='BOUND',decision='UNKNOWN',continued=false,fixed=null,live=null;
   const mismatch=()=>new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Native teacher controls or answer binding unavailable');
   if (!proof || !target || !verifyDocument)throw mismatch();
   // Inspect the sole original top-level navigation while the platform's
@@ -4289,24 +4301,32 @@ async function openNativeAnswer(context,bound,identity,args,guard) {
           event.request.method!=='GET' || event.resourceType!=='Document' || ct.length!==1 ||
           !/^text\/html(?:\s*;|$)/i.test(ct[0].value) || headers.some(h=>/^(?:refresh|location|content-disposition)$/i.test(h.name) ||
           /^content-length$/i.test(h.name) && (!/^\d{1,8}$/.test(h.value) || Number(h.value)>2500000)))return await deny();
+        phase='RESPONSE_BODY';
         const result=await cdp.send('Fetch.getResponseBody',{requestId});
         const markup=result.base64Encoded?Buffer.from(result.body,'base64').toString('utf8'):result.body;
         if(!markup || markup.length>2500000 || /\uFFFD/.test(markup) || !/^\s*</.test(markup))return await deny();
+        phase='AUTHENTICATED_BODY';
         const verified=await verifyDocument(markup);
+        if(verified?.exam)fixed=verified.exam.teacher_layout;
+        decision=verified?.exam?.proof||'REJECTED';
         if(!verified?.exam?.course || !verified.exam.clazz || !verified.exam.answer_key_match || !verified.exam.paired_all ||
            !verified.fingerprint || verified.target!==target) return await deny();
+        phase="DOC_VERIFIED";
         const approved=verified.official;
         if(!approved) return await deny();
         for(const [href,kind] of approved)if(kind==='stylesheet' && reviewAssetPolicy(href,kind,base)==='permitted')assets.add(href);
         evidenceReady=verified;
+        phase="LIST_READBACK";
         await guard();
         const extra=[{name:'Content-Security-Policy',value:makeRules()},{name:'Cache-Control',value:'no-store'},
           {name:'Referrer-Policy',value:'no-referrer'}];
         // Preserve provider bytes, origin, page controls and existing CSP.
         // The only header change adds stricter launch restrictions.
+        phase="PROVIDER_RESPONSE";
         approvedDoc=true;
         await cdp.send('Fetch.continueResponse',{requestId,responseCode:code,
           responsePhrase:event.responseStatusText || 'OK',responseHeaders:headers.concat(extra)});
+        continued=true;
       }catch{await deny();}
     });
     await cdp.send('Fetch.enable',{patterns:[{urlPattern:target.split('?')[0]+'*',resourceType:'Document',requestStage:'Response'}]});
@@ -4324,16 +4344,25 @@ async function openNativeAnswer(context,bound,identity,args,guard) {
       return route.abort();
     };
     await tab.route('**/*',admit);
-    const response=await tab.goto(target,{referer:scope,waitUntil:'domcontentloaded',timeout:8500});
+    phase='REQUEST';
+    const response=await tab.goto(target,{referer:scope,waitUntil:'domcontentloaded',timeout:13500});
+    phase='PROVIDER_READBACK';
     if(!served || !approvedDoc || !evidenceReady || !response?.ok() || navigationFailure || tab.url()!==target ||
         !response.headers()['content-security-policy']?.includes("script-src 'none'") ||
         await session(context,tab)!==identity)throw mismatch();
     await guard();
-    const stamp=await nativeReviewStamp(tab);
+    phase='LIVE_DOCUMENT';
+    const stamp=await nativeReviewStamp(tab).catch(()=>null);
+    const shape=await tab.evaluate(()=>({forms:document.querySelectorAll('form').length,
+      items:document.querySelectorAll('.mark_item,.mark_item1').length,answers:document.querySelectorAll('.mark_answer').length,
+      submit:Number(!!document.querySelector('[onclick*="markAction"]')),password:Number(!!document.querySelector('input[type=password]'))}));
+    if(shape.password || !shape.items || shape.answers!==evidenceReady.exam.mark_answer)throw mismatch();
+    live=shape;
+    phase='PLATFORM_CONTROLS';
     const evidence=await inspect(tab,context,'teacher');
     const doc=evidence.frames[0];
     const submit=doc?.actions.filter(el=>el.native?.handler==='markAction' && el.native.mode===1 && el.kind==='grade');
-    if (evidence.session!==identity || evidence.url!==target || !doc?.review_limits)throw mismatch();
+    if (evidence.session!==identity || evidence.url!==target || !doc)throw mismatch();
     const controls=doc.controls.filter(c=>c.purpose==='score');
     await guard();
     if (navigationFailure || tab.url()!==target || await session(context,tab)!==identity)throw mismatch();
@@ -4347,6 +4376,14 @@ async function openNativeAnswer(context,bound,identity,args,guard) {
       control_count:doc.controls.length,score_fields:controls.length,score_maxima:controls.filter(c=>c.max).length,
       native_form_bound:Number(!!stamp),official_action_count:submit.length,
       shape:{...evidenceReady.exam.teacher_layout},source:'ORIGINAL_NATIVE_GET'};
+  } catch(error) {
+    if (error?.code==='SESSION_UID_CONFLICT')throw error;
+    if (!tab.isClosed())await tab.close({runBeforeUnload:false}).catch(()=>{});
+    if (!tab.isClosed()) throw mismatch();
+    await guard();
+    return {review_read_only:true,write_enabled:false,prepared:false,submitted:false,verified:false,
+      control_probe:{phase,decision,read_get:Number(served),continued:Number(continued),closed:Number(tab.isClosed()),response_verified:Number(!!fixed),
+        ...(fixed?{shape:fixed}:{}),...(live?{rendered:live}:{})}};
   } finally {
     if(!kept)await tab.close({runBeforeUnload:false}).catch(()=>{});
   }
@@ -4924,7 +4961,7 @@ async function readNativeReview(page,list,args,mode,landing=null) {
                 const proof=teacherRowProof(list.identity,args,observedAnswer,receipt);
                 capturedPage={proof,target:observedAnswer.target,scope:row.href,verifyDocument:async markup=>{
                   const answer=await boundAnswerPreview(cdp,reviewWorld,context,row.href,list.identity,args,observedAnswer,guard,markup);
-                  return answer.check.stage==='READ_ONLY_ANSWER'?answer.native:null;
+                  return answer.check.stage==='READ_ONLY_ANSWER'?answer.native:{exam:answer.check.binding||null};
                 }};
                 keepGuard=guard;
               } else {
