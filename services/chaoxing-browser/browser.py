@@ -70,6 +70,29 @@ def review_probe_summary(probe, *, option=False):
                     receipt += " " + " ".join(f"{k}={bits[k]}" for k in flags)
                     receipt += " " + " ".join(f"{k}={bits[k+'_source']}{bits[k+'_target']}" for k in keys)
                     receipt += f' native_target={bits["native_target"]}'
+                    reason = nav.get("roster_refusal")
+                    accepted = ("TRAFFIC","NATIVE_SCOPE","SOURCE_TEMPLATE","HIDDEN_MISSING","HIDDEN_AMBIGUOUS",
+                                "HIDDEN_CHANGED","HIDDEN_ROLE","DOCUMENT_METHOD","QUERY_FORM","UNKNOWN_FIELD",
+                                "SCOPE_FIELD","SOURCE_FIELD","OPAQUE_FIELD")
+                    inputs, template = bits.get("work_inputs"), nav.get("template")
+                    def valid(data, caps):
+                        return isinstance(data,dict) and all(type(data.get(k)) is int and 0 <= data[k] <= maximum
+                                                            for k,maximum in caps.items())
+                    shape_caps = {"fields":9,"dedicated":9,"unique":1}
+                    wire_caps = {"wire":1,"unknown":10,"source_shape":1,"bodyless":1,"scope_fixed":1,
+                                 "from_empty":1,"extension_equal":1,"missing":12,"changed":12}
+                    if (reason in accepted and valid(inputs,{"stable":1,"safe":1,"raw_equal":1,"live_equal":1})
+                            and valid(inputs.get("raw"),shape_caps) and valid(inputs.get("live"),shape_caps)
+                            and valid(template,wire_caps)):
+                        receipt = "stage=NAVIGATION " + " ".join(f"{k}={probe[k]}" for k in ("get_allowed","closed","blocked"))
+                        receipt += " " + " ".join(f"{k}={nav[k]}" for k in ("opt_nav","opt_get","opt_other","opt_data_img","nav_get",
+                            "nav_origin","nav_course","nav_cpi","nav_class","nav_unique","nav_work"))
+                        receipt += f' guard={reason} native_target={bits["native_target"]}'
+                        for label in ("raw","live"):
+                            shape = inputs[label]
+                            receipt += f' {label}_fields={shape["fields"]} {label}_work={shape["dedicated"]} {label}_unique={shape["unique"]} {label}_equal={inputs[label+"_equal"]}'
+                        receipt += f' stable={inputs["stable"]} safe={inputs["safe"]} '
+                        receipt += " ".join(f"{k}={template[k]}" for k in wire_caps)
     return receipt
 
 

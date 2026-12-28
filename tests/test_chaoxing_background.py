@@ -83,6 +83,17 @@ class BackgroundTests(unittest.TestCase):
         self.assertNotIn("raw_review=",receipt({**details,"binding":{**binding,"raw_title":"private"}}))
         self.assertNotIn("raw_review=",receipt({**details,"nav_class":0}))
 
+        fixed={"fields":2,"dedicated":1,"unique":1,"private":"private"}
+        work_inputs={"raw":fixed,"live":fixed,"stable":1,"safe":1,"raw_equal":1,"live_equal":1}
+        template={"wire":1,"unknown":0,"source_shape":1,"bodyless":1,"scope_fixed":1,"from_empty":1,
+                  "extension_equal":0,"missing":1,"changed":1,"extra":"private"}
+        case={**details,"binding":{**binding,"work_inputs":work_inputs},"template":template,"roster_refusal":"OPAQUE_FIELD"}
+        self.assertIn("guard=OPAQUE_FIELD",receipt(case))
+        self.assertLess(len(receipt(case)),500)
+        for bad in ({"roster_refusal":"private"},{"template":{**template,"wire":"private"}},
+                    {"binding":{**binding,"work_inputs":{**work_inputs,"stable":True}}}):
+            self.assertNotIn("guard=",receipt({**case,**bad}))
+
     def test_redirect_diagnostic_rejects_raw_or_forged_protocol_data(self):
         shape = {"family":"xuexitong.com","host":"mooc2-ans","path":"/mooc2-ans/mycourse/tch",
                  "courseId":"match","cpi":"different","fields":[["enc","hex",32],["perspectiveType","empty",0]],"omitted":0}

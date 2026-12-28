@@ -1595,16 +1595,30 @@ async function probeClassAnchor(cdp,contextId,title,label,target,optionGate,sour
             // This assertion is sampled before dispatch from both the inert
             // original and the sandboxed document. A page-wide numeric match,
             // a handler argument or an arbitrary data attribute never suffices.
-            const workInputs=root=>[...root.querySelectorAll('input[type="hidden"]')].filter(n=>
-              !n.closest('table,[role="grid"],[contenteditable]') &&
-              [n.id,n.name].some(k=>['id','workId','workid'].includes(k)) && positive(n.value));
+            const workInputs=root=>{
+              const cells=[...root.querySelectorAll('input[type="hidden"]')].filter(n=>
+                !n.closest('table,[role="grid"],[contenteditable]') &&
+                [n.id,n.name].some(k=>['id','workId','workid'].includes(k)) && positive(n.value));
+              const explicit=cells.filter(n=>[n.id,n.name].some(k=>['workId','workid'].includes(k)));
+              const consistent=cells.length>0 && cells.length<=8 && new Set(cells.map(n=>n.value)).size===1;
+              return {cells,explicit,consistent,one:consistent ? cells[0].value : null};
+            };
             const raw=workInputs(sourceTree),live=workInputs(document);
-            const exact=raw.length===1 && live.length===1 && raw[0].value===live[0].value && raw[0].value!==source &&
-              raw[0].value!==value && !['courseid','cpi'].some(k=>doc.searchParams.get(k)===raw[0].value);
-            const originalScope=exact && evidence.raw_title && evidence.raw_group && evidence.raw_scope &&
-              sourceTree.querySelectorAll('input[type="password"],base[href]').length===0;
+            const exact=raw.one && raw.one===live.one && raw.one!==source && raw.one!==value &&
+              !['courseid','cpi'].some(k=>doc.searchParams.get(k)===raw.one);
+            // Retain the original singleton rule. Repeated representations
+            // qualify only for the same explicit work ID in both trees.
+            const duplicateSafe=raw.explicit.length>0 && live.explicit.length>0;
+            const single=raw.cells.length===1 && live.cells.length===1;
+            const headerSafe=!sourceTree.querySelector('input[type="password"],base[href]');
+            const originalScope=exact && (single || duplicateSafe) && headerSafe &&
+              evidence.raw_title && evidence.raw_group && evidence.raw_scope;
+            const shape=info=>({fields:Math.min(info.cells.length,9),dedicated:Math.min(info.explicit.length,9),
+              unique:Number(info.consistent)});
             return {guard:await encode(value),evidence,digests,
-              originalWork:originalScope ? await encode(raw[0].value) : null};
+              hiddenProof:{raw:shape(raw),live:shape(live),stable:Number(!!exact),safe:Number(headerSafe)},
+              rawOne:raw.one ? await encode(raw.one) : null,liveOne:live.one ? await encode(live.one) : null,
+              originalWork:originalScope ? await encode(raw.one) : null};
           },
           status(){
             const code=refusal(shape());
@@ -1679,7 +1693,8 @@ async function probeClassAnchor(cdp,contextId,title,label,target,optionGate,sour
           if (token.exceptionDetails || !/^[a-f0-9]{64}$/.test(data?.guard||'')) reject();
           await optionGate(number=>hash([salt,number])===data.guard,number=>{
             const tag=hash([salt,number]);
-            const evidence={...data.evidence,unique_native_hidden:Number(data.originalWork===tag)};
+            const evidence={...data.evidence,unique_native_hidden:Number(data.originalWork===tag),
+              work_inputs:{...data.hiddenProof,raw_equal:Number(data.rawOne===tag),live_equal:Number(data.liveOne===tag)}};
             for (const [kind,values] of Object.entries(data.digests)) evidence[kind+'_target']=Number(values.includes(tag));
             return evidence;
           });
@@ -1764,6 +1779,7 @@ function frozenReviewNavigation(source) {
       delete counts.rest_same;
       delete counts.alias_bound;
       delete counts.binding;
+      delete counts.template;
       captured=null;
       return;
     }
@@ -1800,7 +1816,21 @@ function frozenReviewNavigation(source) {
       if (compareWork && counts.nav_get && counts.nav_class && counts.nav_course && counts.nav_cpi && counts.nav_unique &&
           ['different','equal'].includes(counts.work_shape) && counts.work_alias==='absent') {
         counts.binding=compareWork(direct[0]);
-        if (counts.binding.unique_native_hidden && !event.request.hasPostData && !event.redirectResponse) captured=event.request.url;
+        const bodyless=!event.request.hasPostData && !event.redirectResponse;
+        const allowedKeys=new Set([...query.keys(),...reviewKeys,'topicid','perspectiveType']);
+        const unknown=[...p.keys()].filter(k=>!allowedKeys.has(k));
+        const frozenFields=['evaluation','topicid','perspectiveType'];
+        const validWire=url.href===event.request.url && !url.username && !url.password &&
+          !event.request.url.includes('#') && event.request.url.length<=2600 &&
+          /^[A-Za-z0-9]+=\d{0,20}(?:&[A-Za-z0-9]+=\d{0,20}){3,10}$/.test(url.search.slice(1));
+        counts.template={wire:Number(validWire),unknown:Math.min(10,unknown.length),
+          source_shape:Number(query.get('clazzid')==='0'),bodyless:Number(bodyless),
+          scope_fixed:Number(frozenFields.every(k=>!p.has(k)||p.get(k)===query.get(k))),
+          from_empty:Number(!p.has('from')||p.get('from')===''),
+          extension_equal:Number([...p].every(([k,v])=>reviewKeys.includes(k) || ['topicid','perspectiveType'].includes(k) || v===query.get(k))),
+          missing:Math.min(12,[...query.keys()].filter(k=>!p.has(k)).length),
+          changed:Math.min(12,[...query.keys()].filter(k=>!['id','clazzid'].includes(k)&&p.has(k)&&p.get(k)!==query.get(k)).length)};
+        if (counts.binding.unique_native_hidden && bodyless) captured=event.request.url;
       }
       const originalFields=[...query.keys()].filter(k=>!['clazzid','id'].includes(k));
       const targetFields=[...p.keys()].filter(k=>!['clazzid','id','workId','workid'].includes(k));
@@ -1823,20 +1853,24 @@ function frozenReviewNavigation(source) {
     // The caller never supplies this string. No URL/key is constructed.
     const raw=captured;
     captured=null;
-    if (!raw || counts.opt_nav!==1 || counts.opt_get-counts.opt_data_img!==1 || counts.opt_other ||
-        counts.opt_asset || counts.opt_fetch || counts.opt_xhr || counts.opt_external || counts.opt_misc ||
-        !counts.nav_https || !counts.nav_origin || !counts.nav_mark || !counts.nav_unique ||
+    const refusal=code=>{counts.roster_refusal=code;return null;};
+    if (counts.opt_nav!==1 || counts.opt_get-counts.opt_data_img!==1 || counts.opt_other ||
+        counts.opt_asset || counts.opt_fetch || counts.opt_xhr || counts.opt_external || counts.opt_misc) return refusal('TRAFFIC');
+    if (!counts.nav_https || !counts.nav_origin || !counts.nav_mark || !counts.nav_unique ||
         !counts.nav_get || !counts.nav_course || !counts.nav_cpi || !counts.nav_class ||
-        counts.work_shape!=='different' || counts.work_alias!=='absent' || query.get('clazzid')!=='0' ||
-        !counts.binding?.unique_native_hidden || !counts.binding.hidden_target || counts.binding.hidden_source) return null;
-    const dest=new URL(raw),p=dest.searchParams;
-    const allowedKeys=new Set([...query.keys(),...reviewKeys,'topicid','perspectiveType']);
-    if (dest.href!==raw || dest.username || dest.password || raw.includes('#') || raw.length>2600 ||
-        !/^[A-Za-z0-9]+=\d{0,20}(?:&[A-Za-z0-9]+=\d{0,20}){3,10}$/.test(dest.search.slice(1)) ||
-        [...p.keys()].some(k=>!allowedKeys.has(k)) ||
-        ['evaluation','topicid','perspectiveType'].some(k=>p.has(k) && p.get(k)!==query.get(k)) ||
-        (p.has('from') && p.get('from')!=='') || [...p].some(([key,value])=>!reviewKeys.includes(key) &&
-          !['topicid','perspectiveType'].includes(key) && value!==query.get(key))) return null;
+        counts.work_shape!=='different' || counts.work_alias!=='absent' || !counts.template?.source_shape) return refusal('NATIVE_SCOPE');
+    const proof=counts.binding?.work_inputs,wire=counts.template;
+    if (!proof?.safe) return refusal('SOURCE_TEMPLATE');
+    if (!proof.raw.fields || !proof.live.fields) return refusal('HIDDEN_MISSING');
+    if (!proof.raw.unique || !proof.live.unique) return refusal('HIDDEN_AMBIGUOUS');
+    if (!proof.raw_equal || !proof.live_equal || !proof.stable) return refusal('HIDDEN_CHANGED');
+    if (!counts.binding.unique_native_hidden || !counts.binding.hidden_target || counts.binding.hidden_source) return refusal('HIDDEN_ROLE');
+    if (!raw || !wire.bodyless) return refusal('DOCUMENT_METHOD');
+    if (!wire.wire) return refusal('QUERY_FORM');
+    if (wire.unknown) return refusal('UNKNOWN_FIELD');
+    if (!wire.scope_fixed) return refusal('SCOPE_FIELD');
+    if (!wire.from_empty) return refusal('SOURCE_FIELD');
+    if (!wire.extension_equal) return refusal('OPAQUE_FIELD');
     return raw;
   }
   return {counts,observe,take};

@@ -1591,8 +1591,30 @@ async function checkResponseReplay(context) {
         assert.deepEqual(reads,['GET']);
       }
       answer=classEntry(actualTarget,'<input type="hidden" name="workId" value="3000334">');
-      await assert.rejects(navigate(rosterArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
-      assert.deepEqual(reads,['GET']);
+      const repeated=await navigate(rosterArgs);
+      assert.equal(repeated.roster.visible_pending.length,1);
+      assert.deepEqual(reads,['GET','GET']);
+      const gateCases=[
+        [classEntry(actualTarget,'<input type="hidden" name="id" value="3000336">'),'HIDDEN_AMBIGUOUS'],
+        [classEntry(actualTarget,'<input type="hidden" name="workid" value="3000337">'),'HIDDEN_AMBIGUOUS'],
+        [classEntry(actualTarget+'&externalHandler=1'),'UNKNOWN_FIELD'],
+        [classEntry(actualTarget+'&externalHandler=neverRender'),'QUERY_FORM'],
+        [classEntry(actualTarget.replace('evaluation=0','evaluation=1')),'SCOPE_FIELD'],
+        [classEntry(actualTarget.replace('opaqueField=1234883','opaqueField=1234884')),'OPAQUE_FIELD'],
+        [classEntry(actualTarget,'<script>document.querySelector("input[name=workId]").value="3000335"</script>'),'HIDDEN_CHANGED'],
+      ];
+      for (const [doc,refusal] of gateCases) {
+        answer=doc;
+        await assert.rejects(navigate(rosterArgs),e=>{
+          assert.equal(e.code,'ASSIGNMENT_TARGET_MISMATCH');
+          const receipt=bridge.failure(e).review_probe;
+          assert.equal(receipt.navigation.roster_refusal,refusal);
+          assert.equal(receipt.closed,1);
+          assert.doesNotMatch(JSON.stringify(receipt),/externalHandler|3000334|3000336|neverRender|https:|opaqueField|privateName/);
+          return true;
+        });
+        assert.deepEqual(reads,['GET','GET']);
+      }
       for (destinationReply of [
         {contentType:'text/html; charset=utf-8',body:rosterHTML.replace('循环作业','不同作业')},
         {contentType:'text/html; charset=utf-8',body:rosterHTML.replace('value="76543219"','value="111333999"')},
@@ -1604,8 +1626,8 @@ async function checkResponseReplay(context) {
         assert.equal(context.pages().length,tabState);
         assert.deepEqual(canaryHits,[]);
       }
-      assert.deepEqual(reads,Array(5).fill('GET'));
-      assert.equal(probes.length,beforeRoster+10);
+      assert.deepEqual(reads,Array(6).fill('GET'));
+      assert.equal(probes.length,beforeRoster+10+gateCases.length);
       await context.unroute(actualTarget);
       for (answer of [
         classDoc(classLink+classLink,activate+'});'),
@@ -1618,13 +1640,13 @@ async function checkResponseReplay(context) {
         await assert.rejects(navigate(classArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
         assert.equal(context.pages().length,tabState);
       }
-      assert.equal(probes.length,beforeClass+23+assignments.length+optionCases.length+blockedDestinations.length);
+      assert.equal(probes.length,beforeClass+23+gateCases.length+assignments.length+optionCases.length+blockedDestinations.length);
       assert.ok(probes.every(Boolean));
       assert.deepEqual(released,[]);
       assert.deepEqual(escaped,[]);
       answer=classDoc(classLink,activate+'location.assign("'+sink+'/write");});');
       await assert.rejects(navigate(classArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
-      assert.equal(probes.length,beforeClass+24+assignments.length+optionCases.length+blockedDestinations.length);
+      assert.equal(probes.length,beforeClass+24+gateCases.length+assignments.length+optionCases.length+blockedDestinations.length);
       assert.equal(context.pages().length,tabState);
       assert.deepEqual(canaryHits,[]);
     } finally {
