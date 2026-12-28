@@ -104,14 +104,14 @@ class LifecycleTests(unittest.TestCase):
         self.assertNotIn('delete_runtime', client.calls)
         self.assertEqual(len(self.journal.pending()), 1)
 
-    def run_with_create_responses(self, responses):
+    def run_with_tool_responses(self, responses, tool='create_runtime', outputs=None):
         service = FakeClient()
-        creates = []
+        requests = []
 
         def rpc(method, params, timeout):
             name, args = params['name'], params['arguments']
-            if name == 'create_runtime':
-                creates.append(json.loads(json.dumps(args)))
+            if name == tool:
+                requests.append(json.loads(json.dumps(args)))
                 if responses:
                     reply = responses.pop(0)
                     if isinstance(reply, Exception):
@@ -122,8 +122,58 @@ class LifecycleTests(unittest.TestCase):
         with patch.object(auth, 'load', return_value={'project': 'example'}):
             client = colab.Client('unused')
         with patch.object(client, 'open'), patch.object(client, 'rpc', side_effect=rpc):
-            result = colab.execute_once(client, self.journal, SPEC, 'print(1)')
-        return result, creates, service
+            result = colab.execute_once(client, self.journal, SPEC, 'print(1)', outputs=outputs)
+        return result, requests, service
+
+    def test_execution_continues_on_explicit_status_and_saves_before_close(self):
+        deadline = {'isError': True, 'structuredContent': {'error': {'status': 'DEADLINE_EXCEEDED'}}}
+        unavailable = {'isError': True, 'content': [{'type': 'text', 'text': 'UNAVAILABLE: private'}]}
+        target = str(Path(self.temp.name) / 'synthetic.txt')
+        outputs = [{'remote': '/content/synthetic.txt', 'local': target}]
+        with patch.object(colab.time, 'sleep') as sleep, patch.object(transfer, 'download', return_value={'path': target}) as download:
+            result, calls, service = self.run_with_tool_responses([deadline, unavailable], 'execute_code', outputs)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(calls, [calls[0]] * 3)
+        self.assertIn('session', calls[0])
+        self.assertNotIn('runtime', calls[0])
+        self.assertTrue(calls[0]['executionId'])
+        self.assertEqual((result['state'], result['cleanup']), ('completed', 'closed'))
+        self.assertEqual(result['execution_reattachments'], 2)
+        self.assertEqual(result['files'], [{'path': target}])
+        self.assertNotIn('unsaved_outputs', result)
+        self.assertEqual(service.calls.count('execute_code'), 1)
+        self.assertEqual(service.calls.count('create_runtime'), 1)
+        self.assertEqual(service.calls.count('delete_runtime'), 1)
+        download.assert_called_once()
+        sleep.assert_called_once_with(2)
+
+    def test_ambiguous_execution_never_resends_even_after_a_deadline(self):
+        deadline = {'isError': True, 'structuredContent': {'status': 'DEADLINE_EXCEEDED'}}
+        for replies, expected in [
+            ([deadline] * 3, 'DEADLINE_EXCEEDED'),
+            ([deadline, TimeoutError('private')], 'CLIENT_TIMEOUT'),
+            ([OSError('private')], 'TRANSPORT_ERROR'),
+            ([{'isError': True, 'structuredContent': {'status': 'RESOURCE_EXHAUSTED'}}], 'RESOURCE_EXHAUSTED'),
+            ([{'isError': True, 'content': [{'type': 'text', 'text': 'maybe UNAVAILABLE: private'}]}], 'REMOTE_TOOL_ERROR'),
+            ([{'isError': True, 'structuredContent': {'status': 'UNAVAILABLE'},
+               'content': [{'type': 'text', 'text': 'DEADLINE_EXCEEDED'}]}], 'REMOTE_TOOL_ERROR'),
+            ([colab.RemoteError('HTTP_503')], 'HTTP_503'),
+        ]:
+            with self.subTest(expected=expected):
+                count = len(replies)
+                result, calls, service = self.run_with_tool_responses(replies, 'execute_code')
+                self.assertEqual(len(calls), count)
+                self.assertEqual((result['state'], result['cleanup']), ('outcome_unknown', 'closed'))
+                self.assertEqual(result['execution_error'], expected)
+                self.assertNotIn('private', json.dumps(result))
+                self.assertFalse(service.active)
+
+    def test_execution_error_in_successful_response_is_not_a_retry_signal(self):
+        reply = {'structuredContent': {'executionError': 'DEADLINE_EXCEEDED', 'stderr': 'UNAVAILABLE'}}
+        result, calls, service = self.run_with_tool_responses([reply], 'execute_code')
+        self.assertEqual(len(calls), 1)
+        self.assertEqual((result['state'], result['cleanup']), ('execution_failed', 'closed'))
+        self.assertFalse(service.active)
 
     def test_explicit_create_rejections_are_terminal_and_sanitized(self):
         for code, response in [
@@ -131,7 +181,7 @@ class LifecycleTests(unittest.TestCase):
             ('RESOURCE_EXHAUSTED', {'content': [{'type': 'text', 'text': 'RESOURCE_EXHAUSTED: private'}]}),
         ]:
             with self.subTest(code=code):
-                result, creates, service = self.run_with_create_responses([{'isError': True, **response}])
+                result, creates, service = self.run_with_tool_responses([{'isError': True, **response}])
                 self.assertEqual((result['state'], result['cleanup']), ('creation_failed', 'not_created'))
                 self.assertEqual(result['creation_error'], code)
                 self.assertNotIn('private', json.dumps(result))
@@ -142,7 +192,7 @@ class LifecycleTests(unittest.TestCase):
 
     def test_deadline_waits_once_with_identical_request_and_executes_once(self):
         deadline = {'isError': True, 'content': [{'type': 'text', 'text': '{"status":"DEADLINE_EXCEEDED"}'}]}
-        result, creates, service = self.run_with_create_responses([deadline])
+        result, creates, service = self.run_with_tool_responses([deadline])
         self.assertEqual((result['state'], result['cleanup']), ('completed', 'closed'))
         self.assertNotIn('creation_error', result)
         self.assertEqual(len(creates), 2)
@@ -154,7 +204,7 @@ class LifecycleTests(unittest.TestCase):
     def test_deadline_then_rejection_or_lost_response_preserves_pending_create(self):
         deadline = {'isError': True, 'structuredContent': {'status': 'DEADLINE_EXCEEDED'}}
         for second in (deadline, OSError('network'), {'isError': True, 'structuredContent': {'status': 'RESOURCE_EXHAUSTED'}}):
-            result, creates, service = self.run_with_create_responses([deadline, second])
+            result, creates, service = self.run_with_tool_responses([deadline, second])
             self.assertEqual(len(creates), 2)
             self.assertEqual(creates[0], creates[1])
             self.assertEqual((result['state'], result['cleanup']), ('outcome_unknown', 'creation_unresolved'))
@@ -165,7 +215,7 @@ class LifecycleTests(unittest.TestCase):
         for reply in (OSError('network'), {'isError': True, 'content': [{'type': 'text', 'text': 'maybe RESOURCE_EXHAUSTED'}]},
                       {'isError': True, 'structuredContent': {'status': 'FAILED_PRECONDITION'},
                        'content': [{'type': 'text', 'text': 'DEADLINE_EXCEEDED'}]}):
-            result, creates, service = self.run_with_create_responses([reply])
+            result, creates, service = self.run_with_tool_responses([reply])
             self.assertEqual((result['state'], result['cleanup']), ('outcome_unknown', 'creation_unresolved'))
             self.assertEqual(len(creates), 1)
             self.assertEqual(service.calls, ['list_runtime_specs', 'list_runtimes'])

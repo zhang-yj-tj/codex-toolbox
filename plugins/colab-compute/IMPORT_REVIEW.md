@@ -1,3 +1,11 @@
+## 0.1.3 执行回执与下载审查
+
+复核 plugin.json、允许自动调用的 Skill、mcp.json、main.py 任务入口、colab.py 的请求和清理路径及 transfer.py 的独占下载。沿用所有者对官方登录和自选重新授权的决定（COLAB-AUTH-01、COLAB-AUTH-02），保留独占实例回收与核对原操作的要求（COLAB-RUN-01、COLAB-RECOVERY-01）。保留四项，无新设、删除或待决审批。登录、权限、安装入口和依赖沿用原包。
+
+依据 [Google execute_code 文档](https://developers.google.com/colab/api/reference/mcp/tools_list/execute_code)，仅对服务明确给出的 DEADLINE_EXCEEDED 和 UNAVAILABLE 以同一 session、executionId 和代码续接，最多两次。成功后立即结束续接，按已有流程先下载再核对清理。未知网络回执、冲突状态、业务代码异常均不重发。模拟核对请求标识、续接上限、脱敏回执、结果保存和清理。未连接真实账号或重放历史任务，旧回执缺失原始错误，无法归因。
+
+根 AGENTS.md 已要求原请求核对并保护未知操作，无需更改。docs/templates/AGENTS.md 已覆盖 Colab 调用授权、下载、关闭及读回边界，无需更改。
+
 ## 0.1.2 创建回执和幂等续接审查
 
 复核 plugin.json、允许自动调用的 Skill、mcp.json、main.py 的 run / job_status / cleanup 入口，以及 colab.py 的工具响应、任务日志、执行与回收路径。COLAB-AUTH-01 和 COLAB-AUTH-02 仍保留官方登录与用户自选重新授权，COLAB-RUN-01 仍按原授权使用和回收独占实例。COLAB-RECOVERY-01 细化创建回执，沿用所有者核对原操作、避免重复执行和如实报告清理状态的要求。共保留四项，新增和删除均为零，无待决审批。依赖、安装入口和登录程序沿用原包。

@@ -21,14 +21,19 @@ class RemoteError(RuntimeError):
 
 
 CREATE_REJECTIONS = ('FAILED_PRECONDITION', 'RESOURCE_EXHAUSTED')
-CREATE_STATUSES = (*CREATE_REJECTIONS, 'DEADLINE_EXCEEDED')
+EXECUTE_CONTINUATIONS = ('DEADLINE_EXCEEDED', 'UNAVAILABLE')
+TOOL_STATUSES = (*CREATE_REJECTIONS, *EXECUTE_CONTINUATIONS, 'NOT_FOUND')
 
 
 class CreateError(RemoteError):
     """Only expose recognized service statuses, never the raw tool message."""
 
 
-def create_status(value):
+class ExecutionError(RemoteError):
+    """A recognized execute_code tool error, distinct from a kernel exception."""
+
+
+def tool_status(value):
     if isinstance(value, str):
         try:
             value = json.loads(value)
@@ -39,7 +44,7 @@ def create_status(value):
         detail = value.get('error', value)
         if isinstance(detail, dict):
             value = detail.get('status') or detail.get('code')
-    return value if value in CREATE_STATUSES else None
+    return value if value in TOOL_STATUSES else None
 
 
 class Client:
@@ -79,7 +84,7 @@ class Client:
 
     def open(self):
         self.rpc('initialize', {'protocolVersion': '2025-03-26', 'capabilities': {},
-                                'clientInfo': {'name': 'codex-colab-compute', 'version': '0.1.2'}})
+                                'clientInfo': {'name': 'codex-colab-compute', 'version': '0.1.3'}})
         body = json.dumps({'jsonrpc': '2.0', 'method': 'notifications/initialized'}).encode()
         headers = {'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream',
                    'x-goog-user-project': self.project}
@@ -98,12 +103,16 @@ class Client:
             self.open()
         value = self.rpc('tools/call', {'name': name, 'arguments': arguments}, timeout)
         if value.get('isError'):
-            if name == 'create_runtime' and value['isError'] is True:
+            if name in ('create_runtime', 'execute_code') and value['isError'] is True:
                 parts = [item.get('text') for item in value.get('content', []) if item.get('type') == 'text']
-                statuses = {create_status(part) for part in [value.get('structuredContent'), *parts]}
+                statuses = {tool_status(part) for part in [value.get('structuredContent'), *parts]}
                 statuses.discard(None)
                 if len(statuses) == 1:
-                    raise CreateError(statuses.pop())
+                    status = statuses.pop()
+                    if name == 'execute_code':
+                        raise ExecutionError(status)
+                    if status in CREATE_REJECTIONS or status == 'DEADLINE_EXCEEDED':
+                        raise CreateError(status)
             raise RemoteError('REMOTE_TOOL_ERROR')
         if 'structuredContent' in value:
             return value['structuredContent']
@@ -297,8 +306,19 @@ def execute_once(client, journal, spec, code, inputs=None, outputs=None):
             transfer.upload(client, record['runtime'], item['local'], item['remote'])
         session = record['runtime'] + '/sessions/codex-' + record['id']
         execution_started = True
-        execution = client.call('execute_code', {'code': code, 'session': session,
-                                'executionId': str(uuid.uuid4())}, timeout=610)
+        arguments = {'code': code, 'session': session, 'executionId': str(uuid.uuid4())}
+        # Only an explicit Colab continuation status permits reattachment.
+        # After a successful response, even this same ID would run code again.
+        for attempt in range(3):
+            try:
+                execution = client.call('execute_code', arguments, timeout=610)
+                break
+            except ExecutionError as exc:
+                if str(exc) not in EXECUTE_CONTINUATIONS or attempt == 2:
+                    raise
+                if str(exc) == 'UNAVAILABLE':
+                    time.sleep(2 ** attempt)
+                result['execution_reattachments'] = attempt + 1
         execution_finished = True
         result['execution'] = {key: execution[key] for key in ('stdout', 'stderr', 'result', 'executionError', 'outputTruncated') if key in execution}
         result['state'] = 'completed' if 'executionError' not in execution else 'execution_failed'
@@ -315,6 +335,17 @@ def execute_once(client, journal, spec, code, inputs=None, outputs=None):
     except Exception as exc:
         # Do not replay an unknown execution. The result may have been produced.
         result['state'] = 'outcome_unknown'
+        if execution_started and not execution_finished:
+            if isinstance(exc, ExecutionError) and str(exc) in TOOL_STATUSES:
+                result['execution_error'] = str(exc)
+            elif isinstance(exc, RemoteError) and re.fullmatch(r'HTTP_[1-5][0-9]{2}|REMOTE_RPC_ERROR|REMOTE_TOOL_ERROR|RESPONSE_TOO_LARGE|UNRECOGNIZED_RESPONSE', str(exc)):
+                result['execution_error'] = str(exc)
+            elif isinstance(exc, TimeoutError):
+                result['execution_error'] = 'CLIENT_TIMEOUT'
+            elif isinstance(exc, OSError):
+                result['execution_error'] = 'TRANSPORT_ERROR'
+            else:
+                result['execution_error'] = 'UNKNOWN_RESPONSE'
         if isinstance(exc, auth.AuthenticationRequired):
             result['authentication_required'] = True
         if journal.get(record['id'])['state'] == 'running' and outputs:
