@@ -1546,17 +1546,17 @@ async function checkResponseReplay(context) {
       Array.from({length:15},(_,i)=>'<div class="mark_item"><h3 class="mark_name">题目'+(i+1)+'</h3>'+
         '<div class="mark_answer"><span>我的答案：</span><p>print('+i+')</p><span class="correctAnswer">禁止混入</span>'+
         '<div class="mark_answer_score"><input type="text" value="wrong"></div><script>fetch("/work/delete")</script></div></div>').join('')+'</article>'}));
-    const linked=await navigate(filteredArgs);
-    assert.equal(linked.roster.answer_probe.binding.proof,'BOUND_NATIVE_ROW',JSON.stringify(linked.roster.answer_probe));
-    const observedBinding=linked.roster.answer_probe.binding;
+    const linkedSubmission=await navigate(filteredArgs);
+    assert.equal(linkedSubmission.roster.answer_probe.binding.proof,'BOUND_NATIVE_ROW',JSON.stringify(linkedSubmission.roster.answer_probe));
+    const observedBinding=linkedSubmission.roster.answer_probe.binding;
     assert.deepEqual([observedBinding.candidates,observedBinding.native_shape,observedBinding.answer_keys,
       observedBinding.answer_key_match,observedBinding.paired_all],[15,1,1,1,1]);
-    assert.equal(linked.answer_preview.questions.length,15);
-    assert.equal(linked.answer_preview.questions[1].response,'print(1)');
-    assert.equal(linked.answer_preview.questions[1].answer_source,'STUDENT_LABEL');
-    assert.equal(linked.answer_preview.questions[1].reference_answer,'禁止混入');
-    assert.doesNotMatch(JSON.stringify(linked.answer_preview),/work\/delete|4111151|fetch\(/);
-    assert.equal(linked.answer_preview.write_enabled,false);
+    assert.equal(linkedSubmission.answer_preview.questions.length,15);
+    assert.equal(linkedSubmission.answer_preview.questions[1].response,'print(1)');
+    assert.equal(linkedSubmission.answer_preview.questions[1].answer_source,'STUDENT_LABEL');
+    assert.equal(linkedSubmission.answer_preview.questions[1].reference_answer,'禁止混入');
+    assert.doesNotMatch(JSON.stringify(linkedSubmission.answer_preview),/work\/delete|4111151|fetch\(/);
+    assert.equal(linkedSubmission.answer_preview.write_enabled,false);
     for (const key of ['workAnswerId','workid','clazzid','courseid','cpi']) {
       conflictField='<input type="hidden" name="'+key+'" value="888888">';
       const denied=await navigate(filteredArgs);
@@ -1591,6 +1591,47 @@ async function checkResponseReplay(context) {
     assert.equal(separated.roster.answer_probe.binding.blocked,2);
     assert.ok(material.question_layouts.length>=2);
     assert.doesNotMatch(JSON.stringify(material),/快速打分|题目批语|相似度查询|私人教师评语|invalidStudent|privateAccount|fetch\(|work\/delete/);
+    await context.unroute(mixedCaseDestination);
+    const downloadHits=[];
+    await context.route('**/ananas/status/obj_sample_15',route=>{
+      downloadHits.push(route.request().method());
+      return route.fulfill({json:{objectid:'obj_sample_15',filename:'submission.py',download:'https://d0.cldisk.com/files/code.py'}});
+    });
+    await context.route('**/images/submission.png',route=>{
+      downloadHits.push(route.request().method());
+      return route.fulfill({contentType:'image/png',body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC','base64')});
+    });
+    await context.route(mixedCaseDestination,r=>r.fulfill({contentType:'text/html;charset=utf-8',body:
+      '<input type="hidden" name="courseid" value="121"><input type="hidden" name="clazzid" value="76543219">'+
+      '<div class="mark_item"><h3 class="mark_name">14（编程题，10分）截图</h3>'+
+      '<dl class="mark_color_mark_Pic_student_Ans"><dd class="stu_Answer"><p><img class="ans_img" src="/images/submission.png"></p>'+
+      '<a onclick="change()"><img src="/images/edit.png">修改</a></dd></dl>'+
+      '<div class="mark_answer"><img src="/images/thumb.png">快速打分</div>'+
+      '<span class="correctAnswer"><img class="icon" src="/images/ok.png">参考输出</span></div>'+
+      '<div class="mark_item"><h3 class="mark_name">15（程序设计题，12分）源码</h3>'+
+      '<dl class="mark_color_mark_Pic_student_Ans"><dd class="stu_Answer"><div class="Attach" data="obj_sample_15">'+
+      '<img src="/images/icon.png"><span>源代码</span></div><button>题目批语</button></dd></dl>'+
+      '<div class="mark_answer"><div class="Attach" data="ignore_12345">教师下载</div></div></div>'}));
+    const scopedAssets=(await navigate(filteredArgs)).answer_preview;
+    assert.deepEqual(scopedAssets.resources.map(a=>[a.kind,a.number,a.part]),[['image',1,'response'],['attachment',2,'response']]);
+    assert.equal(scopedAssets.questions[0].answer_source,'STUDENT_MATERIAL');
+    assert.equal(scopedAssets.questions[1].file_count,1);
+    assert.deepEqual(downloadHits,[]);
+    assert.doesNotMatch(JSON.stringify(scopedAssets),/obj_sample_15|ignore_12345|https?:|submission\.png/);
+    const onlyAssets=await readers.selectById(context.pages(),scopedAssets.page_id);
+    const [photo,sourceFile]=scopedAssets.resources;
+    const bytes=await readers.readResource(onlyAssets,'teacher',photo.resource_id);
+    assert.equal(bytes.mimeType,'image/png');
+    assert.equal(bytes.width,1);
+    const sourceMaterial=await readers.readResource(onlyAssets,'teacher',sourceFile.resource_id,async url=>{
+      assert.equal(url,'https://d0.cldisk.com/files/code.py');
+      return {bytes:Buffer.from('print(42)\n'),mime:'text/x-python'};
+    });
+    assert.equal(sourceMaterial.text,'print(42)\n');
+    assert.deepEqual(downloadHits,['GET','GET']);
+    await onlyAssets.close();
+    await context.unroute('**/images/submission.png');
+    await context.unroute('**/ananas/status/obj_sample_15');
     await context.unroute(mixedCaseDestination);
     await context.unroute(boundAnswer);
     customRows='';
@@ -1650,7 +1691,7 @@ async function checkResponseReplay(context) {
     await context.unroute(pagerURL);
     await teacherFrame.evaluate(()=>document.querySelector('span.banji_select_name_text').textContent='Python 2班');
     await assert.rejects(navigate(liveArgs),e=>bridge.failure(e).selection_stage==='HEADER_LABEL');
-    assert.deepEqual(directHits,Array(52).fill('GET'));
+    assert.deepEqual(directHits,Array(53).fill('GET'));
     // The official selector sends a six-field document GET and drops the
     // shell class, page, perspective and search parameters on this template.
     const compactSrc=listUrl+'&clazzid=99&status=0&v=2&size=12&search=&recycle=0';
@@ -1690,7 +1731,7 @@ async function checkResponseReplay(context) {
     const compactRoster=await navigate(compactArgs);
     assert.deepEqual(compactRoster.roster.visible_pending.map(item=>item.display_name),['sample']);
     assert.deepEqual(compactHits,['GET']);
-    assert.deepEqual(directHits,Array(53).fill('GET'));
+    assert.deepEqual(directHits,Array(54).fill('GET'));
     await teacherFrame.evaluate(()=>document.querySelector('#perspectiveType').value='53');
     assert.deepEqual((await bridge.inspect(page,context,'teacher')).frames[1].assignment_list.read_only_rows,[]);
     await context.unroute(compactScope);

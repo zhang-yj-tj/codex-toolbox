@@ -3846,8 +3846,8 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
       const count=selector=>Math.min(500,root.querySelectorAll(selector).length);
       const sections='.questionLi,.TiMu,.singleQuesId,.question-item,.mark_item,.mark_item1,[role=article]';
       const stem='.mark_name,.question-title,.questionTitle,.Zy_TItle,.Cy_TItle,.qtContent,.stem,[role=heading]';
-      const student='.studentAnswer,.student-answer,.stuAnswer,.myAnswer,.answerCon,.answer-content,.mark_answer_infor,.mark_answer_content,.mark_answerCon';
-      const files='.attach[data],.attachNew span[data],.attachment-generate-div .attach-item[data],a[download],a.attachment,a.download';
+      const student='.stu_Answer,.studentAnswer,.student-answer,.stuAnswer,.myAnswer,.answerCon,.answer-content,.mark_answer_infor,.mark_answer_content,.mark_answerCon';
+      const files='.Attach[data],.attach[data],.attachNew span[data],.attachment-generate-div .attach-item[data],a[download],a.attachment,a.download';
       const exam={frames:count('iframe,frame'),embedded:count('object,embed'),scripts:count('script'),forms:count('form'),
         hidden:count('input[type=hidden]'),textareas:count('textarea'),pre:count('pre,code'),images:count('img'),files:count(files),
         items:count(sections),headers:count(stem),replies:count(student),score_slots:count('.mark_answer_score,.questionScore'),
@@ -3941,6 +3941,19 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
       };
       const resources=[],list=[],patterns=[];
       const places=new Set();
+      const omitted=ignore+',.mark_answer_analysis,.answer-analysis,.mark_answer_comment,.mark_answer_tips,.teacher-comment,.analysis,.mark_answer_edit,.mark_answer_modify,.edit,.modify,.modifyAnswer,.attachEdit,.attachDelete,.delAttach,.operation,.operate,.mark_answer_btn,.mark_answer_icon,.mark_answer_similar,.comment_btn,.marking,.editBtn';
+      const objectId=raw=>{
+        const valid=v=>typeof v==='string' && /^[a-zA-Z0-9_-]{8,128}$/.test(v);
+        if(valid(raw))return raw;
+        // Some templates serialize native upload metadata into data. Only
+        // the unique object identifier is observed, never a supplied URL.
+        if (!raw?.startsWith('{'))return null;
+        try{
+          const doc=JSON.parse(raw);
+          const keys=['objectid','objectId','object_id'].filter(k=>Object.hasOwn(doc,k));
+          return keys.length===1 && valid(doc[keys[0]])?doc[keys[0]]:null;
+        }catch{return null;}
+      };
       const shapes=new Map();
       let limit=80000,missing=exam.frames+exam.embedded;
       const collect=(el,number,part)=>{
@@ -3950,7 +3963,11 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
         }
         const nodes=[...el.querySelectorAll('img,'+files+',a[href]')];
         for (const n of nodes) {
-          if (n.closest('[hidden],.standardAnswer,.answer-analysis,.correctAnswer,.mark_answer_score,.mark_answer_analysis,.mark_answer_right,.mark_answer_correct,.mark_answer_comment,.mark_answer_tips,.rightAnswer,.referenceAnswer,.answerAnalysis,.analysis,.score,.teacher-comment,[aria-hidden=true]')) continue;
+          if (n.closest(omitted) || (part==='response' && n.closest(standard))) continue;
+          if (n.tagName==='IMG' && (n.closest(files+',a[onclick],button,[role=button]') ||
+              n.matches('.icon,.iconfont,.scoreIcon,.editIcon,.rightIcon,.wrongIcon,.answer-icon,.attach-icon,.mark_icon') ||
+              /(?:修改|批语|编辑|打分|评分|删除|相似度|正确|错误)/.test(n.getAttribute('alt')||''))) continue;
+          if (n.matches('a[href]') && (!n.matches(files) && !/\.(?:py|ipynb|txt|zip|rar|7z|md|pdf|cpp|c|java)(?:$|[?#])/i.test(n.getAttribute('href')||'')))continue;
           if (places.has(n)) continue;
           places.add(n);
           if (resources.length>=100) {missing++;continue;}
@@ -3959,8 +3976,9 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
             kind==='file'?n.getAttribute('href'):n.getAttribute('data');
           if (!raw || raw.length>4096) {missing++;continue;}
           if (kind==='attachment') {
-            if (!/^[a-zA-Z0-9_-]{8,128}$/.test(raw)) {missing++;continue;}
-            resources.push({kind,object_id:raw,number,part});
+            const object_id=objectId(raw);
+            if (!object_id) {missing++;continue;}
+            resources.push({kind,object_id,number,part});
           } else {
             if (!URL.canParse(raw,target)) {missing++;continue;}
             resources.push({kind,source:new URL(raw,target).href,number,part});
@@ -3992,12 +4010,15 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
           const found=values.flatMap((m,i)=>label.test(m[0])?[transcript.slice(m.index+m[0].length,values[i+1]?.index??transcript.length).split(teacher)[0].trim()]:[]);
           return found.length===1?found[0]:'';
         };
-        const explicit=unique(section,student);
+        const nativeReplies=[...section.querySelectorAll('dd.stu_Answer')].filter(el=>!el.closest(omitted+','+standard));
+        const explicit=nativeReplies.length===1?nativeReplies[0]:nativeReplies.length?null:unique(section,student);
         const reference=unique(section,standard);
         const reply=explicit && !explicit.closest(standard) && !explicit.querySelector(standard) && !standardTag.test(text(explicit)) && !teacher.test(text(explicit))?explicit:null;
-        const response=reply?text(reply).replace(/^(?:我的答案|学生答案|学生作答|考生答案|我的作答)\s*[：:]\s*/,''):extract(studentTag);
+        const cleaned=reply?.cloneNode(true);
+        if(cleaned)for(const node of cleaned.querySelectorAll(omitted+',a[onclick],.Attach[data],.attach[data]'))node.remove();
+        const response=reply?text(cleaned).replace(/^(?:我的答案|学生答案|学生作答|考生答案|我的作答)\s*[：:]\s*/,''):extract(studentTag);
         const correct=reference&&!teacher.test(text(reference))?text(reference).replace(/^(?:正确答案|标准答案|参考答案)\s*[：:]\s*/,''):extract(standardTag);
-        const bodyKind=reply?'STUDENT_FIELD':response?'STUDENT_LABEL':'UNRESOLVED';
+        let bodyKind=reply?'STUDENT_FIELD':response?'STUDENT_LABEL':'UNRESOLVED';
         exam.answer_labels+=Number(studentTag.test(transcript));
         let options=[...section.querySelectorAll(optionSelector)].filter(el=>!el.closest(skip+','+student+','+standard) && !el.closest('.mark_answer'));
         if(!options.length)options=[...section.querySelectorAll('li,dd,p')].filter(el=>!el.closest(skip+','+student+','+standard+',.mark_answer') &&
@@ -4012,9 +4033,11 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
         for(const el of options)collect(el,number,'option');
         if(reply)collect(reply,number,'response');
         if(reference)collect(reference,number,'reference');
-        // The teacher panel often sits beside the answer. Preserve every
-        // question-local material not already attributed to a known field.
-        collect(section,number,'unclassified');
+        const studentResources=resources.filter(r=>r.number===number && r.part==='response');
+        if (!response && studentResources.length)bodyKind='STUDENT_MATERIAL';
+        if (bodyKind==='STUDENT_MATERIAL' && safePrompt)exam.blocked--;
+        const outside=[...section.querySelectorAll('.Attach[data],img.ans_img')].filter(el=>!places.has(el) && !el.closest(omitted+','+standard)).length;
+        if (outside)missing++;
         const shape=layout(section);
         const sig=JSON.stringify(shape.nodes);
         if(!shapes.has(sig) && patterns.length<18){
@@ -4024,7 +4047,8 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
         if (bodyKind==='UNRESOLVED' || response.length===12000 || prompt.length===12000 || !correct) missing++;
         list.push({number,prompt:safePrompt,response,answer_source:bodyKind,question_type,max_score,options:choices,
           reference_answer:correct,structure:shapes.get(sig)||null,unclassified_visible:residual,
-          image_count:Math.min(100,section.querySelectorAll('img').length),file_count:Math.min(100,section.querySelectorAll(files+',a[href]').length)});
+          image_count:studentResources.filter(r=>r.kind==='image').length,
+          file_count:studentResources.filter(r=>r.kind!=='image').length,unbound_assets:Math.min(100,outside)});
       }
       return {exam,questions:list,resources,missing,patterns};
     })

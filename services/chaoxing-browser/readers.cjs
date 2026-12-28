@@ -73,7 +73,9 @@ async function answerSnapshot(context,target,identity,snapshot,assets){
   if(item.kind==='file')return url.origin===origin&&directFileURL(url.href);
   return item.kind==='image'&&(!url.search||!/(?:action|submit|save|delete|logout|redirect|callback|grade|score|write|returnwork)/i.test(url.search))&&
    (url.origin===origin?directFileURL(url.href)||/^\/(?:images?|static|ueditorupload|assets)\/[a-z0-9_./-]+\.(?:jpg|jpeg|webp|png|gif)$/i.test(url.pathname):
-    /^(?:p\d+|image\d*|img\d*|d\d+|s\d+)\.(?:chaoxing\.com|xuexitong\.com|cldisk\.com)$/i.test(url.hostname));
+    /^(?:p\d+|image\d*|img\d*|d\d+|s\d+)\.(?:chaoxing\.com|xuexitong\.com|cldisk\.com)$/i.test(url.hostname) ||
+    /^(?:p|image|img)\.ananas\.(?:chaoxing\.com|xuexitong\.com)$/i.test(url.hostname) &&
+      /^\/(?:star\d*\/(?:origin|thumb|image)|ananas\/origin)\/[a-z0-9_./-]{6,512}$/i.test(url.pathname));
  });
  if(!list.length)return null;
  const tab=await context.newPage();
