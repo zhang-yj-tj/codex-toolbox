@@ -1429,7 +1429,7 @@ async function probeClassAnchor(cdp,contextId,title,label,target,optionGate) {
             if (menu.closest(excluded) || menu.contains(anchor) || !visible(menu)) continue;
             state.visible++;
             owner=menu;
-            const nodes=menu.querySelectorAll('a,div,span,li,[role="option"],[role="menuitem"]');
+            const nodes=menu.querySelectorAll('a,div,span,li,b,em,strong,small,u,sup,sub,[role="option"],[role="menuitem"]');
             if (nodes.length>400) return null;
             for (const node of nodes) {
               if (!visible(node) || node.closest(excluded) || node.children.length ||
@@ -1468,14 +1468,29 @@ async function probeClassAnchor(cdp,contextId,title,label,target,optionGate) {
           // Unknown inline syntax never establishes identity. Only the exact
           // inert target's own registered click is eligible in the frozen tab.
           if (proof.handler_present && !candidate.hasAttribute('onclick')) return 'INLINE_HANDLER';
-          const unsafe=node=>node.matches('[download],[target],[ping],[formaction],[formmethod],[formtarget],[form],[disabled],[aria-disabled="true"],[contenteditable],[data-url],[data-href],[data-submit]') ||
-            [...node.attributes].some(attr=>/^on/i.test(attr.name) && (node!==candidate || attr.name!=='onclick')) ||
-            /(?:save|submit|delete|update|publish|grade|score|returnwork|commit|批改|提交|打回|保存|删除)/i.test(
-              [node.id,node.className,node.title,node.getAttribute('data-action')].join(' '));
-          if (!candidate || !candidate.matches('a,li,[role="option"],[role="menuitem"]') ||
-              candidate.closest('form,table,[role="grid"],[contenteditable]') || unsafe(candidate) ||
-              (candidate.parentElement && unsafe(candidate.parentElement)) ||
-              [...candidate.querySelectorAll('*')].some(child=>!child.matches('span,em,strong,i') || unsafe(child))) return 'UNSAFE_CONTROL';
+          // A programmatic click does not target a hover/focus handler or
+          // a passive formatting child. Only inspect activation semantics;
+          // arbitrary CSS names, tooltips and IDs are not action evidence.
+          if (!candidate?.matches('a,li,div,span,[role="option"],[role="menuitem"]')) return 'UNSAFE_CONTROL:TAG';
+          if (candidate.closest('form,table,[role="grid"],[contenteditable]:not([contenteditable="false"])')) return 'UNSAFE_CONTROL:CONTEXT';
+          const unsafe=(node,part)=>{
+            if (node.matches('[download],[target],[ping],[data-url],[data-href],[data-redirect]') ||
+                (node!==candidate && node.matches('[href],[xlink\\:href]'))) return 'NAVIGATION';
+            if (node.matches('[formaction],[formmethod],[formtarget],[form],[data-submit],[type="submit"],[type="reset"]')) return 'FORM';
+            if (node.matches('[disabled],[aria-disabled="true"],[inert]')) return 'DISABLED';
+            if (node!==candidate && (node.hasAttribute('onclick') || node.matches('a,button,label,summary,details,form,input,textarea,select,area,object,embed,iframe,[role="button"],[role="link"],[role="option"],[role="menuitem"]'))) return 'SECOND_ACTION';
+            if (/^(?:save|submit|delete|update|publish|grade|score|returnwork|commit|批改|提交|打回|保存|删除)(?:$|[._:-])/i.test(
+                node.getAttribute('data-action')?.trim()||'')) return 'WRITE_ACTION';
+            if (part==='child' && !node.matches('span,em,strong,i,b,u,small,br,div,svg,path,use,img,sup,sub')) return 'CHILD_TYPE';
+            return '';
+          };
+          const children=candidate.querySelectorAll('*');
+          if (children.length>32) return 'UNSAFE_CONTROL:CHILD_LIMIT';
+          for (const [node,part] of [[candidate,'self'],[candidate.parentElement,'parent'],...[...children].map(child=>[child,'child'])]) {
+            if (!node) return 'UNSAFE_CONTROL:DETACHED';
+            const reason=unsafe(node,part);
+            if (reason) return 'UNSAFE_CONTROL:'+part+'_'+reason;
+          }
           return 'READY';
         };
         return {anchor,shape,get option(){return candidate},status(){
@@ -1538,7 +1553,9 @@ async function probeClassAnchor(cdp,contextId,title,label,target,optionGate) {
         option.direct=await clickCount(current.objectId);
         const status=await call('function(){return this.status()}',true);
         if (status.exceptionDetails || typeof status.result.value!=='string') reject();
-        option.reason=status.result.value;
+        const [reason,detail]=status.result.value.split(':');
+        option.reason=reason;
+        if (reason==='UNSAFE_CONTROL') option.control_refusal=detail;
         if (option.reason==='READY' && option.direct!==1) option.reason='LISTENER_COUNT';
         if (option.reason==='READY') {
           await optionGate();

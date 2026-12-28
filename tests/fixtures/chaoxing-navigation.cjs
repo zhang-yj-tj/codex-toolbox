@@ -1392,16 +1392,30 @@ async function checkResponseReplay(context) {
       </script>`;
       const inline=inlineDoc();
       inline.body+=hostile;
+      const decorated=inlineDoc('onmouseover="event.stopPropagation()" title="score" id="gradeFilter"');
+      decorated.body=decorated.body.replace('<div ><a href="#" class="selected"',
+        '<div class="gradeMenu" onmouseenter="normalHover()" onmouseout="normalHover()"><a href="#" class="selected"')
+        .replace('<span>Python 1班</span>','<span><b class="scoreText">Python 1班</b><br></span>');
+      decorated.body+=hostile;
+      const childAction=inlineDoc();
+      childAction.body=childAction.body.replace('<span>Python 1班</span>','<span onclick="bad()">Python 1班</span>');
+      const childNav=inlineDoc();
+      childNav.body=childNav.body.replace('<span>Python 1班</span>','<span data-url="/privateWrite">Python 1班</span>');
       const currentCookies=await context.cookies(host);
       const originalStorage=await page.evaluate(()=>[localStorage.getItem('classOfflineTest'),sessionStorage.getItem('classOfflineTest')]);
       const optionCases=[
         [singleMenu('','','#',zero,optionScript),'OBSERVED'],
         [inline,'OBSERVED'],
-        [inlineDoc('data-action="submit"'),'UNSAFE_CONTROL'],
-        [inlineDoc('formaction="/mooc2-ans/work/save"'),'UNSAFE_CONTROL'],
-        [inlineDoc('onmouseover="other()"'),'UNSAFE_CONTROL'],
+        [decorated,'OBSERVED'],
+        [inlineDoc('download="privateFile"'),'UNSAFE_CONTROL','self_NAVIGATION'],
+        [inlineDoc('target="_blank"'),'UNSAFE_CONTROL','self_NAVIGATION'],
+        [inlineDoc('ping="https://example.invalid/privateUrl"'),'UNSAFE_CONTROL','self_NAVIGATION'],
+        [childAction,'UNSAFE_CONTROL','child_SECOND_ACTION'],
+        [childNav,'UNSAFE_CONTROL','child_NAVIGATION'],
+        [inlineDoc('data-action="submit"'),'UNSAFE_CONTROL','self_WRITE_ACTION'],
+        [inlineDoc('formaction="/mooc2-ans/work/save"'),'UNSAFE_CONTROL','self_FORM'],
         [singleMenu('onclick="changeClazz(111333999)"','','#',zero),'HANDLER_SCOPE'],
-        [singleMenu('onclick="nativeClassMenu(this,event)"','onclick="other()"','#',zero),'UNSAFE_CONTROL'],
+        [singleMenu('onclick="nativeClassMenu(this,event)"','onclick="other()"','#',zero),'UNSAFE_CONTROL','parent_SECOND_ACTION'],
         [singleMenu('','','#',zero),'LISTENER_COUNT'],
         [singleMenu('','','#',classHidden,optionScript),'HIDDEN_SCOPE'],
         [singleMenu('onclick="removeStudent(1)"','','#',zero,optionScript),'LISTENER_COUNT'],
@@ -1413,10 +1427,11 @@ async function checkResponseReplay(context) {
         [singleMenu('','','#',zero,optionScript+'selected.textContent="Python 2班";'),'NOT_SINGLE_SELECTED'],
         [singleMenu('','','#',zero,optionScript+'selected.after(selected.cloneNode(true));'),'NOT_SINGLE_SELECTED'],
       ];
-      for (const [doc,expected] of optionCases) {
+      for (const [doc,expected,detail] of optionCases) {
         answer=doc;
         const probe=await navigate(optionArgs),classScope=probe.class_probe,option=classScope.custom_menu.option;
         assert.equal(option.reason,expected);
+        assert.equal(option.control_refusal,detail);
         assert.equal(probe.verified,false);
         assert.equal(probe.tab_closed,true);
         assert.equal(classScope.activations,expected==='OBSERVED'?2:1);
@@ -1433,7 +1448,7 @@ async function checkResponseReplay(context) {
         } else {
           assert.equal(classScope.option_blocked.get+classScope.option_blocked.non_get,0);
         }
-        assert.doesNotMatch(JSON.stringify(probe),/111333999|76543219|neverRender|privateScore|secret|nativeClassMenu|mustNotPersist|classOfflineTest|removeStudent|saveScore|Python|https:|snapshot_id|students/);
+        assert.doesNotMatch(JSON.stringify(probe),/111333999|76543219|neverRender|privateScore|secret|nativeClassMenu|mustNotPersist|classOfflineTest|removeStudent|saveScore|privateWrite|privateFile|privateUrl|normalHover|gradeFilter|Python|https:|snapshot_id|students/);
       }
       assert.deepEqual(await context.cookies(host),currentCookies);
       assert.deepEqual(await page.evaluate(()=>[localStorage.getItem('classOfflineTest'),sessionStorage.getItem('classOfflineTest')]),originalStorage);
