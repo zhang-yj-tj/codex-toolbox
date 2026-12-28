@@ -151,6 +151,38 @@ class ChatApprovalTests(unittest.TestCase):
         self.write('请连接测试机001和其他机')
         self.assertFalse(self.consume())
 
+    def test_consent_clause_can_introduce_a_device_specific_instruction(self):
+        self.rows = [{'name': 'DEV20-Laptop13', 'target': '123456789'}]
+        self.write('允许，你通过 SSH 连接笔记本 DEV20-Laptop13，继续检查并修复更新问题。')
+        self.assertFalse(self.consume('watch'))
+        self.assertTrue(self.consume())
+        self.write('撤销远控授权')
+        self.assertFalse(self.consume())
+
+        self.write('同意, 请只读查看设备 DEV20-Laptop13。')
+        self.assertFalse(self.consume())
+        self.assertTrue(self.consume('watch'))
+
+    def test_consent_clause_does_not_authorize_ambiguous_or_hypothetical_connections(self):
+        self.rows = [{'name': 'DEV20-Laptop13', 'target': '123456789'},
+                     {'name': 'SecondPC', 'target': '987654321'}]
+        for text in ('不允许，你通过 SSH 连接 DEV20-Laptop13。',
+                     '允许，你可以通过 SSH 连接 DEV20-Laptop13 吗？',
+                     '允许，你通过 SSH 连接 DEV20-Laptop13，等我确认再开始。',
+                     '允许，你通过 SSH 连接 DEV20-Laptop13 和 SecondPC。',
+                     '允许，你通过 SSH 连接 DEV20-Laptop13 和 FictionPC。',
+                     '允许，你通过 SSH 连接 DEV20-Laptop13，查看日志后再连接 FictionPC。',
+                     '允许，你通过 SSH 只读查看 DEV20-Laptop13。',
+                     '允许，你通过 SSH 连接 DEV20-Laptop130。',
+                     '允许，你通过 SSH 连接 DEV20-Laptop13备用机。',
+                     '允许，你通过 SSH 连接 FictionPC，检查 DEV20-Laptop13 的更新记录。',
+                     '你通过 SSH 连接 FictionPC，检查 DEV20-Laptop13 的更新记录。',
+                     '允许，你通过 SSH 连接 DEV20-Laptop13，但只能只读查看。'):
+            self.write(text)
+            for row in self.rows:
+                for mode in ('ssh', 'watch'):
+                    self.assertFalse(self.consume(mode, row['target']), (text, mode))
+
     def test_natural_short_reply_still_requires_specific_question(self):
         self.write('没问题')
         self.assertFalse(self.consume())

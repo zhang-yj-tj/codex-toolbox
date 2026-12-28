@@ -1,8 +1,18 @@
 {
+  "candidate_0_1_15": {
+    "version": "0.1.15",
+    "scope": "Affirmative punctuation, direct-object device binding, negative conditions and mode separation in synthetic chat fixtures.",
+    "actual_remote_device_tested": false
+  },
   "candidate_0_1_14": {
     "version": "0.1.14",
     "scope": "Signed shell and chat activity diagnostics without login, device discovery, or a remote connection. The owning chat must verify native tool exposure separately.",
-    "focused_remote_debug_suite": {"total": 136, "skipped": 1, "failures": 0, "errors": 0},
+    "focused_remote_debug_suite": {
+      "total": 136,
+      "skipped": 1,
+      "failures": 0,
+      "errors": 0
+    },
     "current_chat_tool_exposure_verified": false,
     "actual_remote_device_tested": false
   },

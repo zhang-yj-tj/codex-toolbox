@@ -18,9 +18,22 @@ COMMAND = re.compile(
 )
 QUESTION = re.compile(r'允许我(通过[ \t]*(?i:SSH)[ \t]*连接|只读查看)[ \t]*「([^「」\r\n]+)」吗[？?]')
 CONSENT = {'允许', '同意', '可以', '授权', '可以的', '没问题', '好的', '行', '同意了'}
-NATURAL_ACTION = re.compile(r'(?:我希望|麻烦)?(?:请你|请|你|帮我|我允许|我同意|授权|允许|同意)(?:\s|帮我|再|先|直接|去|为我|可以|通过\s*(?i:SSH)|使用\s*(?i:SSH))*(?:连接|连上|接入|登录|登陆|远程查看|只读查看|只读观看)')
-NATURAL_DENY = re.compile(r'(?:不要|不许|不准|不能|不可以|不可|不需要|不必|不再|禁止|拒绝|暂不|暂时不|先别|别连接|无需|无须|不用|撤销|取消|等我|待我|稍后|以后|先问|先确认|确认后|先请示|先征求|经我同意|获得授权|尚未|没说|假如|如果|假设|例如|比如|解释|示例|演示|怎么|如何|能否|是否|[?？“”‘’"\r\n])')
+NATURAL_ACTION = re.compile(
+    r'(?:(?:我)?(?:授权|允许|同意|可以|没问题|好的)[ \t]*[,，][ \t]*(?:请你?|你|帮我)?|'
+    r'(?:我希望|麻烦)?(?:请你?|你|帮我|我允许|我同意|授权|允许|同意))'
+    r'(?:[ \t]|帮我|再|先|直接|去|为我|可以|(?P<ssh>(?:(?:通过|使用)[ \t]*)?(?i:SSH)))*'
+    r'(?:重新)?(?P<action>连接|连上|接入|登录|登陆|远程查看|只读查看|只读观看)'
+)
+NATURAL_DENY = re.compile(r'(?:不要|不许|不准|不能|不可以|不可|不需要|不必|不再|禁止|拒绝|暂不|暂时不|先不连|先不操作|先别|别(?:再)?(?:连|操作|开始)|无需|无须|不用|撤销|取消|等我|待我|稍后|以后|先问|先确认|确认后|先请示|先征求|经我同意|获得授权|尚未|没说|假如|如果|假设|例如|比如|解释|示例|演示|模拟|怎么|如何|能否|是否|[?？“”‘’"\r\n])')
 NATURAL_WATCH = re.compile(r'(?:只读|观看|远程查看)')
+DEVICE_LABEL = re.compile(r'(?:笔记本(?:电脑)?|台式(?:机|电脑)|主机|电脑|设备)[ \t]+')
+AFTER_DEVICE = re.compile(
+    r'(?:[。！!]*$|(?:[,，][ \t]*)?'
+    r'(?:(?:然后|接着|继续|进行|帮我|为我)[ \t]*)*'
+    r'(?:检查|查看|看看|排查|调试|诊断|读取|修复|核对|验证|处理|测试|解决|分析|只读查看|只读观看))'
+)
+MORE_CONNECTIONS = re.compile(r'(?:然后|同时|接着|并且?|再)[ \t]*(?:(?:通过|使用)[ \t]*(?i:SSH)[ \t]*)?'
+                              r'(?:重新)?(?:连接|连上|接入|登录|登陆|远程查看|只读查看|只读观看)')
 LABEL = 'chat-scope-v1'
 
 
@@ -32,10 +45,32 @@ def _device_names(value):
     return names - {''}
 
 
+def _mentions_device(phrase, value):
+    # Do not accept part of a longer hostname or device identifier.
+    return re.search(r'(?<![A-Za-z0-9_-])' + re.escape(value) + r'(?![A-Za-z0-9_-])', phrase) is not None
+
+
+def _names_direct_device(phrase, value, mode):
+    label = DEVICE_LABEL.match(phrase)
+    candidates = (phrase, phrase[label.end():]) if label else (phrase,)
+    for candidate in candidates:
+        for name in (value, '「' + value + '」', '**' + value + '**'):
+            if candidate.startswith(name):
+                rest = candidate[len(name):].lstrip(' \t')
+                if (AFTER_DEVICE.match(rest) and not MORE_CONNECTIONS.search(rest)
+                        and (mode == 'watch' or not NATURAL_WATCH.search(rest))):
+                    return True
+    return False
+
+
 def _instruction(text, question):
     forms = message_forms(text)
     if forms & CONSENT:
         return question
+    natural = text.strip()
+    if NATURAL_DENY.search(natural):
+        return
+    mode, device_clause = None, None
     names = set()
     for form in forms:
         match = COMMAND.fullmatch(form)
@@ -43,16 +78,17 @@ def _instruction(text, question):
             continue
         mode = 'watch' if match[1] == '只读查看' else 'ssh'
         names.update(_device_names(match[2]))
-    # Keep the real message for resolution against the live device directory.
-    # Do not infer consent from questions, conditions, quotations, or refusals.
-    natural = text.strip()
-    if NATURAL_ACTION.match(natural) and not NATURAL_DENY.search(natural):
-        mode = 'watch' if NATURAL_WATCH.search(natural) else 'ssh'
-        names.add('\0' + natural)
-    if names:
+    # Keep the message and its direct object for resolution against the live directory.
+    action = NATURAL_ACTION.match(natural)
+    if action:
+        mode = 'watch' if NATURAL_WATCH.search(action['action']) else 'ssh'
+        if mode == 'watch' and action['ssh']:
+            return
+        device_clause = (natural, natural[action.end():].lstrip(' \t'))
+    if mode:
         # Only an exact pre-upgrade instruction can rehabilitate an unbound 0.1.7 marker.
-        legacy = LEGACY_COMMAND.fullmatch(text.strip())
-        return mode, names, legacy[2] if legacy else None
+        legacy = LEGACY_COMMAND.fullmatch(natural)
+        return mode, names, legacy[2] if legacy else None, device_clause
 
 
 def _legacy_ssh(marker, target, stamp):
@@ -144,7 +180,7 @@ class ChatReader(ActivityReader):
                 match = QUESTION.fullmatch(part['text'].strip())
                 if match:
                     mode = 'watch' if match[1] == '只读查看' else 'ssh'
-                    self.question = (mode, _device_names(match[2]), None)
+                    self.question = (mode, _device_names(match[2]), None, None)
             return stamp
         if (set(part) - {'type', 'text', 'text_elements'} or part.get('type') != 'text'
                 or part.get('text_elements', []) != [] or not isinstance(part.get('text'), str)):
@@ -172,24 +208,22 @@ class ChatReader(ActivityReader):
         _ordinary_path(directory, directory=True)
         scope = [self.thread_id, prompt['activation_identity'], prompt['local_identity'], target, mode]
         digest = hashlib.sha256(json.dumps(scope).encode()).hexdigest()
-        for key, (stamp, kind, names, legacy_name) in reversed(self.instructions.items()):
+        for key, (stamp, kind, names, legacy_name, natural) in reversed(self.instructions.items()):
             if mode != kind:
                 continue
-            def identifies(device):
-                for value in (device.get('target'), device.get('name')):
-                    if not isinstance(value, str) or not value:
-                        continue
-                    if value in names:
-                        return True
-                    for phrase in names:
-                        if not phrase.startswith('\0'):
-                            continue
-                        # Avoid matching a device name as part of a longer identifier.
-                        if re.search(r'(?<![A-Za-z0-9_-])' + re.escape(value) + r'(?![A-Za-z0-9_-])', phrase[1:]):
-                            return True
-                return False
-            matches = [d for d in devices if identifies(d)]
+            def aliases(device):
+                return (value for value in (device.get('target'), device.get('name'))
+                        if isinstance(value, str) and value)
+            matches = [device for device in devices if any(
+                value in names or (natural and _mentions_device(natural[0], value))
+                for value in aliases(device)
+            )]
             if len(matches) != 1 or matches[0].get('target') != target:
+                continue
+            if natural and not any(
+                value in names or _names_direct_device(natural[1], value, mode)
+                for value in aliases(matches[0])
+            ):
                 continue
             marker = plain_path(directory / key)
             if key != self.latest and not marker.exists():
