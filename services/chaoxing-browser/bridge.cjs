@@ -751,6 +751,25 @@ function classifyAssignmentLink(source,outer,href,diagnostics,slots,extraSlots) 
 function assignmentLink(source,outer,href) {
   return classifyAssignmentLink(source,outer,href)?.exact===true;
 }
+// The native class picker also has a document-only list GET. Its six
+// fields are exact. Never synthesise the omitted outer class or defaults.
+function compactClassList(params) {
+  return params.size===6 && ['courseid','selectClassid','cpi','status','v','topicid'].every(k=>
+    params.getAll(k).length===1 && (/^(?:courseid|selectClassid|cpi)$/.test(k) ?
+      /^[1-9]\d{0,19}$/.test(params.get(k)) : /^-?\d{1,20}$/.test(params.get(k))));
+}
+function compactClassRequest(r,source,q,menu) {
+  if (r.resourceType()!=='document' || !compactClassList(q)) return false;
+  const facts=menu?.facts,src=source.searchParams;
+  if (!facts || facts.numeric.length!==1 || facts.numeric[0]!==q.get('selectClassid') ||
+      menu.items.length!==1 || menu.items[0][0]?.tag!=='LI' || menu.items[0][0]?.handler!=='CLASS' ||
+      menu.items[0][0]?.title!=='TARGET' || menu.items[0][0]?.label!=='TARGET') return false;
+  return ['courseid','cpi','status','v','topicid'].every(k=>{
+    const controls=facts.fields.filter(([name,id])=>name===k || id===k);
+    return src.getAll(k).length===1 && src.get(k)===q.get(k) &&
+      controls.length>0 && controls.every(([, ,value])=>value===q.get(k));
+  });
+}
 // The observed template is evidence for one isolated GET, never a normal
 // selection, readURL destination, persisted grading snapshot or URL builder.
 function nativeReadCandidate(row,source,outer,signals,counts) {
@@ -791,8 +810,14 @@ function nativeReadCandidate(row,source,outer,signals,counts) {
   }
   for (const [index,key] of ['topicid','perspectiveType'].entries()) {
     const prefix=index===0?'first_':'second_';
-    requireCheck(source.searchParams.getAll(key).length===1,prefix+'frame_unique');
-    requireCheck(source.searchParams.get(key)===p.get(key),prefix+'frame_match');
+    // The filtered frame omits perspectiveType. Require its unique hidden
+    // control, the explicit native row class and exact six-field template.
+    const filtered=key==='perspectiveType' && !unbound && compactClassList(source.searchParams) &&
+      source.searchParams.get('selectClassid')===p.get('clazzid');
+    if (!filtered) {
+      requireCheck(source.searchParams.getAll(key).length===1,prefix+'frame_unique');
+      requireCheck(source.searchParams.get(key)===p.get(key),prefix+'frame_match');
+    }
     requireCheck(observed.get(keys.indexOf(key))==='match',prefix+'control_match');
   }
   requireCheck(outer.searchParams.getAll('perspectiveType').length===1,'outer_unique');
@@ -1078,7 +1103,7 @@ async function filterAssignmentClass(page,list,args,mode) {
   }
   const context=page.context(),shell=page.url(),cdp=await context.newCDPSession(page);
   const observe=phase=>frame.evaluate(assignmentClassMenu,{group:args.class_name,phase});
-  let requestOpen=false,approved=null,requested=null,interrupted=false,selectedMenu;
+  let requestOpen=false,approved=null,requested=null,interrupted=false,selectedMenu,compactUrl;
   const audit={status:'NO_MENU',certified:false,activated:false,list_get:0,denied:0};
   const finish=(status,menu)=>{
     if (menu) { const {scope,facts,...safe}=menu;audit.menu=safe; }
@@ -1099,8 +1124,10 @@ async function filterAssignmentClass(page,list,args,mode) {
             (!q.has('pages') || q.get('pages')==='1') &&
             [...q].every(([k,v])=>q.getAll(k).length===1 && (['selectClassid','pages'].includes(k) ||
               (source.searchParams.has(k) && v===source.searchParams.get(k)))) &&
-            ['courseid','cpi','clazzid'].every(k=>source.searchParams.getAll(k).length===1 && q.get(k)===source.searchParams.get(k)) &&
-            ['status','search','size'].every(k=>!source.searchParams.has(k) || q.get(k)===source.searchParams.get(k))) {
+            ((['courseid','cpi','clazzid'].every(k=>source.searchParams.getAll(k).length===1 && q.get(k)===source.searchParams.get(k)) &&
+              ['status','search','size'].every(k=>!source.searchParams.has(k) || q.get(k)===source.searchParams.get(k))) ||
+             compactClassRequest(r,source,q,selectedMenu))) {
+          if (compactClassList(q)) compactUrl=url.href;
           approved=q.get('selectClassid');audit.list_get=1;return route.fallback();
         }
         if (approved && pagerAssetPolicy(r.resourceType(),r.url())==='permitted') return route.fallback();
@@ -1149,7 +1176,8 @@ async function filterAssignmentClass(page,list,args,mode) {
           const url=current.source.searchParams;
           if (current.identity!==list.identity || page.url()!==shell || !await course() ||
               !['courseid','cpi'].every(k=>url.get(k)===source.searchParams.get(k))) break;
-          if (dom.header==='TARGET' && url.getAll('selectClassid').length===1 && url.get('selectClassid')===approved &&
+          if ((!compactUrl || current.source.href===compactUrl) &&
+              dom.header==='TARGET' && url.getAll('selectClassid').length===1 && url.get('selectClassid')===approved &&
               current.summary.list_id!==summary.list_id && (current.visibleKeys.length || current.summary.no_visible_rows_confirmed) &&
               await frame.evaluate(()=>document.readyState==='complete')) {
             if (previous===current.summary.list_id) {
@@ -2749,11 +2777,12 @@ async function readNativeReview(page,list,args,mode,landing=null) {
   const classOnly=optionOnly || args.view==='review_class_readonly';
   const dynamic=classOnly || roster || args.view==='review_dynamic_readonly';
   const origin=list.source.origin,traffic=reviewTraffic(row.href);
+  const shellScope=new URL(page.url()).searchParams;
+  const compactSelected=selectedSource && compactClassList(list.source.searchParams);
   if (dynamic && ((!selectedSource && row.key[1]!=='0') || !list.identity || list.frame.isDetached() ||
-      !/^[1-9]\d{0,19}$/.test(list.source.searchParams.get('clazzid')||'') ||
-      list.source.searchParams.getAll('clazzid').length!==1 ||
-      new URL(page.url()).searchParams.getAll('clazzid').length!==1 ||
-      new URL(page.url()).searchParams.get('clazzid')!==list.source.searchParams.get('clazzid'))) {
+      shellScope.getAll('clazzid').length!==1 || !/^[1-9]\d{0,19}$/.test(shellScope.get('clazzid')||'') ||
+      (!compactSelected && (list.source.searchParams.getAll('clazzid').length!==1 ||
+        shellScope.get('clazzid')!==list.source.searchParams.get('clazzid'))))) {
     throw new BridgeError('ASSIGNMENT_SELECTION_REQUIRED','A single teacher class and matching native list scope are required');
   }
   const bound=async()=>{

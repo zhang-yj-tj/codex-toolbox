@@ -1070,6 +1070,49 @@ async function checkResponseReplay(context) {
     await teacherFrame.evaluate(()=>document.querySelector('span.banji_select_name_text').textContent='Python 2班');
     await assert.rejects(navigate(filteredArgs),e=>e.code==='ASSIGNMENT_SELECTION_REQUIRED');
     assert.deepEqual(directHits,['GET']);
+    // The official selector sends a six-field document GET and drops the
+    // shell class, page, perspective and search parameters on this template.
+    const compactSrc=listUrl+'&clazzid=99&status=0&v=2&size=12&search=&recycle=0';
+    const compactScope=host+'/mooc2-ans/work/list?courseid=121&selectClassid=76543219&cpi=322&status=0&v=2&topicid=77';
+    const compactDrawer=async (url,li='76543219',version='2')=>{
+      await teacherFrame.evaluate(url=>history.replaceState(null,'',url),compactSrc);
+      const args=await drawer(optionHTML().replace('data-clazzid="76543219"','title="'+classLabel+'" data-opaque="'+li+'"')
+        .replace(filterScope,url));
+      await teacherFrame.evaluate(version=>{
+        for (const [key,value] of [['courseid','121'],['cpi','322'],['status','0'],['v',version]]) {
+          const input=document.createElement('input');
+          input.type='hidden';input.name=key;input.value=value;document.body.append(input);
+        }
+      },version);
+      const live=(await bridge.inspect(page,context,'teacher')).frames[1].assignment_list;
+      return {...args,assignment_list_id:live.list_id,assignment_id:live.read_only_rows[0].assignment_id};
+    };
+    const compactHits=[];
+    await context.route(compactScope,r=>{
+      compactHits.push(r.request().method());
+      return r.fulfill({contentType:'text/html; charset=utf-8',body:scopedHTML});
+    });
+    for (const bad of [compactScope+'&extra=1',compactScope.replace('status=0','status=1'),
+        compactScope+'&v=2',compactScope.replace('&v=2',''),compactScope.replace('cpi=322','cpi=323')]) {
+      assert.equal((await navigate(await compactDrawer(bad))).class_filter.list_get,0);
+    }
+    assert.equal((await navigate(await compactDrawer(compactScope,'76543218'))).class_filter.list_get,0);
+    assert.equal((await navigate(await compactDrawer(compactScope,'76543219','9'))).class_filter.list_get,0);
+    assert.deepEqual(compactHits,[]);
+    const compact=await navigate(await compactDrawer(compactScope));
+    assert.equal(compact.class_filter.status,'SELECTED',JSON.stringify(compact.class_filter));
+    assert.equal(compact.class_filter.matched_work,1);
+    const compactList=compact.frames[1].assignment_list;
+    assert.equal(compactList.read_only_rows[0].class_scope.frame,'absent');
+    assert.equal(compactList.read_only_rows[0].class_scope.filter,'match');
+    const compactArgs={...filteredArgs,assignment_list_id:compactList.list_id,assignment_id:compactList.read_only_rows[0].assignment_id};
+    const compactRoster=await navigate(compactArgs);
+    assert.deepEqual(compactRoster.roster.visible_pending.map(item=>item.display_name),['sample']);
+    assert.deepEqual(compactHits,['GET']);
+    assert.deepEqual(directHits,['GET','GET']);
+    await teacherFrame.evaluate(()=>document.querySelector('#perspectiveType').value='53');
+    assert.deepEqual((await bridge.inspect(page,context,'teacher')).frames[1].assignment_list.read_only_rows,[]);
+    await context.unroute(compactScope);
     await context.unroute(directURL);
     await context.unroute(filterScope);
     await teacherFrame.goto(listUrl);
