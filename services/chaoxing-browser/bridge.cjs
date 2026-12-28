@@ -1732,28 +1732,35 @@ async function probeClassAnchor(cdp,contextId,title,label,target,optionGate,sour
             };
             const authored=identify(sourceTree),rendered=identify(document);
             const labels=labeledInputs(sourceTree),activeLabels=labeledInputs(document);
-            // Require an unambiguous, non-editable state field in both the
-            // inert original response and the isolated live header. A second
-            // node with the same name/id cannot contribute menu evidence.
+            // HTML form names and DOM ids are distinct. Match the original
+            // control by its unique effective key and compare both aliases in
+            // memory. A second owner or replacement never qualifies.
             const nativeState=root=>{
-              const found=new Map();
-              const nodes=[...root.querySelectorAll('[name],[id]')];
-              if (nodes.length>4000) return found;
+              const map=new Map();
+              const nodes=[...root.querySelectorAll('input,select,textarea,button,[id]')];
+              if (nodes.length>4000) return map;
+              const owners=new Set(),duplicates=new Set();
               for (const node of nodes) {
                 for (const key of new Set([node.id,node.getAttribute('name')])) {
-                  if (!key || !rawControls.has(key)) continue;
-                  const hidden=node.matches('input[type="hidden"]:not([disabled],[form],[formaction],[formmethod])') &&
-                    !node.closest('form,table,textarea,[role=grid],template,[contenteditable],fieldset[disabled]') &&
-                    (!node.name || node.name===key) && (!node.id || node.id===key) && node.value===rawControls.get(key);
-                  found.set(key,!found.has(key) && hidden);
+                  if (!key) continue;
+                  if (owners.has(key)) duplicates.add(key);
+                  owners.add(key);
                 }
               }
-              return found;
+              for (const node of nodes) {
+                const key=node.name||node.id;
+                if (!key || !rawControls.has(key) || duplicates.has(key) || duplicates.has(node.id) ||
+                    !node.matches('input[type="hidden"]:not([disabled],[form],[formaction],[formmethod])') ||
+                    node.closest('form,table,textarea,[role=grid],template,[contenteditable],fieldset[disabled]') ||
+                    node.value!==rawControls.get(key)) continue;
+                map.set(key,JSON.stringify([node.id,node.name]));
+              }
+              return map;
             };
             const originalState=nativeState(sourceTree),liveState=nativeState(document);
             const roles=[],statePairs=[];
             for (const [key,val] of nativePairs) {
-              if (originalState.get(key) && liveState.get(key)) statePairs.push(await encode([key,val]));
+              if (originalState.has(key) && originalState.get(key)===liveState.get(key)) statePairs.push(await encode([key,val]));
               const role=authored.get(key);
               const label=labels.get(key);
               const linked=role==='control' && rendered.get(key)===role && label && label===activeLabels.get(key);
@@ -2081,18 +2088,24 @@ function frozenReviewNavigation(source) {
           // class control while its tab is frozen. There is no URL argument.
           // Classify the additional fields as one unchanged piece of menu
           // state, not as a general extension to the mark query allow-list.
+          const nativeField=key=>['query','forward'].includes(uses.get(key));
           const classState=bodyless && counts.nav_mark && counts.nav_origin && counts.nav_https &&
             counts.template.source_shape && counts.template.scope_fixed && counts.template.from_empty &&
-            !counts.template.changed && unknown.length>0 && unknown.length<=10 &&
+            !counts.template.changed && unknown.length>0 && unknown.length<=10 && unknown.some(nativeField) &&
             unknown.every(key=>roles.get(key)==='control' && observed.stable(key,p.get(key)) &&
-              ['query','forward'].includes(uses.get(key)) &&
               /^(?:|[0-9]{1,20}|-1|true|false)$/.test(p.get(key)) &&
               !/(?:^_|(?:user|student|person|staff|answer|score|account|teacher|author|owner|member|operator|login)id|^uid$|^sid$|^stuid$|^stu$|^user$|^account$|^admin$|^mode$|^op$|^do$|^cmd$|^task$|ticket|session|credential|password|token|cookie|auth|secret|signature|nonce|callback|redirect|url|^enc|impersonat|switchuser|switchaccount|changepassword)/i.test(key));
-          // Only carry a stable, passive boolean predicate. A bare verb,
-          // operation argument, write or identity switch remains disallowed.
-          const passiveState=key=>classState && /^(?:true|false)$/.test(p.get(key)) &&
-            /^(?:is|has|only|show|hide|can|allow|need|not|display|un)[A-Z][A-Za-z0-9_]{1,31}$/.test(key) &&
-            /Submit/i.test(key) && !action.test(key.replace(/Submit(?:ted|ed)?/i,''));
+          // Submission/commit is also used for display state. Accept a
+          // bound flag only in the native class GET; never accept a command
+          // or grant an operation because its value happens to be false.
+          const passiveState=key=>{
+            if (!classState || !nativeField(key) || !/^(?:true|false)$/.test(p.get(key))) return false;
+            const state=/submit(?:ted|ed)?|commit(?:ted)?/i.exec(key);
+            if (!state || state.index===0) return false;
+            const rest=key.slice(0,state.index)+key.slice(state.index+state[0].length);
+            const imperative=/^(?:do|to|go|post|set|send|run|try|make|apply|start|force|batch|bulk|trigger|invoke|execute|perform|replay|auto|confirm)|(?:now|all|next)$|immediate|execute|force|trigger|batch|save|send|write|publish|finalize|dispatch|confirm|mutat|score|grade/i;
+            return !action.test(rest) && !imperative.test(rest);
+          };
           const fromLabel=k=>roles.get(k)==='control' && observed.linked(k)===purpose(k) && uses.get(k)==='forward';
           const nativeFilter=k=>passiveState(k) || (roles.get(k)===purpose(k) || fromLabel(k)) &&
             ['submission','marking','sorting'].includes(purpose(k));
