@@ -4016,6 +4016,7 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
         const points=info.match(/(?:[（(【\s,，]|满分[：:]?)\s*(\d{1,3}(?:\.\d{1,2})?)\s*分(?:[）)】\s,，]|$)/)?.[1];
         const max_score=points!==undefined?Number(points):null;
         const raw=section.cloneNode(true);
+        for(const child of [...raw.children])if(child.matches('div.Attach[data]'))child.remove();
         for(const n of raw.querySelectorAll(stem+','+skip))n.remove();
         // A reference cell without a printed label must still terminate
         // student text. Preserve its contents solely in the reference field.
@@ -4081,6 +4082,67 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
         const outside=[...section.querySelectorAll('.Attach[data],img.ans_img')].filter(el=>!places.has(el) &&
           !reply?.contains(el) && !reference?.contains(el) && !el.closest(omitted+','+standard)).length;
         if (outside)missing++;
+        // A sibling of the score panel is scoped only to the question.
+        // Do not import it into the student's assets or call a metadata
+        // endpoint. Classify native declarations locally, without values.
+        const siblingFiles=[...section.querySelectorAll(':scope > div.Attach[data]')];
+        const attachmentEvidence=siblingFiles.slice(0,4).map(host=>{
+          const data=host.getAttribute('data')?.trim()||'';
+          let payload=null;
+          try{if(data.length<=50000 && /^[{[]/.test(data))payload=JSON.parse(data);}catch{}
+          const shape=!data?'EMPTY':payload?Array.isArray(payload)?'ARRAY':'OBJECT':/^[0-9]+$/.test(data)?'NUMBER':
+            /^[a-fA-F0-9]{24,64}$/.test(data)?'DIGEST':objectId(data)?'NATIVE_TOKEN':
+            /^https?:/i.test(data)?'LINK':'OTHER';
+          const panel=section.querySelector(':scope > .mark_answer');
+          const scoring=host.previousElementSibling;
+          const nodes=[host,...host.querySelectorAll('*')].slice(0,160);
+          const fixed=['data','objectid','objectId','object_id','data-objectid','data-object-id','data-object_id','data-objectId'];
+          const objects=new Set();
+          const readKey=v=>String(v||'').replace(/^data-/i,'').replace(/[-_]/g,'').toLowerCase();
+          const role=v=>/^(?:studentanswer|stuanswer|answerattachment|studentattachment|stuattach|answerfile|submitfile|studentfile|responseattachment)$/.test(v)?'STUDENT':
+            /^(?:teacher|teacherattach|teacherattachment|comment|commentfile|commentattach|teachercomment|replyfile|feedback|scorefile|remark|feedbackfile|markfile|reviewfile)$/.test(v)?'REVIEW':
+            /^(?:reference|referenceanswer|standardanswer|correctanswer|rightanswer|refanswer)$/.test(v)?'REFERENCE':
+            /^(?:objectid|fileid|attachmentid|attachid|objectids|fileids|attachids)$/.test(v)?'OBJECT':
+            /^(?:file|filename|name|type|size|length|download|url|filetype|files|filelist|attachment|attachments|attachlist)$/.test(v)?'FILE':'UNKNOWN';
+          const fields=new Set(),flags={links:0,inputs:0,object_attrs:0,native_metadata:0,teachers:0,students:0,references:0,upload:0,code:0,empty:0};
+          for (const node of nodes){
+            if (node.matches('a[href]'))flags.links++;
+            if (node.matches('input,textarea,select,button'))flags.inputs++;
+            if (node.matches('input[type=file],form,[contenteditable=true]'))flags.upload++;
+            for (const a of node.attributes){
+              if(!['id','name','class','data'].includes(a.name) && !a.name.startsWith('data-') && !fixed.includes(a.name))continue;
+              if (fixed.includes(a.name) && objectId(a.value)) {
+                objects.add(objectId(a.value));flags.object_attrs++;
+              }
+              if (a.name.startsWith('data-'))fields.add(role(readKey(a.name)));
+              if(['class','name','id'].includes(a.name))for(const atom of a.value.split(/\s+/))fields.add(role(readKey(atom)));
+            }
+            if (node.children.length)continue;
+            const txt=node.textContent.trim();
+            if (/学生附件|学生上传|学生提交|学生作答|我的答案|学生答案|考生作答|作答附件/.test(txt))flags.students++;
+            if (/教师附件|教师评语|评阅附件|批语附件|批阅附件|添加批语|批阅意见|上传批语|评语附件|教师批语/.test(txt))flags.teachers++;
+            if (/参考答案|标准答案|正确答案|参考附件/.test(txt))flags.references++;
+            if (/\.(?:py|ipynb|cpp|java|c|txt|zip|rar|7z|tar|gz|md|pdf)(?:$|\s)/i.test(txt))flags.code++;
+            if (/无附件|未上传|暂无附件|未添加附件/.test(txt))flags.empty++;
+          }
+          if(payload && typeof payload==='object'){
+            for(const entry of (Array.isArray(payload)?payload:[payload]).slice(0,24)){
+              if(!entry || typeof entry!=='object')continue;
+              for(const k of Object.keys(entry).slice(0,24))fields.add(role(readKey(k)));
+              const id=objectId(JSON.stringify(entry));
+              if(id){objects.add(id);flags.native_metadata++;}
+            }
+          }
+          const intersects=scope=>!!scope && [scope,...scope.querySelectorAll('[data],[data-objectid],[objectid]')].some(el=>
+            fixed.some(k=>objects.has(objectId(el.getAttribute(k)))));
+          const sameRow=scope=>scope && [...scope.querySelectorAll('input[type=hidden]')].some(el=>
+            /^(?:answerfiles?|studentfiles?|submitfiles?|workanswerfiles?|stuattach(?:ment)?|answerattach(?:ment)?|studentattach(?:ment)?)(?:ids?)?$/i.test(el.name||el.id||'') &&
+            Object.keys(el.dataset).length<8 && [...objects].some(id=>el.value.split(',').includes(id)));
+          return {scope:'QUESTION_SIBLING_UNCONFIRMED',shape,terms:Number(!!providerCell),unique:Number(siblingFiles.length===1),
+            follows_grading:Number(!!scoring?.querySelector('.mark_answer_score,.questionScore')),after_fields:Number(!!panel && !!(panel.compareDocumentPosition(host)&4)),
+            nodes:nodes.length,roles:[...fields].sort(),object_count:Math.min(20,objects.size),student_match:Number(intersects(mine)),
+            reference_match:Number(intersects(key)),teacher_match:Number(intersects(scoring)),submission_link:Number(!!sameRow(section)),...flags};
+        });
         const shape=layout(section);
         const sig=JSON.stringify(shape.nodes);
         if(!shapes.has(sig) && patterns.length<18){
@@ -4093,6 +4155,7 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
           ...((nativeReplies.length || index>=13 || section.querySelector('dl dd img'))?{material_binding:{replies:nativeReplies.length,student_term:studentSlots.length,reference_term:referenceSlots.length,
             exact:Number(!!providerCell),bound:Number(!!reply),source_images:Math.min(99,mine?.querySelectorAll('img.ans_img').length||0),
             attachment_nodes:Math.min(99,mine?.querySelectorAll(files).length||0)}}:{}),
+          ...(attachmentEvidence.length?{sibling_attachments:attachmentEvidence}:{}),
           image_count:studentResources.filter(r=>r.kind==='image').length,
           file_count:studentResources.filter(r=>r.kind!=='image').length,unbound_assets:Math.min(100,outside)});
       }
