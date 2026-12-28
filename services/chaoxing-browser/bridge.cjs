@@ -3877,7 +3877,7 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
         if(el.matches('a,button,input[type=button]') && !el.closest(unsafeArea) && /^\s*(?:return\s+)?markAction\s*\(\s*1\s*\)\s*;?\s*$/.test(click||''))permittedHandlers.push(click);
         if(el.matches('.mark_answer_score input.questionScore') && /^\s*markScoreItem\s*\(\s*this\s*,\s*\d+(?:\.\d+)?\s*\)\s*;?\s*$/.test(blur||''))permittedHandlers.push(blur);
       }
-      const exactObjective=/^\s*(?:return\s+)?(?:updateObjectiveScore|update_objective_score)\s*\(\s*(['"]?)([1-9]\d{0,19})\1\s*,\s*(['"]?)(\d{1,3}(?:\.\d{1,3})?)\3\s*,\s*(['"])(right|wrong|correct|error|incorrect|full|zero|allright|allwrong)\5\s*,\s*(['"]?)0\7\s*,\s*(['"]?)0\8\s*\)\s*;?\s*$/;
+      const exactObjective=/^\s*(?:return\s+)?(?:updateObjectiveScore|update_objective_score)\s*\(\s*(['"]?)([1-9]\d{0,19})\1\s*,\s*(['"]?)(\d{1,3}(?:\.\d{1,3})?)\3\s*,\s*(['"])(right|wrong|correct|error|incorrect|full|zero|allright|allwrong|dui|cuo)\5\s*,\s*(['"]?)0\7\s*,\s*(['"]?)0\8\s*\)\s*;?\s*$/;
       const objectiveControl=el=>{
         if(!el.matches('li[onclick]') || el.closest('dd,.mark_name,code,pre,[contenteditable]'))return false;
         const item=el.closest('.mark_item,.mark_item1');
@@ -3887,13 +3887,28 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
         return !!(args && group && item && group.closest('.mark_answer')===item.querySelector('.mark_answer') &&
           group.querySelectorAll('.totalScore input[type=text]').length===1 && score?.id?.match(/\d+$/)?.[0]===args[2]);
       };
+      const blankControl=li=>{
+        if(!li.matches('li[onclick]') || li.closest('pre,code,[contenteditable],.mark_name,.analysis,.teacher-comment') ||
+           !/^\s*(?:return\s+)?(?:modifyBlank|modify_blank)\s*\(\s*this\s*\)\s*;?\s*$/.test(li.getAttribute('onclick')||''))return false;
+        const row=li.closest('dd'),scope=row?.parentElement,widget=li.parentElement?.parentElement?.parentElement;
+        const official=scope?.parentElement?.closest('.mark_answer');
+        if(!row || !widget || widget.parentElement!==row || scope?.tagName!=='DL' || !official ||
+           !/(?:学生答案|学生作答|我的答案|我的作答|考生答案|考生作答)\s*[:：]/.test(scope.querySelector(':scope > dt')?.textContent||'') ||
+           !official.closest('.mark_item,.mark_item1') || row.querySelector('dl,dt,dd') ||
+           widget.querySelectorAll(':scope > input[type=hidden]').length!==2 ||
+           widget.querySelectorAll(':scope > div > ul > li[onclick]').length!==2)return false;
+        const modes=[...li.attributes].filter(a=>a.name==='data'||a.name.startsWith('data-')).map(a=>a.value);
+        return modes.filter(v=>/^(?:right|wrong)$/i.test(v)).length===1;
+      };
+      for(const el of root.querySelectorAll('dd > div > div > ul > li[onclick]'))
+        if(blankControl(el))permittedHandlers.push(el.getAttribute('onclick'));
       for(const el of root.querySelectorAll('.mark_answer_score li[onclick]'))if(objectiveControl(el))permittedHandlers.push(el.getAttribute('onclick'));
       // CSP event hashes are reusable across attributes. Refuse a copied
       // grading callback even on an otherwise ignored image or student node.
       const uniqueCallbacks=[...new Set(permittedHandlers)];
       const gradeCallbacks=uniqueCallbacks.length<=240 && ![...root.querySelectorAll('*')].some(n=>
         [...n.attributes].some(a=>/^on/i.test(a.name) && uniqueCallbacks.includes(a.value) &&
-          !(a.name==='onclick' && objectiveControl(n) || a.name==='onclick' && n.matches('button,a,input[type=button]') && !n.closest(unsafeArea) ||
+          !(a.name==='onclick' && (objectiveControl(n) || blankControl(n)) || a.name==='onclick' && n.matches('button,a,input[type=button]') && !n.closest(unsafeArea) ||
             a.name==='onblur' && n.matches('.mark_answer_score input.questionScore') && !n.closest('.mark_answer,.mark_name,dd,pre,code,[contenteditable]')))) ? uniqueCallbacks : null;
       if(!root.querySelector('base,meta[http-equiv=refresh i],input[type=password]')){
         for(const el of root.querySelectorAll('script[src],link[rel=stylesheet][href]')){
@@ -5339,7 +5354,7 @@ function objectiveMenu({index,selection=null}) {
       typed_length:candidate.length<=26?candidate.length:27,word_in_provider:Number(!!candidate && tagged.includes(candidate)),
       roles:[...new Set(tagged.map(codeTag).filter(x=>!['EMPTY','UNCLASSIFIED','OTHER'].includes(x)))].slice(0,12),
       grading_path:Number(/\b(?:markScoreItem|calculateScore|updateTotalScore|countTotalScore|calculateTotal|totalScore|tmpscore|scoreValue|changeScore)\b/i.test(fn)),
-      mutation:Number(/\b(?:\.val|\.value|setAttribute|classList|\.html|removeClass|addClass|\.text)\b/.test(fn)),
+      mutation:Number(/(?:\.(?:val|value|text|html)\b|\b(?:setAttribute|classList|removeClass|addClass)\b)/.test(fn)),
       current_choice:Number(node.matches('[aria-selected=true],.active,.selected,.checked,.current')),
       data:values.map(a=>({family:/score|point|fraction/i.test(a.name)?'SCORE':/state|status|right|error|correct|type|select|judge|mark|result/i.test(a.name)?'MODE':'OTHER',
         code:codeTag(a.value),type:valueTag(a.value),same_score:Number(a.value===field.value),same_word:Number(!!candidate && a.value===candidate),
@@ -5353,7 +5368,8 @@ function objectiveMenu({index,selection=null}) {
     const short=symbol.replace(/([a-z])([A-Z])/g,'$1_$2').toLowerCase().split(/[_$]/)
       .filter(v=>['mark','item','fill','answer','score','change','edit','update','work','set','correct','blank','right','wrong','obj','objective','modify','check','type','show','choose','select'].includes(v)).join('_');
     const command=bits?.[2].split(',').map(k=>k.trim().replace(/^(['"])([^'"]*)\1$/,'$2'))||[];
-    const role=classify(n),arg=lexeme(command[2]);
+    const role=classify(n),word=codeTag(command[2]);
+    const arg=word==='PINYIN_RIGHT'?'FULL':word==='PINYIN_WRONG'?'ZERO':lexeme(command[2]);
     const mode=arg&&role!=='UNKNOWN' && role!==arg?'CONFLICT':arg||role;
     const target=field.id?.match(/(\d+)$/)?.[1];
     const script=Object.getOwnPropertyDescriptor(window,symbol)?.value;
@@ -5366,7 +5382,10 @@ function objectiveMenu({index,selection=null}) {
       side:Number(n.hasAttribute('onmousedown')||n.hasAttribute('onmouseup')||n.hasAttribute('href')),
       direct_action:Number(!!implementation&&!activity),field_equal:Number(!!target&&command[0]===target),native_shape:Number(!!match),native_function:Number(typeof script==='function'),
       inline_ready:Number(typeof n.onclick==='function'),args:command.slice(0,7).map(v=>!v?'EMPTY':v==='this'?'SELF':v==='0'?'ZERO':v==='1'?'ONE':v===target?'FIELD_SUFFIX':valueTag(v))};
-    if(!match || !activity || !target || target!==match[3] || info.side || !arg || !['FULL','ZERO'].includes(mode) ||
+    const corroborated=word==='PINYIN_RIGHT'||word==='PINYIN_WRONG' ?
+      !!info.semantics.third_quoted && !!info.semantics.word_in_provider && !!info.semantics.mutation &&
+      info.semantics.attributes.includes(word) && !info.semantics.attributes.includes(word==='PINYIN_RIGHT'?'PINYIN_WRONG':'PINYIN_RIGHT') : true;
+    if(!match || !corroborated || !activity || !target || target!==match[3] || info.side || !arg || !['FULL','ZERO'].includes(mode) ||
        !info.inline_ready || typeof script!=='function')return {info};
     return {info,option:mode,target:n,source:raw,max:match[5]};
   };
@@ -5383,14 +5402,28 @@ function objectiveMenu({index,selection=null}) {
     const pairs=operations.slice(0,3).map(li=>signatures(li,box));
     const blanks=[...panel.querySelectorAll('dd')].filter(dd=>dd.parentElement?.tagName==='DL' &&
       /(?:学生答案|学生作答|我的答案|我的作答|考生答案|考生作答)\s*[:：]/.test(dd.parentElement.querySelector(':scope > dt')?.textContent||''));
-    const blankFacts=blanks.slice(0,16).map(dd=>{
+    const blankBindings=[];
+    const blankFacts=blanks.slice(0,16).map((dd,blankIndex)=>{
       // Only the provider's direct scoring widget, never arbitrary nested answer HTML.
       const widgets=[...dd.children].filter(el=>el.matches('div') && el.querySelectorAll(':scope > input[type=hidden]').length===2 &&
         el.querySelectorAll(':scope > div > ul > li[onclick]').length===2);
       if(widgets.length!==1)return {widgets:widgets.length};
       const widgetsHere=[...widgets[0].querySelectorAll(':scope > div > ul > li[onclick]')];
       const privateFields=[...widgets[0].querySelectorAll(':scope > input[type=hidden]')];
-      return {widgets:1,options:widgetsHere.map(m=>signatures(m,box).info),
+      const info=widgetsHere.map(m=>signatures(m,box).info);
+      const active=privateFields[0].value;
+      const roles=info.map(op=>op.semantics?.data?.map(d=>d.code).filter(c=>['RIGHT','WRONG'].includes(c))||[]);
+      const supported=widgetsHere[0].parentElement===widgetsHere[1].parentElement &&
+        widgetsHere.every((li,k)=>/^\s*(?:return\s+)?(?:modifyBlank|modify_blank)\s*\(\s*this\s*\)\s*;?\s*$/.test(li.getAttribute('onclick')||'') &&
+          !info[k].side && !info[k].direct_action && !!info[k].native_function && !!info[k].inline_ready &&
+          roles[k].length===1 && info[k].semantics.attributes.includes(roles[k][0]==='RIGHT'?'PINYIN_RIGHT':'PINYIN_WRONG') &&
+          !info[k].semantics.attributes.includes(roles[k][0]==='RIGHT'?'PINYIN_WRONG':'PINYIN_RIGHT')) &&
+        roles[0][0]!==roles[1][0] && /^(?:right|wrong)$/.test(active) &&
+        privateFields.every(m=>!m.disabled && m.form===box.form) &&
+        /score/i.test(privateFields[1].name||privateFields[1].id);
+      if(supported)blankBindings.push({index:blankIndex+1,state:active,stateField:privateFields[0],scoreField:privateFields[1],
+        right:widgetsHere[roles.findIndex(r=>r[0]==='RIGHT')]});
+      return {widgets:1,native_pair:Number(supported),options:info,
         item_data:[...widgets[0].attributes].filter(a=>a.name.startsWith('data-')||a.name==='data').slice(0,6)
           .map(a=>({grade:Number(/score|point|full|fraction/i.test(a.name)),shape:valueTag(a.value),word:codeTag(a.value)})),
         linkage:privateFields.map(h=>widgetsHere.map(w=>[...w.attributes].some(a=>
@@ -5410,10 +5443,21 @@ function objectiveMenu({index,selection=null}) {
       [...document.querySelectorAll('[id]')].filter(el=>el.id===box.id).length===1;
     const distinctBinding=hasUniqueId && box.form===document.getElementById('form1') && box.name &&
       [...document.querySelectorAll('input')].filter(el=>el.name===box.name).length===1;
-    const valid=trusted && visible(box) && !box.disabled && distinctBinding &&
+    const wrong=blankBindings.filter(widget=>widget.state==='wrong');
+    // Some live pages hide the complete question until the item is expanded.
+    // The renderer's readonly receipt cannot authorize any action. Require the
+    // original platform menu, unique input and provider-verified item ceiling.
+    const providerPair=pairs.length===2 && pairs.every(r=>r.info?.semantics?.word_in_provider &&
+      ['PINYIN_RIGHT','PINYIN_WRONG'].includes(r.info.semantics.word) && r.info.semantics.mutation);
+    const onlyBlank=blanks.length>1 && blanks.length<=16 && blankBindings.length===blanks.length && wrong.length===1 &&
+      blanks.every(el=>el.parentElement===blanks[0].parentElement) && blanks[0].parentElement.querySelectorAll(':scope > dd').length===blanks.length &&
+      operations.length===0 && /填空题/.test(section.querySelector('.mark_name').textContent.slice(0,60));
+    const baseValid=trusted && !box.disabled && distinctBinding &&
       box.type==='text' && !box.classList.contains('questionScore') && !owner.querySelector('.questionScore') &&
+      /^\d{1,3}(?:\.\d{1,3})?$/.test(box.value) && Number(maximum)>0 && Number(box.value)<=Number(maximum) && declarations.length===1;
+    const correctBlank=baseValid && onlyBlank && Number(box.value)<Number(maximum) && Number(box.value)>0;
+    const valid=correctBlank || baseValid && (visible(box)||providerPair) && !blanks.length &&
       operations.length===2 && operations[0].parentElement===operations[1].parentElement &&
-      /^\d{1,3}(?:\.\d{1,3})?$/.test(box.value) && Number(maximum)>0 && Number(box.value)<=Number(maximum) &&
       ['FULL','ZERO'].every(k=>pairs.filter(r=>r.option===k && Number(r.max)===Number(maximum)).length===1);
     diagnosis.push({question:i+1,menu:pairs.map(r=>r.info),enabled:Number(valid),blanks:blankFacts,
       source_limits:{header_points:headers.length,declared:maximum||null,options:literalMax.map(compareScore),
@@ -5425,20 +5469,28 @@ function objectiveMenu({index,selection=null}) {
 
       checks:{grade:Number(trusted),visible:Number(visible(box)),bound_id:Number(hasUniqueId),named:Number(!!box.name),
         unique:Number(!!distinctBinding),cap:Number(!!maximum),pair:Number(operations.length===2),
-        cap_matches:Number(pairs.length===2 && pairs.every(op=>Number(op.max)===Number(maximum)))}});
+        cap_matches:Number(pairs.length===2 && pairs.every(op=>Number(op.max)===Number(maximum))),
+        base_valid:Number(!!baseValid),provider_pair:Number(!!providerPair),blank_pair:Number(!!onlyBlank),
+        blank_target:correctBlank?wrong[0].index:null,
+        local_state:Number(!!box.value.trim() && Number(box.value)<=Number(maximum))}});
 
     if(!valid)continue;
-    const binding={id:box.id,name:box.name,objective_menu:true,question:i+1,ceiling:maximum};
-    const option={key:'f'+index+':o'+(i+1),label:'原生第'+(i+1)+'题判分菜单',purpose:'score',tag:'LI',type:'native-choice',
-      writable:true,max:maximum,value:box.value,binding,platform_choices:['0',maximum],counts_toward_total:true};
+    const binding={id:box.id,name:box.name,objective_menu:true,question:i+1,ceiling:maximum,
+      ...(correctBlank?{blank_position:wrong[0].index,blank_count:blanks.length}:{})};
+    const option={key:'f'+index+':o'+(i+1),label:'原生第'+(i+1)+'题'+(correctBlank?'第'+wrong[0].index+'空判对':'判分菜单'),purpose:'score',tag:'LI',type:'native-choice',
+      writable:true,max:maximum,value:box.value,binding,platform_choices:correctBlank?[maximum]:['0',maximum],counts_toward_total:true};
     if(selection?.key===option.key){
       const same=Object.entries(binding).every(([k,v])=>selection.binding[k]===v);
       if(!same || selection.before!==box.value || !option.platform_choices.includes(selection.value) ||
          Number(selection.before)===Number(selection.value))throw deny();
-      const entry=pairs.find(r=>r.option===(selection.value==='0'?'ZERO':'FULL'));
+      const entry=correctBlank?{target:wrong[0].right,source:wrong[0].right.getAttribute('onclick')}:
+        pairs.find(r=>r.option===(selection.value==='0'?'ZERO':'FULL'));
       if(!entry?.target?.isConnected || entry.target.getAttribute('onclick')!==entry.source)throw deny();
       const untouched=terms.filter(t=>t!==box).map(t=>[t,t.value]);
+      const untouchedSlots=blankBindings.filter(w=>w!==wrong[0]).map(w=>[w.stateField,w.stateField.value,w.scoreField,w.scoreField.value]);
       entry.target.click();
+      if(correctBlank && (wrong[0].stateField.value!=='right' || !wrong[0].stateField.isConnected ||
+         untouchedSlots.some(([node,old,field,score])=>!node.isConnected || !field.isConnected || node.value!==old || field.value!==score)))throw deny();
       if(untouched.some(([el,v])=>!el.isConnected || el.value!==v))throw deny();
       if(box.value.trim()==='' || Number(box.value)!==Number(selection.value) || !box.readOnly || !box.isConnected)throw deny();
       return true;

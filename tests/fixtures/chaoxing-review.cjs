@@ -106,6 +106,52 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
   assert.equal(observed.blanks[1].options[1].semantics.data[0].code,'PINYIN_WRONG');
   assert.equal(await extraPage.evaluate(()=>window.touched),0);
   assert.doesNotMatch(JSON.stringify(observed),/secretChoice|opaqueSecretMarker|9941|三个|1\.3|modifyBlank/);
+  // The provider marks readonly objective receipts in hidden question
+  // cards. Exact paired terms and both native indicators must still agree.
+  const realCard=conditions.replace('class="mark_item"','class="mark_item" hidden')
+    .replace(/&quot;right&quot;/g,'&quot;dui&quot;').replace(/&quot;wrong&quot;/g,'&quot;cuo&quot;')
+    .replace('<li onclick="updateObjectiveScore(9941,6.7,&quot;dui&quot;', '<li class="dui" onclick="updateObjectiveScore(9941,6.7,&quot;dui&quot;')
+    .replace('<li onclick="updateObjectiveScore(9941,6.7,&quot;cuo&quot;', '<li class="cuo" onclick="updateObjectiveScore(9941,6.7,&quot;cuo&quot;')
+    .replace('status==="right"?String(max):"0"','status==="dui"?String(max):status==="cuo"?"0":""');
+  await extraPage.setContent(realCard);
+  const collapsedCard=(await bridge.inspect(extraPage,context,'teacher')).frames[0];
+  const fullChoice=collapsedCard.controls.find(c=>c.binding?.objective_menu);
+  assert.ok(fullChoice,JSON.stringify(collapsedCard.objective_menus));
+  assert.equal(collapsedCard.objective_menus[0].source_limits.physical_root,0);
+  const scoreOnly=(action,requested='6.7')=>({kind:'grade',native_scope:{},expected:[{control_id:action.key,binding:action.binding,before:action.value}],
+    changes:[{control_id:action.key,value:requested}]});
+  await bridge.setFields(extraPage,scoreOnly(fullChoice));
+  assert.equal(await extraPage.locator('#score9941').inputValue(),'6.7');
+  assert.equal(await extraPage.evaluate(()=>window.touched),1);
+  const frame0='<dd><div data-mark="sample"><span>点击修改</span><div><ul>'+
+    '<li class="dui" data="right" onclick="modifyBlank(this)"></li>'+
+    '<li class="cuo" data="wrong" onclick="modifyBlank(this)"></li></ul></div>'+
+    '<input type="hidden" name="blankState" value="right"><input name="scoreF" type="hidden" value="false"></div></dd>';
+  const fillBody=realCard.replace('单选题','填空题').replace('readonly value="0"','readonly value="5.4"')
+    .replace('<div class="mark_answer_score">','<dl><dt>学生答案：</dt>'+frame0.repeat(4)+frame0.replace('value="right"','value="wrong"')+'</dl><div class="mark_answer_score">')
+    .replace(/<ul hidden>.*?<\/ul>/,'')
+    .replace('function updateObjectiveScore(', 'function modifyBlank(node){window.touched++;node.closest("dd").querySelector("input").value=node.getAttribute("data");document.getElementById("score9941").value="6.7";}function updateObjectiveScore(');
+  await extraPage.setContent(fillBody);
+  const fillReceipt=(await bridge.inspect(extraPage,context,'teacher')).frames[0];
+  const fillChoice=fillReceipt.controls.find(c=>c.binding?.objective_menu);
+  assert.ok(fillChoice,JSON.stringify(fillReceipt.objective_menus));
+  assert.equal(fillChoice.binding.blank_position,5);
+  assert.deepEqual(fillChoice.platform_choices,['6.7']);
+  await assert.rejects(bridge.setFields(extraPage,scoreOnly(fillChoice,'0')));
+  assert.equal(await extraPage.evaluate(()=>window.touched),0);
+  await bridge.setFields(extraPage,scoreOnly(fillChoice));
+  assert.deepEqual(await extraPage.locator('dd > div > input:first-of-type').evaluateAll(els=>els.map(el=>el.value)),Array(5).fill('right'));
+  assert.equal(await extraPage.evaluate(()=>window.touched),1);
+  await assert.rejects(bridge.setFields(extraPage,scoreOnly(fillChoice)));
+  const thirdWrong=fillBody.replace('value="wrong"','value="right"').replace('value="right"','value="wrong"');
+  for(const unsafe of [fillBody.replace('value="right"','value="wrong"'),thirdWrong,
+     fillBody.replace('data="right"','data="wrong"'),fillBody.replace('modifyBlank(this)','modifyBlank(this);markAction(1)'),
+     realCard.replace('class="dui"','class="cuo"'),fillBody.replace('6.7分','分值未知'),
+     fillBody.replace('value="false"','value="unknown"').replace('value="wrong"','value="unresolved"')]){
+    await extraPage.setContent(unsafe);
+    await assert.rejects(bridge.setFields(extraPage,scoreOnly(fillChoice)));
+    assert.equal(await extraPage.evaluate(()=>window.touched),0);
+  }
   await extraPage.close();
   const scorePlan={native_scope:{},kind:'grade',expected:[{control_id:menu.key,binding:menu.binding,before:'0'}],
     changes:[{control_id:menu.key,value:'6.7'}]};
