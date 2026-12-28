@@ -1057,12 +1057,47 @@ async function readNativeReview(page,list,args,mode) {
     const response=await tab.goto(row.href,{waitUntil:'domcontentloaded',timeout:12000,referer:list.source.href});
     if (!sent || !received || denied || !response || response.status()!==200 || tab.url()!==row.href ||
         await session(context,tab)!==list.identity) throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Native read could not be confirmed');
-    const facts=await tab.evaluate(({title,course,className,clazzid})=>{
+    // Only compare the three observed scopes locally. Neither a matching
+    // outer filter nor a matching label may substitute for a bound target ID.
+    const scopeValue=(url,name)=>{
+      const all=url.searchParams.getAll(name);
+      return all.length===1 && /^[1-9]\d{0,19}$/.test(all[0]) ? all[0] : null;
+    };
+    const outerClass=scopeValue(new URL(page.url()),'clazzid');
+    const frameClass=scopeValue(list.source,'clazzid'),filterClass=scopeValue(list.source,'selectClassid');
+    const sourceEvidence={single_label:Number(row.classes.length===1),native_bound:Number(row.key[1]!=='0'),
+      outer_positive:Number(!!outerClass),frame_positive:Number(!!frameClass),filter_positive:Number(!!filterClass),
+      outer_frame_equal:Number(!!outerClass && outerClass===frameClass),
+      outer_filter_equal:Number(!!outerClass && outerClass===filterClass),
+      frame_filter_equal:Number(!!frameClass && frameClass===filterClass)};
+    const facts=await tab.evaluate(({title,course,className,clazzid,outerClass,frameClass,filterClass})=>{
       const text=(document.body?.innerText||'').slice(0,80000);
       const lines=text.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
       const shown=el=>el.getClientRects().length && getComputedStyle(el).visibility==='visible';
       const selected=[...document.querySelectorAll('select')].filter(shown)
         .flatMap(s=>[...s.selectedOptions]).filter(option=>option.text.trim()===className);
+      // Never return raw text, control names, option values, student counts or
+      // source markup. Bound the walk and ignore submission tables/answer text.
+      const local=el=>!el.closest('table,textarea,[contenteditable="true"],[hidden],[aria-hidden="true"]');
+      const selects=[...document.querySelectorAll('select')].filter(local);
+      const alternatives=selects.flatMap(s=>[...s.options]).filter(o=>o.text.trim()===className);
+      const labelsOnly=[...document.querySelectorAll('a,li,span,div,button,label,em,strong,p,[role="option"]')]
+        .slice(0,3000).filter(el=>local(el) && !el.children.length && shown(el) && el.innerText?.trim()===className);
+      const positive=o=>/^[1-9]\d{0,19}$/.test(o.value);
+      const structure={selects:selects.length,visible_selects:selects.filter(shown).length,
+        matching_options:alternatives.length,matching_positive_options:alternatives.filter(positive).length,
+        matching_selected_options:alternatives.filter(o=>o.selected).length,
+        option_outer_equal:alternatives.filter(o=>outerClass && o.value===outerClass).length,
+        option_frame_equal:alternatives.filter(o=>frameClass && o.value===frameClass).length,
+        option_filter_equal:alternatives.filter(o=>filterClass && o.value===filterClass).length,
+        exact_lines:lines.filter(s=>s===className).length,
+        grouped_lines:lines.filter(s=>s!==className && s.split(/[,，、]/).some(c=>c.trim()===className)).length,
+        text_leaves:labelsOnly.length,
+        link_ancestors:labelsOnly.filter(el=>el.closest('a[href]')).length,
+        button_ancestors:labelsOnly.filter(el=>el.closest('button,[role="button"]')).length,
+        menu_ancestors:labelsOnly.filter(el=>el.closest('li,[role="option"],[role="tab"],[role="menuitem"]')).length,
+        selected_ancestors:labelsOnly.filter(el=>el.closest('.current,.active,.selected,[aria-selected="true"]')).length,
+        class_markers:labelsOnly.filter(el=>el.closest('[data-clazzid],[data-classid],[data-class-id],[data-clazz-id]')).length};
       const headings=[...document.querySelectorAll('h1,h2,h3,[role="heading"]')].filter(shown).map(el=>el.innerText.trim());
       const reviewLabels=['批阅','待批','待批阅','已批阅','未提交','已提交','作业批阅','学生姓名','学号','班级','提交时间'];
       const labels=reviewLabels.filter(label=>lines.some(line=>line.split(/\s+/).includes(label)));
@@ -1070,9 +1105,9 @@ async function readNativeReview(page,list,args,mode) {
       const matches={course:lines.includes(course),title:lines.includes(title),title_heading:headings.includes(title),
         class:lines.some(s=>s.split(/[,，、]/).some(c=>c.trim()===className)),
         selected_class:selected.length===1,class_scope:clazzid!=='0' && selected.length===1 && selected[0].value===clazzid};
-      return {matches,labels,auth:!!document.querySelector('input[type=password]') || /重新登录|请登录|无权访问|暂无权限|验证码/.test(text),
+      return {matches,labels,structure,auth:!!document.querySelector('input[type=password]') || /重新登录|请登录|无权访问|暂无权限|验证码/.test(text),
         table_rows:rows.length,pending_rows:rows.filter(row=>/(?:^|\s)待批(?:改|阅)?(?:\s|$)/.test(row.innerText)).length};
-    },{title:row.title,course:args.course_name,className:args.class_name,clazzid:row.key[1]});
+    },{title:row.title,course:args.course_name,className:args.class_name,clazzid:row.key[1],outerClass,frameClass,filterClass});
     if (facts.auth || denied || tab.url()!==row.href || !facts.labels.length) {
       throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','No authenticated review evidence was available');
     }
@@ -1088,6 +1123,7 @@ async function readNativeReview(page,list,args,mode) {
     if (row.key[1]==='0') {
       return {review_read_only:true,tab_closed:true,verified:false,session_confirmed:true,
         identity_evidence:{...proof,class_id_bound:false,class_scope:false},
+        class_structure:{source:sourceEvidence,destination:facts.structure},
         table_summary:{visible_rows:null,pending_status_rows:null,scope_verified:false}};
     }
     const verified=proof.course && proof.title && proof.title_heading && proof.selected_class && proof.class && proof.class_scope;
