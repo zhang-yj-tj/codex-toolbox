@@ -9,7 +9,7 @@ import threading
 import time
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
-VERSION = "0.4.94"
+VERSION = "0.4.95"
 KINDS = {"teacher": {"grade", "return"}, "student": {"draft", "submit"}}
 
 
@@ -57,10 +57,14 @@ class Engine:
     def __init__(self, data_dir, browser):
         self.path = Path(data_dir) / "operations.sqlite3"
         self.browser = browser
+        # Browser-generated receipts are process-local. No requested URL or
+        # client-supplied metadata can register a native review page.
+        self._review_tabs = {}
         self.lock = threading.RLock()
         with self.db() as db:
             db.execute("CREATE TABLE IF NOT EXISTS snapshots (id TEXT PRIMARY KEY, role TEXT, body TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS operations (id TEXT PRIMARY KEY, role TEXT, plan TEXT, state TEXT, result TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS native_review_claims (answer_scope TEXT PRIMARY KEY, operation_id TEXT UNIQUE)")
             # A process may have died after the platform accepted a click. Never retry it.
             db.execute("UPDATE operations SET state='unknown' WHERE state='executing'")
 
@@ -73,8 +77,48 @@ class Engine:
         finally:
             connection.close()
 
+    def open_native_review(self, role, args):
+        if role != 'teacher' or args.get('view') != 'review_native_grade':
+            raise ValueError("A pending teacher row is required")
+        page = self.browser.call(role, "browse", args)
+        if (page.get("control_probe") and page.get("tab_closed") is not False and not page.get("page_id")
+                and page.get("submitted") is False and page.get("write_enabled") is False):
+            return page
+        proof = page.pop("source_binding", None)
+        if (not proof or proof.get("selection") != args or proof.get("page_id") != page.get("page_id")
+                or not all(proof.get(key) for key in ("account", "native_evidence", "destination", "document", "material_digest", "answer_scope"))):
+            raise ValueError("Missing pending student row evidence")
+        generation=self.browser.account_generation()
+        if page.get("account_generation")!=generation:
+            raise ValueError("Account changed while opening the native review")
+        self._review_tabs[proof["page_id"]] = {**proof,"account_generation":generation}
+        return {**page,"binding_verified":True,"evidence_source":"NATIVE_PENDING_ROW"}
+
+    def checked_native_review(self, role, evidence):
+        if role != 'teacher' or self._review_tabs.get(evidence.get('page_id')) != evidence or not evidence.get('account'):
+            raise ValueError("Native review tab is no longer registered")
+        if evidence.get('account_generation') != self.browser.account_generation():
+            raise ValueError("Account changed after the roster selection")
+        current = self.browser.call(role,"inspect",{"page_id":evidence["page_id"],"native_scope":evidence})
+        if current.get("account_generation") != evidence["account_generation"] or current.get("session") != evidence["account"] or current.get("page_id") != evidence["page_id"] or digest(current["url"]) != evidence["destination"]:
+            raise ValueError("Native review evidence changed on readback")
+        return current
+
     def snapshot(self, role, args=None):
-        body = self.browser.call(role, "inspect", args or {})
+        if set(args or {}) - {"page_id"}:
+            raise ValueError("Select only an existing teacher or student page")
+        proof = self._review_tabs.get((args or {}).get("page_id"))
+        if proof:
+            body = self.checked_native_review(role,proof)
+        else:
+            body = self.browser.call(role, "inspect", args or {})
+            proof = self._review_tabs.get(body.get("page_id"))
+            if proof:
+                body = self.checked_native_review(role,proof)
+        if body.get("native_receipt_required") and not proof:
+            raise ValueError("Reopen the grade page through the current pending roster row")
+        if proof:
+            body["native_scope"] = proof
         body["captured_at"] = time.time()
         sid = digest({"role": role, "body": body})
         with self.db() as db:
@@ -100,13 +144,22 @@ class Engine:
         if set(context) != required or any(not isinstance(v, str) or not v.strip() for v in context.values()):
             raise ValueError("Supply visible course, assignment and (teacher) student identifiers")
         evidence = " ".join(f["text"] for f in snap["frames"])
-        if any(v not in evidence for v in context.values()):
+        binding=snap.get('native_scope')
+        if binding:
+            if role!='teacher' or args["kind"]!='grade' or context!=binding["source_context"]:
+                raise ValueError("Course, assignment and student must match the native source receipt")
+            live=self.checked_native_review(role,binding)
+            if any(live[k]!=snap[k] for k in ('url','session','fingerprint','page_id')):
+                raise ValueError("The live native page has changed since its snapshot")
+        elif any(v not in evidence for v in context.values()):
             raise ValueError("Context identifiers must be present on the inspected page; do not guess")
         controls = {c["key"]: c for f in snap["frames"] for c in f["controls"]}
         actions = {a["key"]: a for f in snap["frames"] for a in f["actions"]}
         action = actions.get(args["action_id"])
         if not action or action["kind"] != args["kind"]:
             raise ValueError("Choose a matching native action from the current snapshot")
+        if binding and (action.get("native",{}).get("handler")!="markAction" or action.get("native",{}).get("mode")!=1):
+            raise ValueError("Only the original stay-on-answer review action is permitted")
         changes = args.get("changes", [])
         if not isinstance(changes, list) or len(changes) > 200:
             raise ValueError("Invalid changes")
@@ -143,6 +196,10 @@ class Engine:
                               "after": c["value"],"purpose":controls[c["control_id"]]["purpose"],**({"binding":controls[c["control_id"]]["binding"]} if controls[c["control_id"]].get("binding") else {})}
                              for c in sorted(changes, key=lambda c: c["control_id"])],
                 "action": action, "evidence": args.get("rationale", "")[:20000]}
+        if binding:
+            if not review_policy:
+                raise ValueError("A validated platform grading policy is required")
+            plan["native_scope"]=binding
         if review_policy:plan['review_policy']=review_policy
         if snap.get("page_id"):
             plan["page_id"] = snap["page_id"]
@@ -197,10 +254,23 @@ class Engine:
                 if policy['zero_score'] and not zero_ok:raise ValueError('Show the zero-grade preview and obtain explicit zero-grade submission authorization first')
                 policy.update(allow_return=return_ok,allow_zero=zero_ok);execution_plan={**plan,'review_policy':policy}
             # No write occurs until the complete original page and session are checked again.
-            current = self.browser.call(role, "inspect", {"page_id":plan["page_id"]} if plan.get("page_id") else {})
+            if plan.get("native_scope"):
+                current = self.checked_native_review(role,plan["native_scope"])
+            else:
+                current = self.browser.call(role, "inspect", {"page_id":plan["page_id"]} if plan.get("page_id") else {})
             if current["url"] != plan["url"] or current["session"] != plan["session"] or current["fingerprint"] != plan["fingerprint"]:
                 raise ValueError("Stale page/session; inspect and prepare a fresh plan")
             with self.db() as db:
+                if plan.get('native_scope'):
+                    # Persist the per-answer receipt and execution claim in one
+                    # transaction. A changed plan or reopened tab cannot retry
+                    # another operation whose outcome may already be final.
+                    db.execute("INSERT OR IGNORE INTO native_review_claims VALUES (?,?)",
+                               (plan['native_scope']['answer_scope'],op))
+                    owner=db.execute("SELECT operation_id FROM native_review_claims WHERE answer_scope=?",
+                                     (plan['native_scope']['answer_scope'],)).fetchone()
+                    if not owner or owner[0]!=op:
+                        raise ValueError("This submission already has a grading attempt; reconcile the prior operation")
                 claimed = db.execute("UPDATE operations SET state='executing' WHERE id=? AND state='prepared'", (op,)).rowcount
             if claimed != 1:
                 _, state, result = self.get(role, op)
@@ -211,6 +281,8 @@ class Engine:
             except Exception:
                 # Intentionally suppress browser exception text: URLs may contain session tokens.
                 state, result = "unknown", {"verified": False, "reason": "Browser response unavailable; reconcile, never resubmit automatically"}
+            if plan.get('native_scope'):
+                result.setdefault('receipt_state','SUBMITTED_VERIFIED' if state=='completed' else 'UNKNOWN')
             with self.db() as db:
                 db.execute("UPDATE operations SET state=?,result=? WHERE id=?", (state, encode(result), op))
             return {"operation_id": op, "state": state, "result": result, "replayed": False}
@@ -220,7 +292,7 @@ class Engine:
             op = args["operation_id"]
             plan, state, result = self.get(role, op)
             if state in {"unknown", "executing"}:
-                if result and result.get('unexpected_platform_return') is True:
+                if result and (result.get('unexpected_platform_return') is True or result.get('receipt_state')=='SAVED_ONLY'):
                     return {'operation_id':op,'state':state,'result':result}
                 if plan.get("account_generation") != self.browser.account_generation():
                     return {"operation_id":op,"state":state,"result":{
@@ -228,6 +300,8 @@ class Engine:
                 verify_plan={**plan,'native_submit_acknowledged':True} if result and result.get('native_submit_acknowledged') is True else plan
                 result = self.browser.call(role, "verify", verify_plan)
                 if verify_plan.get('native_submit_acknowledged') is True:result={**result,'native_submit_acknowledged':True}
+                if plan.get('native_scope'):
+                    result['receipt_state']='SUBMITTED_VERIFIED' if result.get('verified') is True else 'ACKNOWLEDGED_UNVERIFIED' if result.get('native_submit_acknowledged') else 'UNKNOWN'
                 if result.get("verified") is True:
                     state = "completed"
                     with self.db() as db:

@@ -1740,16 +1740,25 @@ async function checkResponseReplay(context) {
     await context.route(scriptURL,r=>r.fulfill({contentType:'application/javascript',body:
       'function toMarkWork(obj){window.open(obj.getAttribute("data"))}'+
       'function initialRoster(){var xhr=new XMLHttpRequest();xhr.open("GET","'+actual+'");xhr.send()}initialRoster();'}));
-    const activeCalls=[];
+    assert.equal(bridge.providerReceipt({status:1,submitted:false},true,true).savedOnly,true);
+    assert.equal(bridge.providerReceipt({status:1,message:'保存成功'},true,true).accepted,false);
+    assert.equal(bridge.providerReceipt({status:1},false,true).accepted,false);
+    assert.equal(bridge.providerReceipt({status:false},true,true).accepted,false);
+    assert.equal(bridge.providerReceipt({status:true},true,true).accepted,true);
+    const activeCalls=[], sideEffects=[];
+    await context.route('**/fixture/review-write',r=>{sideEffects.push('write');return r.abort();});
+    await context.route('**/danger',r=>{sideEffects.push('unexpected');return r.abort();});
+    const officialJS=host+'/mooc2-ans/work/js/teacherEntry.js';
+    await context.route(officialJS,r=>r.fulfill({contentType:'application/javascript',body:'function markScoreItem(){}function markAction(){throw new Error("Never submit during preflight")}'}));
     await context.route(nativeDestination,r=>{
       activeCalls.push(r.request().method());
       return r.fulfill({headers:{'Content-Security-Policy':"object-src 'none'","Content-Type":"text/html; charset=utf-8"},body:
-        '<input type="hidden" name="courseid" value="121"><input type="hidden" name="clazzid" value="76543219">'+
+        '<script src="'+officialJS+'"></script><input type="hidden" name="courseid" value="121"><input type="hidden" name="clazzid" value="76543219">'+
         '<form id="form1" action="/fixture/review-write"><input type="hidden" id="fullScore" value="20">'+
         '<input type="hidden" id="passingStandard" value="12"><input id="tmpscore" type="text" value="12">'+
         '<div class="mark_item"><div class="mark_name">程序题</div><div class="mark_answer"><div class="student-answer">safe answer'+
         '<script>fetch("/danger",{method:"POST"})</script><img src="/work/delete" onerror="document.body.innerHTML=123"></div></div>'+
-        '<div class="mark_answer_score"><label>题目评分<input id="testScore" name="score" type="text" class="questionScore" max="8" value="0"></label></div></div>'+
+        '<div class="mark_answer_score"><label>题目评分<input id="testScore" name="score" type="text" class="questionScore" onblur="markScoreItem(this,8);" max="8" value="0"></label></div></div>'+
         '<iframe src="/no-frame"></iframe><a onclick="markAction(1)">提交</a></form>'});
     });
     customRows=pairItem('测试甲',4111151,nativeDestination);
@@ -1767,18 +1776,37 @@ async function checkResponseReplay(context) {
     assert.doesNotMatch(await gradePage.locator('body').innerText(),/测试甲|循环作业|研究课程/);
     assert.deepEqual(activeCalls,['GET']);
     await gradePage.close();
-    await context.unroute(nativeDestination);
-    await context.route(nativeDestination,r=>r.fulfill({contentType:'text/html;charset=utf-8',body:
-      '<input type="hidden" name="courseid" value="9999"><input type="hidden" name="clazzid" value="76543219">'+
-      '<div class="mark_item"><h3 class="mark_name">原生测试</h3><div class="mark_answer">'+
-      '<div class="student-answer">不公开内容</div><div class="mark_answer_score"><input type="text" readonly class="questionScore"></div></div></div>'+
-      '<meta http-equiv="refresh" content="0;url=/work/delete">'}));
-    const refusedPage=await navigate(openingArgs);
-    assert.equal(refusedPage.control_probe.closed,1,JSON.stringify(refusedPage));
-    assert.equal(refusedPage.control_probe.shape.score_readonly,1);
-    assert.equal(refusedPage.control_probe.response_verified,1);
-    assert.equal(refusedPage.page_id,undefined);
-    assert.doesNotMatch(JSON.stringify(refusedPage),/不公开内容|https?:|workanswerid|测试甲|work\/delete/);
+    const submission=await navigate({...openingArgs,view:'review_native_grade'});
+    assert.equal(submission.official_action_count,1,JSON.stringify(submission.control_probe));
+    const officialTab=await readers.selectById(context.pages(),submission.page_id);
+    assert.equal(submission.prepared,false);
+    assert.equal(submission.submitted,false);
+    assert.equal(await officialTab.evaluate(()=>typeof window.markAction),'function');
+    assert.equal(await bridge.assertNativeReview(officialTab,context,submission.source_binding),true);
+    assert.equal((await bridge.inspect(officialTab,context,'teacher')).native_receipt_required,true);
+    assert.deepEqual(activeCalls,['GET','GET']);
+    await assert.rejects(bridge.assertNativeReview(officialTab,context,{...submission.source_binding,account:'wrong'}));
+    customRows=pairItem('测试乙',4111151,nativeDestination);
+    await assert.rejects(bridge.assertNativeReview(officialTab,context,submission.source_binding));
+    customRows=pairItem('测试甲',4111151,nativeDestination);
+    const reading=await bridge.inspect(officialTab,context,'teacher');
+    const gradeAction=reading.frames[0].actions.find(a=>a.native?.mode===1);
+    const pointField=reading.frames[0].controls.find(c=>c.binding.id==='testScore');
+    const sample={kind:'grade',native_scope:submission.source_binding,native_submit_acknowledged:true,
+      context:submission.source_binding.source_context,session:reading.session,action:gradeAction,url:reading.url,
+      review_policy:{final_score:'12'},expected:[{control_id:pointField.key,binding:pointField.binding,purpose:'score',after:'0'}]};
+    const checked=await bridge.verify(officialTab,context,'teacher',sample);
+    assert.equal(checked.verified,true,JSON.stringify(checked));
+    const saved=await bridge.verify(officialTab,context,'teacher',{...sample,native_submit_acknowledged:false});
+    assert.equal(saved.verified,false);
+    assert.deepEqual(sideEffects,[]);
+    assert.equal((await officialTab.locator('form').count()),1);
+    await officialTab.evaluate(()=>document.querySelector('.student-answer').textContent='changed');
+    await assert.rejects(bridge.assertNativeReview(officialTab,context,submission.source_binding));
+    await officialTab.close();
+    await context.unroute('**/fixture/review-write');
+    await context.unroute('**/danger');
+    await context.unroute(officialJS);
     await context.unroute(nativeDestination);
     await context.unroute(boundAnswer);
     customRows='';
@@ -1838,7 +1866,7 @@ async function checkResponseReplay(context) {
     await context.unroute(pagerURL);
     await teacherFrame.evaluate(()=>document.querySelector('span.banji_select_name_text').textContent='Python 2班');
     await assert.rejects(navigate(liveArgs),e=>bridge.failure(e).selection_stage==='HEADER_LABEL');
-    assert.deepEqual(directHits,Array(63).fill('GET'));
+    assert.deepEqual(directHits,Array(65).fill('GET'));
     // The official selector sends a six-field document GET and drops the
     // shell class, page, perspective and search parameters on this template.
     const compactSrc=listUrl+'&clazzid=99&status=0&v=2&size=12&search=&recycle=0';
@@ -1878,7 +1906,7 @@ async function checkResponseReplay(context) {
     const compactRoster=await navigate(compactArgs);
     assert.deepEqual(compactRoster.roster.visible_pending.map(item=>item.display_name),['sample']);
     assert.deepEqual(compactHits,['GET']);
-    assert.deepEqual(directHits,Array(64).fill('GET'));
+    assert.deepEqual(directHits,Array(66).fill('GET'));
     await teacherFrame.evaluate(()=>document.querySelector('#perspectiveType').value='53');
     assert.deepEqual((await bridge.inspect(page,context,'teacher')).frames[1].assignment_list.read_only_rows,[]);
     await context.unroute(compactScope);

@@ -66,3 +66,5 @@ execute_plan 的 completed 表示重新访问原页面后的读回验证通过�
 `review_roster_readonly` 可传已声明范围内的 `roster_page` 翻名单，并传同页返回的 `read_only_row` 只读选择学生；页码、学生和原生绑定不符时停止。结果不是评分句柄。
 
 `review_native_answer` 仅以当前名单指定行只读检查原站评分控件，脚本和提交受禁；不能用其页面评分或提交。
+
+`review_native_grade` 仅按绑定名单行打开真实评分页。必须 inspect 页面，核对题目、学生及材料完整后 prepare_plan，再按已授权范围执行；回执未知先 operation_status，不得重复提交。

@@ -7,7 +7,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VERSION = "0.4.96"
+VERSION = "0.4.97"
 VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 
 
@@ -81,7 +81,9 @@ def call(home, role, operation, arguments):
         raise ValueError("Update and restart chaoxing-browser for isolated read-only review evidence")
     if operation == "browse" and arguments.get("view") == "assignment_class_filter" and health.get("native_assignment_class_filter") is not True:
         raise ValueError("Update and restart chaoxing-browser for the bound native teacher class filter")
-    if operation == "browse" and arguments.get("view") in ("review_roster_readonly","review_native_answer") and health.get("native_review_roster_readonly") is not True:
+    if operation=='browse' and arguments.get('view')=='review_native_grade' and health.get('native_review_grade') is not True:
+        raise ValueError("Update and restart chaoxing-browser for provider-bound teacher grading")
+    if operation == "browse" and arguments.get("view") in ("review_roster_readonly","review_native_answer","review_native_grade") and health.get("native_review_roster_readonly") is not True:
         raise ValueError("Update and restart chaoxing-browser for native review rosters")
     if operation == "browse" and arguments.get("view") == "review_class_option_readonly" and health.get("native_review_class_option_readonly") is not True:
         raise ValueError("Update and restart chaoxing-browser for the isolated class option")
@@ -126,12 +128,12 @@ def tools(role):
         tool("browse","Open a recognized read-page URL or click a native course section. Returns chapters, homework, links and material text.",
              {"page_id":STRING,"url":STRING,
               "new_page":{"type":"boolean","enum":[True],"description":"Background only. Pass only new_page=true and an observed /course/isNewCourse URL, the complete native teacher /mooc2-ans/mycourse/tch URL or the teacher i-host /base?t=course&folder=0 portal. Recheck course and class before reusing the returned page_id."},
-              "view":{"type":"string","enum":["chapters","assignments"] + (["taught_courses","classes","submissions","assignment_page","assignment_class_filter","review_readonly","review_dynamic_readonly","review_class_readonly","review_class_option_readonly","review_roster_readonly","review_native_answer"] if role == "teacher" else [])},
+              "view":{"type":"string","enum":["chapters","assignments"] + (["taught_courses","classes","submissions","assignment_page","assignment_class_filter","review_readonly","review_dynamic_readonly","review_class_readonly","review_class_option_readonly","review_roster_readonly","review_native_answer","review_native_grade"] if role == "teacher" else [])},
               **({"assignment_list_id":{"type":"string","description":"Use assignment_list.list_id and page_id from the same teacher list read. Omit url."},
                   "page_number":{"type":"integer","minimum":1,"maximum":10000,"description":"assignment_page only. Choose a number in available_pages."},
-                  "assignment_id":{"type":"string","description":"For submissions select from rows. For assignment_class_filter, review_readonly, review_dynamic_readonly, review_class_readonly, review_class_option_readonly , review_roster_readonly or review_native_answer use only read_only_rows, with exact assignment_title, class_name and course_name; returns no grading snapshot."},
-                  "roster_page":{"type":"integer","minimum":1,"maximum":1000,"description":"review_roster_readonly or review_native_answer. Select within pagination.declared.pages, default 1. Recheck the native page declaration and returned rows."},
-                  "read_only_row":{"type":"string","pattern":"^[a-f0-9]{64}$","description":"review_roster_readonly or review_native_answer. Select the exact visible_pending read_only_row observed on this same assignment, class and account. Stale, unavailable and completed rows are refused."},
+                  "assignment_id":{"type":"string","description":"For submissions select from rows. For assignment_class_filter, review_readonly, review_dynamic_readonly, review_class_readonly, review_class_option_readonly , review_roster_readonly, review_native_answer or review_native_grade use only read_only_rows, with exact assignment_title, class_name and course_name; review_native_grade requires the pending row plus a fresh inspect, prepare and execute before any write."},
+                  "roster_page":{"type":"integer","minimum":1,"maximum":1000,"description":"review_roster_readonly, review_native_answer or review_native_grade. Select within pagination.declared.pages, default 1. Recheck the native page declaration and returned rows."},
+                  "read_only_row":{"type":"string","pattern":"^[a-f0-9]{64}$","description":"review_roster_readonly, review_native_answer or review_native_grade. Select the exact visible_pending read_only_row observed on this same assignment, class and account. Stale, unavailable and completed rows are refused."},
                   "course_name":STRING,"assignment_title":STRING,"class_name":STRING} if role == "teacher" else {})}),
         tool("inspect_page","Read a selected/current role page with text, media/resource IDs and a bound snapshot_id. Use page_id from list_pages when multiple tabs exist.",{"page_id":STRING},readonly=True),
         tool("screenshot","Capture selected/current page without waiting indefinitely for fonts. Returns rendering diagnostics with the image.",{"page_id":STRING},readonly=True),

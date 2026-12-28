@@ -790,7 +790,7 @@ class Browser:
         result = self._bridge(request)
         if isinstance(result,dict):
             result["account_generation"] = generation
-            if operation in {"inspect","browse","verify"} and not (operation=="browse" and args.get("view") in ("review_readonly","review_dynamic_readonly","review_class_readonly","review_class_option_readonly","review_roster_readonly","review_native_answer")):
+            if operation in {"inspect","browse","verify"} and not (operation=="browse" and args.get("view") in ("review_readonly","review_dynamic_readonly","review_class_readonly","review_class_option_readonly","review_roster_readonly","review_native_answer","review_native_grade")):
                 try:
                     self._checkpoint(generation,request["endpoint"],result.get("page_id"))
                     result["session_checkpoint_saved"] = True
@@ -863,8 +863,8 @@ class Browser:
                                                           "HEADER_LABEL","FILTER","SOURCE","ACCOUNT","SHELL_SCOPE","FRAME_SCOPE")):
                 raise ValueError(code + ": stage=" + result["selection_stage"])
             if (code == "ASSIGNMENT_TARGET_MISMATCH" and request.get("role") == "teacher"
-                    and request.get("operation") == "browse" and request.get("args",{}).get("view") in ("review_dynamic_readonly","review_class_readonly","review_class_option_readonly","review_roster_readonly","review_native_answer")):
-                detail = review_probe_summary(result.get("review_probe"),option=request["args"]["view"] in ("review_class_option_readonly","review_roster_readonly","review_native_answer"))
+                    and request.get("operation") == "browse" and request.get("args",{}).get("view") in ("review_dynamic_readonly","review_class_readonly","review_class_option_readonly","review_roster_readonly","review_native_answer","review_native_grade")):
+                detail = review_probe_summary(result.get("review_probe"),option=request["args"]["view"] in ("review_class_option_readonly","review_roster_readonly","review_native_answer","review_native_grade"))
                 if detail:
                     raise ValueError(code + ": " + detail)
             if code == "COURSE_REDIRECT_REFUSED":

@@ -152,11 +152,11 @@
     },
     {
       "id": "chaoxing-toolbox",
-      "version": "0.4.96",
+      "version": "0.4.97",
       "title": "超星融合工具箱（实验版）",
       "description": "教师/学生共享账号；仅必要认证前台，完成后服务自动无头；课程作业批阅、草稿和确认后提交，手动退出换号。",
       "path": "plugins/chaoxing-toolbox",
-      "sha256": "4da63cdda9d859bef8c3c1dc6e40c7be0d596c1d930e2b3a0dd1672a745846ce",
+      "sha256": "65c4c6b0841e84d9f7777cbed65fb8c573685494c9507aaee892b4486b97ee7d",
       "platforms": [
         "windows",
         "linux",
@@ -308,7 +308,7 @@
     },
     {
       "id": "chaoxing-browser",
-      "version": "0.4.94",
+      "version": "0.4.95",
       "description": "超星共享账号桥接；默认无头，明确交互认证才提供可见入口，普通读取与恢复不弹窗；Python3.11、Node20、Chrome/Edge。",
       "runner": "python-http",
       "entrypoint": "main.py",
@@ -316,7 +316,7 @@
         "type": "bundled",
         "path": "services/chaoxing-browser"
       },
-      "sha256": "b2161842923a5447c30c36f46dacae7255ebf8a33f12e8267751c9d8fcb12ab2",
+      "sha256": "92bb7c63f172ee8c6c158e730478acbc8199a03b8cf848694318fe6e663ba2f4",
       "depends_on": [],
       "platforms": [
         "windows",

@@ -22,6 +22,44 @@ def prepare(engine,score='50',**scope):
  return engine.prepare('teacher',{'snapshot_id':snapshot['snapshot_id'],'kind':'grade','action_id':'f0:a0','context':{'course':'Course','assignment':'Assignment','student':'Student'},'changes':[{'control_id':'f0:c0','value':score}],'max_score':100,**scope})
 
 class ReviewTests(unittest.TestCase):
+ def test_native_receipt_rechecks_source_and_claims_the_answer_once(self):
+  class BoundBrowser(ReviewBrowser):
+   def call(self,role,operation,args):
+    if operation=='browse':
+     return {'page_id':'native','account_generation':'fixture-generation','source_binding':{'selection':args,'page_id':'native','account':'fixture-session',
+      'answer_scope':'one-answer','native_evidence':'row','document':'document','material_digest':'material',
+      'destination':core.digest(self.snapshot['url']),'source_context':{'course':'Course','assignment':'Assignment','student':'Student'}}}
+    if operation=='inspect' and args.get('native_scope') and self.changed:raise ValueError('roster changed')
+    return super().call(role,operation,args)
+  with tempfile.TemporaryDirectory() as directory:
+   browser=BoundBrowser();browser.changed=False
+   browser.snapshot.update(page_id='native',native_receipt_required=True)
+   browser.snapshot['frames'][0]['text']='Platform submission form'
+   engine=core.Engine(directory,browser)
+   with self.assertRaises(ValueError):engine.snapshot('teacher',{'page_id':'native','native_scope':{}})
+   with self.assertRaises(ValueError):engine.snapshot('teacher')
+   selection={'view':'review_native_grade','read_only_row':'fixture'}
+   with self.assertRaises(ValueError):engine.open_native_review('student',selection)
+   engine.open_native_review('teacher',selection)
+   snap=engine.snapshot('teacher',{'page_id':'native'})
+   args={'snapshot_id':snap['snapshot_id'],'kind':'grade','action_id':'f0:a0','context':{'course':'Course','assignment':'Assignment','student':'Student'},
+         'changes':[{'control_id':'f0:c0','value':'81'}],'max_score':100}
+   with self.assertRaises(ValueError):engine.prepare('teacher',{**args,'context':{**args['context'],'student':'Other'}})
+   first=engine.prepare('teacher',args)
+   args['changes'][0]['value']='82'
+   other=engine.prepare('teacher',args)
+   browser.changed=True
+   with self.assertRaisesRegex(ValueError,'roster changed'):engine.execute('teacher',{'operation_id':first['operation_id']})
+   self.assertEqual(browser.writes,0)
+   browser.changed=False
+   completed=engine.execute('teacher',{'operation_id':first['operation_id']})
+   self.assertEqual(completed['state'],'completed')
+   self.assertEqual(completed['result']['receipt_state'],'SUBMITTED_VERIFIED')
+   self.assertTrue(engine.execute('teacher',{'operation_id':first['operation_id']})['replayed'])
+   with self.assertRaisesRegex(ValueError,'already has a grading attempt'):engine.execute('teacher',{'operation_id':other['operation_id']})
+   self.assertEqual(browser.writes,1)
+   restarted=core.Engine(directory,browser)
+   with self.assertRaisesRegex(ValueError,'Reopen'):restarted.snapshot('teacher',{'page_id':'native'})
  def test_unexpected_platform_return_cannot_be_reconciled_as_authorized_success(self):
   with tempfile.TemporaryDirectory() as directory:
    browser=ReviewBrowser();engine=core.Engine(directory,browser);plan=prepare(engine,'80')

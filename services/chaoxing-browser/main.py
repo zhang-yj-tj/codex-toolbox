@@ -99,7 +99,7 @@ def main(argv=None):
                                  "official_site_families":["chaoxing.com","xuexitong.com"],
                                  "student_list_navigation":True,"teacher_course_navigation":True,"teacher_assignment_navigation":True,
                                  "independent_course_page":True,"native_teacher_course_page":True,"independent_teacher_portal":True,
-                                 "native_review_readonly":True,"native_review_dynamic_readonly":True,"native_review_class_readonly":True,"native_review_class_option_readonly":True,"native_review_roster_readonly":True,"native_assignment_class_filter":True})
+                                 "native_review_readonly":True,"native_review_dynamic_readonly":True,"native_review_class_readonly":True,"native_review_class_option_readonly":True,"native_review_roster_readonly":True,"native_review_grade":True,"native_assignment_class_filter":True})
 
         def do_POST(self):
             if not self.authorized():
@@ -132,6 +132,8 @@ def main(argv=None):
                         result = engine.snapshot(role,arguments)
                     elif operation in {"prepare", "execute", "reconcile"}:
                         result = getattr(engine, operation)(role, arguments)
+                    elif operation=="browse" and arguments.get("view")=="review_native_grade":
+                        result = engine.open_native_review(role,arguments)
                     elif operation in {"browse", "screenshot", "list_pages", "read_resource"}:
                         result = engine.browser.call(role, operation, arguments)
                     else:
