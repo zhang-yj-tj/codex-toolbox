@@ -1,4 +1,5 @@
 """LHomeDesk remote debugging integration."""
 
-VERSION = '0.1.16'
+VERSION = '0.1.17'
+SSH_INPUT_LIMIT = 32 * 1024
 __version__ = VERSION

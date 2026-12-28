@@ -528,6 +528,16 @@ class EngineTests(unittest.TestCase):
             self.call('send_ssh', {'session': ssh, 'text': '命令\r', 'request_id': 'once'})
         self.assertEqual(self.worker.operations('write'), [{'session': ssh, 'text': '命令\r', 'request_id': 'once'}])
 
+    def test_ssh_input_validates_actual_utf8_size_before_dispatch(self):
+        session = self.connect()
+        text = ('测试🙂"\\' * 36) + '\r'
+        args = {'session': session, 'text': text, 'request_id': 'quoted'}
+        self.call('send_ssh', args)
+        for invalid, code in (('测' * 11000, 'INPUT_TOO_LARGE'), ('\ud800', 'INVALID_INPUT_UTF8')):
+            with self.assertRaisesRegex(entry.DebugError, code):
+                self.call('send_ssh', {**args, 'text': invalid})
+        self.assertEqual(self.worker.operations('write'), [args])
+
     def test_inactivity_closes_only_expired_owned_connections(self):
         first = self.connect(mode='watch')
         alive = self.connect(thread=OTHER, target='987654321')

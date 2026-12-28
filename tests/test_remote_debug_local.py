@@ -1,9 +1,11 @@
 """Offline tests for the operator-confirmed local entry."""
+import io
 import json
 import os
 from pathlib import Path
 import sys
 import threading
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -36,6 +38,44 @@ class LocalSessionTests(unittest.TestCase):
         for rows in [[], [device, dict(device, target='987654321')], [dict(device, target='abc')]]:
             with self.assertRaisesRegex(RuntimeError, 'TARGET_NOT_UNIQUE'):
                 local.choose_device(rows, '示例')
+
+    def test_local_stdio_accepts_long_escaped_input_and_distinguishes_invalid_json(self):
+        calls = []
+
+        def dispatch(params, approval, local_thread):
+            calls.append(params)
+            if params['name'] == 'list_devices':
+                return {'devices': [{'name': 'fixture', 'target': '123456789'}]}
+            if params['name'] == 'connect':
+                return {'state': 'connected', 'session': 'own'}
+            if params['name'] == 'send_ssh':
+                return {'state': 'acknowledged'}
+            if params['name'] == 'disconnect':
+                return {'state': 'closed'}
+            return {}
+
+        def send(text, key):
+            return (json.dumps({'name': 'send_ssh', 'text': text, 'request_id': key}) + '\n').encode('utf-8')
+
+        short = ('测试🙂"\\' * 36) + '\r'
+        escaped = '\0' * local.SSH_INPUT_LIMIT
+        raw = (b'{"name":"send_ssh","text":"\xff","request_id":"invalid"}\n'
+               + send(short, 'quoted') + send(escaped, 'escaped') + b'{"name":"disconnect"}\n')
+        stopped = threading.Event()
+        engine = SimpleNamespace(dispatch=dispatch, stopped=stopped, close=stopped.set)
+        with patch.object(local, 'verify_host', return_value=('fixture-chat', 123)), \
+                patch.object(local, 'process_alive', return_value=True), patch.object(local, 'emit') as emit, \
+                patch.object(local.sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(raw))):
+            local.run_local(lambda home: engine, None, 'fixture', 'stable-request', str)
+        self.assertEqual([call['arguments']['text'] for call in calls if call['name'] == 'send_ssh'],
+                         [short, escaped])
+        self.assertEqual([row.args[0] for row in emit.call_args_list], [
+            {'event': 'connection', 'state': 'connected'},
+            {'error': 'INVALID_REQUEST_JSON', 'dispatched': False},
+            {'state': 'acknowledged'},
+            {'state': 'acknowledged'},
+            {'state': 'closed'},
+        ])
 
     def test_upload_waits_before_dispatch_and_disconnects_after_unknown_ack(self):
         class FixtureEngine:

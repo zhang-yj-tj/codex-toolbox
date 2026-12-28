@@ -25,7 +25,7 @@ description: Debug a user-selected LHomeDesk device via SSH or read-only screen 
 
 在当前聊天的 Codex PowerShell 直接运行已登记版本的 `python -B -u <插件根>/main.py --local-session <精确设备名或九位编号> --request-id <唯一请求号>`，保持同一标准输入通道。此入口仅支持 SSH，重新核验签名宿主、聊天事件和设备目录，使用与 MCP 相同的聊天授权。无需打开窗口或安装桌面组件。
 
-收到 `connection` 且状态为 `connected` 后，使用同一进程的逐行 UTF-8 JSON。例 `{"name":"read_ssh","offset":0,"limit":4096}`、`{"name":"send_ssh","text":"hostname\r","request_id":"unique-01"}`、`{"name":"connection_status"}` 和 `{"name":"disconnect"}`。不传 session、聊天标识、授权值、凭据。终端输出按 next_offset 读取。先确认回执再操作，不重新发起结果未知的写入。结束读回 closed。意外退出时先核对是否已有活动连接，再从同一聊天用新请求号重连。不要接管旧会话或重放回执未知的写入。
+收到 `connection` 且状态为 `connected` 后，使用同一进程的逐行 UTF-8 JSON。例 `{"name":"read_ssh","offset":0,"limit":4096}`、`{"name":"send_ssh","text":"hostname\r","request_id":"unique-01"}`、`{"name":"connection_status"}` 和 `{"name":"disconnect"}`。用 JSON 序列化器编码整行，不传 session、聊天标识、授权值或凭据。单次终端输入上限为 32 KiB（UTF-8 字节）。`INVALID_REQUEST_JSON` 且 `dispatched=false` 表示请求在本地解析时已拒绝。终端输出按 next_offset 读取。先确认回执再操作，不重新发起结果未知的写入。结束读回 closed。意外退出时先核对是否已有活动连接，再从同一聊天用新请求号重连。不要接管旧会话或重放回执未知的写入。
 
 SSH 图形通道需要主控和被控 LHomeDesk 均支持 2.4.69 协议。已在本聊天获准的 SSH 连接、且当前任务确需操作目标桌面时，可调用 `capture_ssh_screen` 获取 JPEG、图片尺寸和 `frame_id`；本地入口发送 `{"name":"capture_ssh_screen"}`。使用图片像素坐标调用 `click_ssh_screen`，例如 `{"name":"click_ssh_screen","frame_id":"<截图返回的标识>","x":10,"y":20,"request_id":"唯一请求号"}`。每张截图只允许一次点击；显示范围发生变化时服务端拒绝旧截图，随后重新截图。点击按请求号去重，`unknown` 可能已生效，先核对状态和画面，不盲目重发或换通道。会话内按用户指令执行，不读取或控制无关窗口。
 

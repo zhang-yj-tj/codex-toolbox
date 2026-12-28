@@ -11,7 +11,7 @@ import sys
 import threading
 import uuid
 
-from remotedebug import VERSION
+from remotedebug import SSH_INPUT_LIMIT, VERSION
 from remotedebug.activation import ActivationManager, Bridge, activation_settings
 from remotedebug.approval import ApprovalError, ApprovalManager, thread_id_from_metadata
 from remotedebug.chat_approval import verify_instruction
@@ -297,7 +297,15 @@ class Engine:
             if row['mode'] != 'ssh':
                 raise DebugError('SSH_CONNECTION_REQUIRED')
             text, request = args['text'], args['request_id']
-            if not isinstance(text, str) or not 0 < len(text.encode('utf-8')) <= 32768 or not isinstance(request, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', request):
+            if not isinstance(text, str) or not isinstance(request, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', request):
+                raise DebugError('INVALID_ARGUMENTS')
+            try:
+                size = len(text.encode('utf-8'))
+            except UnicodeEncodeError:
+                raise DebugError('INVALID_INPUT_UTF8') from None
+            if size > SSH_INPUT_LIMIT:
+                raise DebugError('INPUT_TOO_LARGE')
+            if not size:
                 raise DebugError('INVALID_ARGUMENTS')
             return self.worker.call('write', {'session': ident, 'text': text, 'request_id': request}, timeout=12)
         if name == 'read_ssh':

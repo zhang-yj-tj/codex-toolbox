@@ -333,6 +333,19 @@ class WorkerFixture(unittest.TestCase):
         self.assertTrue(response['ok'], response)
         return response['result']
 
+    def test_ssh_accepts_quoted_multibyte_command_and_reads_by_offset(self):
+        session = 'quoted-command'
+        self.addCleanup(self.rpc, 'close', session=session)
+        self.assertEqual(self.result('connect', session=session, target='233333333', mode='ssh')['state'], 'connected')
+        start = len('你好 233333333\r\n'.encode('utf-8'))
+        text = ('测试🙂"\\' * 36) + '\r'
+        sent = self.result('write', session=session, text=text, request_id='quoted')
+        self.assertEqual(sent['state'], 'acknowledged')
+        self.assertEqual(sent['bytes'], len(text.encode('utf-8')))
+        result = self.result('read', session=session, offset=start)
+        self.assertEqual(result['text'], '回显:' + text)
+        self.assertEqual(result['next_offset'], start + len(result['text'].encode('utf-8')))
+
     def test_directory_ssh_unicode_isolation_ack_and_close(self):
         entries = self.result('devices')['devices']
         self.assertEqual(entries, [{'target':'222222222','name':'测试设备','active':False},

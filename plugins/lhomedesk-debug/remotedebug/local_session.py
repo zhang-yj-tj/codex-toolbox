@@ -7,8 +7,12 @@ import subprocess
 import sys
 import threading
 
+from . import SSH_INPUT_LIMIT
 from .activity import ActivityReader
 from .owned import process_alive
+
+# Allow the same worst-case JSON escaping as the native SSH controller.
+LOCAL_LINE_LIMIT = 6 * SSH_INPUT_LIMIT + 1024
 
 HOST_CHECK = r"""
 $ErrorActionPreference='Stop'
@@ -54,7 +58,10 @@ def choose_device(devices, selection):
 
 
 def parse_action(raw, session):
-    obj = json.loads(raw)
+    try:
+        obj = json.loads(raw.decode('utf-8') if isinstance(raw, bytes) else raw)
+    except (ValueError, RecursionError):
+        raise ValueError('INVALID_REQUEST_JSON') from None
     if not isinstance(obj, dict) or not isinstance(obj.get('name'), str):
         raise ValueError('INVALID_ARGUMENTS')
     name = obj.pop('name')
@@ -102,11 +109,19 @@ def run_local(engine_type, home, selection, request_id, error_code, upload_file=
                 emit({'event': 'disconnect', 'state': result['state']})
             return
         while True:
-            raw = sys.stdin.buffer.readline(131073)
-            if not raw or len(raw) > 131072 or not raw.endswith(b'\n'):
+            raw = sys.stdin.buffer.readline(LOCAL_LINE_LIMIT + 1)
+            if not raw:
+                break
+            if len(raw) > LOCAL_LINE_LIMIT or not raw.endswith(b'\n'):
+                emit({'error': 'REQUEST_TOO_LARGE' if len(raw) > LOCAL_LINE_LIMIT else 'INCOMPLETE_REQUEST',
+                      'dispatched': False})
                 break
             try:
                 params = parse_action(raw, session)
+            except ValueError as exc:
+                emit({'error': error_code(exc), 'dispatched': False})
+                continue
+            try:
                 result = call(params)
                 emit({k: v for k, v in result.items() if k not in ('target', 'session')})
                 if params['name'] == 'disconnect' or result.get('state') in ('closed', 'failed'):
