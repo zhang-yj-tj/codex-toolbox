@@ -1841,6 +1841,8 @@ async function checkResponseReplay(context) {
     const localOnly=await bridge.verify(officialTab,context,'teacher',probePlan);
     assert.equal(localOnly.verified,false);
     assert.equal(localOnly.receipt_probe.stage,'ACK_MISSING');
+    assert.equal(localOnly.receipt_probe.live_document,'BOUND');
+    assert.equal(localOnly.receipt_probe.live_identity,true);
     assert.equal(localOnly.receipt_probe.local[0].matched,true);
     assert.equal(localOnly.readback[0].from,'TOTAL_TERM');
     assert.equal(localOnly.readback[0].matched,false);
@@ -1856,6 +1858,13 @@ async function checkResponseReplay(context) {
     assert.equal((await officialTab.locator('form').count()),1);
     await officialTab.evaluate(()=>document.querySelector('.student-answer').textContent='changed');
     await assert.rejects(bridge.assertNativeReview(officialTab,context,submission.source_binding));
+    const shifted=await bridge.verify(officialTab,context,'teacher',probePlan);
+    assert.equal(shifted.receipt_probe.live_document,'MATERIAL_CHANGED');
+    assert.equal(shifted.receipt_probe.same_url,true);
+    assert.deepEqual(shifted.receipt_probe.local,[]);
+    assert.equal(shifted.verified,false);
+    assert.equal(shifted.receipt_probe.stage,'ACK_MISSING');
+    assert.deepEqual(sideEffects,[]);
     await officialTab.close();
     injectDuplicate=true;
     const tainted=await navigate({...openingArgs,view:'review_native_grade'});

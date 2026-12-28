@@ -49,6 +49,32 @@ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42
   unsafe=true;await assert.rejects(readers.readResource(preview,'teacher',attachment.resource_id,fetchFixture),e=>e.code==='RESOURCE_ORIGIN_UNSUPPORTED');unsafe=false;
   tooLarge=true;await assert.rejects(readers.readResource(preview,'teacher',attachment.resource_id,fetchFixture),e=>e.code==='RESOURCE_TOO_LARGE');tooLarge=false;assert.equal(downloads,1);
   assert.throws(()=>readers.cdnURL('http://127.0.0.1/file'),e=>e.code==='RESOURCE_ORIGIN_UNSUPPORTED');
+  // d0 only, HTTPS and the native static raster shape. Both the snapshot
+  // and its later read must be scoped to this teacher and unguessable ID.
+  const disk='https://d0.cldisk.com/star4/'+'da12'.repeat(8)+'/response_12.png';
+  const invalidDisk=[disk+'?token=private',disk+'#ref',disk.replace('https:','http:'),disk.replace('d0.','d1.'),
+    disk.replace('d0.','untrusted.'),disk.replace('.com/','.com.example.org/'),disk.replace('.com/','.com:8443/'),
+    disk.replace('star4','star5'),disk.replace('response_12.png','save.png'),disk.replace('response_12.png','file.py'),
+    disk.replace('response_12.png','nested/a.png'),disk.replace('da12'.repeat(8),'short'),disk.replace('d0.','demo@d0.')];
+  const diskProof=await readers.answerSnapshot(context,preview.url(),await readers.pageSession(preview),'e'.repeat(64),
+    [disk,...invalidDisk].map(source=>({kind:'image',number:1,part:'response',source})).concat([{kind:'file',number:1,part:'response',source:disk}]));
+  assert.equal(diskProof.resources.length,1);
+  assert.equal(diskProof.unavailable,invalidDisk.length+1);
+  assert.ok(diskProof.unavailable_shapes.some(s=>s.provider==='CLOUD_DISK'));
+  assert.ok(diskProof.unavailable_shapes.some(s=>s.provider==='CLOUD_DISK_DOWNLOAD'));
+  assert.doesNotMatch(JSON.stringify(diskProof),/private|da12|https?:|demo@|response_12/);
+  const diskPage=await readers.selectById(context.pages(),diskProof.page_id);
+  const diskPng=Buffer.from(await preview.evaluate(()=>{
+   const c=document.createElement('canvas');c.width=1;c.height=1;return c.toDataURL().split(',')[1];
+  }),'base64');
+  let diskGets=0;
+  const diskImage=await readers.readResource(diskPage,'teacher',diskProof.resources[0].resource_id,async(url,limit,redirects)=>{
+   assert.equal(url,disk);assert.equal(redirects,0);assert.equal(limit,4*1024*1024);diskGets++;
+   return {bytes:diskPng,mime:'image/png'};
+  });
+  assert.equal(diskGets,1);assert.equal(diskImage.width,1);assert.equal(diskImage.height,1);
+  assert.deepEqual(Buffer.from(diskImage.data,'base64'),diskPng);
+  await diskPage.close();
   const count=seen.length;await assert.rejects(readers.readResource(preview,'teacher','https://outside.invalid/file'),e=>e.code==='RESOURCE_NOT_FOUND');assert.equal(seen.length,count);
   assert.equal(bridge.readURL('https://mooc1.chaoxing.com/mooc2-ans/work/library/delete'),false);
   assert.equal(bridge.readURL('https://mooc1.chaoxing.com/mooc2-ans/work/library/view-work-evil'),false);

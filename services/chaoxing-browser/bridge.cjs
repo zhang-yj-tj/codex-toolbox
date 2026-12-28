@@ -6085,11 +6085,22 @@ async function verify(page, context, role, plan) {
     phase='LIVE_READ';
     // This is only local evidence of where a prior attempt stopped. Never
     // infer a successful submission, or permission to retry, from it.
-    if(hash(page.url())===scope.destination && await nativeReviewStamp(page)===scope.document){
-      const local=await inspect(page,context,role);
-      if(local.session===scope.account && local.url===plan.url){
-        data.local=reviewReceiptFields(local,plan);
-        data.local_total=Number(local.frames[0]?.review_limits?.total_score)===Number(plan.review_policy?.final_score);
+    data.live_document='URL_CHANGED';
+    const guardedUrl=new URL(page.url()),referenceUrl=new URL(plan.url);
+    data.same_path=guardedUrl.origin===referenceUrl.origin && guardedUrl.pathname===referenceUrl.pathname;
+    data.same_wire=data.same_path && guardedUrl.search===referenceUrl.search;
+    data.same_url=hash(page.url())===scope.destination;
+    if(data.same_url){
+      const stampDiagnostics={};
+      const liveStamp=await nativeReviewStamp(page,stampDiagnostics);
+      data.live_document=liveStamp ? liveStamp===scope.document?'BOUND':'MATERIAL_CHANGED' : stampDiagnostics.native_stamp||'UNAVAILABLE';
+      if(liveStamp===scope.document){
+        const local=await inspect(page,context,role);
+        data.live_identity=local.session===scope.account && local.url===plan.url && local.page_id===scope.page_id;
+        if(data.live_identity){
+          data.local=reviewReceiptFields(local,plan);
+          data.local_total=Number(local.frames[0]?.review_limits?.total_score)===Number(plan.review_policy?.final_score);
+        }
       }
     }
     phase='READBACK_TAB';
@@ -6246,11 +6257,24 @@ async function runBoundAction(page, context, role, plan,trace) {
       }
     }
     trace.stage="NATIVE_TOTAL";
+    if(plan.native_scope){
+      trace.total_matches=String(limits.total_score??'').trim()!=='' && Number(limits.total_score)===Number(policy.final_score);
+      trace.passing_matches=String(limits.passing_score??'').trim()!=='' && Number(limits.passing_score)===Number(policy.passing_score);
+    }
     if(!String(limits.total_score).trim()||!Number.isFinite(Number(limits.total_score))||Number(limits.total_score)!==Number(policy.final_score)||Number(limits.passing_score)!==Number(policy.passing_score))throw Error('Native computed score or passing boundary changed');
     if(Number(limits.total_score)===0&&!policy.allow_zero||Number(limits.total_score)<Number(limits.passing_score)&&!policy.allow_return)throw Error('Native grading effect lacks explicit authorization');
   }
-  trace.stage="BEFORE_SUBMIT_BINDING";
-  if(plan.native_scope)await assertNativeReview(page,context,plan.native_scope);
+  if(plan.native_scope){
+    trace.stage='BEFORE_SUBMIT_DOCUMENT';
+    const documentCheck={};
+    const actualStamp=await nativeReviewStamp(page,documentCheck);
+    if(!actualStamp || actualStamp!==plan.native_scope.document){
+      trace.document=actualStamp?'MATERIAL_CHANGED':documentCheck.native_stamp||'UNAVAILABLE';
+      throw Error('The original document no longer agrees');
+    }
+    trace.stage='BEFORE_SUBMIT_BINDING';
+    await assertNativeReview(page,context,plan.native_scope);
+  }
   if(plan.native_scope && (page.url()!==plan.url || ready.page_id!==plan.native_scope.page_id ||
       await nativeReviewStamp(page)!==plan.native_scope.document || await session(context,page)!==plan.native_scope.account))throw new Error('Native scope changed before submit');
   let dialogs = 0;

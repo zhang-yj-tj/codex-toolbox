@@ -69,7 +69,7 @@ async function listPages(pages,active){
 // endpoint, image query, userinfo or redirect never inherits its read grant.
 function nativePicture(url){
  return !url.search && !url.hash && !url.username && !url.password && url.protocol==='https:' && !url.port &&
-   /^(?:p|image|img)\.ananas\.(?:chaoxing\.com|xuexitong\.com)$/i.test(url.hostname) &&
+   (url.hostname==='d0.cldisk.com' || /^(?:p|image|img)\.ananas\.(?:chaoxing\.com|xuexitong\.com)$/i.test(url.hostname)) &&
    /^\/star4\/[a-f0-9]{24,64}\/[a-z0-9_-][a-z0-9_.-]{0,171}\.(?:png|jpe?g|gif|webp)$/i.test(url.pathname) &&
    !url.pathname.includes('..') && !/(?:^|[-_/.])(?:submit|save|delete|logout|redirect|update|returnwork|publish|score|grade|write|callback)(?:[-_/.]|$)/i.test(url.pathname);
 }
@@ -79,11 +79,13 @@ function reviewAssets(target,assets){
  const list=assets.filter(item=>{
   if(item.kind==='attachment')return /^[a-zA-Z0-9_-]{8,128}$/.test(item.object_id);
   const url=new URL(item.source);
-  const known=owned(item.source);
+  // The provider's download host is not a session origin. Only a static
+  // native raster on that exact host is eligible for an inert answer snapshot.
+  const known=owned(item.source) || (item.kind==='image' && url.hostname==='d0.cldisk.com' && nativePicture(url));
   const action=!!url.search && /(?:action|submit|save|delete|logout|redirect|callback|grade|score|write|returnwork)/i.test(url.search);
   const accepted=known && (item.kind==='file'?url.origin===origin&&directFileURL(url.href):item.kind==='image'&&!action&&
    (url.origin===origin?directFileURL(url.href)||/^\/(?:images?|static|ueditorupload|assets)\/[a-z0-9_./-]+\.(?:jpg|jpeg|webp|png|gif)$/i.test(url.pathname):
-    /^(?:p\d+|image\d*|img\d*|d\d+|s\d+)\.(?:chaoxing\.com|xuexitong\.com|cldisk\.com)$/i.test(url.hostname) ||
+    /^(?:p\d+|image\d*|img\d*|d\d+|s\d+)\.(?:chaoxing\.com|xuexitong\.com)$/i.test(url.hostname) ||
     nativePicture(url) || /^(?:p|image|img)\.ananas\.(?:chaoxing\.com|xuexitong\.com)$/i.test(url.hostname) &&
       /^\/(?:star\d*\/(?:origin|thumb|image)|ananas\/origin)\/[a-z0-9_./-]{6,512}$/i.test(url.pathname)));
   if(!accepted && report.length<32){
@@ -95,7 +97,7 @@ function reviewAssets(target,assets){
    const type=url.origin===origin?'SAME':family?/^(?:p|img|image)\.ananas$/i.test(sub)?'ANANAS_PICTURE':
      /^p\d*$/.test(sub)?'PICTURE':/^(?:img|image)\d*$/.test(sub)?'IMAGE':/^(?:mooc\d+(?:-ans)?|mooc|work)$/.test(sub)?'MOOC':
      /^((?:p\d*|img\d*|image\d*)\.(?:ananas|pan|cloud|disk|yd))$/.test(sub)?'PLATFORM_CDN':'PLATFORM':
-     possible?'CLOUD_DISK':'OTHER';
+     url.hostname==='d0.cldisk.com'?'CLOUD_DISK_DOWNLOAD':possible?'CLOUD_DISK':'OTHER';
    const vocab=['star','star1','star2','star3','star4','star5','star6','ananas','origin','thumb','image','img','images','static',
      'ueditorupload','assets','upload','ueditor','url','asset','preview','view','show','download','file','files','resource','resources',
      'raw','full','original','previewimage','attachment','resize','object','thumbnail','status','photo','work','common','workanswer','worksubmit','data','open','answer','ans','pic'];
@@ -157,7 +159,7 @@ async function resources(page,role,expectedIdentity){
    if(doc.identity!==identity||new URL(frame.url()).hash!=='#review-snapshot-'+doc.snapshot)continue;
    for(const [index,r] of doc.list.entries()){
     if(!['attachment','image','file'].includes(r.kind)||
-        (r.kind==='attachment'?!/^[a-zA-Z0-9_-]{8,128}$/.test(r.object_id):!owned(r.source)) ||
+        (r.kind==='attachment'?!/^[a-zA-Z0-9_-]{8,128}$/.test(r.object_id):!owned(r.source)&&!(r.kind==='image' && nativePicture(new URL(r.source)))) ||
         (r.kind==='file'&&!directFileURL(r.source)))continue;
     const resource_id=hash([pid,role,identity,frame.url(),index,r]);
     result.push({...r,label:'第'+r.number+'题'+(({response:'作答',prompt:'题干',reference:'参考',option:'选项'})[r.part]||'未分类')+(r.kind==='image'?'图片':'附件'),
