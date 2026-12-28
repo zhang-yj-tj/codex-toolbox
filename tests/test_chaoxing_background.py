@@ -109,6 +109,9 @@ class BackgroundTests(unittest.TestCase):
         reasons={**gated,"parts":[{**gated["parts"][0],"cause":"SCORE"},
                    {**gated["parts"][0],"cause":"PASS"},{**gated["parts"][0],"cause":"ACTOR"}]}
         self.assertIn("stops=1_SCORE,3_ACTOR",receipt({**scoped,"native_form":reasons}))
+        for code in ("ACTIVE","INACTIVE"):
+            switch={**gated,"parts":[{**gated["parts"][0],"cause":code}]}
+            self.assertIn("stops=1_"+code,receipt({**scoped,"native_form":switch}))
         forged={**reasons,"parts":[{**gated["parts"][0],"cause":"sensitive_untrusted_value"}]}
         self.assertNotIn(" stops=",receipt({**scoped,"native_form":forged}))
         for broken in ({**gated,"checks":"privateValue"},{**gated,"parts":[{**gated["parts"][0],"checks":"999999"}]}):

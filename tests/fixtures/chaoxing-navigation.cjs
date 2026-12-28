@@ -1753,9 +1753,29 @@ async function checkResponseReplay(context) {
       assert.equal(blankRoster.roster.visible_pending.length,1);
       assert.deepEqual(carryHits,Array(4).fill('GET'));
       await context.unroute(blankTarget);
+      // Frozen class UI: the unchanged boolean is explicitly inactive,
+      // and an authored blank return slot cannot convey a destination.
+      const inactive=carried.map(pair=>pair.slice());
+      inactive[0]=['submit','false'];
+      inactive[5]=['returnUrlId',''];
+      const nativeTarget=frozen.replace('isSubmitted','submit').replace('&word=','&returnUrlId=');
+      await context.route(nativeTarget,r=>{carryHits.push(r.request().method());return r.fulfill(destinationReply);});
+      answer=switchTo(inactive);
+      const inertList=await navigate(rosterArgs);
+      assert.equal(inertList.roster.visible_pending.length,1);
+      assert.deepEqual(carryHits,Array(5).fill('GET'));
+      await context.unroute(nativeTarget);
       const disabled=switchTo(passive);
       disabled.body=disabled.body.replace('id="chapterId" name="chapterId"','id="chapterId" name="chapterId" disabled="disabled"');
       for (const entry of [disabled,
+          switchTo([['submit','true'],...inactive.slice(1)]),
+          switchTo([['commit','true'],...inactive.slice(1)]),
+          switchTo([['doSubmit','false'],...inactive.slice(1)]),
+          switchTo([['save','false'],...inactive.slice(1)]),
+          switchTo([...inactive.slice(0,5),['returnUrlId','1'],inactive[6]]),
+          switchTo([...inactive.slice(0,5),['userRedirect',''],inactive[6]]),
+          switchTo(inactive,'val0="true";'),
+          switchTo(inactive,'val5="https:"+String.fromCharCode(47,47)+"external.invalid/read";'),
           switchTo([...blankFields.slice(0,5),['teacherId','3'],blankFields[6]]),
           switchTo([...blankFields.slice(0,5),['userId',''],blankFields[6]]),
           switchTo([...blankFields.slice(0,5),['sessionId',''],blankFields[6]]),
@@ -1777,6 +1797,7 @@ async function checkResponseReplay(context) {
         answer=entry;
         await assert.rejects(navigate(rosterArgs),error=>{
           const form=bridge.failure(error).review_probe.navigation.native_form;
+          if (entry.body.includes('id="submit" name="submit" value="true"')) assert.equal(form.parts[0].cause,'ACTIVE');
           if (entry.body.includes('id="sessionId"')) assert.equal(form.parts[5].cause,'SESSION');
           if (entry.body.includes('id="userId"')) assert.equal(form.parts[5].cause,'IDENTITY');
           if (entry.body.includes('id="submitGrade"')) assert.equal(form.parts[0].cause,'OPERATION');
@@ -1790,7 +1811,7 @@ async function checkResponseReplay(context) {
           assert.doesNotMatch(JSON.stringify(form),/isSubmitted|nativeClassMenu|3000334|76543219|https:|workId|cohortId|sessionKey/);
           return true;
         });
-        assert.deepEqual(carryHits,Array(4).fill('GET'));
+        assert.deepEqual(carryHits,Array(5).fill('GET'));
       }
       await context.unroute(frozen);
       const refusalCases=[
@@ -1832,7 +1853,7 @@ async function checkResponseReplay(context) {
         assert.deepEqual(canaryHits,[]);
       }
       assert.deepEqual(reads,Array(6).fill('GET'));
-      assert.equal(probes.length,beforeRoster+42+gateCases.length+refusalCases.length);
+      assert.equal(probes.length,beforeRoster+51+gateCases.length+refusalCases.length);
       await context.unroute(actualTarget);
       for (answer of [
         classDoc(classLink+classLink,activate+'});'),
@@ -1845,13 +1866,13 @@ async function checkResponseReplay(context) {
         await assert.rejects(navigate(classArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
         assert.equal(context.pages().length,tabState);
       }
-      assert.equal(probes.length,beforeClass+55+refusalCases.length+gateCases.length+assignments.length+optionCases.length+blockedDestinations.length);
+      assert.equal(probes.length,beforeClass+64+refusalCases.length+gateCases.length+assignments.length+optionCases.length+blockedDestinations.length);
       assert.ok(probes.every(Boolean));
       assert.deepEqual(released,[]);
       assert.deepEqual(escaped,[]);
       answer=classDoc(classLink,activate+'location.assign("'+sink+'/write");});');
       await assert.rejects(navigate(classArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
-      assert.equal(probes.length,beforeClass+56+refusalCases.length+gateCases.length+assignments.length+optionCases.length+blockedDestinations.length);
+      assert.equal(probes.length,beforeClass+65+refusalCases.length+gateCases.length+assignments.length+optionCases.length+blockedDestinations.length);
       assert.equal(context.pages().length,tabState);
       assert.deepEqual(canaryHits,[]);
     } finally {

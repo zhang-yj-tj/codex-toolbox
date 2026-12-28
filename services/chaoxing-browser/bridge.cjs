@@ -2077,7 +2077,15 @@ function frozenReviewNavigation(source) {
             purpose(k)==='other' && /^[A-Za-z][A-Za-z0-9]{0,36}id$/i.test(k) &&
             /(?:teacher|staff|owner|operator|member)id$/i.test(k) &&
             !/(?:switch|change|assign|impersonat|login|session|account|credential|ticket|token|redirect|callback|logout|url|^enc)/i.test(k);
-          const protectedField=k=>sensitive.test(k) && !blankSelector(k);
+          // The empty destination slot cannot carry a URL. Require an
+          // authored, unchanged, query-bound control for this frozen event;
+          // never exempt a mixed identity, credential or operation field.
+          const emptyReturn=k=>menuShape && boundControl(k) && echoed(k) && p.get(k)==='' &&
+            purpose(k)==='other' && /^[A-Za-z][A-Za-z0-9_]{0,37}id$/i.test(k) && /url/i.test(k) &&
+            !sensitive.test(k.replace(/url/i,'')) &&
+            !action.test(k.replace(/url/i,'')) &&
+            !/(?:switch|login|logout|impersonat|password|secret|stateToken|impersonate|credential|auth|nonce|user|student|teacher|admin|account|session|cookie|ticket)/i.test(k);
+          const protectedField=k=>sensitive.test(k) && !blankSelector(k) && !emptyReturn(k);
           const classState=menuShape && unknown.some(echoed) &&
             unknown.every(k=>boundControl(k) && scalar(k) && !protectedField(k));
           // Check actual operations, not a shared substring of a stable
@@ -2107,7 +2115,13 @@ function frozenReviewNavigation(source) {
               return 'SENSITIVE';
             }
             if (!blockedKey(k)) return 'PASS';
-            if (command.test(k)) return 'BARE';
+            if (command.test(k)) {
+              if (/^(?:submit|commit)$/i.test(k) && menuShape && boundControl(k) && echoed(k)) {
+                if (p.get(k)==='true') return 'ACTIVE';
+                if (p.get(k)==='false') return 'INACTIVE';
+              }
+              return 'BARE';
+            }
             if (/^(?:submit|commit)(?:work|answer|result|paper|task|record|assignment|homework|form|data|review|request|change|comment|batch|all|now|next|grade|score)$/i.test(k)) return 'OPERATION';
             if (!/(?:submit|commit)/i.test(k)) return 'MUTATION';
             const tail=k.replace(/(?:submit(?:ted|ed)?|commit(?:ted)?)/i,'');
@@ -2122,8 +2136,14 @@ function frozenReviewNavigation(source) {
             if (/(?:submit|commit)(?:now|all|next|immediate|batch|publish|finalize|confirm|mutate)$/i.test(k)) return 'VERB_SUFFIX';
             return 'OTHER_ACTION';
           };
+          // Only the literal inactive state can be carried by a bare
+          // submission switch. Its sibling must be the observed empty return
+          // field from this same class click. Never strip, add or flip a bit.
+          const dormant=k=>classState && /^(?:submit|commit)$/i.test(k) &&
+            p.get(k)==='false' && echoed(k) && boundControl(k) &&
+            unknown.filter(emptyReturn).length===1;
           const fromLabel=k=>roles.get(k)==='control' && observed.linked(k)===purpose(k) && uses.get(k)==='forward';
-          const nativeFilter=k=>menuState(k) || (roles.get(k)===purpose(k) || fromLabel(k)) &&
+          const nativeFilter=k=>dormant(k) || emptyReturn(k) || menuState(k) || (roles.get(k)===purpose(k) || fromLabel(k)) &&
             ['submission','marking','sorting'].includes(purpose(k));
           const blockedKey=k=>k!=='submitStatus' && action.test(k) && !nativeFilter(k);
           const forbidden=[...p.keys()].some(blockedKey);

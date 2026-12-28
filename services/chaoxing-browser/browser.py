@@ -128,7 +128,7 @@ def review_probe_summary(probe, *, option=False):
                                 # Fixed positions, no original field names or values.
                                 receipt += " gates=" + checks + " inputs=" + ",".join(x["checks"] for x in parts)
                                 reasons=("PASS","AUTH","TOKEN","SESSION","IDENTITY","SCOPE_ALIAS","RECORD","ACTOR","SWITCH","REDIRECT","RESERVED","SENSITIVE",
-                                         "BARE","OPERATION","MUTATION","SECOND","SECOND_GRADE","SECOND_CHANGE","SECOND_COMMAND","SCORE",
+                                         "BARE","ACTIVE","INACTIVE","OPERATION","MUTATION","SECOND","SECOND_GRADE","SECOND_CHANGE","SECOND_COMMAND","SCORE",
                                          "VERB_PREFIX","VERB_SUFFIX","OTHER_ACTION")
                                 if all(x.get("cause") in reasons for x in parts):
                                     receipt += " stops=" + ",".join(
