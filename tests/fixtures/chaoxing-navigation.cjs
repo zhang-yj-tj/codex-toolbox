@@ -1630,7 +1630,43 @@ async function checkResponseReplay(context) {
       const boundRoster=await navigate(rosterArgs);
       assert.equal(boundRoster.roster.visible_pending.length,1);
       assert.deepEqual(filterReads,['GET']);
+      const nativeReads=[];
+      const roleTarget=actualTarget.replace('&v=2','').replace('&perspectiveType=51','')+
+        '&isShowName=true&pageIndex=1&limit=25&searchKey=&isShowScore=false&startDate=&endDate=';
+      const nativeForm=(target,method='get')=>'<form method="'+method+'" action="/mooc2-ans/work/mark">'+
+        [...new URL(target).searchParams].map(([k,v])=>'<input type="hidden" name="'+k+'" value="'+v+'">').join('')+'</form>';
+      const formEntry=(target,method='get')=>{
+        const doc=classEntry(target);
+        doc.body=doc.body.replace(classHidden,'').replace('<input type="hidden" name="workId" value="3000334">',nativeForm(target,method));
+        return doc;
+      };
+      const shortTable=rosterHTML.replace('<th>班级</th>','').replaceAll('<td>Python 1班</td>','')
+        .replace('<td>Python 2班</td>','').replace('clazzid=76543219&amp;answerId=777777','clazzid=111333999&amp;answerId=777777')
+        .replaceAll('<a href="/mooc2-ans/work/library/', '<a target="_blank" href="/mooc2-ans/work/library/');
+      const roleScope=shortTable.replace('<table>','<div role="grid">').replace('</table>','</div>')
+        .replace(/<\/?(?:thead|tbody)>/g,'').replaceAll('<tr>','<div role="row">').replaceAll('</tr>','</div>')
+        .replaceAll('<th>','<div role="columnheader">').replaceAll('</th>','</div>')
+        .replaceAll('<td>','<div role="gridcell">').replaceAll('</td>','</div>');
+      const selector='<select name="isSubmit"><option value="0">未提交</option><option value="1">已提交</option></select>';
+      const stateTarget=actualTarget+'&isSubmit=0';
+      for (const [target,inputs,html] of [[roleTarget,null,roleScope],[stateTarget,selector,shortTable]]) {
+        await context.route(target,r=>{nativeReads.push(r.request().method());return r.fulfill({...destinationReply,body:html});});
+        answer=target===roleTarget ? formEntry(target) : classEntry(target,inputs);
+        const result=await navigate(rosterArgs);
+        assert.equal(result.roster.structure.scope_mismatch,1);
+        assert.equal(result.roster.structure.classes,0);
+        assert.deepEqual(result.roster.visible_pending.map(row=>row.display_name),['syntheticLearner']);
+        assert.doesNotMatch(JSON.stringify(result),/https:|777777|otherLearner|finishedLearner|isSubmit|searchKey|isShowName/);
+        await context.unroute(target);
+      }
+      assert.deepEqual(nativeReads,['GET','GET']);
       const refusalCases=[
+        [classEntry(stateTarget,'<input type="hidden" name="isSubmit" value="0">'),true],
+        [classEntry(stateTarget,selector.replace('未提交','提交成绩')),true],
+        [classEntry(stateTarget,selector+'<script>document.querySelector("select[name=isSubmit]").options[0].textContent="other"</script>'),true],
+        [formEntry(roleTarget,'post'),false],
+        [formEntry(roleTarget.replace('isShowName=true','save=true')),true],
+        [formEntry(roleTarget.replace('isShowName=true','privateFlag=true')),false],
         [classEntry(filterTarget),false],
         [classEntry(filterTarget,controls+'<input type="hidden" name="status" value="0">'),false],
         [classEntry(filterTarget,controls+'<script>document.querySelector("input[name=pageSize]").value="99"</script>'),false],
@@ -1663,7 +1699,7 @@ async function checkResponseReplay(context) {
         assert.deepEqual(canaryHits,[]);
       }
       assert.deepEqual(reads,Array(6).fill('GET'));
-      assert.equal(probes.length,beforeRoster+11+gateCases.length+refusalCases.length);
+      assert.equal(probes.length,beforeRoster+13+gateCases.length+refusalCases.length);
       await context.unroute(actualTarget);
       for (answer of [
         classDoc(classLink+classLink,activate+'});'),
@@ -1676,13 +1712,13 @@ async function checkResponseReplay(context) {
         await assert.rejects(navigate(classArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
         assert.equal(context.pages().length,tabState);
       }
-      assert.equal(probes.length,beforeClass+24+refusalCases.length+gateCases.length+assignments.length+optionCases.length+blockedDestinations.length);
+      assert.equal(probes.length,beforeClass+26+refusalCases.length+gateCases.length+assignments.length+optionCases.length+blockedDestinations.length);
       assert.ok(probes.every(Boolean));
       assert.deepEqual(released,[]);
       assert.deepEqual(escaped,[]);
       answer=classDoc(classLink,activate+'location.assign("'+sink+'/write");});');
       await assert.rejects(navigate(classArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
-      assert.equal(probes.length,beforeClass+25+refusalCases.length+gateCases.length+assignments.length+optionCases.length+blockedDestinations.length);
+      assert.equal(probes.length,beforeClass+27+refusalCases.length+gateCases.length+assignments.length+optionCases.length+blockedDestinations.length);
       assert.equal(context.pages().length,tabState);
       assert.deepEqual(canaryHits,[]);
     } finally {

@@ -128,6 +128,16 @@ def review_probe_summary(probe, *, option=False):
                                 text = ",".join(f'{labels.index(part["name"]):02d}{"ENMBTU"[categories.index(part["shape"])]}{"HCLU"[sources.index(part["where"])]}'
                                                 for part in parts)
                             receipt += " fields=" + text
+                            purposes = ("submission","marking","sorting","mode","paging","filter","credential",
+                                        "identity","action","assessment","flag","hint","other")
+                            roles = ("absent","control","get","foreign","submission","marking","sorting","conflict")
+                            if parts and all(piece.get("semantic") in purposes and piece.get("role") in roles for piece in parts):
+                                # Fixed vocabulary only. Never render an unfamiliar key or its contents.
+                                roles_text = ",".join(part["semantic"]+"/"+part["role"] for part in parts)
+                                if len(receipt)+len(roles_text)>480:
+                                    roles_text = ",".join("SMODPFKIAQBHX"[purposes.index(part["semantic"])] +
+                                                          "NCGXSROT"[roles.index(part["role"])] for part in parts)
+                                receipt += " roles=" + roles_text
     return receipt
 
 

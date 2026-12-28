@@ -99,6 +99,11 @@ class BackgroundTests(unittest.TestCase):
                              dict(name="other",shape="blank",where="literal")])
         scoped={**case,"roster_refusal":"QUERY_FORM","native_form":native}
         self.assertIn("fields=status/minus/bound,other/blank/literal",receipt(scoped))
+        typed={**native,"parts":[dict(name="other",shape="number",where="bound",semantic="submission",role="control")]}
+        self.assertIn("roles=submission/control",receipt({**scoped,"native_form":typed}))
+        for altered in ({"semantic":"privateField"},{"role":"privateValue"}):
+            flagged={**typed,"parts":[{**typed["parts"][0],**altered}]}
+            self.assertNotIn(" roles=",receipt({**scoped,"native_form":flagged}))
         for change in ({"parts":[{"name":"private","shape":"number","where":"bound"}]},
                        {"read":True},{"pairs":999},{"parts":[{"name":[],"shape":0}]}):
             self.assertNotIn(" fields=",receipt({**scoped,"native_form":{**native,**change}}))
