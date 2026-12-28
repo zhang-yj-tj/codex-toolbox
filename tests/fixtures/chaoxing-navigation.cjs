@@ -557,19 +557,19 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     assert.deepEqual(groups[2].value_forms,{unsupported:1});
     assert.deepEqual(groups[3].value_forms,{empty:1});
     assert.doesNotMatch(JSON.stringify(probe.diagnostics),/123456789|opaqueX|hiddenShape|Masked|controlSecret|formSecret|345|https:/);
-    const boundLink=review+'&topicid=742915&perspectiveType=3471&maskedToken=44883&noProofSeen=2839';
+    const boundLink=review+'&topicid=742915&perspectiveType=3471&opaqueField=44883&noProofSeen=2839';
     await workFrame.evaluate(()=>history.replaceState(null,'',location.href+'&topicid=742915&perspectiveType=3471'));
     await page.evaluate(()=>history.replaceState(null,'',location.href.replace('perspectiveType=','perspectiveType=3471')));
     await workFrame.setContent('<ul>'+nativeRow(35,boundLink,'Python 1班')+'</ul>'+
       '<input type="hidden" name="topicid" value="742915"><input type="hidden" name="perspectiveType" value="3481">'+
-      '<a href="'+source+'&maskedToken=linkSecret">作业列表</a>'+
+      '<a href="'+source+'&opaqueField=linkSecret">作业列表</a>'+
       '<a href="'+source.replace('C01','C92')+'&noProofSeen=privateLink">预览</a>'+
-      '<form action="'+source+'" method="get"><select id="privateControl" name="maskedToken"></select></form>'+
+      '<form action="'+source+'" method="get"><select id="privateControl" name="opaqueField"></select></form>'+
       '<form action="'+source+'" method="post"><input id="privateControl2" name="noProofSeen"></form>');
     const beforeScript=(await bridge.inspect(page,context,'teacher')).frames[1].assignment_list;
     // Insert inert text. A diagnostic must not execute this or load a script.
     await workFrame.evaluate(()=>{
-      document.body.insertAdjacentHTML('beforeend','<script>const maskedToken="scriptSecret";window.executed=true;</script>'+
+      document.body.insertAdjacentHTML('beforeend','<script>const opaqueField="scriptSecret";window.executed=true;</script>'+
         '<script type="application/json">const noProofSeen="masked";</script>');
     });
     const evidenceOnly=(await bridge.inspect(page,context,'teacher')).frames[1].assignment_list;
@@ -581,7 +581,7 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     assert.deepEqual(extra[1].bindings,{frame:{match:1},outer:{match:1},hidden:{different:1}});
     assert.deepEqual(extra[2].local_hints,{native_link:1,get_form:1,inline_declaration:1});
     assert.equal(extra[2].groups,2);
-    assert.doesNotMatch(JSON.stringify(evidenceOnly.diagnostics),/maskedToken|noProofSeen|742915|3471|3481|44883|2839|privateControl|privateLink|scriptSecret|linkSecret|https:/);
+    assert.doesNotMatch(JSON.stringify(evidenceOnly.diagnostics),/opaqueField|noProofSeen|742915|3471|3481|44883|2839|privateControl|privateLink|scriptSecret|linkSecret|https:/);
     await workFrame.evaluate(()=>document.body.insertAdjacentHTML('beforeend','<input type="hidden" id="topicid" value="742915">'));
     const repeated=(await bridge.inspect(page,context,'teacher')).frames[1].assignment_list;
     assert.deepEqual(repeated.diagnostics.extra_key_shapes[0].bindings.hidden,{duplicate:1});
@@ -785,6 +785,80 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     assert.deepEqual(escaped,[]);
     await assert.rejects(navigate(onward),e=>e.code==='ASSIGNMENT_LIST_CHANGED');
     await context.pages().find(p=>p.url()===review).close();
+    await context.unroute('**/mooc2-ans/**');
+    const isolatedScope='courseid=121&cpi=322',classLabel='Python 1班';
+    const shellUrl=host+'/mooc2-ans/mycourse/tch?'+isolatedScope+'&clazzid=99&perspectiveType=';
+    const listUrl=host+'/mooc2-ans/work/list?'+isolatedScope+'&topicid=77&perspectiveType=51&selectClassid=0&pages=2';
+    const observedRead=host+'/mooc2-ans/work/mark?'+isolatedScope+
+      '&id=3000333&clazzid=444555&evaluation=0&from=&v=2&prePageNum=2&topicid=77&perspectiveType=51&opaqueField=1234883';
+    await page.goto(shellUrl);
+    await page.setContent('<title>测试课程</title><iframe src="'+listUrl+'"></iframe>');
+    const teacherFrame=page.frames()[1];
+    const showNative=async(href,classes=classLabel)=>{
+      await teacherFrame.setContent('<input type="hidden" name="topicid" value="77">'+
+        '<input type="hidden" id="perspectiveType" value="51"><ul>'+nativeRow(80,href,classes)+'</ul>'+
+        '<div class="pageDiv"><ul><li>1</li><li class="xl-active">2</li></ul></div>');
+      return (await bridge.inspect(page,context,'teacher')).frames[1].assignment_list;
+    };
+    const isolated=await showNative(observedRead);
+    assert.equal(isolated.read_only_rows.length,1);
+    assert.equal(isolated.rows.length,0);
+    assert.equal(isolated.diagnostics.links.exact_keys,0);
+    assert.deepEqual(isolated.read_only_rows[0].class_scope,{outer:'different',frame:'absent',filter:'different'});
+    const selectRead={view:'review_readonly',page_id:initial.page_id,assignment_list_id:isolated.list_id,
+      assignment_id:isolated.read_only_rows[0].assignment_id,assignment_title:'循环作业',class_name:classLabel,course_name:'测试课程'};
+    for (const change of [{assignment_title:'循环'},{course_name:'另一课程'},{class_name:'Python 11班'},{assignment_id:'incorrect'},
+                           {url:observedRead},{assignment_list_id:'stale'},{view:'submissions'}]) {
+      await assert.rejects(navigate({...selectRead,...change}),e=>['ASSIGNMENT_SELECTION_REQUIRED','ASSIGNMENT_LIST_CHANGED'].includes(e.code));
+    }
+    await assert.rejects(bridge.browse(page,'student',selectRead,'background'),e=>e.code==='ASSIGNMENT_SELECTION_REQUIRED');
+    await assert.rejects(bridge.browse(page,'teacher',selectRead,'visible'),e=>e.code==='ASSIGNMENT_BACKGROUND_REQUIRED');
+    const captured=[];
+    const reviewHTML='<h2>测试课程</h2><h1>循环作业</h1><p>Python 1班</p><select><option value="444555" selected>Python 1班</option></select>'+
+      '<div>作业批阅</div><table><tbody><tr><td>受保护学生</td><td>待批阅</td></tr></tbody></table>'+
+      '<input name="password" type="hidden" value="neverEmit"><textarea>privateAnswer</textarea>'+
+      '<script>fetch("/write",{method:"POST"});location.replace("/redirect");</script><img src="/unsafe.png">';
+    let answer={contentType:'text/html; charset=utf-8',body:reviewHTML};
+    await context.route('**/mooc2-ans/work/mark?*',route=>{
+      captured.push([route.request().method(),route.request().url()===observedRead]);
+      return route.fulfill(answer);
+    });
+    const tabState=context.pages().length;
+    const receipt=await navigate(selectRead);
+    assert.equal(receipt.review_read_only,true);
+    assert.equal(receipt.verified,true);
+    assert.equal(receipt.table_summary.pending_status_rows,1);
+    assert.equal(receipt.tab_closed,true);
+    assert.equal(context.pages().length,tabState);
+    assert.deepEqual(captured,[['GET',true]]);
+    assert.doesNotMatch(JSON.stringify(receipt),/受保护学生|opaqueField|1234883|444555|3000333|neverEmit|privateAnswer|https:|snapshot_id|controls|actions/);
+    assert.equal(await teacherFrame.evaluate(()=>window.bad),undefined);
+    answer={contentType:'text/html; charset=utf-8',body:reviewHTML.replace('444555','444556')};
+    const differentClass=await navigate(selectRead);
+    assert.equal(differentClass.verified,false);
+    assert.equal(differentClass.identity_evidence.class_scope,false);
+    assert.equal(differentClass.table_summary.pending_status_rows,null);
+    assert.equal(context.pages().length,tabState);
+    const wrongRead=await showNative(observedRead,'Python 1班，Python 2班');
+    assert.equal(wrongRead.read_only_rows.length,0);
+    for (const bad of [observedRead+'&topicid=77',observedRead+'&action=save',observedRead.replace('opaqueField','deleteScore'),
+        observedRead.replace('topicid=77','topicid=88'),observedRead.replace('perspectiveType=51','perspectiveType=52'),
+        observedRead.replace('id=3000333','id=xxx'),observedRead.replace('1234883','save'),observedRead.replace('opaqueField','%6DaskedToken'),
+        observedRead.replace('courseid=121','courseid=167'),observedRead.replace('cpi=322','cpi=123'),
+        observedRead.replace(host,'https://mooc2.chaoxing.com'),observedRead.replace('/mark?','/submit?')]) {
+      assert.deepEqual((await showNative(bad)).read_only_rows,[]);
+    }
+    assert.equal(captured.length,2);
+    assert.equal((await showNative(observedRead)).list_id,isolated.list_id);
+    for (answer of [{status:302,headers:{location:'https://other.invalid/mooc2-ans/work/save'}},
+                    {status:307,headers:{location:review}},{status:403,body:'ignored'},
+                    {contentType:'text/html',body:'<input type="password">登录'}]) {
+      await assert.rejects(navigate(selectRead),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
+      assert.equal(context.pages().length,tabState);
+    }
+    assert.deepEqual(captured,Array(6).fill(['GET',true]));
+    assert.deepEqual(redirected,[]);
+    assert.deepEqual(escaped,[]);
     await page.goto('https://passport2.chaoxing.com/login');
     await assert.rejects(bridge.inspect(page,context,'student'),e => e.code === 'LOGIN_REQUIRED');
     await page.close();

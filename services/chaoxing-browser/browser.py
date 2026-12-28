@@ -626,7 +626,7 @@ class Browser:
         result = self._bridge(request)
         if isinstance(result,dict):
             result["account_generation"] = generation
-            if operation in {"inspect","browse","verify"}:
+            if operation in {"inspect","browse","verify"} and not (operation=="browse" and args.get("view")=="review_readonly"):
                 try:
                     self._checkpoint(generation,request["endpoint"],result.get("page_id"))
                     result["session_checkpoint_saved"] = True

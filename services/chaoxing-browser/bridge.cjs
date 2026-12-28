@@ -226,7 +226,7 @@ async function inactivePage(browser,context,args) {
     throw new BridgeError('INACTIVE_BROWSER_WINDOW_PENDING','Inactive target outcome could not be verified; the original window request remains pending');
   } finally { await cdp.detach().catch(() => {}); }
 }
-const navigationLabels = {courses:'课程',taught_courses:'我教的课',chapters:'章节',assignments:'作业',classes:'班级',submissions:'批阅',assignment_page:'作业分页'};
+const navigationLabels = {courses:'课程',taught_courses:'我教的课',chapters:'章节',assignments:'作业',classes:'班级',submissions:'批阅',assignment_page:'作业分页',review_readonly:'批阅只读核对'};
 // The generic legacy reader also handles entire menu prefixes. New tabs accept
 // only this native course-list link and its observed, identity-bound landing page.
 function teacherPortal(raw,role) {
@@ -313,6 +313,14 @@ function redirectShape(raw,entry) {
     cpi:comparison(['cpi'],entry.searchParams.get('cpi')),fields,omitted:url.searchParams.size-fields.length};
 }
 function validateBrowse(role, args) {
+  if (args.view==='review_readonly' || Object.hasOwn(args,'course_name')) {
+    const fields=['view','page_id','assignment_list_id','assignment_id','assignment_title','class_name','course_name'];
+    if (role!=='teacher' || args.view!=='review_readonly' || Object.keys(args).length!==fields.length ||
+        !fields.every(key=>typeof args[key]==='string' && args[key].trim()===args[key] && args[key] && args[key].length<=240)) {
+      throw new BridgeError('ASSIGNMENT_SELECTION_REQUIRED','Use a bound teacher course, visible work and single class');
+    }
+    return;
+  }
   if (Object.hasOwn(args,'new_page') && (args.new_page!==true || !['teacher','student'].includes(role) ||
       Object.keys(args).some(key=>!['new_page','url'].includes(key)) || !courseEntry(args.url,role))) {
     throw new BridgeError('UNSUPPORTED_URL','A new background course page accepts only its observed read link');
@@ -566,7 +574,11 @@ function readAssignmentDOM() {
     } catch { /* The normal URL validator rejects invalid links. */ }
     controlSlots.push(matched);
     extraSlots.push(signals);
-    rows.push({title,classes:classes.split(/[,，、]/).map(v=>v.trim()).filter(Boolean),href:links[0].href,pending});
+    const anchor=links[0];
+    const native=anchor.tagName==='A' && anchor.hasAttribute('href') && !anchor.matches('[download],[disabled],[aria-disabled="true"],[ping]') &&
+      !anchor.closest('form,[contenteditable="true"]') && !anchor.querySelector('button,input,form,a[href]') &&
+      row.querySelectorAll('a.jb_btn.piyueBtn[href]').length===1;
+    rows.push({title,classes:classes.split(/[,，、]/).map(v=>v.trim()).filter(Boolean),href:anchor.href,pending,native});
   }
   const pagers=[...document.querySelectorAll('div.pageDiv > ul')].filter(visible);
   const items=pagers.length===1 ? [...pagers[0].children].filter(el=>el.tagName==='LI' && visible(el)) : [];
@@ -731,6 +743,24 @@ function classifyAssignmentLink(source,outer,href,diagnostics,slots,extraSlots) 
 function assignmentLink(source,outer,href) {
   return classifyAssignmentLink(source,outer,href)?.exact===true;
 }
+// The observed template is evidence for one isolated GET, never a normal
+// selection, readURL destination, persisted grading snapshot or URL builder.
+function nativeReadCandidate(row,source,outer,signals) {
+  const url=new URL(row.href),p=url.searchParams;
+  if (!row.native || row.classes.length!==1 || !/^[A-Za-z0-9]+=\d*(?:&[A-Za-z0-9]+=\d*){10}$/.test(url.search.slice(1)) ||
+      p.size!==11 || new Set([...p.keys()].map(k=>k.toLowerCase())).size!==11 || row.href!==url.href ||
+      !['courseid','clazzid','id','cpi','evaluation','v','prePageNum','topicid','perspectiveType'].every(k=>/^\d{1,20}$/.test(p.get(k)||'')) ||
+      p.get('from')!=='' || !/^[1-9]\d{0,19}$/.test(p.get('clazzid')) || !/^[1-9]\d{0,19}$/.test(p.get('id'))) return false;
+  const extra=[...p.keys()].filter(k=>!reviewKeys.includes(k) && !['topicid','perspectiveType'].includes(k));
+  if (extra.length!==1 || !/^[A-Za-z]{11}$/.test(extra[0]) || !/^\d{1,20}$/.test(p.get(extra[0])) ||
+      /action|delete|remove|submit|write|post|publish|upload|update|save|score|grade|return|reset|edit|revoke|send|logout|token|secret|session|cookie|redirect|callback|password|auth/i.test(extra[0])) return false;
+  const observed=new Map(signals.map(([index,status])=>[index,status]));
+  const keys=[...p.keys()];
+  return ['topicid','perspectiveType'].every(key=>source.searchParams.getAll(key).length===1 &&
+    source.searchParams.get(key)===p.get(key) && observed.get(keys.indexOf(key))==='match') &&
+    outer.searchParams.getAll('perspectiveType').length===1 &&
+    ['',p.get('perspectiveType')].includes(outer.searchParams.get('perspectiveType'));
+}
 async function assignmentList(page,frame) {
   const raw=readers.frameData(await frame.evaluate(readAssignmentDOM),v=>Array.isArray(v.rows)&&Array.isArray(v.pages));
   const source=new URL(frame.url()),outer=new URL(page.url());
@@ -751,7 +781,7 @@ async function assignmentList(page,frame) {
   }
   // Display evidence is never a selection. Keep the exact-key gate on both
   // initial review navigation and destination verification.
-  const rows=[],visible_rows=[],visibleKeys=[];
+  const rows=[],visible_rows=[],visibleKeys=[],readOnly=[];
   for (const [index,row] of raw.rows.entries()) {
     const binding=classifyAssignmentLink(source,outer,row.href,diagnostics,controlSlots[index],extraSlots[index]);
     if (!binding || !identity) continue;
@@ -759,7 +789,19 @@ async function assignmentList(page,frame) {
     visibleKeys.push(key);
     visible_rows.push({title,classes,pending,current_page:raw.current});
     if (exact) rows.push({...row,key,assignment_id:hash([list_id,key])});
+    if (!exact && nativeReadCandidate(row,source,outer,extraSlots[index])) {
+      const query=new URL(row.href).searchParams;
+      const classBinding={};
+      for (const [origin,scope,name] of [['outer',outer,'clazzid'],['frame',source,'clazzid'],['filter',source,'selectClassid']]) {
+        const values=scope.searchParams.getAll(name);
+        classBinding[origin]=!values.length ? 'absent' : values.length!==1 ? 'duplicate' :
+          !values[0] ? 'empty' : values[0]===query.get('clazzid') ? 'match' : 'different';
+      }
+      readOnly.push({...row,key,classBinding,assignment_id:hash(['readonly',list_id,key])});
+    }
   }
+  const candidates=readOnly.filter(row=>visibleKeys.filter(k=>k[0]===row.key[0] && k[1]===row.key[1]).length===1 &&
+    visible_rows.filter(r=>r.title===row.title && r.classes.includes(row.classes[0])).length===1);
   diagnostics.accepted=rows.length;
   diagnostics.distinct_targets=new Set(rows.map(row=>row.assignment_id)).size;
   diagnostics.duplicate_rows=rows.length-diagnostics.distinct_targets;
@@ -771,9 +813,11 @@ async function assignmentList(page,frame) {
       outer.searchParams.getAll(key).length===1 && outer.searchParams.get(key)===source.searchParams.get(key)) &&
     source.searchParams.getAll('courseId').every(value=>value===source.searchParams.get('courseid')));
   const summary={list_id,current_page:raw.current,available_pages:raw.pages,diagnostics,visible_rows,
+    read_only_rows:candidates.map(({title,classes,pending,assignment_id,classBinding})=>({
+      title,classes,pending,assignment_id,class_scope:classBinding})),
     no_visible_rows_confirmed:noRows,
     rows:rows.map(({title,classes,assignment_id})=>({title,classes,assignment_id}))};
-  return {frame,source,identity,page_id,summary,rows,visibleKeys};
+  return {frame,source,identity,page_id,summary,rows,visibleKeys,candidates};
 }
 async function checkedList(page,args) {
   const frames=page.frames().filter(frame=>teacherWorkList(page,frame));
@@ -901,8 +945,103 @@ async function turnAssignmentPage(page,list,number) {
   }
   throw new BridgeError('ASSIGNMENT_PAGE_INVALID','Page change could not be confirmed');
 }
+async function readNativeReview(page,list,args,mode) {
+  const matches=list.candidates.filter(row=>row.assignment_id===args.assignment_id && row.title===args.assignment_title &&
+    row.classes.length===1 && row.classes[0]===args.class_name);
+  if (matches.length!==1 || !list.summary.current_page) {
+    throw new BridgeError('ASSIGNMENT_SELECTION_REQUIRED','Choose a unique single-class read-only row');
+  }
+  if (mode!=='background') throw new BridgeError('ASSIGNMENT_BACKGROUND_REQUIRED','Use a background review tab');
+  const row=matches[0],context=page.context();
+  const bound=async()=>{
+    const current=await checkedList(page,args);
+    const native=current.candidates.filter(item=>item.assignment_id===args.assignment_id);
+    const course=await page.evaluate(label=>document.title.trim()===label ||
+      (document.body?.innerText||'').split(/\r?\n/).some(line=>line.trim()===label),args.course_name);
+    if (!course || current.identity!==list.identity || native.length!==1 || native[0].href!==row.href) {
+      throw new BridgeError('ASSIGNMENT_LIST_CHANGED','Course shell or native review row changed');
+    }
+  };
+  await bound();
+  const tab=await context.newPage();
+  let sent=false,denied=false,received=false;
+  try {
+    // Ignore service workers and cache. Only the exact native top-level GET
+    // can leave this tab. Never replay the link or follow a redirect.
+    const cdp=await context.newCDPSession(tab);
+    await cdp.send('Network.enable');
+    await cdp.send('Network.setBypassServiceWorker',{bypass:true});
+    await cdp.send('Network.setCacheDisabled',{cacheDisabled:true});
+    await cdp.send('Emulation.setScriptExecutionDisabled',{value:true});
+    await tab.route('**/*',route=>{
+      const r=route.request();
+      if (!sent && r.method()==='GET' && r.url()===row.href && r.isNavigationRequest() &&
+          r.frame()===tab.mainFrame() && !r.redirectedFrom()) {
+        sent=true;
+        return route.fallback();
+      }
+      if (r.isNavigationRequest() && r.frame()===tab.mainFrame()) denied=true;
+      return route.abort();
+    });
+    cdp.on('Fetch.requestPaused',event=>{
+      const {requestId,request,responseStatusCode,responseHeaders=[]}=event;
+      const permit=!received && request.method==='GET' && request.url===row.href && responseStatusCode===200 &&
+        responseHeaders.some(h=>/^content-type$/i.test(h.name) && /^text\/html(?:\s*;|$)/i.test(h.value)) &&
+        !responseHeaders.some(h=>/^(?:refresh|location|content-disposition)$/i.test(h.name));
+      if (permit) received=true;
+      else if (event.resourceType==='Document') denied=true;
+      const operation=permit ? cdp.send('Fetch.continueResponse',{requestId,responseCode:200,responseHeaders:[
+        ...responseHeaders.filter(h=>!/^set-cookie$/i.test(h.name)),
+        {name:'Content-Security-Policy',value:"sandbox; default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'"},
+        {name:'Cache-Control',value:'no-store'}]}) :
+        cdp.send('Fetch.failRequest',{requestId,errorReason:'BlockedByClient'});
+      operation.catch(()=>{denied=true;});
+    });
+    await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Response'}]});
+    await bound();
+    const response=await tab.goto(row.href,{waitUntil:'domcontentloaded',timeout:12000,referer:list.source.href});
+    if (!sent || !received || denied || !response || response.status()!==200 || tab.url()!==row.href ||
+        await session(context,tab)!==list.identity) throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Native read could not be confirmed');
+    const facts=await tab.evaluate(({title,course,className,clazzid})=>{
+      const text=(document.body?.innerText||'').slice(0,80000);
+      const lines=text.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+      const shown=el=>el.getClientRects().length && getComputedStyle(el).visibility==='visible';
+      const selected=[...document.querySelectorAll('select')].filter(shown)
+        .flatMap(s=>[...s.selectedOptions]).filter(option=>option.text.trim()===className);
+      const headings=[...document.querySelectorAll('h1,h2,h3,[role="heading"]')].filter(shown).map(el=>el.innerText.trim());
+      const reviewLabels=['批阅','待批','待批阅','已批阅','未提交','已提交','作业批阅','学生姓名','学号','班级','提交时间'];
+      const labels=reviewLabels.filter(label=>lines.some(line=>line.split(/\s+/).includes(label)));
+      const rows=[...document.querySelectorAll('table tbody tr')].filter(shown).slice(0,200);
+      const matches={course:lines.includes(course),title:lines.includes(title),title_heading:headings.includes(title),
+        class:lines.some(s=>s.split(/[,，、]/).some(c=>c.trim()===className)),
+        selected_class:selected.length===1,class_scope:selected.length===1 && selected[0].value===clazzid};
+      return {matches,labels,auth:!!document.querySelector('input[type=password]') || /重新登录|请登录|无权访问|暂无权限|验证码/.test(text),
+        table_rows:rows.length,pending_rows:rows.filter(row=>/(?:^|\s)待批(?:改|阅)?(?:\s|$)/.test(row.innerText)).length};
+    },{title:row.title,course:args.course_name,className:args.class_name,clazzid:row.key[1]});
+    if (facts.auth || denied || tab.url()!==row.href || !facts.labels.length) {
+      throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','No authenticated review evidence was available');
+    }
+    await bound();
+    if (denied || tab.url()!==row.href || await session(context,tab)!==list.identity) {
+      throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Review scope changed while reading');
+    }
+    // Only project requested, matched labels and fixed status text. Never
+    // return the document URL, HTML, student identifiers or writable handles.
+    const {matches:proof,labels,table_rows,pending_rows}=facts;
+    const verified=proof.course && proof.title && proof.title_heading && proof.selected_class && proof.class && proof.class_scope;
+    return {review_read_only:true,tab_closed:true,verified,session_confirmed:true,identity_evidence:proof,
+      visible_summary:[proof.course && args.course_name,proof.title && row.title,proof.class && args.class_name,...labels].filter(Boolean).join('\n'),
+      table_summary:{visible_rows:verified?table_rows:null,pending_status_rows:verified?pending_rows:null,limit:200,scope_verified:verified}};
+  } catch (error) {
+    if (error instanceof BridgeError) throw error;
+    throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Isolated review read failed or was blocked');
+  } finally {
+    if (!tab.isClosed()) await tab.close({runBeforeUnload:false});
+  }
+}
 async function openAssignment(page,args,mode) {
   const list=await checkedList(page,args);
+  if (args.view==='review_readonly') return readNativeReview(page,list,args,mode);
   if (args.view==='assignment_page') {
     const id=await turnAssignmentPage(page,list,args.page_number);
     const snapshot=await inspect(page,page.context(),'teacher');

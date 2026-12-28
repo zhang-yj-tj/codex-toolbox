@@ -98,7 +98,8 @@ def main(argv=None):
                                  "account_scope":"shared","background_browser":True,"automatic_background":True,"page_resources":True,"source_images":True,"native_teacher_review":True,"quiet_browser":True,"empty_page_recovery":True,
                                  "official_site_families":["chaoxing.com","xuexitong.com"],
                                  "student_list_navigation":True,"teacher_course_navigation":True,"teacher_assignment_navigation":True,
-                                 "independent_course_page":True,"native_teacher_course_page":True,"independent_teacher_portal":True})
+                                 "independent_course_page":True,"native_teacher_course_page":True,"independent_teacher_portal":True,
+                                 "native_review_readonly":True})
 
         def do_POST(self):
             if not self.authorized():
