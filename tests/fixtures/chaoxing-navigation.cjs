@@ -1695,6 +1695,46 @@ async function checkResponseReplay(context) {
         assert.deepEqual(stateHits,['GET']);
       }
       await context.unroute(stateRead);
+      // Preserve all seven native fields without a separate UI label, GET
+      // form or literal path in the emitted provider script.
+      const carried=[
+        ['isSubmitted','false'],['rank','2'],['cohortId','321'],['chapterId',''],
+        ['customFlag','true'],['word',''],['filterId','']
+      ];
+      const carryHits=[];
+      const switchTo=(fields,addition='',template=actualTarget)=>{
+        const page=inlineDoc();
+        page.body+='<input type="hidden" name="workId" value="3000334">'+
+          fields.map(([k,v])=>'<input type="hidden" id="'+k+'" name="'+k+'" value="'+v+'">').join('')+
+          '<script>function nativeClassMenu(node,event){event.preventDefault();'+
+          fields.map(([k],i)=>'var val'+i+'=document.getElementById("'+k+'").value;').join('')+
+          addition+'var url=location.pathname+"'+new URL(template).search+'";'+
+          fields.map(([k],i)=>'url+="&'+k+'="+val'+i+';').join('')+'window.location.href=url;}</script>';
+        return page;
+      };
+      const frozen=actualTarget+'&'+carried.map(([k,v])=>k+'='+v).join('&');
+      await context.route(frozen,r=>{carryHits.push(r.request().method());return r.fulfill(destinationReply);});
+      answer=switchTo(carried);
+      const stableReceipt=await navigate(rosterArgs);
+      assert.equal(stableReceipt.roster.visible_pending.length,1);
+      assert.deepEqual(carryHits,['GET']);
+      for (const entry of [switchTo(carried,'val0="true";'),
+          switchTo([['submit','false'],...carried.slice(1)]),
+          switchTo([['save','false'],...carried.slice(1)]),
+          switchTo([['isSubmitted','false'],['studentId','3']]),
+          switchTo([['isSubmitted','true'],['sessionKey','']]),
+          switchTo([['isSubmitted','false'],['redirect','']])]) {
+        answer=entry;
+        await assert.rejects(navigate(rosterArgs),error=>{
+          const form=bridge.failure(error).review_probe.navigation.native_form;
+          assert.equal(form.read,0);
+          assert.ok(['query','forward'].includes(form.parts[0].usage));
+          assert.doesNotMatch(JSON.stringify(form),/isSubmitted|nativeClassMenu|3000334|76543219|https:|workId|cohortId|sessionKey/);
+          return true;
+        });
+        assert.deepEqual(carryHits,['GET']);
+      }
+      await context.unroute(frozen);
       const refusalCases=[
         [classEntry(stateTarget,'<input type="hidden" name="isSubmit" value="0">'),true],
         [classEntry(stateTarget,selector.replace('未提交','提交成绩')),true],
@@ -1734,7 +1774,7 @@ async function checkResponseReplay(context) {
         assert.deepEqual(canaryHits,[]);
       }
       assert.deepEqual(reads,Array(6).fill('GET'));
-      assert.equal(probes.length,beforeRoster+19+gateCases.length+refusalCases.length);
+      assert.equal(probes.length,beforeRoster+26+gateCases.length+refusalCases.length);
       await context.unroute(actualTarget);
       for (answer of [
         classDoc(classLink+classLink,activate+'});'),
@@ -1747,13 +1787,13 @@ async function checkResponseReplay(context) {
         await assert.rejects(navigate(classArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
         assert.equal(context.pages().length,tabState);
       }
-      assert.equal(probes.length,beforeClass+32+refusalCases.length+gateCases.length+assignments.length+optionCases.length+blockedDestinations.length);
+      assert.equal(probes.length,beforeClass+39+refusalCases.length+gateCases.length+assignments.length+optionCases.length+blockedDestinations.length);
       assert.ok(probes.every(Boolean));
       assert.deepEqual(released,[]);
       assert.deepEqual(escaped,[]);
       answer=classDoc(classLink,activate+'location.assign("'+sink+'/write");});');
       await assert.rejects(navigate(classArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
-      assert.equal(probes.length,beforeClass+33+refusalCases.length+gateCases.length+assignments.length+optionCases.length+blockedDestinations.length);
+      assert.equal(probes.length,beforeClass+40+refusalCases.length+gateCases.length+assignments.length+optionCases.length+blockedDestinations.length);
       assert.equal(context.pages().length,tabState);
       assert.deepEqual(canaryHits,[]);
     } finally {

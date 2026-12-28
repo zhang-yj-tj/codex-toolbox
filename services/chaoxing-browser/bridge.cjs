@@ -1732,8 +1732,28 @@ async function probeClassAnchor(cdp,contextId,title,label,target,optionGate,sour
             };
             const authored=identify(sourceTree),rendered=identify(document);
             const labels=labeledInputs(sourceTree),activeLabels=labeledInputs(document);
-            const roles=[];
-            for (const [key] of nativePairs) {
+            // Require an unambiguous, non-editable state field in both the
+            // inert original response and the isolated live header. A second
+            // node with the same name/id cannot contribute menu evidence.
+            const nativeState=root=>{
+              const found=new Map();
+              const nodes=[...root.querySelectorAll('[name],[id]')];
+              if (nodes.length>4000) return found;
+              for (const node of nodes) {
+                for (const key of new Set([node.id,node.getAttribute('name')])) {
+                  if (!key || !rawControls.has(key)) continue;
+                  const hidden=node.matches('input[type="hidden"]:not([disabled],[form],[formaction],[formmethod])') &&
+                    !node.closest('form,table,textarea,[role=grid],template,[contenteditable],fieldset[disabled]') &&
+                    (!node.name || node.name===key) && (!node.id || node.id===key) && node.value===rawControls.get(key);
+                  found.set(key,!found.has(key) && hidden);
+                }
+              }
+              return found;
+            };
+            const originalState=nativeState(sourceTree),liveState=nativeState(document);
+            const roles=[],statePairs=[];
+            for (const [key,val] of nativePairs) {
+              if (originalState.get(key) && liveState.get(key)) statePairs.push(await encode([key,val]));
               const role=authored.get(key);
               const label=labels.get(key);
               const linked=role==='control' && rendered.get(key)===role && label && label===activeLabels.get(key);
@@ -1744,7 +1764,7 @@ async function probeClassAnchor(cdp,contextId,title,label,target,optionGate,sour
                 !n.closest('table,[role=grid],[contenteditable]') && n.textContent.length<=120000);
             const rawHandler=marked.length===1 && marked[0].getAttribute('onclick')===lockedHandler &&
               lockedHandler?.length<=160 ? lockedHandler : '';
-            const sourceForms={roles,rawHandler,bodyScripts:roots.map(n=>n.textContent).join('\n').slice(0,400000),sameControl:await Promise.all(nativePairs.map(encode)),
+            const sourceForms={roles,statePairs,rawHandler,bodyScripts:roots.map(n=>n.textContent).join('\n').slice(0,400000),sameControl:await Promise.all(nativePairs.map(encode)),
               declared:await Promise.all(nativeKeys.map(encode)),script:await Promise.all([...declaredKeys].map(encode)),
               selectedLink:await Promise.all(declaredUrls.slice(0,2).map(encode)),getForms};
             return {guard:await encode(value),evidence,digests,sourceForms,
@@ -1835,6 +1855,7 @@ async function probeClassAnchor(cdp,contextId,title,label,target,optionGate,sour
             const tag=value=>hash([salt,value]);
             return {
               usage:controls,
+              stable:(key,value)=>known.statePairs.includes(tag([key,value])),
               linked:key=>known.roles.find(([digest])=>digest===tag(key))?.[2]||'absent',
               role:key=>known.roles.find(([digest])=>digest===tag(key))?.[1]||'absent',
               field:(key,value)=>known.sameControl.includes(tag([key,value])) ? 'bound' :
@@ -2056,8 +2077,24 @@ function frozenReviewNavigation(source) {
           };
           const roles=new Map(unknown.map(key=>[key,observed.role(key)]));
           const uses=new Map(unknown.map(key=>[key,observed.usage(key)]));
+          // This capability is produced only by the single selected native
+          // class control while its tab is frozen. There is no URL argument.
+          // Classify the additional fields as one unchanged piece of menu
+          // state, not as a general extension to the mark query allow-list.
+          const classState=bodyless && counts.nav_mark && counts.nav_origin && counts.nav_https &&
+            counts.template.source_shape && counts.template.scope_fixed && counts.template.from_empty &&
+            !counts.template.changed && unknown.length>0 && unknown.length<=10 &&
+            unknown.every(key=>roles.get(key)==='control' && observed.stable(key,p.get(key)) &&
+              ['query','forward'].includes(uses.get(key)) &&
+              /^(?:|[0-9]{1,20}|-1|true|false)$/.test(p.get(key)) &&
+              !/(?:^_|(?:user|student|person|staff|answer|score|account|teacher|author|owner|member|operator|login)id|^uid$|^sid$|^stuid$|^stu$|^user$|^account$|^admin$|^mode$|^op$|^do$|^cmd$|^task$|ticket|session|credential|password|token|cookie|auth|secret|signature|nonce|callback|redirect|url|^enc|impersonat|switchuser|switchaccount|changepassword)/i.test(key));
+          // Only carry a stable, passive boolean predicate. A bare verb,
+          // operation argument, write or identity switch remains disallowed.
+          const passiveState=key=>classState && /^(?:true|false)$/.test(p.get(key)) &&
+            /^(?:is|has|only|show|hide|can|allow|need|not|display|un)[A-Z][A-Za-z0-9_]{1,31}$/.test(key) &&
+            /Submit/i.test(key) && !action.test(key.replace(/Submit(?:ted|ed)?/i,''));
           const fromLabel=k=>roles.get(k)==='control' && observed.linked(k)===purpose(k) && uses.get(k)==='forward';
-          const nativeFilter=k=>(roles.get(k)===purpose(k) || fromLabel(k)) &&
+          const nativeFilter=k=>passiveState(k) || (roles.get(k)===purpose(k) || fromLabel(k)) &&
             ['submission','marking','sorting'].includes(purpose(k));
           const forbidden=[...p.keys()].some(k=>k!=='submitStatus' && action.test(k) && !nativeFilter(k));
           const allSafe=(!forbidden && url.href===event.request.url && !url.hash && !event.request.url.includes('#') &&
@@ -2101,12 +2138,11 @@ function frozenReviewNavigation(source) {
             const definite=where==='bound' && filterOnly.test(k) &&
               /^(?:|0|[1-9]\d{0,7}|-1|true|false)$/.test(v);
             const time=cache.test(k) && /^(?:\d{10}|\d{13})$/.test(v) && Math.abs(Date.now()-Number(v.padEnd(13,'0')))<120000;
-            assigned.push(definite || time || labeled || typed);
+            assigned.push(definite || time || labeled || typed || classState);
           }
           summary.shape=Number(allSafe);
           summary.forbidden=Number(forbidden);
-          // The native event must bind every additional field, either by
-          // exact full server declaration or stable read-only filter controls.
+          // All fields must be accounted for by one frozen native event.
           const exactEvidence=observed.exactLink || observed.exactForm;
           summary.read=Number(allSafe && unknown.length<=10 && !counts.template.changed &&
             ((!unknown.length && validWire) || (unknown.length>0 &&
