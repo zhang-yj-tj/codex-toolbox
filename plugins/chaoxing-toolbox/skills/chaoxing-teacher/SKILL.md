@@ -33,6 +33,8 @@ list_courses 获取课程页；browse 按原生“章节 / 作业 / 班级 / 批
 
 `review_class_option_readonly` 仅在同一个已断网的不透明临时页，打开班级入口后，复核唯一已选同名选项、稳定隐藏班级范围与一个直接监听，最多激活该选项一次。按回执检查是否拒绝及拦截的请求类别。该结果不证明班级身份，不得自动重试或写成绩。
 
+`review_roster_readonly` 只在原列表、原始隐藏作业、唯一班级、账号和原生被拦目的地严格相符时，使用页面产生的同源原生批阅链接只读核对名单。每次仅一次目的页 GET，禁止重定向、动态接口与提交。核对目的页绑定后仅返回当前可见同班待批行及复核用只读标识；不能据此发分，后续必须重核原名单与原生答卷。
+
 个人空间课程页同时出现“我学的课”和“我教的课”时，使用 list_courses 返回的 page_id 调用 browse(view="taught_courses")。此入口需要服务 0.4.8+ 且 health.teacher_course_navigation=true。taught_courses_confirmed=false 表示尚未确认教师列表已加载，使用同一 page_id 调用 inspect_page 核对所选标签及课程或空列表，不能据此认定切换成功或没有课程。班级菜单 classes 在进入具体课程后使用。
 
 服务需 0.4.4+，health.page_resources=true、source_images=true、native_teacher_review=true、quiet_browser=true 与 empty_page_recovery=true。多标签、原生题名打开新页，或 PAGE_SELECTION_REQUIRED 时，先 list_pages 按标题/路径选择 page_id，再把它传给 inspect_page、browse、screenshot；避免按页面数组顺序猜测或因歧义要求重登。共享后台没有页面且 page_recovery_required=true 或 PAGE_REQUIRED 时，先使用 list_courses 或带受支持 URL 的 browse 恢复只读页，再绑定所需页面。教师预览 view-work 与批阅 review-work 已支持。

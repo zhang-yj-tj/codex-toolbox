@@ -7,7 +7,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VERSION = "0.4.50"
+VERSION = "0.4.51"
 VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 
 
@@ -79,6 +79,8 @@ def call(home, role, operation, arguments):
         raise ValueError("Update and restart chaoxing-browser for independent teacher course portals")
     if operation == "browse" and arguments.get("view") == "review_readonly" and health.get("native_review_readonly") is not True:
         raise ValueError("Update and restart chaoxing-browser for isolated read-only review evidence")
+    if operation == "browse" and arguments.get("view") == "review_roster_readonly" and health.get("native_review_roster_readonly") is not True:
+        raise ValueError("Update and restart chaoxing-browser for native review rosters")
     if operation == "browse" and arguments.get("view") == "review_class_option_readonly" and health.get("native_review_class_option_readonly") is not True:
         raise ValueError("Update and restart chaoxing-browser for the isolated class option")
     if operation == "browse" and arguments.get("view") == "review_class_readonly" and health.get("native_review_class_readonly") is not True:
@@ -122,10 +124,10 @@ def tools(role):
         tool("browse","Open a recognized read-page URL or click a native course section. Returns chapters, homework, links and material text.",
              {"page_id":STRING,"url":STRING,
               "new_page":{"type":"boolean","enum":[True],"description":"Background only. Pass only new_page=true and an observed /course/isNewCourse URL, the complete native teacher /mooc2-ans/mycourse/tch URL or the teacher i-host /base?t=course&folder=0 portal. Recheck course and class before reusing the returned page_id."},
-              "view":{"type":"string","enum":["chapters","assignments"] + (["taught_courses","classes","submissions","assignment_page","review_readonly","review_dynamic_readonly","review_class_readonly","review_class_option_readonly"] if role == "teacher" else [])},
+              "view":{"type":"string","enum":["chapters","assignments"] + (["taught_courses","classes","submissions","assignment_page","review_readonly","review_dynamic_readonly","review_class_readonly","review_class_option_readonly","review_roster_readonly"] if role == "teacher" else [])},
               **({"assignment_list_id":{"type":"string","description":"Use assignment_list.list_id and page_id from the same teacher list read. Omit url."},
                   "page_number":{"type":"integer","minimum":1,"maximum":10000,"description":"assignment_page only. Choose a number in available_pages."},
-                  "assignment_id":{"type":"string","description":"For submissions select from rows. For review_readonly, review_dynamic_readonly, review_class_readonly or review_class_option_readonly use only read_only_rows, with exact assignment_title, class_name and course_name; returns no grading snapshot."},
+                  "assignment_id":{"type":"string","description":"For submissions select from rows. For review_readonly, review_dynamic_readonly, review_class_readonly, review_class_option_readonly or review_roster_readonly use only read_only_rows, with exact assignment_title, class_name and course_name; returns no grading snapshot."},
                   "course_name":STRING,"assignment_title":STRING,"class_name":STRING} if role == "teacher" else {})}),
         tool("inspect_page","Read a selected/current role page with text, media/resource IDs and a bound snapshot_id. Use page_id from list_pages when multiple tabs exist.",{"page_id":STRING},readonly=True),
         tool("screenshot","Capture selected/current page without waiting indefinitely for fonts. Returns rendering diagnostics with the image.",{"page_id":STRING},readonly=True),

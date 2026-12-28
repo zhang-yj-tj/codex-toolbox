@@ -1552,6 +1552,61 @@ async function checkResponseReplay(context) {
         assert.equal(context.pages().length,tabState);
         assert.deepEqual(canaryHits,[]);
       }
+      const rosterArgs={...optionArgs,view:'review_roster_readonly'};
+      const classEntry=(target,extra='')=>{
+        const doc=inlineDoc();
+        doc.body+='<input type="hidden" name="workId" value="3000334">'+extra+
+          '<script>function nativeClassMenu(node,event){event.preventDefault();location.assign("'+target+'")}</script>';
+        return doc;
+      };
+      const rosterHTML='<h1>循环作业</h1><p>批阅</p><a href="#">Python 1班</a>'+classHidden+
+        '<input type="hidden" name="workId" value="3000334">'+
+        '<table><thead><tr><th>学生姓名</th><th>班级</th><th>状态</th><th>操作</th></tr></thead><tbody>'+
+        '<tr><td>syntheticLearner</td><td>Python 1班</td><td>待批阅</td><td><a href="/mooc2-ans/work/library/review-work?courseid=121&amp;cpi=322&amp;workId=3000334&amp;clazzid=76543219&amp;answerId=232323">批阅</a></td></tr>'+
+        '<tr><td>otherLearner</td><td>Python 2班</td><td>待批阅</td><td><a href="/mooc2-ans/work/library/review-work?courseid=121&amp;cpi=322&amp;workId=3000334&amp;clazzid=76543219&amp;answerId=777777">批阅</a></td></tr>'+
+        '<tr><td>finishedLearner</td><td>Python 1班</td><td>已批阅</td><td><a href="/mooc2-ans/work/library/review-work?courseid=121&amp;cpi=322&amp;workId=3000334&amp;clazzid=76543219&amp;answerId=878787">批阅</a></td></tr>'+
+        '</tbody></table><script>fetch("/mooc2-ans/work/save",{method:"POST"}).catch(()=>{});</script>';
+      const actualTarget=nativePair.replace('&prePageNum=2','');
+      const reads=[];
+      let destinationReply={contentType:'text/html; charset=utf-8',body:rosterHTML};
+      await context.route(actualTarget,route=>{
+        reads.push(route.request().method());
+        return route.fulfill(destinationReply);
+      });
+      const beforeRoster=probes.length;
+      answer=classEntry(actualTarget);
+      const rosterReceipt=await navigate(rosterArgs);
+      assert.equal(rosterReceipt.verified,false);
+      assert.equal(rosterReceipt.roster.scope_confirmed,true);
+      assert.equal(rosterReceipt.roster.visible_pending.length,1);
+      assert.equal(rosterReceipt.roster.visible_pending[0].display_name,'syntheticLearner');
+      assert.ok(rosterReceipt.roster.visible_pending[0].read_only_row);
+      assert.doesNotMatch(JSON.stringify(rosterReceipt),/https:|3000334|76543219|232323|otherLearner|finishedLearner|snapshot_id|opaqueField|review-work/);
+      assert.deepEqual(reads,['GET']);
+      assert.equal(context.pages().length,tabState);
+      for (const target of [actualTarget.replace('id=3000334','id=3000335'),actualTarget+'&save=1',
+          actualTarget.replace('clazzid=76543219','clazzid=12345'),actualTarget.replace('/work/mark','/work/save')]) {
+        answer=classEntry(target);
+        await assert.rejects(navigate(rosterArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
+        assert.deepEqual(reads,['GET']);
+      }
+      answer=classEntry(actualTarget,'<input type="hidden" name="workId" value="3000334">');
+      await assert.rejects(navigate(rosterArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
+      assert.deepEqual(reads,['GET']);
+      for (destinationReply of [
+        {contentType:'text/html; charset=utf-8',body:rosterHTML.replace('循环作业','不同作业')},
+        {contentType:'text/html; charset=utf-8',body:rosterHTML.replace('value="76543219"','value="111333999"')},
+        {contentType:'text/html; charset=utf-8',body:rosterHTML.replace('value="3000334"','value="3000456"')},
+        {status:302,headers:{location:sink+'/write'}},
+      ]) {
+        answer=classEntry(actualTarget);
+        await assert.rejects(navigate(rosterArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
+        assert.equal(context.pages().length,tabState);
+        assert.deepEqual(canaryHits,[]);
+      }
+      assert.deepEqual(reads,Array(5).fill('GET'));
+      assert.equal(probes.length,beforeRoster+10);
+      await context.unroute(actualTarget);
       for (answer of [
         classDoc(classLink+classLink,activate+'});'),
         classDoc('<a href="#">Python 2班</a>',activate+'});'),
@@ -1563,13 +1618,13 @@ async function checkResponseReplay(context) {
         await assert.rejects(navigate(classArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
         assert.equal(context.pages().length,tabState);
       }
-      assert.equal(probes.length,beforeClass+13+assignments.length+optionCases.length+blockedDestinations.length);
+      assert.equal(probes.length,beforeClass+23+assignments.length+optionCases.length+blockedDestinations.length);
       assert.ok(probes.every(Boolean));
       assert.deepEqual(released,[]);
       assert.deepEqual(escaped,[]);
       answer=classDoc(classLink,activate+'location.assign("'+sink+'/write");});');
       await assert.rejects(navigate(classArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
-      assert.equal(probes.length,beforeClass+14+assignments.length+optionCases.length+blockedDestinations.length);
+      assert.equal(probes.length,beforeClass+24+assignments.length+optionCases.length+blockedDestinations.length);
       assert.equal(context.pages().length,tabState);
       assert.deepEqual(canaryHits,[]);
     } finally {
