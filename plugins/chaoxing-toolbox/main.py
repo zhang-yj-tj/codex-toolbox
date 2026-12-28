@@ -7,7 +7,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VERSION = "0.4.110"
+VERSION = "0.4.111"
 VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 
 
@@ -133,7 +133,7 @@ def tools(role):
                   "page_number":{"type":"integer","minimum":1,"maximum":10000,"description":"assignment_page only. Choose a number in available_pages."},
                   "assignment_id":{"type":"string","description":"For submissions select from rows. For assignment_class_filter, review_readonly, review_dynamic_readonly, review_class_readonly, review_class_option_readonly , review_roster_readonly, review_native_answer or review_native_grade use only read_only_rows, with exact assignment_title, class_name and course_name; review_native_grade requires the pending row plus a fresh inspect, prepare and execute before any write."},
                   "roster_page":{"type":"integer","minimum":1,"maximum":1000,"description":"review_roster_readonly, review_native_answer or review_native_grade. Select within pagination.declared.pages, default 1. Recheck the native page declaration and returned rows."},
-                  "read_only_row":{"type":"string","pattern":"^[a-f0-9]{64}$","description":"review_roster_readonly, review_native_answer or review_native_grade. Select the exact visible_pending read_only_row observed on this same assignment, class and account. Stale, unavailable and completed rows are refused."},
+                  "read_only_row":{"type":"string","pattern":"^[a-f0-9]{64}$","description":"review_roster_readonly, review_native_answer or review_native_grade. Use the exact row from the same assignment, class and account. review_native_answer and review_native_grade require visible_pending; only review_roster_readonly may inspect visible_graded. A graded preview cannot submit."},
                   "course_name":STRING,"assignment_title":STRING,"class_name":STRING} if role == "teacher" else {})}),
         tool("inspect_page","Read a selected/current role page with text, media/resource IDs and a bound snapshot_id. Use page_id from list_pages when multiple tabs exist.",{"page_id":STRING},readonly=True),
         tool("screenshot","Capture selected/current page without waiting indefinitely for fonts. Returns rendering diagnostics with the image.",{"page_id":STRING},readonly=True),

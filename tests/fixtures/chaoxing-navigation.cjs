@@ -1692,6 +1692,60 @@ async function checkResponseReplay(context) {
     await context.unroute('**/images/submission.png');
     await context.unroute('**/ananas/status/obj_sample_15');
     await context.unroute(mixedCaseDestination);
+    // A completed submission can be inspected by a new row key only. It
+    // must not acquire the pending workflow's answer/grade capability.
+    const completedItem=(name,score)=>pairItem(name,4111151,nativeDestination)
+      .replace('待批阅','已批阅').replace('name="score"','name="score" value="'+score+'" readonly');
+    customRows=completedItem('测试甲','94');
+    const gradedRoster=await navigate(filteredArgs);
+    assert.equal(gradedRoster.roster.visible_pending.length,0);
+    assert.equal(gradedRoster.roster.visible_graded.length,1,JSON.stringify(gradedRoster.roster.binding.native_rows));
+    const graded=gradedRoster.roster.visible_graded[0];
+    assert.equal(graded.roster_score,'94');
+    assert.equal(gradedRoster.answer_preview,undefined);
+    const probeGraded={...filteredArgs,read_only_row:graded.read_only_row};
+    const gradedHits=[];
+    const gradedHtml=grade=>'<input type="hidden" name="courseid" value="121"><input type="hidden" name="clazzid" value="76543219">'+
+      '<form id="form1" action="/work/save"><input id="tmpscore" value="'+grade+'">'+
+      '<button onclick="markAction(1)">修改成绩</button></form>'+
+      '<div class="mark_item"><h3 class="mark_name">15（编程题，10分）边界</h3><div class="mark_answer">'+
+      '<dl><dt>学生答案：</dt><dd class="stu_Answer">x &gt; 4000</dd></dl>'+
+      '<dl><dt>正确答案：</dt><dd>示例</dd></dl></div><div class="mark_answer_score"><input class="questionScore" value="9"></div></div>';
+    let officialScore='94.0';
+    await context.route(nativeDestination,r=>{
+      gradedHits.push(r.request().method());
+      return r.fulfill({contentType:'text/html; charset=utf-8',body:gradedHtml(officialScore)});
+    });
+    const completed=await navigate(probeGraded);
+    assert.equal(completed.roster.answer_probe.stage,'READ_ONLY_ANSWER',JSON.stringify(completed.roster.answer_probe));
+    assert.equal(completed.answer_preview.graded_readback.score_confirmed,true);
+    assert.equal(completed.answer_preview.graded_readback.original_score,'94.0');
+    assert.equal(completed.answer_preview.write_enabled,false);
+    assert.equal(completed.answer_preview.graded_readback.change_enabled,false);
+    assert.deepEqual(completed.answer_preview.questions.map(q=>q.response),['x > 4000']);
+    assert.deepEqual(completed.answer_preview.questions.map(q=>q.original_score),['9']);
+    assert.equal(completed.roster.answer_probe.binding.graded_controls.links,1);
+    assert.equal(completed.source_binding,undefined);assert.equal(completed.page_id,undefined);
+    assert.deepEqual(gradedHits,['GET']);
+    for (const view of ['review_native_grade','review_native_answer']) {
+      await assert.rejects(navigate({...probeGraded,view}));
+      assert.deepEqual(gradedHits,['GET']);
+    }
+    for (const changed of [completedItem('测试乙','94'),completedItem('测试甲','95'),
+        completedItem('测试甲','94').repeat(2),completedItem('测试甲','94').replace('已批阅','待批阅'),
+        completedItem('测试甲','94').replace('clazzid=76543219','clazzid=12345')]){
+      customRows=changed;
+      await assert.rejects(navigate(probeGraded));
+      assert.deepEqual(gradedHits,['GET']);
+    }
+    customRows=completedItem('测试甲','94');
+    officialScore='95';
+    const alteredScore=await navigate(probeGraded);
+    assert.equal(alteredScore.answer_preview,undefined);
+    assert.equal(alteredScore.roster.answer_probe.stage,'GRADED_SCORE_CHANGED');
+    assert.deepEqual(gradedHits,['GET','GET']);
+    await context.unroute(nativeDestination);
+    customRows=pairItem('测试甲',4111151,nativeDestination);
     const otherDestination=nativeDestination.replace('4111151','4111152');
     customRows=pairItem('测试甲',4111151,nativeDestination)+pairItem('测试乙',4111152,otherDestination)
       .replace('id="912333"','id="912334"');

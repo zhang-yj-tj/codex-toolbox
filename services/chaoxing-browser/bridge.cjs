@@ -3530,10 +3530,19 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
             (nativeTarget.searchParams.has('cpi') && !link.cpi) ||
             (nativeTarget.searchParams.has('clazzid') && !link.group) ||
             (nativeTarget.searchParams.has('workid') && !link.work))) {facts.conflict++;continue;}
-        const trusted=exactColumns && status && /^(?:待批|待批阅|待批改|未批阅|未批改|待评阅)$/.test(status) &&
+        // Completed rows never become writable controls. Bind their separate
+        // read-only key to both the exact native row and its displayed score.
+        const graded=!!(exactColumns && gateFacts.status_slot && states.size===1 && status===statusCell &&
+          /^(?:已批阅|已批改|已评阅)$/.test(status) && identity && nativeTarget && link.same && link.path==='LIBRARY_REVIEW' &&
+          link.course && link.group && link.work && (link.answer_equal || link.row_equal || link.attr_equal) && !link.action && !link.duplicates);
+        const scores=graded?[...liCells[8].querySelectorAll('input[name=score],input.score,input[type=text]')]:[];
+        const original=graded && scores.length===1 && shown(scores[0]) && !liCells[8].innerText.trim() ? scores[0].value.trim() :
+          graded && !liCells[8].children.length?liCells[8].innerText.trim():'';
+        const scoredValue=graded && /^(?:0|[1-9]\d{0,3})(?:\.\d{1,3})?$/.test(original)?original:null;
+        const trusted=exactColumns && status && (graded || /^(?:待批|待批阅|待批改|未批阅|未批改|待评阅)$/.test(status)) &&
           (identity || checkbox || sourceId) && !code.write && code.source===1;
         matches.push({name:[...nameSet][0],status,identity,person,checkbox,sourceId,rawTarget:exactColumns?nativeTarget?.href:null,control:Number(!!exactColumns),
-          mirror:trusted ? inertClone(row):null,
+          graded,prior:scoredValue,mirror:trusted ? inertClone(row):null,
           answer_entry:!!(identity && code.review && code.source && !code.write),binding:[identity,person,checkbox,sourceId]});
       }
       for (const item of matches) {
@@ -3611,13 +3620,20 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
   const pageKey=requestedPage===1?sourceKey:hash([sourceKey,requestedPage]);
   const nativeRows=(result.value.records||[]).map((item,i)=>({position:i+1,display_name:item.name,
     status:item.status,entry_kind:item.answer_entry?'DECLARED_REVIEW':item.control?'NATIVE_MARK_CONTROL':'NATIVE_ROW',
-    read_only_row:hash([pageKey,doc,args.assignment_id,args.class_name,item.binding,item.name,item.status])}));
+    read_only_row:hash([pageKey,doc,args.assignment_id,args.class_name,item.binding,item.name,item.status,...(item.graded?[item.prior,item.rawTarget]:[])])}));
   const receipt={review_read_only:true,verified:false,session_confirmed:true,tab_closed:true,
     roster:{scope_confirmed:true,binding:result.value.evidence,native_rows:nativeRows,pagination:result.value.pagination,entry:result.value.entry,table_seen:result.value.table_seen,structure:result.value.structure,visible_pending:result.value.roster.length ? result.value.roster.map((row,index)=>({
       position:index+1,display_name:row.name,read_only_row:hash([pageKey,doc,row.href,row.name])})) : nativeRows.filter(item=>/^(?:待批|待批阅|待批改|未批阅|未批改|待评阅)$/.test(item.status||'')),limit:200}};
+  // Only an explicit row in the verified teacher read-only view can
+  // activate a completed answer. Never substitute a row by display name.
+  receipt.roster.visible_graded=nativeRows.flatMap((item,i)=>{
+    const row=result.value.records[i];
+    return row.graded && row.mirror ? [{...item,roster_score:row.prior}]:[];
+  });
   // A stale or completed row is never replaced by the first pending student.
   // A digest belongs to this account, native work, class and observed identity.
   const eligible=nativeRows.filter((item,i)=>result.value.records[i].mirror &&
+    (!result.value.records[i].graded || (args.view==='review_roster_readonly' && args.read_only_row)) &&
     (!args.read_only_row || item.read_only_row===args.read_only_row));
   if (args.read_only_row && fragment && requestedPage===(args.roster_page||1) && eligible.length!==1) return {failure:'ROSTER_ROW_CHANGED',evidence:result.value.evidence};
   if(fragment) Object.defineProperty(receipt,'members',{value:new Set((result.value.records||[]).map(r=>r.identity||r.sourceId||r.checkbox).filter(Boolean))});
@@ -3836,7 +3852,8 @@ async function observeNativeAnswer(cdp,tab,scope,receipt,assets,guard) {
         (row.rawTarget && !check.row_data) || keys.some(k=>!aliases.includes(k)) || (row.person && !check.person) ||
         ![...q.values()].every(value=>/^[1-9]\d{0,19}$/.test(value))) return {check};
     check.stage='BOUND';
-    return {check,target:target.href,identity:row.identity||row.sourceId||row.checkbox,person:row.person,name:row.name};
+    return {check,target:target.href,identity:row.identity||row.sourceId||row.checkbox,person:row.person,name:row.name,
+      graded:row.graded,prior:row.prior};
   } catch {
     check.stage='ISOLATION';return {check};
   } finally {
@@ -3857,8 +3874,8 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
   const {result,exceptionDetails}=await cdp.send('Runtime.callFunctionOn',{
     executionContextId:world,returnByValue:true,timeout:3000,
     arguments:[{value:markup},{value:scope},{value:args.assignment_title},{value:args.class_name},
-      {value:name},{value:answer},{value:person},{value:target},{value:!!check.native_shape}],
-    functionDeclaration:String(function(body,expected,title,group,name,answer,user,target,native) {
+      {value:name},{value:answer},{value:person},{value:target},{value:!!check.native_shape},{value:captured.graded===true}],
+    functionDeclaration:String(function(body,expected,title,group,name,answer,user,target,native,graded) {
       if (window.origin!=='null' || location.href!==expected) return {reason:'WORLD'};
       const tpl=document.createElement('template');
       tpl.innerHTML=body;
@@ -3967,6 +3984,20 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
         full:count('#fullScore'),passing:count('#passingStandard'),objective:count('.totalScore input[type=text]'),
         form_action:Number(!!nativeForm?.getAttribute('action')),comments:count('textarea'),
         inline_handler:Number(!!declaration),handler_declared:Number(/function\s+markAction\s*\(/.test(body))};
+      if(graded){
+        const values=[...root.querySelectorAll('input#tmpscore')].filter(el=>!el.closest(unsafeArea));
+        const raw=values.length===1?values[0].value.trim():'';
+        const possible=[...root.querySelectorAll('a,button,input[type=button]')].filter(el=>
+          !el.closest(unsafeArea) && !el.closest('[hidden],[disabled]') &&
+          /^(?:修改成绩|修改分数|修改评分|重新批阅|重新批改|更改成绩|修改分值)$/.test((el.value||el.textContent).trim()));
+        const handlers=possible.map(el=>el.getAttribute('onclick')?.trim()||'');
+        const callbacks=handlers.map(h=>/^(?:return\s+)?markAction\(\s*1\s*\)\s*;?$/.test(h)?'MARK_STAY':
+          /^(?:return\s+)?[a-zA-Z_$][\w$]{0,50}\s*\((?:this|[0-9]*)\)\s*;?$/.test(h)?'OTHER_CALL':h?'OTHER':'NONE');
+        const stamp=root.querySelectorAll('#status');
+        exam.graded_controls={total_fields:values.length,score:/^(?:0|[1-9]\d{0,3})(?:\.\d{1,3})?$/.test(raw)?raw:null,
+          status_slots:stamp.length,links:possible.length,callbacks:callbacks.slice(0,4),declared:Number(!!declaration),
+          form:count('form#form1'),stay:exam.teacher_layout.submit_stay,score_fields:exam.teacher_layout.native_scores};
+      }
       const numbers='input:not([type=hidden])';
       const rawControls=[...root.querySelectorAll(numbers)].slice(0,120);
       const scored=rawControls.filter(el=>el.closest('.mark_answer_score')||el.matches('.questionScore'));
@@ -4262,7 +4293,11 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
           patterns.push({id:patterns.length+1,nodes:shape.nodes,truncated:shape.truncated});
         }
         if (bodyKind==='UNRESOLVED' || response.length===12000 || prompt.length===12000 || !correct) missing++;
+        const ownScore=graded?[...section.querySelectorAll('.mark_answer_score input.questionScore')]
+          .filter(x=>!x.closest('.mark_answer,.mark_name,dd,pre,code,[contenteditable]') && x.closest(sections)===section):[];
+        const scoreValue=ownScore.length===1?ownScore[0].value.trim():'';
         list.push({number,prompt:safePrompt,response,answer_source:bodyKind,question_type,max_score,options:choices,
+          ...(graded?{original_score:/^(?:0|[1-9]\d{0,3})(?:\.\d{1,3})?$/.test(scoreValue)?scoreValue:null}:{}),
           reference_answer:correct,structure:shapes.get(sig)||null,unclassified_visible:residual,
           ...((nativeReplies.length || index>=13 || section.querySelector('dl dd img'))?{material_binding:{replies:nativeReplies.length,student_term:studentSlots.length,reference_term:referenceSlots.length,
             exact:Number(!!providerCell),bound:Number(!!reply),guards:{...ownership,reference_free:Number(!!referenceFree)},source_images:Math.min(99,mine?.querySelectorAll('img.ans_img').length||0),
@@ -4289,6 +4324,14 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
   const preview={review_read_only:true,display_name:name,scope_confirmed:true,questions,snapshot_id:snapshot,
     binding_source:exam.proof,write_enabled:false,question_layouts:patterns,
     source:'NATIVE_REVIEW_RESPONSE',materials_incomplete:!!(missing || resources.length || exam.blocked || !questions.length)};
+  if(captured.graded){
+    if(args.view!=='review_roster_readonly' || !args.read_only_row)return {check};
+    const original=exam.graded_controls?.score;
+    const equal=captured.prior!==null && original!=null && Number(original)===Number(captured.prior);
+    if(captured.prior!==null && original!=null && !equal){check.stage='GRADED_SCORE_CHANGED';return {check};}
+    preview.graded_readback={row_status:'GRADED',original_score:original??null,score_confirmed:equal,
+      read_only_row:args.read_only_row,change_enabled:false};
+  }
   if (['review_native_answer','review_native_grade'].includes(args.view)){
     const fingerprint=hash([identity,args.assignment_id,args.class_name,answer,name,questions,resources.map(
       r=>[r.kind,r.number,r.part,r.object_id||new URL(r.source).pathname])]);
