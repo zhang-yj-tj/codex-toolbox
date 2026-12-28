@@ -863,7 +863,7 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     assert.equal(duplicated.diagnostics.native_selection.duplicate_label,2);
     assert.equal(duplicated.diagnostics.native_selection.eligible,0);
     for (const [invalid,reasons] of [
-      [observedRead.replace('clazzid=444555','clazzid=0'),['positive_class']],
+      [observedRead.replace('clazzid=444555','clazzid=00'),['positive_class']],
       [observedRead.replace('id=3000333','id=0'),['positive_work']],
       [observedRead.replace('from=&','from&'),['wire_format']],
       [observedRead.replace('opaqueField','deleteScore'),['extension_policy']],
@@ -900,6 +900,56 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
       assert.equal(context.pages().length,tabState);
     }
     assert.deepEqual(captured,Array(6).fill(['GET',true]));
+    // A literal zero is an unbound native selector, not an identity. Never
+    // repair the URL using the outer class, a selected control or user text.
+    const unboundHref=observedRead.replace('clazzid=444555','clazzid=0');
+    const unboundList=await showNative(unboundHref);
+    assert.equal(unboundList.diagnostics.native_selection.unbound_class,1);
+    assert.deepEqual(unboundList.rows,[]);
+    assert.equal(unboundList.read_only_rows.length,1);
+    assert.equal(unboundList.read_only_rows[0].class_id_bound,false);
+    assert.deepEqual(unboundList.read_only_rows[0].class_scope,{outer:'unbound',frame:'absent',filter:'unbound'});
+    const unboundArgs={...selectRead,assignment_list_id:unboundList.list_id,assignment_id:unboundList.read_only_rows[0].assignment_id};
+    const {course_name,...forbidden}=unboundArgs;
+    await assert.rejects(navigate({...forbidden,view:'submissions'}),e=>e.code==='ASSIGNMENT_SELECTION_REQUIRED');
+    await assert.rejects(navigate({...unboundArgs,class_name:'Python 11班'}),e=>e.code==='ASSIGNMENT_SELECTION_REQUIRED');
+    await assert.rejects(navigate({...unboundArgs,course_name:'另一课程'}),e=>e.code==='ASSIGNMENT_LIST_CHANGED');
+    const probes=[];
+    await context.route(unboundHref,route=>{
+      probes.push(route.request().method()==='GET' && route.request().url()===unboundHref);
+      return route.fulfill(answer);
+    });
+    for (const option of ['0','444555','444556']) {
+      answer={contentType:'text/html; charset=utf-8',body:reviewHTML.replace('444555',option)};
+      const output=await navigate(unboundArgs);
+      assert.equal(output.review_read_only,true);
+      assert.equal(output.verified,false);
+      assert.equal(output.identity_evidence.class,true);
+      assert.equal(output.identity_evidence.selected_class,true);
+      assert.equal(output.identity_evidence.class_scope,false);
+      assert.equal(output.identity_evidence.class_id_bound,false);
+      assert.deepEqual(output.table_summary,{visible_rows:null,pending_status_rows:null,scope_verified:false});
+      assert.equal(output.tab_closed,true);
+      assert.equal(context.pages().length,tabState);
+      assert.doesNotMatch(JSON.stringify(output),/visible_summary|循环作业|Python|测试课程|受保护学生|opaqueField|44455|3000333|snapshot_id|controls|actions|https:/);
+    }
+    answer={status:302,headers:{location:observedRead}};
+    await assert.rejects(navigate(unboundArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
+    assert.deepEqual(probes,[true,true,true,true]);
+    assert.equal(context.pages().length,tabState);
+    for (const invalid of ['00','-1','','0.0','%30','0&clazzid=444555','0&action=save']) {
+      const reject=await showNative(unboundHref.replace('clazzid=0','clazzid='+invalid));
+      assert.deepEqual(reject.rows,[]);
+      assert.deepEqual(reject.read_only_rows,[]);
+    }
+    for (const name of ['Python 1班，Python 2班','Python 1班 / Python 2班','全部班级','多个班级']) {
+      assert.deepEqual((await showNative(unboundHref,name)).read_only_rows,[]);
+    }
+    const exactZero=await showNative(review.replace('clazzid=4','clazzid=0').replace(scope,isolatedScope));
+    assert.deepEqual(exactZero.rows,[]);
+    assert.deepEqual(exactZero.read_only_rows,[]);
+    assert.equal(captured.length,6);
+    assert.equal(probes.length,4);
     assert.deepEqual(redirected,[]);
     assert.deepEqual(escaped,[]);
     await page.goto('https://passport2.chaoxing.com/login');

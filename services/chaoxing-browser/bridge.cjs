@@ -712,7 +712,8 @@ function classifyAssignmentLink(source,outer,href,diagnostics,slots,extraSlots) 
   try { url=new URL(href); } catch { return null; }
   const params=url.searchParams;
   const complete=reviewKeys.every(key=>params.getAll(key).length===1);
-  const exact=complete && params.size===reviewKeys.length;
+  // A zero class is a native list scope, never the identity of a grade target.
+  const exact=complete && params.size===reviewKeys.length && /^[1-9]\d{0,19}$/.test(params.get('clazzid'));
   const checks={parsed:true,official:allowed(href),same_origin:url.origin===source.origin,
     review_path:url.pathname==='/mooc2-ans/work/mark',no_fragment:!url.hash,
     id_present:!!params.get('id'),supported_values:reviewKeys.every(key=>/^[a-zA-Z0-9_.~-]{0,256}$/.test(params.get(key)??'')),
@@ -774,7 +775,13 @@ function nativeReadCandidate(row,source,outer,signals,counts) {
   const fixed=['courseid','clazzid','id','cpi','evaluation','v','prePageNum','topicid','perspectiveType'];
   fixed.forEach((key,index)=>requireCheck(/^\d{1,20}$/.test(p.get(key)||''),'numeric_'+(index+1)));
   requireCheck(p.get('from')==='','blank_slot');
-  requireCheck(/^[1-9]\d{0,19}$/.test(p.get('clazzid')),'positive_class');
+  const unbound=p.get('clazzid')==='0';
+  requireCheck(unbound || /^[1-9]\d{0,19}$/.test(p.get('clazzid')),'positive_class');
+  if (unbound) {
+    counts.unbound_class++;
+    requireCheck(row.classes.length===1 && !/[;；|/／]/.test(row.classes[0]) &&
+      !/^(?:全部|全部班级|所有班级|多个班级|合班|未分班|不限班级)$/.test(row.classes[0]),'ambiguous_class_label');
+  }
   requireCheck(/^[1-9]\d{0,19}$/.test(p.get('id')),'positive_work');
   requireCheck(extra.length===1,'extension_count');
   if (extra.length===1) {
@@ -818,7 +825,7 @@ async function assignmentList(page,frame) {
   // Display evidence is never a selection. Keep the exact-key gate on both
   // initial review navigation and destination verification.
   const rows=[],visible_rows=[],visibleKeys=[],readOnly=[];
-  const probe=diagnostics.native_selection={examined:0,scope_rejected:0,session_rejected:0,exact_template:0,
+  const probe=diagnostics.native_selection={examined:0,scope_rejected:0,session_rejected:0,exact_template:0,unbound_class:0,
     rejected:{},wire:{encoded:0,bare:0,empty_segment:0},candidate:0,duplicate_target:0,duplicate_label:0,eligible:0};
   for (const [index,row] of raw.rows.entries()) {
     const binding=classifyAssignmentLink(source,outer,row.href,diagnostics,controlSlots[index],extraSlots[index]);
@@ -835,7 +842,8 @@ async function assignmentList(page,frame) {
       for (const [origin,scope,name] of [['outer',outer,'clazzid'],['frame',source,'clazzid'],['filter',source,'selectClassid']]) {
         const values=scope.searchParams.getAll(name);
         classBinding[origin]=!values.length ? 'absent' : values.length!==1 ? 'duplicate' :
-          !values[0] ? 'empty' : values[0]===query.get('clazzid') ? 'match' : 'different';
+          !values[0] ? 'empty' : query.get('clazzid')==='0' ? 'unbound' :
+          values[0]===query.get('clazzid') ? 'match' : 'different';
       }
       readOnly.push({...row,key,classBinding,assignment_id:hash(['readonly',list_id,key])});
     }
@@ -860,8 +868,8 @@ async function assignmentList(page,frame) {
       outer.searchParams.getAll(key).length===1 && outer.searchParams.get(key)===source.searchParams.get(key)) &&
     source.searchParams.getAll('courseId').every(value=>value===source.searchParams.get('courseid')));
   const summary={list_id,current_page:raw.current,available_pages:raw.pages,diagnostics,visible_rows,
-    read_only_rows:candidates.map(({title,classes,pending,assignment_id,classBinding})=>({
-      title,classes,pending,assignment_id,class_scope:classBinding})),
+    read_only_rows:candidates.map(({title,classes,pending,assignment_id,classBinding,key})=>({
+      title,classes,pending,assignment_id,class_scope:classBinding,class_id_bound:key[1]!=='0'})),
     no_visible_rows_confirmed:noRows,
     rows:rows.map(({title,classes,assignment_id})=>({title,classes,assignment_id}))};
   return {frame,source,identity,page_id,summary,rows,visibleKeys,candidates};
@@ -1061,7 +1069,7 @@ async function readNativeReview(page,list,args,mode) {
       const rows=[...document.querySelectorAll('table tbody tr')].filter(shown).slice(0,200);
       const matches={course:lines.includes(course),title:lines.includes(title),title_heading:headings.includes(title),
         class:lines.some(s=>s.split(/[,，、]/).some(c=>c.trim()===className)),
-        selected_class:selected.length===1,class_scope:selected.length===1 && selected[0].value===clazzid};
+        selected_class:selected.length===1,class_scope:clazzid!=='0' && selected.length===1 && selected[0].value===clazzid};
       return {matches,labels,auth:!!document.querySelector('input[type=password]') || /重新登录|请登录|无权访问|暂无权限|验证码/.test(text),
         table_rows:rows.length,pending_rows:rows.filter(row=>/(?:^|\s)待批(?:改|阅)?(?:\s|$)/.test(row.innerText)).length};
     },{title:row.title,course:args.course_name,className:args.class_name,clazzid:row.key[1]});
@@ -1075,6 +1083,13 @@ async function readNativeReview(page,list,args,mode) {
     // Only project requested, matched labels and fixed status text. Never
     // return the document URL, HTML, student identifiers or writable handles.
     const {matches:proof,labels,table_rows,pending_rows}=facts;
+    // Never borrow the shell/filter class or rely on a matching label or
+    // matching zero option. A row without an ID can only return match flags.
+    if (row.key[1]==='0') {
+      return {review_read_only:true,tab_closed:true,verified:false,session_confirmed:true,
+        identity_evidence:{...proof,class_id_bound:false,class_scope:false},
+        table_summary:{visible_rows:null,pending_status_rows:null,scope_verified:false}};
+    }
     const verified=proof.course && proof.title && proof.title_heading && proof.selected_class && proof.class && proof.class_scope;
     return {review_read_only:true,tab_closed:true,verified,session_confirmed:true,identity_evidence:proof,
       visible_summary:[proof.course && args.course_name,proof.title && row.title,proof.class && args.class_name,...labels].filter(Boolean).join('\n'),
