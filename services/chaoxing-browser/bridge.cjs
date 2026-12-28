@@ -4109,22 +4109,28 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
         // A second DD, if present, must be a distinct native reference.
         const pairedReference=key && key!==mine && key.parentElement!==mine?.parentElement &&
           key.parentElement.parentElement===mine?.parentElement.parentElement && !key.matches(student) && !key.querySelector(student);
-        // An additional style class may defeat an exact DD class match.
-        // Require the unique student term, its sole direct adjacent DD and
-        // the native answer parent; a separate student DD still conflicts.
-        const referenceFree=!!mine && referenceSlots.length===0 &&
-          (!nativeReplies.length || nativeReplies.length===1 && nativeReplies[0]===mine) &&
-          mine.parentElement.children.length===2 &&
-          mine.parentElement.parentElement.matches('.mark_answer') &&
-          [...mine.parentElement.parentElement.children].filter(n=>n.matches('dl')).every(n=>n===mine.parentElement ||
-            (n.children.length===1 && n.firstElementChild?.tagName==='DT' &&
-             (!text(n.firstElementChild) || standardTag.test(text(n.firstElementChild)) || standardTag.test(n.firstElementChild.textContent.trim())) &&
-             !n.querySelector('img,a,input,textarea,iframe,object,.Attach[data]')));
-        const providerCell=mine && nativeItem && nativeReplies.length<=1 && (!nativeReplies.length || nativeReplies[0]===mine) &&
-          (pairedReference || referenceFree) && !mine.querySelector('dd,dt,dl') &&
-          !mine.matches(standard) && !mine.querySelector(standard) && !standardTag.test(text(mine)) &&
-          !mine.closest('.mark_answer_score,.teacher-comment,.mark_answer_comment,.answer-analysis,.analysis') &&
-          !teacher.test(text(mine));
+        // A native essay with no reference has only one direct answer DD.
+        // Its own adjacent labelled DT is sufficient; CSS spelling and
+        // empty reference headings are independent of who supplied the DD.
+        const block=mine?.parentElement?.parentElement;
+        const ownership={
+          student:Number(!!mine),native:Number(nativeItem),reference_absent:Number(!referenceSlots.length),
+          independent_key:Number(!!pairedReference),unique_reply:Number(!nativeReplies.length ||
+            nativeReplies.length===1 && nativeReplies[0]===mine),
+          paired_dd:Number(!!mine && mine.previousElementSibling?.tagName==='DT' && mine.parentElement.tagName==='DL' &&
+            mine.parentElement.querySelectorAll(':scope > dd').length===1),
+          local_parent:Number(!!block && section.contains(block) && block===section.querySelector('.mark_answer')),
+          direct_dd:Math.min(20,block?.querySelectorAll(':scope > dl > dd').length||0),
+          sibling_dd:Math.min(20,[...block?.children||[]].filter(n=>n!==mine?.parentElement && n.matches('dl') && n.querySelector('dd')).length),
+          plain_cell:Number(!!mine && !mine.querySelector('dd,dt,dl')),
+          no_reference:Number(!!mine && !mine.matches(standard) && !mine.querySelector(standard) && !standardTag.test(text(mine))),
+          outside_review:Number(!!mine && !mine.closest('.mark_answer_score,.teacher-comment,.mark_answer_comment,.answer-analysis,.analysis')),
+          no_teacher_label:Number(!!mine && !teacher.test(text(mine))),
+        };
+        const referenceFree=ownership.reference_absent && ownership.paired_dd && ownership.local_parent &&
+          ownership.direct_dd===1 && !ownership.sibling_dd;
+        const providerCell=mine && nativeItem && ownership.unique_reply && (pairedReference || referenceFree) &&
+          ownership.plain_cell && ownership.no_reference && ownership.outside_review && ownership.no_teacher_label;
         const explicit=nativeItem && mine && nativeReplies.length?null:nativeReplies.length===1?nativeReplies[0]:nativeReplies.length?null:unique(section,student);
         const reference=pairedReference?key:referenceFree?null:unique(section,standard);
         const reply=providerCell?mine:explicit && !explicit.closest(standard+','+omitted) && !explicit.querySelector(standard) &&
@@ -4229,7 +4235,7 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
         list.push({number,prompt:safePrompt,response,answer_source:bodyKind,question_type,max_score,options:choices,
           reference_answer:correct,structure:shapes.get(sig)||null,unclassified_visible:residual,
           ...((nativeReplies.length || index>=13 || section.querySelector('dl dd img'))?{material_binding:{replies:nativeReplies.length,student_term:studentSlots.length,reference_term:referenceSlots.length,
-            exact:Number(!!providerCell),bound:Number(!!reply),source_images:Math.min(99,mine?.querySelectorAll('img.ans_img').length||0),
+            exact:Number(!!providerCell),bound:Number(!!reply),guards:{...ownership,reference_free:Number(!!referenceFree)},source_images:Math.min(99,mine?.querySelectorAll('img.ans_img').length||0),
             attachment_nodes:Math.min(99,mine?.querySelectorAll(files).length||0)}}:{}),
           ...(attachmentEvidence.length?{sibling_attachments:attachmentEvidence}:{}),
           image_count:studentResources.filter(r=>r.kind==='image').length,
