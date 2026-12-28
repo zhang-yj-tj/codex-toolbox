@@ -1331,11 +1331,24 @@ async function checkResponseReplay(context) {
         '<input type="hidden" name="workAnswerId" value="4111151"><div class="questionLi">'+
         '<h3 class="question-title">列出结果</h3><div class="student-answer"><pre>print(13)</pre><script>fetch("/write")</script></div></div>'});
     });
+    // A provider can suppress the grade editor or keep a hidden backing
+    // input. Neither may suppress identity or permission checks for reading.
+    customRows=customRows.replace('<input type="text" name="score">','')
+      .replace('<input type="text" name="score">','<input type="hidden" name="score">');
     const tenCells=await navigate(filteredArgs);
     const columnFacts=tenCells.roster.binding.native_rows;
     assert.equal(columnFacts.rows,7,JSON.stringify(columnFacts));
     assert.equal(columnFacts.name,6);
     assert.equal(columnFacts.status,7);
+    assert.equal(columnFacts.columns.nonhidden_input,5);
+    assert.equal(columnFacts.columns.passed,6);
+    assert.equal(columnFacts.columns.one_checkbox,7);
+    assert.equal(columnFacts.columns.one_handler,7);
+    assert.equal(columnFacts.columns.mark_this,6);
+    assert.equal(columnFacts.columns.declared,6);
+    assert.equal(columnFacts.columns.status_slot,7);
+    assert.equal(columnFacts.templates[0].profile.column_gates.nonhidden_input,0);
+    assert.equal(columnFacts.templates[0].profile.column_gates.passed,1);
     assert.equal(columnFacts.conflict,1);
     assert.equal(columnFacts.duplicate,2);
     assert.deepEqual(tenCells.roster.native_rows.map(r=>r.display_name),['测试甲','测试乙','测试丙']);
@@ -1354,6 +1367,17 @@ async function checkResponseReplay(context) {
     assert.equal(tenCells.roster.answer_probe.activated,1);
     assert.equal(tenCells.roster.answer_probe.closed,1);
     assert.equal(context.pages().length,beforeDynamic);
+    customRows=nativeItem('无身份','待批阅',4111158).replace('type="checkbox"','type="hidden"')
+      .replace('<a href="javascript:;"','<a data="'+boundAnswer+'" href="javascript:;"')
+      .replace('workAnswerId="4111158"','workAnswerId="4111151"');
+    const rejectedRow=await navigate(filteredArgs);
+    assert.equal(rejectedRow.roster.binding.native_rows.columns.one_checkbox,0);
+    assert.equal(rejectedRow.roster.binding.native_rows.columns.data_present,1);
+    assert.equal(rejectedRow.roster.binding.native_rows.templates[0].structure.native_link.present,1);
+    assert.equal(rejectedRow.roster.binding.native_rows.columns.passed,0);
+    assert.deepEqual(rejectedRow.roster.native_rows,[]);
+    assert.doesNotMatch(JSON.stringify(rejectedRow),/411115[18]|无身份|workAnswerId=|https:/);
+    assert.deepEqual(answerHits,['GET']);
     await context.unroute(boundAnswer);
     customRows='';
     await context.unroute(scriptURL);
@@ -1412,7 +1436,7 @@ async function checkResponseReplay(context) {
     await context.unroute(pagerURL);
     await teacherFrame.evaluate(()=>document.querySelector('span.banji_select_name_text').textContent='Python 2班');
     await assert.rejects(navigate(liveArgs),e=>bridge.failure(e).selection_stage==='HEADER_LABEL');
-    assert.deepEqual(directHits,Array(26).fill('GET'));
+    assert.deepEqual(directHits,Array(27).fill('GET'));
     // The official selector sends a six-field document GET and drops the
     // shell class, page, perspective and search parameters on this template.
     const compactSrc=listUrl+'&clazzid=99&status=0&v=2&size=12&search=&recycle=0';
@@ -1452,7 +1476,7 @@ async function checkResponseReplay(context) {
     const compactRoster=await navigate(compactArgs);
     assert.deepEqual(compactRoster.roster.visible_pending.map(item=>item.display_name),['sample']);
     assert.deepEqual(compactHits,['GET']);
-    assert.deepEqual(directHits,Array(27).fill('GET'));
+    assert.deepEqual(directHits,Array(28).fill('GET'));
     await teacherFrame.evaluate(()=>document.querySelector('#perspectiveType').value='53');
     assert.deepEqual((await bridge.inspect(page,context,'teacher')).frames[1].assignment_list.read_only_rows,[]);
     await context.unroute(compactScope);

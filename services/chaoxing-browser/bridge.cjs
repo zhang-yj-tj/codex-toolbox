@@ -3324,25 +3324,40 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
         if (user) put(groupsFound,user);
         const liCells=[...row.children].filter(n=>n.tagName==='LI');
         const box=liCells[0]?.querySelector('input[type=checkbox]');
-        const exactColumns=row.tagName==='UL' && liCells.length===10 && liCells.every(shown) && liCells[9]===li &&
-          liCells[0].querySelectorAll('input[type=checkbox]').length===1 && liCells[9].querySelectorAll('[onclick]').length===1 &&
-          liCells[8].querySelector('input:not([type=hidden])') && a.matches('a[onclick]') &&
-          a.closest('p')?.closest('li')===li && /^(?:return\s+)?toMarkWork\s*\(\s*this\s*\)\s*;?$/.test(a.getAttribute('onclick').trim()) &&
-          code.kind==='CALL' && code.source===1 && !code.write;
+        // This read path never depends on the presence, type, value or
+        // visibility of a scoring widget. Keep a fixed bit for each gate.
+        const checkboxCount=liCells[0]?.querySelectorAll('input[type=checkbox]').length||0;
+        const clickCount=liCells[9]?.querySelectorAll('[onclick]').length||0;
+        const gates={
+          ul:Number(row.tagName==='UL'),ten:Number(liCells.length===10),shown:Number(liCells.every(shown)),
+          last:Number(liCells[9]===li),one_checkbox:Number(checkboxCount===1),one_handler:Number(clickCount===1),
+          anchor:Number(a.matches('a[onclick]')),paragraph:Number(a.closest('p')?.closest('li')===li),
+          mark_this:Number(/^(?:return\s+)?toMarkWork\s*\(\s*this\s*\)\s*;?$/.test(a.getAttribute('onclick')?.trim()||'')),
+          single_call:Number(code.kind==='CALL'),declared:Number(code.source===1),no_write:Number(!code.write)};
+        const exactColumns=Object.values(gates).every(Boolean);
+        const named=el=>[...el.classList].some(k=>/(?:^|[-_])name$/i.test(k) || /Name$/.test(k));
+        const candidates=[...(liCells[1]?.querySelectorAll('div')||[])].filter(node=>
+          named(node) && shown(node) && !node.querySelector('button,textarea,input,select,[onclick]') &&
+          !node.closest('button,[onclick],[contenteditable]') && safeValue(node.innerText.trim()));
+        const statusCell=liCells[5]?.innerText.trim()||'';
+        const gateFacts={...gates,passed:Number(exactColumns),checkboxes:Math.min(3,checkboxCount),
+          handlers:Math.min(3,clickCount),visible_cells:Math.min(20,liCells.filter(shown).length),
+          name_role:Number(!!liCells[1] && named(liCells[1])),name_leaves:Math.min(3,candidates.length),
+          status_slot:Number(state.test(statusCell)),nonhidden_input:Number(!!liCells[8]?.querySelector('input:not([type=hidden])')),
+          data_present:Number(!!a.getAttribute('data')?.trim())};
+        if (!facts.columns) facts.columns={};
+        for (const [key,bit] of Object.entries({...gates,passed:gateFacts.passed,name_role:gateFacts.name_role,
+              one_name:Number(candidates.length===1),status_slot:gateFacts.status_slot,nonhidden_input:gateFacts.nonhidden_input,
+              data_present:gateFacts.data_present})) facts.columns[key]=(facts.columns[key]||0)+bit;
         // This platform template uses CSS columns instead of labelled text:
         // a single name leaf in slot two and an independent status in six.
         if (exactColumns) {
           fields.add('native_columns');
-          const named=el=>[...el.classList].some(k=>/(?:^|[-_])name$/i.test(k) || /Name$/.test(k));
-          const candidates=[...liCells[1].querySelectorAll('div')].filter(node=>
-            named(node) && shown(node) && !node.querySelector('button,textarea,input,select,[onclick]') &&
-            !node.closest('button,[onclick],[contenteditable]') && safeValue(node.innerText.trim()));
-          if (named(liCells[1]) && candidates.length===1) {
+          if (gateFacts.name_role && candidates.length===1) {
             acceptName(candidates[0].innerText);
             fields.add('native_name');
           }
-          const status=liCells[5].innerText.trim();
-          if (state.test(status)) {states.add(status);fields.add('native_status');}
+          if (gateFacts.status_slot) {states.add(statusCell);fields.add('native_status');}
         }
         const fixedAttrs=el=>{
           if (!el) return [];
@@ -3373,7 +3388,7 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
         }
         const sourceId=exactColumns && /^[1-9]\d{0,19}$/.test(row.id||'') &&
           ![rosterWork,group,qs.get('courseid'),qs.get('cpi')].includes(row.id)?row.id:null;
-        const data=exactColumns ? a.getAttribute('data')?.trim() : null;
+        const data=a.getAttribute('data')?.trim();
         const nativeTarget=data && data.length<=3800 && !/[\\#\s]/.test(data) && URL.canParse(data,expected)?
           new URL(data,expected):null;
         const link={present:Number(!!data),same:0,path:'UNOBSERVED',keys:[],course:0,cpi:0,work:0,group:0,
@@ -3406,7 +3421,7 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
           link.user_equal=Number(groupsFound.size===1 && bind(personKeys,[...groupsFound][0]));
           const alternate=personKeys.flatMap(k=>params.getAll(k));
           link.row_person=bind(personKeys,sourceId);
-          if (link.same && link.path==='LIBRARY_REVIEW' && !link.action && !link.duplicates && link.course &&
+          if (exactColumns && link.same && link.path==='LIBRARY_REVIEW' && !link.action && !link.duplicates && link.course &&
               link.cpi && link.work && link.group && (link.row_equal || link.answer_equal)) {
             if (link.row_equal) put(proofs,sourceId);
             if (alternate.length===1) put(groupsFound,alternate[0]);
@@ -3434,7 +3449,7 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
         };
         const summary={native_link:link,native_fields:nativeFields,container:meta(row),columns:cells.slice(0,16).map(meta),
           action_path:[a,a.parentElement,li].filter(el=>el && row.contains(el)).map(meta)};
-        const profile={tag:row.tagName==='UL'?'UL':row.tagName==='LI'?'LI':row.tagName==='DIV'?'DIV':'OTHER',
+        const profile={column_gates:gateFacts,tag:row.tagName==='UL'?'UL':row.tagName==='LI'?'LI':row.tagName==='DIV'?'DIV':'OTHER',
           siblings:Math.min(cells.length,24),role_map:cells.slice(0,16).map(c=>{
             const text=c.textContent.trim();
             return c.contains(a)?'ACTION':state.test(text)?'STATUS':text===label?'LABEL':studentRole.test(c.className)?'NAME':
@@ -3482,7 +3497,7 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
             (nativeTarget.searchParams.has('workid') && !link.work))) {facts.conflict++;continue;}
         const trusted=exactColumns && status && /^(?:待批|待批阅|待批改|未批阅|未批改|待评阅)$/.test(status) &&
           (identity || checkbox || sourceId) && !code.write && code.source===1;
-        matches.push({name:[...nameSet][0],status,identity,person,checkbox,sourceId,rawTarget:nativeTarget?.href,control:Number(!!exactColumns),
+        matches.push({name:[...nameSet][0],status,identity,person,checkbox,sourceId,rawTarget:exactColumns?nativeTarget?.href:null,control:Number(!!exactColumns),
           mirror:trusted ? inertClone(row):null,
           answer_entry:!!(identity && code.review && code.source && !code.write),binding:[identity,person,checkbox,sourceId]});
       }
