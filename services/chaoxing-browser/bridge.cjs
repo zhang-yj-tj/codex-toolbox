@@ -3733,6 +3733,9 @@ async function observeNativeAnswer(cdp,tab,scope,receipt,assets,guard) {
       'type','from','online','search','sort','order','status','pages','size','topicid','readonly','isReadOnly','isPopup'];
     const role=k=>uiKeys.find(n=>n.toLowerCase()===k.toLowerCase())||'OTHER';
     const reserved=/write|save|submit|send|dispatch|delete|logout|reset|modify|edit|change|update|create|publish|upload|action|score|grade|callback|post|return|redirect|method|url|href|login|password|credential|token|session|cookie|authorize|teacherid|operator|account|course|clazz|classid|workid|answerid|cpi|studentid|userid|target|insert|remove|destroy|grade|modify|upload|commit|returnwork|release/i;
+    // Report fixed categories only. A blank display switch or return location
+    // is inert only when the provider reads this exact, unique empty control.
+    const emptyControl=/^(?:isScore|isGrade|showScore|showGrade|backUrl|returnUrl)$/i;
     const forms=async (key,value)=>{
       if (!/^[a-zA-Z_][a-zA-Z0-9_]{0,35}$/.test(key)) return;
       const literal=new RegExp('[?&]'+key+'=');
@@ -3747,12 +3750,17 @@ async function observeNativeAnswer(cdp,tab,scope,receipt,assets,guard) {
           const nodes=[...document.querySelectorAll('input[type=hidden],select, input[type=radio]:checked, input[type=checkbox]:checked')].slice(0,650)
             .filter(n=>!n.closest('ul,li,table,[role=row],textarea,form[method=post],[contenteditable]'));
           const equal=nodes.filter(n=>n.value===expected);
-          return {form:Number(equal.some(n=>n.id===key || n.name===key)),
+          const matching=[...document.querySelectorAll('input,select,textarea')].filter(n=>n.id===key || n.name===key);
+          const field=matching[0];
+          return {bound_empty:Number(!expected && matching.length===1 && ids.length===1 && field.id===ids[0] &&
+              field.type==='hidden' && field.defaultValue==='' && equal.includes(field) &&
+              (!field.form || field.form.method==='get') && document.querySelectorAll('#'+field.id).length===1),
+            form:Number(equal.some(n=>n.id===key || n.name===key)),
             hidden:Number(equal.some(n=>n.type==='hidden' && ids.includes(n.id))),
             selected:Number(equal.some(n=>n.tagName==='SELECT' && ids.includes(n.id))),
             references:Math.min(10,ids.length)};
         })});
-      for (const prop of ['form','hidden','selected','references']) delta[prop]=Number(result.value?.[prop]||0);
+      for (const prop of ['form','hidden','selected','references','bound_empty']) delta[prop]=Number(result.value?.[prop]||0);
     };
     if (added.length===1) {
       const [key,value]=added[0];
@@ -3762,6 +3770,8 @@ async function observeNativeAnswer(cdp,tab,scope,receipt,assets,guard) {
       delta.identifier=Number(/^[A-Za-z_][A-Za-z0-9_]{0,28}$/.test(key));
       delta.blank=Number(!value);
       delta.forbidden=Number(reserved.test(key));
+      delta.rule=reserved.exec(key)?.[0].toUpperCase()||'NONE';
+      delta.empty_control=Number(emptyControl.test(key) && !value && target.href===anchor.href+'&'+key+'=');
       await forms(key,value);
     }
     check.group=same(['clazzid','clazzId','classId'],p.get('clazzid'));
@@ -3777,7 +3787,7 @@ async function observeNativeAnswer(cdp,tab,scope,receipt,assets,guard) {
     check.source_shape=Number(sourceShape);
     const providerExtra=Number(!!(delta.prefix && delta.ordered && delta.equal===12 && delta.added===1 &&
       delta.target_count===13 && delta.origin && delta.path && !delta.duplicates && check.unique &&
-      delta.identifier && !delta.forbidden && delta.literal && ['BIT','SMALL','BOOLEAN','EMPTY'].includes(delta.shape) &&
+      delta.identifier && (!delta.forbidden || (delta.empty_control && delta.bound_empty)) && delta.literal && ['BIT','SMALL','BOOLEAN','EMPTY'].includes(delta.shape) &&
       (delta.hidden || delta.selected || delta.form || delta.argument)));
     check.provider_extension=providerExtra;
     const nativeShape=sourceShape && (check.row_data || providerExtra) && !q.has('cpi') && !keys.includes('cpi') && row.identity &&

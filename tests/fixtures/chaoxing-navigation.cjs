@@ -1209,10 +1209,12 @@ async function checkResponseReplay(context) {
       assert.equal(check.gate.take(),null);
       assert.doesNotMatch(JSON.stringify(check.gate.result),/native-event|foreign|https:|onlyMine|76543219|3000333/);
     }
-    let listEvent=actual,listResponse,method='GET',repeatRequest=false,redirectList=false,wrongClass=false,customRows='',openSuffix='';
+    let listEvent=actual,listResponse,method='GET',repeatRequest=false,redirectList=false,wrongClass=false,customRows='',openSuffix='',hiddenKey='';
     await context.route(scriptURL,r=>r.fulfill({contentType:'application/javascript',body:
       'function observeOther(){const extra=new XMLHttpRequest();extra.open("GET","/mooc2-ans/work/getCount?courseid=121&clazzid=76543219&workId=3000333&cpi=322");extra.send()}observeOther();'+
-      'function toMarkWork(obj){if(obj.getAttribute("data")){window.open(obj.getAttribute("data")+"'+openSuffix+'");return;}var b=obj.closest("ul").querySelector("input[type=checkbox]");'+
+      'function $(sel){return {val:function(){return document.querySelector(sel).value}}}'+
+      'function toMarkWork(obj){if(obj.getAttribute("data")){window.open(obj.getAttribute("data")+"'+openSuffix+'"'+
+        (hiddenKey?'+$("#'+hiddenKey+'").val()':'')+');return;}var b=obj.closest("ul").querySelector("input[type=checkbox]");'+
         'var answer=b.getAttribute("workAnswerId");if(!answer){return;}' +
         'window.open("/mooc2-ans/work/library/review-work?courseid=121&clazzid=76543219&workid=3000333&cpi=322&workAnswerId="+answer);}'+
       'function openReview(workAnswerId,studentId){window.open("/mooc2-ans/work/library/review-work?workAnswerId="+workAnswerId)}'+
@@ -1228,7 +1230,7 @@ async function checkResponseReplay(context) {
       const table=body.match(/<table>[\s\S]+?<\/table>/)[0];
       listResponse={contentType:'text/html;charset=utf-8',body:(customRows||table)+'<div class="pageDiv"><ul><li class="xl-active">1</li><li>2</li>'+
         '<li class="xl-nextPage">下一页</li></ul></div><script>fetch("/write",{method:"POST"})</script><img src="/write">'};
-      return body.replace(table,'<input type="hidden" name="courseid" value="121"><input type="hidden" name="cpi" value="322">'+
+      return body.replace(table,(hiddenKey?'<input type="hidden" id="'+hiddenKey+'" value="">':'')+'<input type="hidden" name="courseid" value="121"><input type="hidden" name="cpi" value="322">'+
         '<input type="hidden" name="selectClassid" value="76543219"><div id="studentList"></div>'+
         '<script src="'+scriptURL+'"></script>');
     };
@@ -1464,6 +1466,34 @@ async function checkResponseReplay(context) {
       assert.deepEqual(answerReads,['GET','GET','GET']);
       assert.doesNotMatch(JSON.stringify(rejected),/https:|external.invalid|411115[12]|\bcode=/);
     }
+    hiddenKey='backUrl';
+    openSuffix='&backUrl=';
+    await context.route(nativeDestination+openSuffix,r=>{
+      answerReads.push(r.request().method());
+      return r.fulfill({contentType:'text/html;charset=utf-8',body:
+        '<h1>循环作业</h1><span>Python 1班</span><span>测试甲</span>'+
+        '<input type="hidden" name="courseid" value="121"><input type="hidden" name="cpi" value="322">'+
+        '<input type="hidden" name="workid" value="3000333"><input type="hidden" name="clazzid" value="76543219">'+
+        '<input type="hidden" name="workAnswerId" value="4111151"><div class="questionLi">'+
+        '<h3 class="question-title">列出结果</h3><div class="student-answer"><pre>print(13)</pre></div></div>'});
+    });
+    const emptyReturn=await navigate(filteredArgs);
+    const returnCheck=emptyReturn.roster.answer_probe;
+    assert.equal(returnCheck.stage,'READ_ONLY_ANSWER',JSON.stringify(returnCheck));
+    assert.equal(returnCheck.difference.rule,'URL');
+    assert.equal(returnCheck.difference.bound_empty,1);
+    assert.deepEqual(answerReads,Array(4).fill('GET'));
+    await context.unroute(nativeDestination+openSuffix);
+    for (const [key,suffix] of [['backUrl','&backUrl=https://external.invalid'],['publish','&publish='],
+        ['isScore','&isScore=1'],['apiToken','&apiToken='],['other','&backUrl=']]) {
+      hiddenKey=key;
+      openSuffix=suffix;
+      const rejected=await navigate(filteredArgs);
+      assert.equal(rejected.roster.answer_probe?.read_get||0,0);
+      assert.equal(rejected.answer_preview,undefined);
+      assert.deepEqual(answerReads,Array(4).fill('GET'));
+    }
+    hiddenKey='';
     openSuffix='';
     await context.unroute(nativeDestination);
     await context.unroute(boundAnswer);
@@ -1524,7 +1554,7 @@ async function checkResponseReplay(context) {
     await context.unroute(pagerURL);
     await teacherFrame.evaluate(()=>document.querySelector('span.banji_select_name_text').textContent='Python 2班');
     await assert.rejects(navigate(liveArgs),e=>bridge.failure(e).selection_stage==='HEADER_LABEL');
-    assert.deepEqual(directHits,Array(38).fill('GET'));
+    assert.deepEqual(directHits,Array(44).fill('GET'));
     // The official selector sends a six-field document GET and drops the
     // shell class, page, perspective and search parameters on this template.
     const compactSrc=listUrl+'&clazzid=99&status=0&v=2&size=12&search=&recycle=0';
@@ -1564,7 +1594,7 @@ async function checkResponseReplay(context) {
     const compactRoster=await navigate(compactArgs);
     assert.deepEqual(compactRoster.roster.visible_pending.map(item=>item.display_name),['sample']);
     assert.deepEqual(compactHits,['GET']);
-    assert.deepEqual(directHits,Array(39).fill('GET'));
+    assert.deepEqual(directHits,Array(45).fill('GET'));
     await teacherFrame.evaluate(()=>document.querySelector('#perspectiveType').value='53');
     assert.deepEqual((await bridge.inspect(page,context,'teacher')).frames[1].assignment_list.read_only_rows,[]);
     await context.unroute(compactScope);
