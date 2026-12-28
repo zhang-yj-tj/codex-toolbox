@@ -1135,6 +1135,68 @@ async function checkResponseReplay(context) {
     assert.equal(cards.roster.binding.actions.other_class,1);
     assert.equal(cards.roster.structure.scope_mismatch,1);
     assert.equal(cards.roster.complete,false);
+    const beforeDynamic=context.pages().length;
+    const requestsOut=[],scriptURL=host+'/mooc2-ans/work/js/work-table.js';
+    const actual=host+'/mooc2-ans/work/mark-list?courseid=121&clazzid=76543219&workId=3000333&submit=1&status=0&onlyMine=0&cpi=322&evaluation=0&sort=&order=&flag=1&search=&filter=0&topicid=77&pages=1&size=20';
+    let listEvent=actual,listResponse,method='GET',repeatRequest=false,redirectList=false,wrongClass=false;
+    await context.route(scriptURL,r=>r.fulfill({contentType:'application/javascript',body:
+      'function observeOther(){const extra=new XMLHttpRequest();extra.open("GET","/mooc2-ans/work/getCount?courseid=121&clazzid=76543219&workId=3000333&cpi=322");extra.send()}observeOther();'+
+      'function loadRoster(){const xhr=new XMLHttpRequest();xhr.open("'+method+'","'+listEvent+'");xhr.send()}loadRoster();'+
+      (repeatRequest?'loadRoster();':'')}));
+    await context.route('**/mooc2-ans/work/mark-list*',r=>{
+      requestsOut.push(r.request().method());
+      if (redirectList) return r.fulfill({status:302,headers:{location:host+'/mooc2-ans/work/delete-list'}});
+      return r.fulfill(wrongClass?{...listResponse,body:listResponse.body.replaceAll('76543219','76543211')}:listResponse);
+    });
+    await context.route('**/mooc2-ans/work/delete-list*',r=>{requestsOut.push('forbidden');return r.abort();});
+    changeRoster=body=>{
+      const table=body.match(/<table>[\s\S]+?<\/table>/)[0];
+      listResponse={contentType:'text/html;charset=utf-8',body:table+'<script>fetch("/write",{method:"POST"})</script><img src="/write">'};
+      return body.replace(table,'<input type="hidden" name="courseid" value="121"><input type="hidden" name="cpi" value="322">'+
+        '<input type="hidden" name="selectClassid" value="76543219"><div id="studentList"></div>'+
+        '<script src="'+scriptURL+'"></script>');
+    };
+    const loaded=await navigate(filteredArgs);
+    assert.equal(loaded.dynamic_evidence.bootstrap.gate,'BODY_READ',JSON.stringify(loaded.dynamic_evidence.bootstrap));
+    assert.deepEqual(loaded.roster.visible_pending.map(row=>row.display_name),['sample']);
+    assert.deepEqual(requestsOut,['GET']);
+    assert.equal(loaded.dynamic_evidence.bootstrap.closed,1);
+    assert.equal(loaded.dynamic_evidence.bootstrap.list_handler,'mark-list');
+    assert.equal(loaded.dynamic_evidence.bootstrap.related_handler,'getCount');
+    assert.doesNotMatch(JSON.stringify(loaded.dynamic_evidence),/https:|sample|76543219|3000333|222222|onlyMine|badField/);
+    for (const [change,why] of [[actual.replace('workId=3000333','workId=3000334'),'BINDING'],
+        [actual.replace('clazzid=76543219','clazzid=12345678'),'BINDING'],
+        [actual.replace('status=0','status=0&action=save'),'SHAPE'],
+        [actual.replace('mark-list','delete-list'),'ROUTE'],[actual.replace('onlyMine=0','delete=0'),'EXTENSION']]) {
+      listEvent=change;
+      const result=await navigate(filteredArgs);
+      assert.equal(result.dynamic_evidence.bootstrap.gate,why);
+      assert.deepEqual(result.roster.visible_pending,[]);
+    }
+    listEvent=actual;
+    repeatRequest=true;
+    const twice=await navigate(filteredArgs);
+    assert.equal(twice.dynamic_evidence.bootstrap.gate,'AMBIGUOUS');
+    assert.deepEqual(requestsOut,['GET']);
+    repeatRequest=false;
+    method='POST';
+    const postRoster=await navigate(filteredArgs);
+    assert.equal(postRoster.dynamic_evidence.bootstrap.gate,'UNOBSERVED');
+    assert.deepEqual(requestsOut,['GET']);
+    method='GET';
+    wrongClass=true;
+    const mismatchList=await navigate(filteredArgs);
+    assert.equal(mismatchList.roster.structure.scope_mismatch,1);
+    assert.deepEqual(mismatchList.roster.visible_pending,[]);
+    wrongClass=false;redirectList=true;
+    const redirectedRoster=await navigate(filteredArgs);
+    assert.equal(redirectedRoster.dynamic_evidence.bootstrap.gate,'RESPONSE_REJECTED');
+    assert.deepEqual(redirectedRoster.roster.visible_pending,[]);
+    assert.deepEqual(requestsOut,['GET','GET','GET']);
+    assert.equal(context.pages().length,beforeDynamic);
+    await context.unroute(scriptURL);
+    await context.unroute('**/mooc2-ans/work/mark-list*');
+    await context.unroute('**/mooc2-ans/work/delete-list*');
     changeRoster=body=>body;
     const returnArgs=async (scope,html)=>{
       await teacherFrame.evaluate(({scope,html})=>{
@@ -1188,7 +1250,7 @@ async function checkResponseReplay(context) {
     await context.unroute(pagerURL);
     await teacherFrame.evaluate(()=>document.querySelector('span.banji_select_name_text').textContent='Python 2班');
     await assert.rejects(navigate(liveArgs),e=>bridge.failure(e).selection_stage==='HEADER_LABEL');
-    assert.deepEqual(directHits,Array(12).fill('GET'));
+    assert.deepEqual(directHits,Array(22).fill('GET'));
     // The official selector sends a six-field document GET and drops the
     // shell class, page, perspective and search parameters on this template.
     const compactSrc=listUrl+'&clazzid=99&status=0&v=2&size=12&search=&recycle=0';
@@ -1228,7 +1290,7 @@ async function checkResponseReplay(context) {
     const compactRoster=await navigate(compactArgs);
     assert.deepEqual(compactRoster.roster.visible_pending.map(item=>item.display_name),['sample']);
     assert.deepEqual(compactHits,['GET']);
-    assert.deepEqual(directHits,Array(13).fill('GET'));
+    assert.deepEqual(directHits,Array(23).fill('GET'));
     await teacherFrame.evaluate(()=>document.querySelector('#perspectiveType').value='53');
     assert.deepEqual((await bridge.inspect(page,context,'teacher')).frames[1].assignment_list.read_only_rows,[]);
     await context.unroute(compactScope);

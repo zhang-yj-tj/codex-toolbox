@@ -2661,7 +2661,14 @@ function frozenReviewNavigation(source) {
 // session. Keep no free-form path, body, query name, script or identifier.
 function rosterRequests(href,traffic) {
   const doc=new URL(href),scope=doc.searchParams,groups=[];
-  const result={groups,omitted:0};
+  const result={groups,omitted:0,gate:'UNOBSERVED',attempts:0,read_get:0,closed:0};
+  const scripts=new Map();
+  let budget=4000000,approved=null,intercepted=null;
+  function declare(url,body) {
+    if (scripts.size>=40 || !body?.body || body.body.length>2000000) return;
+    const js=body.base64Encoded?Buffer.from(body.body,'base64').toString('utf8'):body.body;
+    if (js.length<=budget) {budget-=js.length;scripts.set(url,js);}
+  }
   const words=new Set(['mooc2-ans','work','mark','list','review','answer','submit','class','clazz','student','students',
     'get','query','read','ajax','library','workList','getStudentList','studentList','getWorkList','markList',
     'getMarkList','getWorkStudentList','workStudentList','getAnswerList','answerList','getWorkAnswerList',
@@ -2675,6 +2682,77 @@ function rosterRequests(href,traffic) {
     if (values.length!==1) return 'duplicate';
     return values[0]===scope.get(key) ? 'match' : !values[0]?'empty':values[0]==='0'?'zero':'different';
   };
+  function assess(event,url,frames) {
+    const req=event.request,p=url.searchParams;
+    // Two teacher routes are characterised by the native script itself.
+    // Report only a short, literal operation name under the fixed work prefix
+    // when it is declared by an executing provider asset, never a path input.
+    const leaf=url.pathname.split('/').pop();
+    const scriptsOnStack=frames.filter(f=>scripts.has(f.url)).map(f=>scripts.get(f.url));
+    const leafMatch=event.type==='XHR' && req.method==='GET' && !event.redirectResponse && !req.hasPostData && !req.postData &&
+      url.origin===doc.origin && !url.username && !url.password && !url.hash && url.pathname==='/mooc2-ans/work/'+leaf &&
+      /^(?:[A-Za-z]{8}|[A-Za-z]{2,6}[-_][A-Za-z]{2,6})$/.test(leaf) && leaf.length<=9 &&
+      scriptsOnStack.some(js=>js.includes('/work/'+leaf) || js.includes('"'+leaf+'"') || js.includes("'"+leaf+"'")) &&
+      ['courseid','cpi','clazzid'].every(k=>p.getAll(k).length===1 && p.get(k)===scope.get(k)) &&
+      p.getAll('workId').length===1 && p.get('workId')===scope.get('id');
+    if (leafMatch && p.size===4) result.related_handler=leaf;
+    if (leafMatch && p.size===16 && p.has('pages') && p.has('size')) result.list_handler=leaf;
+    const exact=['courseid','clazzid','workId','submit','status',null,'cpi','evaluation','sort','order',null,'search',null,'topicid','pages','size'];
+    const keys=[...p.keys()];
+    // Only the top-level platform script's initial list load is eligible.
+    // In particular the unrelated four-key bootstrap call has no read grant.
+    if (event.type!=='XHR' || req.method!=='GET' || event.redirectResponse || req.hasPostData || req.postData ||
+        url.origin!==doc.origin || url.protocol!=='https:' || url.username || url.password || url.hash ||
+        !url.pathname.startsWith('/mooc2-ans/work/') || !p.has('pages') || !p.has('size')) return;
+    result.attempts=Math.min(9,result.attempts+1);
+    approved=null;
+    if (result.attempts!==1) {result.gate='AMBIGUOUS';return;}
+    const tail=url.pathname.split('/').pop();
+    // Match only a provider-declared list operation. No route is built
+    // from this vocabulary. Unknown endpoints cannot leave the browser.
+    const tokens=tail.replace(/([a-z])([A-Z])/g,'$1-$2').toLowerCase().split(/[-_]/);
+    const dictionary=['get','load','query','list','work','mark','student','students','answer','review','table','class','clazz','data','roster','pending','page','search','detail'];
+    result.segments=tokens.slice(0,5).map(t=>dictionary.includes(t)?t:'other');
+    const framesWithSource=frames.filter(f=>scripts.has(f.url));
+    const local=framesWithSource.map(f=>scripts.get(f.url)).filter(text=>text.includes(url.pathname) ||
+        text.includes('/work/'+tail) || text.includes('"'+tail+'"') || text.includes("'"+tail+"'"));
+    const source=local;
+    result.declared=Number(!!framesWithSource.length);
+    result.literal=Number(!!source.length);
+    result.on_stack=Number(!!local.length);
+    result.filter_use=Number(source.some(js=>/\bsubmit\b/.test(js) && /\bstatus\b/.test(js) &&
+      /\bpages\b/.test(js) && /\bsize\b/.test(js) && /\b(?:workId|workid)\b/.test(js)));
+    if (!result.declared || !result.literal || !result.filter_use || !result.on_stack) {result.gate='DECLARATION';return;}
+    if (url.pathname!=='/mooc2-ans/work/'+tail || !/^[a-zA-Z]+(?:[-_][a-zA-Z]+){0,3}$/.test(tail) ||
+        tokens.some(t=>!dictionary.includes(t)) || !tokens.some(t=>['list','roster','table','students'].includes(t))) {
+      result.gate='ROUTE';return;
+    }
+    result.shape_errors=exact.flatMap((name,i)=>name!==null && keys[i]!==name ? [i+1] : []);
+    if (keys.length!==exact.length || keys.some((k,i)=>exact[i]!==null && k!==exact[i]) ||
+        keys.length!==new Set(keys.map(k=>k.toLowerCase())).size ||
+        !/^[A-Za-z_][A-Za-z0-9_]*=[^&]*(&[A-Za-z_][A-Za-z0-9_]*=[^&]*){15}$/.test(url.search.slice(1))) {
+      result.gate='SHAPE';return;
+    }
+    if (!['courseid','cpi','clazzid'].every(k=>scope.getAll(k).length===1 && p.get(k)===scope.get(k)) ||
+        scope.getAll('id').length!==1 || p.get('workId')!==scope.get('id') ||
+        p.get('topicid')!==scope.get('topicid') || !/^[1-9]\d{0,19}$/.test(p.get('clazzid'))) {
+      result.gate='BINDING';return;
+    }
+    const policy=/save|delete|modify|remove|submit|publish|update|score|grade|reset|send|dispatch|logout|create|upload|return|insert|token|session|password|callback|redirect|url|action|method|login|userid|studentid|teacherid|operator|commit|edit|write|publish|download/i;
+    if ([5,10,12].some(i=>!(/^[A-Za-z_][A-Za-z0-9_]{0,35}$/.test(keys[i])) || policy.test(keys[i]) ||
+        !source.some(js=>js.includes(keys[i])) || !/^(?:-?\d{1,20}|true|false|all)?$/i.test(p.get(keys[i])))) {
+      result.gate='EXTENSION';return;
+    }
+    const numeric=/^(?:-?\d{1,4}|true|false|all)?$/i;
+    result.filter_flags={first:Number(p.get('pages')==='1'),size:Number(/^[1-9]\d{0,2}$/.test(p.get('size')) && Number(p.get('size'))<=200),
+      search:Number(p.get('search')===''),submit:Number(numeric.test(p.get('submit'))),status:Number(numeric.test(p.get('status'))),
+      evaluation:Number(numeric.test(p.get('evaluation'))),order:Number(['sort','order'].every(k=>/^[A-Za-z0-9_.-]{0,30}$/.test(p.get(k)) && !policy.test(p.get(k))))};
+    if (!Object.values(result.filter_flags).every(Boolean)) {
+      result.gate='FILTER';return;
+    }
+    result.gate='CAPTURED';
+    approved=req.url;
+  }
   function observe(event) {
     if (event.documentURL!==href || !['Fetch','XHR','Preflight','Document'].includes(event.type) ||
         !URL.canParse(event.request.url)) return;
@@ -2698,26 +2776,120 @@ function rosterRequests(href,traffic) {
       shape.work=binding(params,['id','workId','workid'],'id');
       shape.operation=Number([...params.keys()].some(k=>/^(?:delete|submit|save|update|write|remove|edit|post|publish|score|action|method|grade|return|upload|dispatch|send|logout)$/i.test(k)));
     }
+    if (same) assess(event,url,init);
     const wire=JSON.stringify(shape),seen=groups.find(x=>JSON.stringify(x.shape)===wire);
     if (seen) seen.count=Math.min(200,seen.count+1);
     else if (groups.length<12) groups.push({shape,count:1});
     else result.omitted=Math.min(200,result.omitted+1);
   }
-  return {result,observe};
+  function interceptedRequest(r) {
+    if (r.method()==='GET' && !r.postData() && !r.isNavigationRequest() && r.resourceType()==='xhr' &&
+        !r.redirectedFrom() && r.url()===approved) intercepted=r.url();
+  }
+  function take() {
+    const target=intercepted===approved ? approved : null;
+    if (approved && !target) result.gate='ROUTE_MISSING';
+    approved=null;
+    intercepted=null;
+    return target;
+  }
+  return {result,observe,declare,interceptedRequest,take};
 }
 
-async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSource) {
+// A CSP-sandboxed XHR has an opaque origin. Let only the platform's
+// actual captured list GET use the same browser context in a scriptless
+// tab. Consume the paused response in memory and display an empty document.
+// No credential, storage state, URL or free-form network field is exported.
+async function receiveRoster(context,nativeURL,referrer,identity,guard,probe) {
+  const tab=await context.newPage();
+  let allowed=false,body='',blocked=false;
+  try {
+    const cdp=await context.newCDPSession(tab);
+    await cdp.send('Network.enable');
+    await cdp.send('Network.setBypassServiceWorker',{bypass:true});
+    await cdp.send('Network.setCacheDisabled',{cacheDisabled:true});
+    await cdp.send('Emulation.setScriptExecutionDisabled',{value:true});
+    await tab.route('**/*',route=>{
+      const req=route.request();
+      if (!allowed && req.method()==='GET' && req.url()===nativeURL && !req.postData() &&
+          req.frame()===tab.mainFrame() && req.isNavigationRequest() && !req.redirectedFrom()) {
+        allowed=true;
+        probe.read_get=1;
+        return route.fallback();
+      }
+      blocked=true;
+      return route.abort();
+    });
+    cdp.on('Fetch.requestPaused',async e=>{
+      const {requestId,responseStatusCode:status,responseHeaders:headers=[]}=e;
+      try {
+        const mime=headers.filter(h=>h.name.toLowerCase()==='content-type');
+        const type=mime[0]?.value?.split(';')[0].trim().toLowerCase();
+        probe.http_class=Math.min(5,Math.floor((status||0)/100));
+        probe.mime=type==='text/html'?'html':type==='application/json'?'json':type==='text/plain'?'plain':'other';
+        if (blocked || !allowed || body || e.resourceType!=='Document' || e.request.url!==nativeURL ||
+            e.request.method!=='GET' || status!==200 || mime.length!==1 || probe.mime==='other' ||
+            headers.some(h=>/^(?:refresh|location|content-disposition)$/i.test(h.name) ||
+              (/^content-length$/i.test(h.name) && (!/^\d{1,8}$/.test(h.value) || Number(h.value)>2500000)))) {
+          blocked=true; probe.gate='RESPONSE_REJECTED';
+          return await cdp.send('Fetch.failRequest',{requestId,errorReason:'BlockedByClient'});
+        }
+        const raw=await cdp.send('Fetch.getResponseBody',{requestId});
+        body=raw.base64Encoded?Buffer.from(raw.body,'base64').toString('utf8'):raw.body;
+        await cdp.send('Fetch.fulfillRequest',{requestId,responseCode:200,
+          responseHeaders:[{name:'Content-Type',value:'text/html; charset=utf-8'},
+            {name:'Content-Security-Policy',value:"sandbox; default-src 'none'; form-action 'none'; base-uri 'none'"},
+            {name:'Cache-Control',value:'no-store'},{name:'Referrer-Policy',value:'no-referrer'}],
+          body:Buffer.from('<!doctype html><title>Read</title>').toString('base64')});
+      } catch {
+        blocked=true;
+        await cdp.send('Fetch.failRequest',{requestId,errorReason:'BlockedByClient'}).catch(()=>{});
+      }
+    });
+    await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Response'}]});
+    await guard();
+    probe.gate='REQUEST';
+    const response=await tab.goto(nativeURL,{referer:referrer,waitUntil:'domcontentloaded',timeout:7500});
+    if (blocked || !response || response.status()!==200 || tab.url()!==nativeURL ||
+        await session(context,tab)!==identity) throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Roster read lost its account or destination');
+    await guard();
+    if (!body || body.length>2500000 || /\uFFFD/.test(body)) {probe.gate='INVALID_BODY';return null;}
+    if (/^\s*[\[{]/.test(body)) {
+      let payload;
+      try {payload=JSON.parse(body);} catch {probe.gate='INVALID_JSON';return null;}
+      const fragments=['html','data','content','list','result'].map(k=>payload?.[k]).filter(v=>typeof v==='string' && /^\s*</.test(v));
+      if (fragments.length!==1) {probe.gate='UNSUPPORTED_JSON';return null;}
+      body=fragments[0];
+    }
+    if (!/^\s*</.test(body) || /<base\b|<input\b[^>]*\btype\s*=\s*['"]?password\b|<title\b[^>]*>[^<]*登录|无权访问|请重新登录/i.test(body)) {
+      probe.gate='UNSUPPORTED_BODY';return null;
+    }
+    probe.gate='BODY_READ';
+    return body;
+  } catch (error) {
+    if (error instanceof BridgeError) throw error;
+    if (probe.gate==='REQUEST') probe.gate='READ_FAILED';
+    return null;
+  } finally {
+    await tab.close({runBeforeUnload:false}).catch(()=>{});
+    probe.closed=Number(tab.isClosed());
+    if (!probe.closed) throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Roster response tab could not close');
+  }
+}
+
+async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSource,fragment=null) {
   if (!markup || markup.length>3000000) throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Roster document unavailable');
   const {result,exceptionDetails}=await cdp.send('Runtime.callFunctionOn',{
     executionContextId:world,returnByValue:true,timeout:1400,
-    arguments:[{value:markup},{value:doc},{value:args.assignment_title},{value:args.class_name},{value:selectedSource}],
-    functionDeclaration:String(function(body,expected,title,label,direct) {
+    arguments:[{value:markup},{value:doc},{value:args.assignment_title},{value:args.class_name},{value:selectedSource},{value:fragment}],
+    functionDeclaration:String(function(body,expected,title,label,direct,fragment) {
       if (location.href!==expected || window.origin!=='null') return {failure:'ROSTER_ORIGIN'};
       if (document.querySelector('input[type=password]')) return {failure:'AUTH'};
       const url=new URL(expected),qs=url.searchParams;
       const inert=document.createElement('template');
       inert.innerHTML=body;
-      const shown=node=>node.getClientRects().length>0 && getComputedStyle(node).visibility==='visible' &&
+      const shown=node=>!node.isConnected && fragment ? !node.closest('[hidden],[aria-hidden=true],[inert],[contenteditable],[style*="display:none"],[style*="display: none"]') :
+        node.getClientRects().length>0 && getComputedStyle(node).visibility==='visible' &&
         !node.closest('[hidden],[aria-hidden="true"],[contenteditable],[inert]') &&
         (!node.checkVisibility || node.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}));
       // Compute fixed identity/structure evidence before looking at a
@@ -2782,8 +2954,21 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
           consistent(summary.course) && consistent(summary.cpi) && selectedLabel.every(o=>o.value===qs.get('clazzid'));
       };
       const rawOK=inspect(inert.content,false),liveOK=inspect(document,true);
-      const tables=[...document.querySelectorAll(grid)].filter(shown);
-      const count=(selector,pattern)=>Math.min(9,[...document.querySelectorAll(selector)].slice(0,120)
+      // This fragment is never inserted into an active document.
+      const data=document.createElement('template');
+      if (fragment) data.innerHTML=fragment;
+      const root=fragment ? data.content : document;
+      if (fragment && root.querySelector('base[href],input[type=password],iframe,frame,object,embed')) return {failure:'ROSTER_BASE',evidence};
+      if (fragment) {
+        const fields=[...root.querySelectorAll('input[type=hidden]')].filter(el=>!el.closest(grid));
+        for (const [names,parameter] of [[['courseid','courseId'],'courseid'],[['cpi'],'cpi'],
+          [['clazzid','clazzId','selectClassid'],'clazzid'],[['workid','workId'],'id']]) {
+          if (fields.some(el=>[el.id,el.name].some(k=>names.includes(k)) && el.value && el.value!=='0' &&
+            el.value!==qs.get(parameter))) return {failure:'ROSTER_BINDING',evidence};
+        }
+      }
+      const tables=[...root.querySelectorAll(grid)].filter(shown);
+      const count=(selector,pattern)=>Math.min(9,[...root.querySelectorAll(selector)].slice(0,120)
         .filter(n=>shown(n) && (!pattern || pattern.test(n.innerText.trim()))).length);
       const headers='table th,[role=columnheader],table thead td';
       const layout=evidence.grid={raw:Math.min(9,inert.content.querySelectorAll(grid).length),live:Math.min(9,tables.length),
@@ -2794,7 +2979,7 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
       // Non-table templates are common. Compare fixed structural predicates
       // outside text fields before enumerating a bounded, native answer row.
       const review=/^(?:批阅|批改|批阅作业|查看答卷|查看作业|查看作答)$/;
-      const controls=[...document.querySelectorAll('a,button,[role=button]')].slice(0,1500)
+      const controls=[...root.querySelectorAll('a,button,[role=button]')].slice(0,1500)
         .filter(a=>shown(a) && review.test(a.innerText.trim()) && !a.closest('textarea,[contenteditable]'));
       const actions=evidence.actions={visible:0,href:0,placeholder:0,handler:0,native:0,other:0,
         pending_label:0,items:0,containers:0,other_class:0,bound_links:0};
@@ -3011,7 +3196,7 @@ async function readNativeReview(page,list,args,mode,landing=null) {
     // preload or a URL hidden in a comment. Only the native HTML parser
     // may initiate one matching script/stylesheet request per declaration.
     if (dynamic) cdp.on('Network.requestWillBeSent',event=>{
-      if (received && bootstrap) bootstrap.observe(event);
+      if (received && bootstrap && !frozen) bootstrap.observe(event);
       if (!received || event.documentURL!==row.href || event.initiator.type!=='parser' || event.initiator.stack ||
           event.initiator.url!==row.href || event.redirectResponse || event.request.method!=='GET') return;
       const kind=event.type==='Script' ? 'script' : event.type==='Stylesheet' ? 'stylesheet' : null;
@@ -3052,6 +3237,7 @@ async function readNativeReview(page,list,args,mode,landing=null) {
         traffic.used.add(r.url());
         return route.fallback();
       }
+      if (bootstrap && !frozen && received && r.frame()===tab.mainFrame()) bootstrap.interceptedRequest(r);
       if (dynamic) traffic.blocked(r);
       if (r.isNavigationRequest() && r.frame()===tab.mainFrame()) block('NAVIGATION');
       return route.abort();
@@ -3093,6 +3279,7 @@ async function readNativeReview(page,list,args,mode,landing=null) {
         traffic.summary['received_'+kind]++;
         if (kind==='script') {
           traffic.loaded.add(request.url);
+          if (bootstrap) bootstrap.declare(request.url,body);
           if (optionOnly && body?.body && body.body.length<=1000000 && candidateScripts.length<24) {
             const source=body.base64Encoded?Buffer.from(body.body,'base64').toString('utf8'):body.body;
             if (source.length<=700000 && source.length<=scriptBudget) {
@@ -3432,7 +3619,28 @@ async function readNativeReview(page,list,args,mode,landing=null) {
       frozen=true;
       await cdp.send('Network.setBlockedURLs',{urls:['*']});
       stage=sourceBody ? 'ROSTER_EVALUATE' : 'ROSTER_BODY';
-      const receipt=await readBoundRoster(cdp,reviewWorld,sourceBody,row.href,args,list.identity,selectedSource);
+      let receipt=await readBoundRoster(cdp,reviewWorld,sourceBody,row.href,args,list.identity,selectedSource);
+      const observed=bootstrap.take();
+      if (!receipt.failure && selectedSource && observed && !receipt.roster.table_seen && !receipt.roster.visible_pending.length) {
+        const facts=receipt.roster.binding;
+        const confirmed=[facts.raw,facts.live].every(x=>['course','cpi','work_id','clazz','filter'].every(k=>
+          ['match','repeat'].includes(x[k])));
+        if (!confirmed) bootstrap.result.gate='CONTROL_SCOPE';
+        else {
+          const guard=async()=>{
+            await bound();
+            if (denied || tab.url()!==row.href || await session(context,tab)!==list.identity) {
+              throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Roster source changed before native list read');
+            }
+          };
+          stage='ROSTER_SESSION';
+          const fragment=await receiveRoster(context,observed,row.href,list.identity,guard,bootstrap.result);
+          if (fragment) {
+            stage='ROSTER_EVALUATE';
+            receipt=await readBoundRoster(cdp,reviewWorld,sourceBody,row.href,args,list.identity,selectedSource,fragment);
+          }
+        }
+      }
       stage='ROSTER_SOURCE';
       await bound();
       stage='ROSTER_SESSION';
