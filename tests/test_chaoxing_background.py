@@ -106,6 +106,11 @@ class BackgroundTests(unittest.TestCase):
         self.assertIn("chain=SLFN",receipt({**scoped,"native_form":coded}))
         gated={**coded,"checks":"1"*15+"0","parts":[{**coded["parts"][0],"checks":"111100"}]}
         self.assertIn("gates="+"1"*15+"0 inputs=111100",receipt({**scoped,"native_form":gated}))
+        reasons={**gated,"parts":[{**gated["parts"][0],"cause":"SCORE"},
+                   {**gated["parts"][0],"cause":"PASS"},{**gated["parts"][0],"cause":"ACTOR"}]}
+        self.assertIn("stops=1_SCORE,3_ACTOR",receipt({**scoped,"native_form":reasons}))
+        forged={**reasons,"parts":[{**gated["parts"][0],"cause":"sensitive_untrusted_value"}]}
+        self.assertNotIn(" stops=",receipt({**scoped,"native_form":forged}))
         for broken in ({**gated,"checks":"privateValue"},{**gated,"parts":[{**gated["parts"][0],"checks":"999999"}]}):
             self.assertNotIn(" gates=",receipt({**scoped,"native_form":broken}))
         for key in ("kind","usage","disposition","attached"):

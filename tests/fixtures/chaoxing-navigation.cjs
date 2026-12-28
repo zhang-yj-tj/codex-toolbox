@@ -1777,6 +1777,11 @@ async function checkResponseReplay(context) {
         answer=entry;
         await assert.rejects(navigate(rosterArgs),error=>{
           const form=bridge.failure(error).review_probe.navigation.native_form;
+          if (entry.body.includes('id="sessionId"')) assert.equal(form.parts[5].cause,'SESSION');
+          if (entry.body.includes('id="userId"')) assert.equal(form.parts[5].cause,'IDENTITY');
+          if (entry.body.includes('id="submitGrade"')) assert.equal(form.parts[0].cause,'OPERATION');
+          if (entry.body.includes('id="hasSubmitAction"')) assert.equal(form.parts[0].cause,'SECOND_COMMAND');
+          if (entry.body.includes('id="doSubmit"')) assert.equal(form.parts[0].cause,'BARE');
           assert.equal(form.read,0);
           assert.match(form.checks,/^[01]{16}$/);
           assert.ok(form.parts.every(part=>/^[01]{6}$/.test(part.checks)));

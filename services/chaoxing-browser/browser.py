@@ -127,6 +127,12 @@ def review_probe_summary(probe, *, option=False):
                                     all(isinstance(x.get("checks"),str) and re.fullmatch("[01]{6}",x["checks"]) for x in parts)):
                                 # Fixed positions, no original field names or values.
                                 receipt += " gates=" + checks + " inputs=" + ",".join(x["checks"] for x in parts)
+                                reasons=("PASS","AUTH","TOKEN","SESSION","IDENTITY","SCOPE_ALIAS","RECORD","ACTOR","SWITCH","REDIRECT","RESERVED","SENSITIVE",
+                                         "BARE","OPERATION","MUTATION","SECOND","SECOND_GRADE","SECOND_CHANGE","SECOND_COMMAND","SCORE",
+                                         "VERB_PREFIX","VERB_SUFFIX","OTHER_ACTION")
+                                if all(x.get("cause") in reasons for x in parts):
+                                    receipt += " stops=" + ",".join(
+                                        str(i)+"_"+x["cause"] for i,x in enumerate(parts,1) if x["cause"]!="PASS")
                             text = ",".join(f'{part["name"]}/{part["shape"]}/{part["where"]}' for part in parts)
                             if len(receipt)+len(text)>415:
                                 # Fixed-width, position-preserving form for long templates.

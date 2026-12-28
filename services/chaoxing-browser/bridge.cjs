@@ -2089,6 +2089,39 @@ function frozenReviewNavigation(source) {
             !/^(?:submit|commit)(?:work|answer|result|paper|task|record|assignment|homework|form|data|review|request|change|comment|batch|all|now|next|grade|score)$/i.test(k) &&
             !action.test(k.replace(/(?:submit(?:ted|ed)?|commit(?:ted)?)/i,'')) &&
             !/^(?:do|post|send|save|set|apply|auto|execute|force|run|go|invoke|batch|trigger|confirm|dispatch|perform|replay|re)(?:submit|commit)|(?:submit|commit)(?:now|all|next|immediate|batch|score|grade|publish|finalize|confirm|mutate)$/i.test(k);
+          // Failure-only vocabulary. Never attach a regex capture, key,
+          // URL, script or parameter value to a bridge error or log.
+          const stateReason=k=>{
+            if (protectedField(k)) {
+              const hit=sensitive.exec(k)?.[0]?.toLowerCase();
+              if (hit==='token') return 'TOKEN';
+              if (['ticket','credential','password','cookie','auth','secret','signature','nonce','enc'].includes(hit)) return 'AUTH';
+              if (hit==='session') return 'SESSION';
+              if (['userid','studentid','personid','accountid','loginid','uid','stuid'].includes(hit)) return 'IDENTITY';
+              if (hit==='sid') return 'SCOPE_ALIAS';
+              if (['answerid','scoreid'].includes(hit)) return 'RECORD';
+              if (['teacherid','staffid','ownerid','operatorid','memberid'].includes(hit)) return 'ACTOR';
+              if (/^(?:switchuser|switchaccount|impersonat|changepassword)$/.test(hit||'')) return 'SWITCH';
+              if (/^(?:callback|redirect|url)$/.test(hit||'')) return 'REDIRECT';
+              if (hit==='_') return 'RESERVED';
+              return 'SENSITIVE';
+            }
+            if (!blockedKey(k)) return 'PASS';
+            if (command.test(k)) return 'BARE';
+            if (/^(?:submit|commit)(?:work|answer|result|paper|task|record|assignment|homework|form|data|review|request|change|comment|batch|all|now|next|grade|score)$/i.test(k)) return 'OPERATION';
+            if (!/(?:submit|commit)/i.test(k)) return 'MUTATION';
+            const tail=k.replace(/(?:submit(?:ted|ed)?|commit(?:ted)?)/i,'');
+            if (action.test(tail)) {
+              if (/grade/i.test(tail)) return 'SECOND_GRADE';
+              if (/save|update|edit|write|approve|publish|modify|insert/i.test(tail)) return 'SECOND_CHANGE';
+              if (/action|command|operation|method|handler/i.test(tail)) return 'SECOND_COMMAND';
+              return 'SECOND';
+            }
+            if (/score|grade/i.test(k)) return 'SCORE';
+            if (/^(?:do|post|send|save|set|apply|auto|execute|force|run|go|invoke|batch|trigger|confirm|dispatch|perform|replay|re)(?:submit|commit)/i.test(k)) return 'VERB_PREFIX';
+            if (/(?:submit|commit)(?:now|all|next|immediate|batch|publish|finalize|confirm|mutate)$/i.test(k)) return 'VERB_SUFFIX';
+            return 'OTHER_ACTION';
+          };
           const fromLabel=k=>roles.get(k)==='control' && observed.linked(k)===purpose(k) && uses.get(k)==='forward';
           const nativeFilter=k=>menuState(k) || (roles.get(k)===purpose(k) || fromLabel(k)) &&
             ['submission','marking','sorting'].includes(purpose(k));
@@ -2130,7 +2163,8 @@ function frozenReviewNavigation(source) {
               /^(?:.*)(?:Type|Kind|Mode|Style|Flag|Level)$/.test(k)?'display':
               /(?:status|state|order|sort|page|filter|search|find|query|time|date|range|max|min|begin|end)/i.test(k)?'search_term':'unclassified';
             const steps=[boundControl(k),echoed(k),scalar(k),!protectedField(k),!blockedKey(k)];
-            summary.parts.push({name,shape,where,semantic,role,kind,usage,disposition,attached,checks:steps.map(Number).join('')});
+            const cause=stateReason(k);
+            summary.parts.push({name,shape,where,semantic,role,kind,usage,disposition,attached,cause,checks:steps.map(Number).join('')});
             const labeled=where==='bound' && nativeFilter(k) && /^(?:|[0-9]|-1|true|false)$/.test(v);
             const typed=where==='bound' && ((role==='get' && observed.exactForm) ||
                (role==='control' && usage==='forward')) &&
