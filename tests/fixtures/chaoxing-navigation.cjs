@@ -8,7 +8,15 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
 async function checkResponseReplay(context) {
   const hits=[];
   const server=require('node:http').createServer((req,res)=>{
-    hits.push(req.method);
+    hits.push([req.method,req.url]);
+    if (req.url==='/nested/js/redirect.js') {
+      res.writeHead(302,{'Content-Type':'application/javascript',location:'/mutating-endpoint'});
+      return res.end();
+    }
+    if (req.url==='/nested/js/read.js') {
+      res.setHeader('Content-Type','application/javascript; charset=utf-8');
+      return res.end('window.rendered=true;');
+    }
     res.setHeader('Content-Type','text/html; charset=utf-8');
     res.setHeader('Set-Cookie',['syntheticA=1; HttpOnly','syntheticB=2']);
     res.setHeader('CoNtEnT-SeCuRiTy-PoLiCy',["default-src 'self' 'unsafe-inline'","base-uri 'none'"]);
@@ -52,9 +60,28 @@ async function checkResponseReplay(context) {
       const {result}=await cdp.send('Runtime.evaluate',{contextId:executionContextId,expression:'window.origin'});
       assert.equal(result.value,'null');
     }
-    assert.deepEqual(hits,['GET','GET']);
+    assert.deepEqual(hits,[['GET','/plain'],['GET','/gzip']]);
     assert.deepEqual(seen,Array(2).fill({replayed:false}));
     assert.equal(cookieSeen,2);
+    // The network loader must see a real 302 once, and never its target.
+    await cdp.send('Fetch.disable');
+    await tab.unroute('**/*');
+    const allowedPaths=[local+'/nested/js/read.js',local+'/nested/js/redirect.js'];
+    await tab.route('**/*',route=>route.request().method()==='GET' && allowedPaths.includes(route.request().url()) ?
+      route.continue() : route.abort());
+    cdp.removeAllListeners('Fetch.requestPaused');
+    const accepted=[];
+    cdp.on('Fetch.requestPaused',async event=>{
+      const permit=bridge.reviewAssetResponse('script',event.request,event.responseStatusCode,event.responseHeaders||[]);
+      accepted.push(permit);
+      if (!permit) return cdp.send('Fetch.failRequest',{requestId:event.requestId,errorReason:'BlockedByClient'}).catch(()=>{});
+      await cdp.send('Fetch.continueRequest',{requestId:event.requestId});
+    });
+    await cdp.send('Fetch.enable',{patterns:[{urlPattern:local+'/nested/*',requestStage:'Response'}]});
+    await tab.goto(allowedPaths[0]);
+    await assert.rejects(tab.goto(allowedPaths[1]));
+    assert.deepEqual(accepted,[true,false]);
+    assert.deepEqual(hits.slice(2),[['GET','/nested/js/read.js'],['GET','/nested/js/redirect.js']]);
   } finally {
     await tab.close();
     server.close();
@@ -1104,11 +1131,30 @@ async function checkResponseReplay(context) {
     const files=[],released=[];
     const ownedResource=host+'/mooc2-ans/js/work/pager.js?v=2026';
     const ownedStyle=host+'/mooc2-ans/css/work.css?t=21';
-    const redirectAsset=host+'/mooc2-ans/js/work/bad.js';
+    const redirectAsset=host+'/mooc2-ans/portal/work/js/bad.js';
+    const nestedScript=host+'/mooc2-ans/portal/work/js/pager.min.js?version=2.3&t=1';
+    const nestedStyle=host+'/mooc2-ans/portal/work/theme/css/mark.min.css?v=1.2';
+    const deniedAssets=['portal/work/js/save.js','portal/work/js/updateScore.js','portal/work/js/page.js?op=del',
+      'portal/work/js/reset.js','portal/work/js/data.js?v=1&v=2','portal/work/js/data.js?uid=1',
+      'portal/work/library/content.js','portal/work/js/data.jsp','portal/work/js/blocked.css',
+      'portal/work/js/render.js#privateAnswer','portal/work/js/submitJob.js'];
+    await context.route(host+'/mooc2-ans/portal/**',route=>{
+      const url=route.request().url();
+      if (url===nestedScript) {
+        files.push('nestedScript');
+        return route.fulfill({contentType:'text/javascript',body:'document.querySelector("h1").innerText="循环作业";'});
+      }
+      if (url===nestedStyle) {
+        files.push('nestedStyle');
+        return route.fulfill({contentType:'text/css',body:'h1{display:block}'});
+      }
+      released.push(route.request().method());
+      return route.abort();
+    });
     await context.route(ownedResource,route=>{
       files.push('script');
       return route.fulfill({contentType:'text/javascript',body:
-        'document.querySelector("h1").innerText="循环作业";'+
+
         'fetch("/mooc2-ans/work/confidentialPath?secret=courseIdentifier").catch(()=>{});'+
         'fetch("/mooc2-ans/work/save",{method:"POST"}).catch(()=>{});'+
         'fetch("/mooc2-ans/js/work/fake.js").catch(()=>{});'+
@@ -1124,6 +1170,13 @@ async function checkResponseReplay(context) {
     answer={contentType:'text/html; charset=utf-8',body:'<h1>等待</h1><p>批阅</p>'+
       '<p>Python 1班</p><link rel="stylesheet" href="'+ownedStyle+'">'+
       '<script src="'+ownedResource+'"></script><script src="'+redirectAsset+'"></script>'+
+      '<script src="'+nestedScript+'"></script><link rel="stylesheet" href="'+nestedStyle+'">'+
+      deniedAssets.map(url=>'<script src="/mooc2-ans/'+url+'"></script>').join('')+
+      '<!-- <script src="/mooc2-ans/portal/work/js/comment.js"></script> -->'+
+      '<template><script src="/mooc2-ans/portal/work/js/template.js"></script></template>'+
+      '<script>document.write(\'<script src="/mooc2-ans/portal/work/js/template.js"><\\/script>\')</script>'+
+      '<script>const decoy=\'<script src="/mooc2-ans/portal/work/js/spoof.js">\';document.write(decoy+"<\\/script>")</script>'+
+      '<script>const hidden=document.createElement("script");hidden.src="/mooc2-ans/portal/work/js/comment.js";document.head.append(hidden);</script>'+
       '<script src="https://other.invalid/mooc2-ans/js/external.js"></script>'+
       '<form method="post" action="/mooc2-ans/work/submit"></form>'+
       '<script>try{window.open("https://other.invalid/popup");document.forms[0].submit()}catch{}'+
@@ -1136,8 +1189,9 @@ async function checkResponseReplay(context) {
     const facts=isolatedProbe.dynamic_evidence;
     assert.equal(facts.sandbox_opaque,1);
     assert.equal(facts.policy_seen,1);
-    assert.equal(facts.received_script,1);
-    assert.equal(facts.received_stylesheet,1);
+    assert.equal(facts.declared_script,3);
+    assert.equal(facts.received_script,2);
+    assert.equal(facts.received_stylesheet,2);
     assert.equal(facts.redirect_blocked,1);
     assert.ok(facts.denied_requests.some(group=>group.method==='POST'));
     // Chromium can suppress an opaque-origin non-simple request before a
@@ -1146,7 +1200,7 @@ async function checkResponseReplay(context) {
     assert.ok(facts.denied_requests.some(group=>group.type==='fetch' && group.method==='GET'));
     assert.ok(facts.security_error+facts.script_error>=1);
     assert.equal(probes.length,startProbe+1);
-    assert.deepEqual(files.sort(),['redirect','script','style']);
+    assert.deepEqual(files.sort(),['nestedScript','nestedStyle','redirect','script','style']);
     assert.deepEqual(released,[]);
     assert.deepEqual(escaped,[]);
     assert.equal(context.pages().length,tabState);

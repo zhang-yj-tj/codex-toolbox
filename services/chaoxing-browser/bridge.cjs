@@ -1005,22 +1005,32 @@ async function turnAssignmentPage(page,list,number) {
 function nativeAsset(raw,type,base) {
   if (!['script','stylesheet'].includes(type) || !allowed(raw)) return false;
   const url=new URL(raw);
-  return url.origin===base && !url.hash && /^\/mooc2-ans\/(?:(?:work|common)\/)?(?:js|css|scripts|styles|static|assets|res|resources|plugins|lib|libs|vendor)\//i.test(url.pathname) &&
-    pagerAssetPolicy(type,raw)==='permitted';
+  if (url.origin!==base || url.username || url.password || url.hash || !url.pathname.startsWith('/mooc2-ans/')) return false;
+  if (/(?:submit|grade|delete|remove|publish|upload|update|save|logout|score|returnwork|commit|withdraw|revoke|reset|write|destroy|modify|insert|toggle|undo|send|approve|reject|dispatch|export|download|import|redirect|callback)/i.test(url.pathname)) return false;
+  return pagerAssetPolicy(type,raw)==='permitted';
+}
+function reviewAssetResponse(kind,request,responseStatusCode,responseHeaders) {
+  return request.method==='GET' && responseStatusCode===200 && !responseHeaders.some(h=>/^(?:refresh|location|content-disposition)$/i.test(h.name)) &&
+    responseHeaders.some(h=>/^content-type$/i.test(h.name) && (kind==='script' ?
+          /^(?:text|application)\/(?:javascript|x-javascript|ecmascript)(?:\s*;|$)/i : /^text\/css(?:\s*;|$)/i).test(h.value));
 }
 function reviewTraffic(base) {
-  const declared=new Map(),used=new Set();
+  const declared=new Map(),used=new Set(),parsed=new Set();
   const summary={sandbox_opaque:1,declared_script:0,declared_stylesheet:0,blocked_asset_template:0,
     received_script:0,received_stylesheet:0,redirect_blocked:0,security_error:0,script_error:0,
     denied_requests:[],omitted:0};
   function discover(markup) {
     if (markup.length>3000000) return;
-    const tags=markup.match(/<(?:script|link)\b[^<>]{1,1600}>/gi)||[];
+    // Suppress inert markup and strings in inline scripts before collecting
+    // candidate references. CDP parser attribution is independently required.
+    const source=markup.replace(/<!--[\s\S]*?(?:-->|$)|<(script|style|textarea|title|template|noscript)\b([^<>]{0,1600})>[\s\S]*?(?:<\/\1\s*>|$)/gi,
+      (all,tag,attributes)=>tag?.toLowerCase()==='script' ? '<script'+attributes+'>' : '');
+    const tags=source.match(/<(?:script|link)\b[^<>]{1,1600}>/gi)||[];
     for (const tag of tags.slice(0,160)) {
       const type=/^<script\b/i.test(tag) ? 'script' : 'stylesheet';
       if (type==='stylesheet' && !/\srel\s*=\s*["']stylesheet["']/i.test(tag)) continue;
       const ref=(type==='script' ? /\ssrc\s*=\s*["']([^"'<>]+)["']/i : /\shref\s*=\s*["']([^"'<>]+)["']/i).exec(tag);
-      if (!ref || !URL.canParse(ref[1],base)) continue;
+      if (!ref || /[\\#\x00-\x20]|(?:^|\/)\.{1,2}\/|%/i.test(ref[1]) || !URL.canParse(ref[1],base)) continue;
       const href=new URL(ref[1].replace(/&amp;/g,'&'),base).href;
       if (!nativeAsset(href,type,base)) { summary.blocked_asset_template++; continue; }
       if (declared.size>=64 || declared.has(href)) continue;
@@ -1046,7 +1056,7 @@ function reviewTraffic(base) {
     else if (summary.denied_requests.length<24) summary.denied_requests.push({method,type,shape,count:1});
     else summary.omitted++;
   }
-  return {summary,declared,used,discover,blocked};
+  return {summary,declared,used,parsed,discover,blocked};
 }
 // Fetch.getResponseBody returns decoded bytes. Re-fulfill that same paused
 // response: Chromium can ignore header edits on continueResponse after a read.
@@ -1109,6 +1119,15 @@ async function readNativeReview(page,list,args,mode) {
     // Ignore service workers and cache. Only the exact native top-level GET
     // can leave this tab. Never replay the link or follow a redirect.
     const cdp=await context.newCDPSession(tab);
+    // A declared URL alone cannot authorize a script-created element, a
+    // preload or a URL hidden in a comment. Only the native HTML parser
+    // may initiate one matching script/stylesheet request per declaration.
+    if (dynamic) cdp.on('Network.requestWillBeSent',event=>{
+      if (!received || event.documentURL!==row.href || event.initiator.type!=='parser' || event.initiator.stack ||
+          event.initiator.url!==row.href || event.redirectResponse || event.request.method!=='GET') return;
+      const kind=event.type==='Script' ? 'script' : event.type==='Stylesheet' ? 'stylesheet' : null;
+      if (kind && traffic.declared.get(event.request.url)===kind) traffic.parsed.add(event.request.url);
+    });
     // Fetch can hide Set-Cookie even when the network stack received it.
     // Retain only the presence bit, never values or account state.
     if (dynamic) cdp.on('Network.responseReceivedExtraInfo',event=>{
@@ -1138,7 +1157,7 @@ async function readNativeReview(page,list,args,mode) {
       }
       if (dynamic && received && r.method()==='GET' && !r.isNavigationRequest() &&
           r.frame()===tab.mainFrame() && !r.redirectedFrom() && !traffic.used.has(r.url()) &&
-          traffic.declared.get(r.url())===r.resourceType()) {
+          traffic.parsed.has(r.url()) && traffic.declared.get(r.url())===r.resourceType()) {
         traffic.used.add(r.url());
         return route.fallback();
       }
@@ -1158,9 +1177,7 @@ async function readNativeReview(page,list,args,mode) {
         !responseHeaders.some(h=>/^(?:refresh|location|content-disposition)$/i.test(h.name));
       const kind=event.resourceType==='Script' ? 'script' : event.resourceType==='Stylesheet' ? 'stylesheet' : null;
       const asset=dynamic && !!kind && traffic.used.has(request.url) && traffic.declared.get(request.url)===kind &&
-        request.method==='GET' && responseStatusCode===200 && !responseHeaders.some(h=>/^(?:refresh|location|content-disposition)$/i.test(h.name)) &&
-        responseHeaders.some(h=>/^content-type$/i.test(h.name) && (kind==='script' ?
-          /^(?:text|application)\/(?:javascript|x-javascript|ecmascript)(?:\s*;|$)/i : /^text\/css(?:\s*;|$)/i).test(h.value));
+        reviewAssetResponse(kind,request,responseStatusCode,responseHeaders);
       // Chromium may have processed upstream cookies by this point. Do
       // not replay them, copy their contents or mutate the account cookie jar.
       if (responseHeaders.some(h=>/^set-cookie2?$/i.test(h.name))) probe.cookie_header=1;
@@ -2249,5 +2266,5 @@ function failure(error) {
   if (transientFrame(error)) return {ok:false,code:'PAGE_NOT_READY',error:'A frame navigated while being read; no automatic write retry'};
   return {ok:false,code:'UNSUPPORTED_PAGE',error:'The browser operation failed on the current page; inspect the template and role browser'};
 }
-module.exports = {reviewReplay,allowed,readURL,inspect,browse,setFields,verify,execute,failure,readViewReady,selectPage,navigationPage,accountDetails,inactivePage};
+module.exports = {reviewAssetResponse,reviewReplay,allowed,readURL,inspect,browse,setFields,verify,execute,failure,readViewReady,selectPage,navigationPage,accountDetails,inactivePage};
 if (require.main === module) main().catch(error => { process.stdout.write(JSON.stringify(failure(error)));process.exit(1); });
