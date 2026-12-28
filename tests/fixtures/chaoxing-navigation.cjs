@@ -1369,6 +1369,48 @@ async function checkResponseReplay(context) {
         assert.equal(result.class_probe.blocked_requests.non_get,0);
         assert.doesNotMatch(JSON.stringify(result),/76543219|888777|3000333|selectClazz|changeClazz|Python|https:|snapshot_id/);
       }
+      const optionArgs={...classArgs,view:'review_class_option_readonly'};
+      const optionScript='const selected=document.querySelector("#classOpt a");'+
+        'selected.addEventListener("click",event=>{event.preventDefault();'+
+        'document.querySelector("input").value="111333999";'+
+        'fetch("/mooc2-ans/work/list?secret=neverRender").catch(()=>{});'+
+        'fetch("/mooc2-ans/work/save",{method:"POST",body:"privateScore"}).catch(()=>{});});';
+      const zero='<input type="hidden" name="selectClassid" value="0">';
+      const optionCases=[
+        [singleMenu('','','#',zero,optionScript),'OBSERVED'],
+        [singleMenu('','','#',zero),'LISTENER_COUNT'],
+        [singleMenu('','','#',classHidden,optionScript),'HIDDEN_SCOPE'],
+        [singleMenu('onclick="removeStudent(1)"','','#',zero,optionScript),'INLINE_HANDLER'],
+        [singleMenu('','','javascript:saveScore(1)',zero,optionScript),'INLINE_HANDLER'],
+        [singleMenu('','','/mooc2-ans/work/save',zero,optionScript),'LINK_ACTION'],
+        [singleMenu('data-clazzid="111333999"','','#',zero,optionScript),'ATTRIBUTE_CONFLICT'],
+        [singleMenu('','','#',zero,optionScript+'selected.addEventListener("click",()=>{});'),'LISTENER_COUNT'],
+        [singleMenu('','','#',zero,optionScript+'document.querySelector("input").value="111333999";'),'HIDDEN_CHANGED'],
+        [singleMenu('','','#',zero,optionScript+'selected.textContent="Python 2班";'),'NOT_SINGLE_SELECTED'],
+        [singleMenu('','','#',zero,optionScript+'selected.after(selected.cloneNode(true));'),'NOT_SINGLE_SELECTED'],
+      ];
+      for (const [doc,expected] of optionCases) {
+        answer=doc;
+        const probe=await navigate(optionArgs),classScope=probe.class_probe,option=classScope.custom_menu.option;
+        assert.equal(option.reason,expected);
+        assert.equal(probe.verified,false);
+        assert.equal(probe.tab_closed,true);
+        assert.equal(classScope.activations,expected==='OBSERVED'?2:1);
+        assert.equal(classScope.blocked_requests.get,0);
+        assert.equal(classScope.blocked_requests.non_get,0);
+        if (expected==='OBSERVED') {
+          assert.equal(option.direct,1);
+          assert.equal(option.readback.changed,1);
+          assert.equal(option.readback.positive_equal,0);
+          assert.equal(option.readback.hidden.zero,1);
+          assert.equal(option.readback.hidden.positive,1);
+          assert.equal(classScope.option_blocked.get,1);
+          assert.equal(classScope.option_blocked.non_get,1);
+        } else {
+          assert.equal(classScope.option_blocked.get+classScope.option_blocked.non_get,0);
+        }
+        assert.doesNotMatch(JSON.stringify(probe),/111333999|76543219|neverRender|privateScore|secret|removeStudent|saveScore|Python|https:|snapshot_id|students/);
+      }
       for (answer of [
         classDoc(classLink+classLink,activate+'});'),
         classDoc('<a href="#">Python 2班</a>',activate+'});'),
@@ -1380,13 +1422,13 @@ async function checkResponseReplay(context) {
         await assert.rejects(navigate(classArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
         assert.equal(context.pages().length,tabState);
       }
-      assert.equal(probes.length,beforeClass+13+assignments.length);
+      assert.equal(probes.length,beforeClass+13+assignments.length+optionCases.length);
       assert.ok(probes.every(Boolean));
       assert.deepEqual(released,[]);
       assert.deepEqual(escaped,[]);
       answer=classDoc(classLink,activate+'location.assign("'+sink+'/write");});');
       await assert.rejects(navigate(classArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
-      assert.equal(probes.length,beforeClass+14+assignments.length);
+      assert.equal(probes.length,beforeClass+14+assignments.length+optionCases.length);
       assert.equal(context.pages().length,tabState);
       assert.deepEqual(canaryHits,[]);
     } finally {

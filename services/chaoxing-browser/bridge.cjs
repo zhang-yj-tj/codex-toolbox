@@ -226,7 +226,7 @@ async function inactivePage(browser,context,args) {
     throw new BridgeError('INACTIVE_BROWSER_WINDOW_PENDING','Inactive target outcome could not be verified; the original window request remains pending');
   } finally { await cdp.detach().catch(() => {}); }
 }
-const navigationLabels = {courses:'课程',taught_courses:'我教的课',chapters:'章节',assignments:'作业',classes:'班级',submissions:'批阅',assignment_page:'作业分页',review_readonly:'批阅只读核对',review_dynamic_readonly:'批阅隔离只读核对',review_class_readonly:'班级入口只读核对'};
+const navigationLabels = {courses:'课程',taught_courses:'我教的课',chapters:'章节',assignments:'作业',classes:'班级',submissions:'批阅',assignment_page:'作业分页',review_readonly:'批阅只读核对',review_dynamic_readonly:'批阅隔离只读核对',review_class_readonly:'班级入口只读核对',review_class_option_readonly:'班级选项离线核对'};
 // The generic legacy reader also handles entire menu prefixes. New tabs accept
 // only this native course-list link and its observed, identity-bound landing page.
 function teacherPortal(raw,role) {
@@ -313,9 +313,9 @@ function redirectShape(raw,entry) {
     cpi:comparison(['cpi'],entry.searchParams.get('cpi')),fields,omitted:url.searchParams.size-fields.length};
 }
 function validateBrowse(role, args) {
-  if (['review_readonly','review_dynamic_readonly','review_class_readonly'].includes(args.view) || Object.hasOwn(args,'course_name')) {
+  if (['review_readonly','review_dynamic_readonly','review_class_readonly','review_class_option_readonly'].includes(args.view) || Object.hasOwn(args,'course_name')) {
     const fields=['view','page_id','assignment_list_id','assignment_id','assignment_title','class_name','course_name'];
-    if (role!=='teacher' || !['review_readonly','review_dynamic_readonly','review_class_readonly'].includes(args.view) || Object.keys(args).length!==fields.length ||
+    if (role!=='teacher' || !['review_readonly','review_dynamic_readonly','review_class_readonly','review_class_option_readonly'].includes(args.view) || Object.keys(args).length!==fields.length ||
         !fields.every(key=>typeof args[key]==='string' && args[key].trim()===args[key] && args[key] && args[key].length<=240)) {
       throw new BridgeError('ASSIGNMENT_SELECTION_REQUIRED','Use a bound teacher course, visible work and single class');
     }
@@ -1287,7 +1287,7 @@ async function reviewShell(cdp,executionContextId,className,initial) {
 }
 // Activate a single, re-identified inert class selector. No action, URL,
 // argument or program is accepted from the caller. This phase is offline.
-async function probeClassAnchor(cdp,contextId,title,label,target) {
+async function probeClassAnchor(cdp,contextId,title,label,target,optionGate) {
   const objectGroup='review-class-control';
   const reject=()=>{throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Unique native class selector was not confirmed');};
   try {
@@ -1319,32 +1319,47 @@ async function probeClassAnchor(cdp,contextId,title,label,target) {
           const fields=[...document.querySelectorAll('input[type="hidden"]')].filter(n=>
             !n.closest('table,textarea,[contenteditable],[role="grid"]') &&
             [n.id,n.name].some(key=>['clazzid','clazzId','selectClassid'].includes(key)));
-          return fields.length===1 && positive(fields[0].value) ? {field:fields[0],value:fields[0].value} : null;
+          const values=fields.map(node=>node.value);
+          const positives=fields.filter(node=>positive(node.value));
+          const fixed={fields:fields.length,zero:values.filter(v=>v==='0').length,
+            blank:values.filter(v=>v==='').length,positive:positives.length,
+            malformed:values.filter(v=>v!=='' && v!=='0' && !positive(v)).length};
+          const unique=positives.length===1 && !fixed.malformed;
+          return {fields,values,fixed,field:unique ? positives[0] : null,value:unique ? positives[0].value : null};
         };
         const initialClass=readHidden();
+        const unchanged=(a,b)=>a.fields.length===b.fields.length &&
+          a.fields.every((node,i)=>node===b.fields[i] && a.values[i]===b.values[i]);
+        let candidate=null,activated=false;
         // Only compare literal native statements. Never evaluate a handler or
         // return the URL, argument, attribute, hidden value or class label.
         const bind=(entry,menu,marked)=>{
           const current=readHidden();
-          const stable=!!current && current.field===initialClass?.field && current.value===initialClass.value;
+          const stable=!!current.field && unchanged(initialClass,current);
           const signal={hidden_stable:Number(stable),selected_singleton:Number(marked),
+            hidden_scope:current.fixed,hidden_changed:Number(!unchanged(initialClass,current)),
+            attr_conflict:0,handler_conflict:0,href_conflict:0,handler_present:0,placeholder:0,
             own_equal:0,parent_equal:0,handler_equal:0,native_work_equal:0,conflict:0,
             selector_bound:0,native_mark_ready:0,offline_candidate:0};
           const keys=['data-clazzid','data-clazz-id','data-classid','data-class-id','clazzid','classid'];
           const same=(value,field)=>{
-            if (!positive(value) || !stable || value!==current.value) signal.conflict=1;
+            if (!positive(value) || !stable || value!==current.value) {
+              signal.conflict=1;
+              signal[field==='handler_equal' ? 'handler_conflict' : field==='native_work_equal' ? 'href_conflict' : 'attr_conflict']=1;
+            }
             else signal[field]=1;
           };
           const parent=entry.parentElement;
           const area=parent && parent!==menu && parent.children.length===1 ? [entry,parent] : [entry];
           for (const item of area) {
             const names=keys.filter(k=>item.hasAttribute(k));
-            if (names.length>1) signal.conflict=1;
+            if (names.length>1) signal.conflict=signal.attr_conflict=1;
             if (names.length===1) same(item.getAttribute(names[0]),item===entry ? 'own_equal' : 'parent_equal');
           }
           const handlers=area.filter(n=>n.hasAttribute('onclick')).map(n=>n.getAttribute('onclick').trim());
           const raw=(entry.getAttribute('href')||'').trim();
           const placeholder=/^(?:#|javascript:\s*(?:void\s*\(\s*0\s*\))?\s*;?)?$/i.test(raw);
+          signal.placeholder=Number(placeholder);
           if (!placeholder && /^javascript:/i.test(raw)) handlers.push(raw.slice(11).trim());
           else if (!placeholder) {
             const doc=new URL(destination);
@@ -1356,13 +1371,14 @@ async function probeClassAnchor(cdp,contextId,title,label,target) {
                 dest.searchParams.getAll(k).length===1 && (k==='clazzid' || dest.searchParams.get(k)===doc.searchParams.get(k))) &&
               dest.searchParams.size===doc.searchParams.size && ['courseid','cpi','id'].every(k=>positive(doc.searchParams.get(k)));
             if (scoped) same(dest.searchParams.get('clazzid'),'native_work_equal');
-            else signal.conflict=1;
+            else signal.conflict=signal.href_conflict=1;
           }
-          if (handlers.length>1) signal.conflict=1;
+          signal.handler_present=Number(!!handlers.length);
+          if (handlers.length>1) signal.conflict=signal.handler_conflict=1;
           if (handlers.length===1) {
             const match=/^(?:return[ \t]+)?(?:selectClass|selectClazz|changeClass|changeClazz|switchClass|switchClazz)\s*\(\s*(['"]?)([1-9]\d{0,19})\1\s*\)\s*;?$/.exec(handlers[0]);
             if (match) same(match[2],'handler_equal');
-            else signal.conflict=1;
+            else signal.conflict=signal.handler_conflict=1;
           }
           const selector=marked && stable && !signal.conflict &&
             (signal.own_equal || signal.parent_equal || signal.handler_equal || signal.native_work_equal);
@@ -1377,6 +1393,7 @@ async function probeClassAnchor(cdp,contextId,title,label,target) {
           const visible=node=>node.getClientRects().length>0 && getComputedStyle(node).visibility==='visible' &&
             !node.closest('[hidden],[aria-hidden="true"],[inert]') &&
             (!node.checkVisibility || node.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}));
+          candidate=null;
           const root=anchor.parentElement;
           const excluded='table,form,textarea,[contenteditable],[role="grid"],[role="row"],[role="cell"]';
           const state={expanded:Number(anchor.getAttribute('aria-expanded')==='true' ||
@@ -1429,11 +1446,49 @@ async function probeClassAnchor(cdp,contextId,title,label,target) {
             else if (ids.length) state.conflict++;
           }
           if (state.visible===1 && state.items===1 && state.matching===1) {
-            state.binding=bind([...candidates][0],owner,state.selected===1);
+            candidate=[...candidates][0];
+            state.binding=bind(candidate,owner,state.selected===1);
           }
           return state;
         };
-        return {anchor,shape,activate(){
+        const refusal=state=>{
+          if (!anchor?.isConnected || anchor.innerText.trim()!==group ||
+              [...document.querySelectorAll('h1,h2,h3,[role="heading"]')].filter(n=>
+                n.getClientRects().length && n.innerText.trim()===work && !n.closest('table,form,[role="grid"]')).length!==1) return 'DOM_CHANGED';
+          const proof=state?.binding;
+          if (!proof || !state.selected) return 'NOT_SINGLE_SELECTED';
+          if (proof.hidden_changed) return 'HIDDEN_CHANGED';
+          if (!proof.hidden_stable) return 'HIDDEN_SCOPE';
+          if (proof.attr_conflict) return 'ATTRIBUTE_CONFLICT';
+          if (proof.handler_conflict || proof.handler_present) return 'INLINE_HANDLER';
+          if (proof.href_conflict || !proof.placeholder) return 'LINK_ACTION';
+          const unsafe=node=>node.matches('[download],[target],[ping],[formaction],[disabled],[aria-disabled="true"],[contenteditable]') ||
+            [...node.attributes].some(attr=>/^on/i.test(attr.name)) ||
+            /(?:save|submit|delete|update|publish|grade|score|returnwork|commit|批改|提交|打回|保存|删除)/i.test(
+              [node.id,node.className,node.title,node.getAttribute('data-action')].join(' '));
+          if (!candidate || !proof.offline_candidate || !candidate.matches('a,li,[role="option"],[role="menuitem"]') ||
+              candidate.closest('form,table,[role="grid"],[contenteditable]') || unsafe(candidate) ||
+              (candidate.parentElement && unsafe(candidate.parentElement)) ||
+              [...candidate.querySelectorAll('*')].some(child=>!child.matches('span,em,strong,i') || unsafe(child))) return 'UNSAFE_CONTROL';
+          return 'READY';
+        };
+        return {anchor,shape,get option(){return candidate},status(){return refusal(shape())},
+          choose(locked) {
+            if (activated || !anchor.isConnected || !locked || !locked.isConnected) return false;
+            const state=shape();
+            if (candidate!==locked || refusal(state)!=='READY') return false;
+            activated=true;
+            // Dispatch once offline. No handler source is evaluated here.
+            HTMLElement.prototype.click.call(locked);
+            return true;
+          },
+          finish(){
+            const final=readHidden();
+            return {hidden:final.fixed,changed:Number(!unchanged(initialClass,final)),
+              positive_equal:Number(!!initialClass.value && initialClass.value===final.value),
+              connected:Number(anchor.isConnected),same_label:Number(anchor.isConnected && anchor.innerText.trim()===group)};
+          },
+          activate(){
           if (!anchor || locate()!==anchor || !anchor.isConnected) return false;
           HTMLElement.prototype.click.call(anchor);
           return true;
@@ -1446,10 +1501,13 @@ async function probeClassAnchor(cdp,contextId,title,label,target) {
     });
     const node=(await call('function(){return this.anchor}',false)).result;
     if (!node.objectId) reject();
-    const {node:{backendNodeId}}=await cdp.send('DOM.describeNode',{objectId:node.objectId,depth:0});
-    const {object}=await cdp.send('DOM.resolveNode',{backendNodeId,objectGroup});
-    const {listeners}=await cdp.send('DOMDebugger.getEventListeners',{objectId:object.objectId,depth:1,pierce:false});
-    if (listeners.filter(listener=>listener.type==='click').length!==1) reject();
+    const clickCount=async reference=>{
+      const {node:{backendNodeId}}=await cdp.send('DOM.describeNode',{objectId:reference,depth:0});
+      const {object}=await cdp.send('DOM.resolveNode',{backendNodeId,objectGroup});
+      const {listeners}=await cdp.send('DOMDebugger.getEventListeners',{objectId:object.objectId,depth:1,pierce:false});
+      return Math.min(32,listeners.filter(item=>item.type==='click').length);
+    };
+    if (await clickCount(node.objectId)!==1) reject();
     const read=async()=>{
       const outcome=await call('function(){return this.shape()}',true);
       if (outcome.exceptionDetails || !outcome.result.value) reject();
@@ -1462,7 +1520,35 @@ async function probeClassAnchor(cdp,contextId,title,label,target) {
     const after=await read();
     const exposed=after.visible===1 && !before.visible;
     if (!exposed) delete after.binding;
-    return {before,after,opened:Number(exposed || (!before.expanded && after.expanded)),
+    const option={activated:0,direct:0,reason:'NOT_EXPOSED'};
+    if (optionGate && exposed) {
+      const current=(await call('function(){return this.option}',false)).result;
+      if (current.objectId) {
+        option.direct=await clickCount(current.objectId);
+        const status=await call('function(){return this.status()}',true);
+        if (status.exceptionDetails || typeof status.result.value!=='string') reject();
+        option.reason=status.result.value;
+        if (option.reason==='READY' && option.direct!==1) option.reason='LISTENER_COUNT';
+        if (option.reason==='READY') {
+          await optionGate();
+          const clicked=await cdp.send('Runtime.callFunctionOn',{objectId:result.objectId,
+            functionDeclaration:'function(locked){return this.choose(locked)}',
+            arguments:[{objectId:current.objectId}],returnByValue:true,objectGroup,timeout:900});
+          if (clicked.exceptionDetails || clicked.result.value!==true) option.reason='DOM_CHANGED';
+          else {
+            option.activated=1;
+            option.reason='OBSERVED';
+            await new Promise(resolve=>setTimeout(resolve,650));
+          }
+        }
+      } else option.reason='NOT_SINGLE_SELECTED';
+    }
+    if (optionGate) {
+      const readback=await call('function(){return this.finish()}',true);
+      if (readback.exceptionDetails || !readback.result.value) reject();
+      option.readback=readback.result.value;
+    }
+    return {before,after,...(optionGate?{option}:{}),opened:Number(exposed || (!before.expanded && after.expanded)),
       unique_positive_candidate:Number(exposed && after.matching===1 && after.positive===1 && !after.conflict)};
   } finally {
     await cdp.send('Runtime.releaseObjectGroup',{objectGroup}).catch(()=>{});
@@ -1495,7 +1581,8 @@ async function readNativeReview(page,list,args,mode) {
   }
   if (mode!=='background') throw new BridgeError('ASSIGNMENT_BACKGROUND_REQUIRED','Use a background review tab');
   const row=matches[0],context=page.context();
-  const classOnly=args.view==='review_class_readonly';
+  const optionOnly=args.view==='review_class_option_readonly';
+  const classOnly=optionOnly || args.view==='review_class_readonly';
   const dynamic=classOnly || args.view==='review_dynamic_readonly';
   const origin=list.source.origin,traffic=reviewTraffic(row.href);
   if (dynamic && (row.key[1]!=='0' || !list.identity || list.frame.isDetached() ||
@@ -1880,12 +1967,14 @@ async function readNativeReview(page,list,args,mode) {
       // Freeze even previously declared assets before dispatch. No requests
       // may leave the page from here to its unconditional close.
       frozen=true;
-      const requests={get:0,non_get:0,fetch:0,xhr:0,navigation:0,other:0,groups:[],omitted:0};
+      const requestCounts=()=>({get:0,non_get:0,fetch:0,xhr:0,navigation:0,other:0,groups:[],omitted:0});
+      const requests=requestCounts(),optionRequests=requestCounts();
+      let log=requests;
       cdp.on('Network.requestWillBeSent',event=>{
         const method=event.request.method==='GET' ? 'get' : 'non_get';
         const kind=event.type==='Fetch' ? 'fetch' : event.type==='XHR' ? 'xhr' : event.type==='Document' ? 'navigation' : 'other';
-        requests[method]=Math.min(200,requests[method]+1);
-        requests[kind]=Math.min(200,requests[kind]+1);
+        log[method]=Math.min(200,log[method]+1);
+        log[kind]=Math.min(200,log[kind]+1);
         // Network.setBlockedURLs can reject before Playwright routing. Only
         // keep bounded, fixed method/path classes and no parameter names.
         const verb=['GET','POST','PUT','DELETE','PATCH','OPTIONS','HEAD'].includes(event.request.method) ? event.request.method : 'other';
@@ -1895,22 +1984,31 @@ async function readNativeReview(page,list,args,mode) {
           if (safe.includes(part)) return part;
           return (/^\d+$/.test(part) ? 'n' : /^[a-z]+$/i.test(part) ? 'a' : 'x')+Math.min(part.length,64);
         }).join('/');
-        const same=requests.groups.find(g=>g.verb===verb && g.kind===kind && g.pattern===pattern);
+        const same=log.groups.find(g=>g.verb===verb && g.kind===kind && g.pattern===pattern);
         if (same) same.count=Math.min(200,same.count+1);
-        else if (requests.groups.length<12) requests.groups.push({verb,kind,pattern,count:1});
-        else requests.omitted=Math.min(200,requests.omitted+1);
+        else if (log.groups.length<12) log.groups.push({verb,kind,pattern,count:1});
+        else log.omitted=Math.min(200,log.omitted+1);
       });
       await cdp.send('Network.setBlockedURLs',{urls:['*']});
       const before=await classControlShape(cdp,reviewWorld,args.class_name);
       if (denied || tab.url()!==row.href) throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Target changed before the read');
-      const menu=await probeClassAnchor(cdp,reviewWorld,row.title,args.class_name,row.href);
+      const optionGate=optionOnly ? async()=>{
+        await bound();
+        if (denied || tab.url()!==row.href || await session(context,tab)!==list.identity) {
+          throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Class scope changed before selection');
+        }
+        await cdp.send('Network.setBlockedURLs',{urls:['*']});
+        log=optionRequests;
+      } : null;
+      const menu=await probeClassAnchor(cdp,reviewWorld,row.title,args.class_name,row.href,optionGate);
       const after=await classControlShape(cdp,reviewWorld,args.class_name);
       await bound();
       if (denied || tab.url()!==row.href || await session(context,tab)!==list.identity) {
         throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Source or destination changed during the read');
       }
       return {review_read_only:true,tab_closed:true,verified:false,session_confirmed:true,
-        class_probe:{activations:1,before,after,custom_menu:menu,blocked_requests:requests,network_closed:true}};
+        class_probe:{activations:1+(menu.option?.activated||0),before,after,custom_menu:menu,blocked_requests:requests,
+          ...(optionOnly ? {option_blocked:optionRequests} : {}),network_closed:true}};
     }
     // Never borrow the shell/filter class or rely on a matching label or
     // matching zero option. A row without an ID can only return match flags.
@@ -1947,7 +2045,7 @@ async function readNativeReview(page,list,args,mode) {
 }
 async function openAssignment(page,args,mode) {
   const list=await checkedList(page,args);
-  if (['review_readonly','review_dynamic_readonly','review_class_readonly'].includes(args.view)) return readNativeReview(page,list,args,mode);
+  if (['review_readonly','review_dynamic_readonly','review_class_readonly','review_class_option_readonly'].includes(args.view)) return readNativeReview(page,list,args,mode);
   if (args.view==='assignment_page') {
     const id=await turnAssignmentPage(page,list,args.page_number);
     const snapshot=await inspect(page,page.context(),'teacher');

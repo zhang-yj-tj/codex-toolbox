@@ -640,7 +640,7 @@ class Browser:
         result = self._bridge(request)
         if isinstance(result,dict):
             result["account_generation"] = generation
-            if operation in {"inspect","browse","verify"} and not (operation=="browse" and args.get("view") in ("review_readonly","review_dynamic_readonly","review_class_readonly")):
+            if operation in {"inspect","browse","verify"} and not (operation=="browse" and args.get("view") in ("review_readonly","review_dynamic_readonly","review_class_readonly","review_class_option_readonly")):
                 try:
                     self._checkpoint(generation,request["endpoint"],result.get("page_id"))
                     result["session_checkpoint_saved"] = True
@@ -708,7 +708,7 @@ class Browser:
             }
             code = result.get("code") if result.get("code") in messages else "UNSUPPORTED_PAGE"
             if (code == "ASSIGNMENT_TARGET_MISMATCH" and request.get("role") == "teacher"
-                    and request.get("operation") == "browse" and request.get("args",{}).get("view") in ("review_dynamic_readonly","review_class_readonly")):
+                    and request.get("operation") == "browse" and request.get("args",{}).get("view") in ("review_dynamic_readonly","review_class_readonly","review_class_option_readonly")):
                 detail = review_probe_summary(result.get("review_probe"))
                 if detail:
                     raise ValueError(code + ": " + detail)
