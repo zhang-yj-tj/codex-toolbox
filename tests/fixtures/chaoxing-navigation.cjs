@@ -1604,18 +1604,20 @@ async function checkResponseReplay(context) {
     await context.route(mixedCaseDestination,r=>r.fulfill({contentType:'text/html;charset=utf-8',body:
       '<input type="hidden" name="courseid" value="121"><input type="hidden" name="clazzid" value="76543219">'+
       '<div class="mark_item"><h3 class="mark_name">14（编程题，10分）截图</h3>'+
-      '<dl class="mark_color_mark_Pic_student_Ans"><dd class="stu_Answer"><p><img class="ans_img" src="/images/submission.png"></p>'+
+      '<div class="mark_answer"><dl hidden class="mark_color_mark_Pic_student_Ans"><dt><i>学生答案：</i></dt><dd class="stu_Answer"><p><img class="ans_img" src="/images/submission.png"></p>'+
       '<a onclick="change()"><img src="/images/edit.png">修改</a></dd></dl>'+
-      '<div class="mark_answer"><img src="/images/thumb.png">快速打分</div>'+
-      '<span class="correctAnswer"><img class="icon" src="/images/ok.png">参考输出</span></div>'+
+      '<div class="mark_answer_score"><img src="/images/thumb.png">快速打分</div>'+
+      '<dl class="mark_color_hidden_Answer_Text_Wrap"><dt><i>正确答案：</i></dt><dd><img class="icon" src="/images/ok.png">参考输出</dd></dl></div></div>'+
       '<div class="mark_item"><h3 class="mark_name">15（程序设计题，12分）源码</h3>'+
-      '<dl class="mark_color_mark_Pic_student_Ans"><dd class="stu_Answer"><div class="Attach" data="obj_sample_15">'+
+      '<div class="mark_answer"><dl hidden class="mark_color_mark_Pic_student_Ans"><dt><i>学生答案：</i></dt><dd class="stu_Answer"><div class="Attach" data="obj_sample_15">'+
       '<img src="/images/icon.png"><span>源代码</span></div><button>题目批语</button></dd></dl>'+
-      '<div class="mark_answer"><div class="Attach" data="ignore_12345">教师下载</div></div></div>'}));
+      '<div class="mark_answer_score"><div class="Attach" data="ignore_12345">教师下载</div></div></div></div>'}));
     const scopedAssets=(await navigate(filteredArgs)).answer_preview;
     assert.deepEqual(scopedAssets.resources.map(a=>[a.kind,a.number,a.part]),[['image',1,'response'],['attachment',2,'response']]);
     assert.equal(scopedAssets.questions[0].answer_source,'STUDENT_MATERIAL');
     assert.equal(scopedAssets.questions[1].file_count,1);
+    assert.equal(scopedAssets.questions[0].material_binding.exact,1);
+    assert.equal(scopedAssets.questions[0].reference_answer,'参考输出');
     assert.deepEqual(downloadHits,[]);
     assert.doesNotMatch(JSON.stringify(scopedAssets),/obj_sample_15|ignore_12345|https?:|submission\.png/);
     const onlyAssets=await readers.selectById(context.pages(),scopedAssets.page_id);

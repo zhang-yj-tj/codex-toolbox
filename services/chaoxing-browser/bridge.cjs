@@ -3956,7 +3956,8 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
       };
       const shapes=new Map();
       let limit=80000,missing=exam.frames+exam.embedded;
-      const collect=(el,number,part)=>{
+      const collect=(el,number,part,isolated=false)=>{
+        if(isolated)el=el.cloneNode(true);
         if (el.matches('img,'+files+',a[href]')) {
           const holder=document.createElement('div');
           holder.append(el.cloneNode(true));el=holder;
@@ -4010,10 +4011,28 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
           const found=values.flatMap((m,i)=>label.test(m[0])?[transcript.slice(m.index+m[0].length,values[i+1]?.index??transcript.length).split(teacher)[0].trim()]:[]);
           return found.length===1?found[0]:'';
         };
-        const nativeReplies=[...section.querySelectorAll('dd.stu_Answer')].filter(el=>!el.closest(omitted+','+standard));
+        // In the native picture template both the student and reference
+        // live under one .mark_answer. Bind each definition by its own term.
+        // Some platform wrappers hide the panel until CSS/JS initialization.
+        // Only a labelled, unique inert DD can cross that outer boundary.
+        const termSlot=label=>{
+          const found=[];
+          for(const term of section.querySelectorAll('.mark_answer dl > dt')){
+            if (term.parentElement.querySelectorAll(':scope > dt').length!==1)continue;
+            const labels=[...term.querySelectorAll('i,span,b,em,strong')].filter(x=>!x.children.length && label.test(x.textContent.trim()));
+            const dd=term.nextElementSibling;
+            if (labels.length===1 && dd?.tagName==='DD' && term.parentElement.querySelectorAll(':scope > dd').length===1)found.push(dd);
+          }
+          return found.length===1?found[0]:null;
+        };
+        const mine=termSlot(studentTag),key=termSlot(standardTag);
+        const nativeReplies=[...section.querySelectorAll('dd.stu_Answer')];
+        const providerCell=mine && nativeReplies.length===1 && nativeReplies[0]===mine && !mine.closest(standard) &&
+          !mine.matches(omitted) && !mine.querySelector(standard) && !standardTag.test(text(mine)) && !teacher.test(text(mine));
         const explicit=nativeReplies.length===1?nativeReplies[0]:nativeReplies.length?null:unique(section,student);
-        const reference=unique(section,standard);
-        const reply=explicit && !explicit.closest(standard) && !explicit.querySelector(standard) && !standardTag.test(text(explicit)) && !teacher.test(text(explicit))?explicit:null;
+        const reference=key && key!==mine && !key.matches(student)?key:unique(section,standard);
+        const reply=providerCell?mine:explicit && !explicit.closest(standard+','+omitted) && !explicit.querySelector(standard) &&
+          !standardTag.test(text(explicit)) && !teacher.test(text(explicit))?explicit:null;
         const cleaned=reply?.cloneNode(true);
         if(cleaned)for(const node of cleaned.querySelectorAll(omitted+',a[onclick],.Attach[data],.attach[data]'))node.remove();
         const response=reply?text(cleaned).replace(/^(?:我的答案|学生答案|学生作答|考生答案|我的作答)\s*[：:]\s*/,''):extract(studentTag);
@@ -4031,12 +4050,13 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
         if ((limit-=safePrompt.length+response.length+correct.length+choices.join('').length+residual.length)<0) {missing++;break;}
         collect(header,number,'prompt');
         for(const el of options)collect(el,number,'option');
-        if(reply)collect(reply,number,'response');
-        if(reference)collect(reference,number,'reference');
+        if(reply)collect(reply,number,'response',providerCell);
+        if(reference)collect(reference,number,'reference',key===reference);
         const studentResources=resources.filter(r=>r.number===number && r.part==='response');
         if (!response && studentResources.length)bodyKind='STUDENT_MATERIAL';
         if (bodyKind==='STUDENT_MATERIAL' && safePrompt)exam.blocked--;
-        const outside=[...section.querySelectorAll('.Attach[data],img.ans_img')].filter(el=>!places.has(el) && !el.closest(omitted+','+standard)).length;
+        const outside=[...section.querySelectorAll('.Attach[data],img.ans_img')].filter(el=>!places.has(el) &&
+          !reply?.contains(el) && !reference?.contains(el) && !el.closest(omitted+','+standard)).length;
         if (outside)missing++;
         const shape=layout(section);
         const sig=JSON.stringify(shape.nodes);
@@ -4047,6 +4067,9 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
         if (bodyKind==='UNRESOLVED' || response.length===12000 || prompt.length===12000 || !correct) missing++;
         list.push({number,prompt:safePrompt,response,answer_source:bodyKind,question_type,max_score,options:choices,
           reference_answer:correct,structure:shapes.get(sig)||null,unclassified_visible:residual,
+          ...(nativeReplies.length?{material_binding:{replies:nativeReplies.length,student_term:Number(!!mine),reference_term:Number(!!key),
+            exact:Number(!!providerCell),bound:Number(!!reply),source_images:Math.min(99,mine?.querySelectorAll('img.ans_img').length||0),
+            attachment_nodes:Math.min(99,mine?.querySelectorAll(files).length||0)}}:{}),
           image_count:studentResources.filter(r=>r.kind==='image').length,
           file_count:studentResources.filter(r=>r.kind!=='image').length,unbound_assets:Math.min(100,outside)});
       }
