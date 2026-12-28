@@ -15,4 +15,24 @@ description: Run user-authorized Python tasks using a dedicated Google Colab run
 
 长任务每次服务端等待上限为 600 秒。只有 execute_code 明确返回 DEADLINE_EXCEEDED 或 UNAVAILABLE 时，插件才会在同一后台进程内以完全相同的会话、代码和执行 ID 续接，最多两次。成功拿到执行回执后先下载指定文件再清理。execution_reattachments 表示续接次数，execution_error 只报告已脱敏的错误类别。若执行仍为 outcome_unknown，查看 unsaved_outputs 和 cleanup，不要再次发送代码。
 
+对于预期超过数分钟且有文件输出的新任务，可显式传入 `recover_on_disconnect=true`。原代码必须在所有目标文件关闭并确定可交付后自行原子发布完成清单，插件原样提交代码。采用本次唯一的 `request_id`（32 位小写十六进制 UUID）作为清单 ID，目标固定为 `/content/codex-done-<request_id>.json`，输入输出均不得占用该路径。按 outputs 原顺序列出 1 到 16 个互异的远端文件，每个最多 256 MiB。清单限 16 KiB UTF-8，格式为 `{"id":"<request_id>","files":[{"remote":"/content/result.txt","bytes":3,"sha256":"<64位小写十六进制摘要>"}]}`，仅含这些字段，无本机目标路径。代码末尾示例：
+
+```python
+import hashlib, json, os
+from pathlib import Path
+
+# job_id 使用调用 run 时预先生成的同一个 request_id。paths 按 outputs 声明顺序填写。
+files = []
+for path in paths:
+    with Path(path).open('rb') as stream:
+        digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+    files.append({'remote': path, 'bytes': Path(path).stat().st_size, 'sha256': digest})
+marker = Path('/content') / f'codex-done-{job_id}.json'
+temporary = marker.with_suffix('.part')
+temporary.write_text(json.dumps({'id': job_id, 'files': files}), encoding='utf-8')
+os.replace(temporary, marker)
+```
+
+执行回执未知时，启用该选项的任务在原实例关闭前最多留出 300 秒只读核对清单及下载。只读取原先声明的目标文件。清单、大小和 SHA-256 均匹配后才发布到本地目标。已核验的文件见 files，全部保存时 output_recovery 为 verified。该标记由任务代码产生，仅证明文件与所声明内容一致。执行状态仍为 outcome_unknown，无法推断后续代码是否成功。若清单缺失、非法或下载失败，核对 unsaved_outputs 和 cleanup。
+
 无论执行成功、失败或下载失败，先尽力保存指定结果，最终关闭本插件创建的独占实例并读回；不得删除用户既有实例。未保存的结果会报告并可能因关闭而丢失。多步操作可在同一任务代码中完成后关闭。读取 `cleanup` 和 `status`，只有确认 `closed` 才称已关闭。关闭暂时失败会在后台有限重试，启动 MCP 时也会尝试恢复未完成的清理；可用 `cleanup` 续接。未知的执行不得重跑。网络断开、Google 不可达或本机断电时不能保证即时关闭，未确认必须报告待处理状态。

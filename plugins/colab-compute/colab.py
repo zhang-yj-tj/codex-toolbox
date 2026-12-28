@@ -84,7 +84,7 @@ class Client:
 
     def open(self):
         self.rpc('initialize', {'protocolVersion': '2025-03-26', 'capabilities': {},
-                                'clientInfo': {'name': 'codex-colab-compute', 'version': '0.1.3'}})
+                                'clientInfo': {'name': 'codex-colab-compute', 'version': '0.1.4'}})
         body = json.dumps({'jsonrpc': '2.0', 'method': 'notifications/initialized'}).encode()
         headers = {'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream',
                    'x-goog-user-project': self.project}
@@ -250,7 +250,35 @@ def recover_outputs(client, journal, job):
     return {'id': job, 'files': saved, 'cleanup': result['state']}
 
 
-def execute_once(client, journal, spec, code, inputs=None, outputs=None):
+def recover_disconnected(client, journal, record, nonce, outputs, result):
+    """Only read a per-request marker and declared outputs. Never call execute_code."""
+    deadline = time.monotonic() + 300
+    result['output_recovery'] = 'marker_timeout'
+    while time.monotonic() < deadline:
+        try:
+            files = transfer.read_manifest(client, record['runtime'], nonce, outputs, deadline)
+        except (ValueError, RecursionError):
+            result['output_recovery'] = 'invalid_marker'
+            return
+        except OSError:
+            files = None
+        if files is not None:
+            result['files'] = []
+            result['output_recovery'] = 'unverified'
+            for item, expected in zip(outputs, files):
+                if time.monotonic() >= deadline:
+                    break
+                saved = transfer.download(client, record['runtime'], item['remote'], item['local'],
+                                          expected=expected, deadline=deadline)
+                journal.output_saved(record['id'], item)
+                result['files'].append(saved)
+            if len(result['files']) == len(outputs):
+                result['output_recovery'] = 'verified'
+            return
+        time.sleep(max(0, min(5, deadline - time.monotonic())))
+
+
+def execute_once(client, journal, spec, code, inputs=None, outputs=None, completion_id=None):
     """Execute one code block on an exclusively owned runtime, then close it.
 
     Attempt to download named files, then close even if execution or download fails.
@@ -270,6 +298,8 @@ def execute_once(client, journal, spec, code, inputs=None, outputs=None):
         path = Path(item['local'])
         if not path.is_file() or path.stat().st_size > transfer.MAX_UPLOAD:
             raise ValueError('INPUT_UNAVAILABLE_OR_TOO_LARGE')
+    if completion_id is not None:
+        transfer.validate_completion(completion_id, inputs, outputs)
     destinations = set()
     for item in outputs:
         transfer.remote_name(item['remote'])
@@ -353,6 +383,14 @@ def execute_once(client, journal, spec, code, inputs=None, outputs=None):
                 journal.clear_outputs_before_execution(record['id'])
             else:
                 journal.update(record['id'], 'execution_unknown' if not execution_finished else 'outputs_pending')
+                if completion_id and not execution_finished and not result.get('authentication_required'):
+                    try:
+                        recover_disconnected(client, journal, record, completion_id, outputs, result)
+                    except auth.AuthenticationRequired:
+                        result['authentication_required'] = True
+                        result['output_recovery'] = 'unverified'
+                    except Exception:
+                        result['output_recovery'] = 'unverified'
     finally:
         remaining = journal.get(record['id'])['outputs']
         if remaining and execution_started:

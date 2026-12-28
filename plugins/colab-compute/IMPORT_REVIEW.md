@@ -1,3 +1,11 @@
+## 0.1.4 失联后只读回收指定输出
+
+核对 plugin.json、允许自动调用的 Skill、mcp.json、main.py 的 run 和任务回执、colab.py 的执行与回收、transfer.py 的下载校验。沿用 COLAB-AUTH-01 和 COLAB-AUTH-02 的官方首次登录与用户自选重新授权，保留 COLAB-RUN-01 的独占实例清理与 COLAB-RECOVERY-01 的未知写入保护。四项保留，无新增、删除和待决审批。沿用所有者对必要材料传输、原请求核验和下载后清理的授权。选填 recover_on_disconnect 仅用于显式提供完成清单的新任务，旧请求摘要、登录、安装入口、权限和依赖沿用原包。
+
+[Google get_runtime](https://developers.google.com/colab/api/reference/mcp/tools_list/get_runtime) 支持只读下载。回执未知时按原请求编号读取固定标记，在限时内核验输出名称、大小和 SHA-256，先保存已验证文件，再按既有要求关闭并核对。沿用 [execute_code](https://developers.google.com/colab/api/reference/mcp/tools_list/execute_code) 明确服务状态的续接，HTTP 502 不重发代码。任务自行生成清单，只能说明文件完整性。合成测试覆盖中断、标记缺失、内容冲突、下载校验、清理和幂等，未访问真实实例或重放历史任务。
+
+根 AGENTS.md 已覆盖未知写入与稳定请求语义，无需修改。docs/templates/AGENTS.md 已覆盖按需使用、尽力保存和关闭核对，无需修改。
+
 ## 0.1.3 执行回执与下载审查
 
 复核 plugin.json、允许自动调用的 Skill、mcp.json、main.py 任务入口、colab.py 的请求和清理路径及 transfer.py 的独占下载。沿用所有者对官方登录和自选重新授权的决定（COLAB-AUTH-01、COLAB-AUTH-02），保留独占实例回收与核对原操作的要求（COLAB-RUN-01、COLAB-RECOVERY-01）。保留四项，无新设、删除或待决审批。登录、权限、安装入口和依赖沿用原包。

@@ -70,6 +70,143 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual((result['state'], result['cleanup']), ('outcome_unknown', 'closed'))
         self.assertEqual(client.calls.count('execute_code'), 1)
 
+    def disconnected_run(self, replies):
+        class Service(FakeClient):
+            def call(self, name, args, timeout=30):
+                if name == 'execute_code':
+                    self.calls.append(name)
+                    self.code = args['code']
+                    raise colab.RemoteError('HTTP_502')
+                return super().call(name, args, timeout)
+        class Body(io.BytesIO):
+            status = 200
+
+        client = Service()
+        paths = []
+        def read(req, timeout):
+            self.assertTrue(client.active)
+            self.assertEqual(req.get_method(), 'GET')
+            paths.append(urlsplit(req.full_url).path)
+            reply = replies.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return Body(reply)
+
+        code = 'raise RuntimeError("synthetic")'
+        destination = Path(self.temp.name) / 'verified.bin'
+        outputs = [{'remote': '/content/result.bin', 'local': str(destination)}]
+        with patch.object(transfer, 'connection', return_value=('https://example.invalid', 'dummy')), \
+             patch.object(transfer.request, 'build_opener') as opener, patch.object(colab.time, 'sleep'):
+            opener.return_value.open.side_effect = read
+            result = colab.execute_once(client, self.journal, SPEC, code, outputs=outputs, completion_id='a'*32)
+        self.assertEqual(client.code, code)
+        self.assertEqual(client.calls.count('execute_code'), 1)
+        self.assertEqual(client.calls[-2:], ['delete_runtime', 'list_runtimes'])
+        self.assertEqual((result['state'], result['execution_error'], result['cleanup']), ('outcome_unknown', 'HTTP_502', 'closed'))
+        self.assertFalse(client.active)
+        self.assertFalse(list(Path(self.temp.name).glob('.colab-download-*')))
+        return result, paths, destination
+
+    def test_disconnected_job_only_reads_marker_and_verified_files(self):
+        data = b'verified data'
+        marker = {'id': 'a'*32, 'files': [{'remote': '/content/result.bin', 'bytes': len(data),
+                                          'sha256': transfer.hashlib.sha256(data).hexdigest()}]}
+        missing = HTTPError('https://example.invalid', 404, 'not ready', None, None)
+        result, paths, target = self.disconnected_run([missing, json.dumps(marker).encode(), data])
+        expected = '/files/content/codex-done-' + 'a'*32 + '.json'
+        self.assertEqual(paths, [expected, expected, '/files/content/result.bin'])
+        self.assertEqual(result['output_recovery'], 'verified')
+        self.assertNotIn('unsaved_outputs', result)
+        self.assertEqual(target.read_bytes(), data)
+        self.assertEqual(self.journal.get(result['id'])['outputs'], [])
+
+    def test_invalid_or_incomplete_marker_never_selects_another_path(self):
+        item = {'remote': '/content/result.bin', 'bytes': 3, 'sha256': 'a'*64}
+        for value in [
+            {'id': 'b'*32, 'files': [item]}, {'id': 'a'*32, 'files': []},
+            {'id': 'a'*32, 'files': [item, item]}, {'id': 'a'*32, 'files': [dict(item, remote='/content/other')]},
+            {'id': 'a'*32, 'files': [dict(item, bytes=True)]},
+            {'id': 'a'*32, 'files': [dict(item, bytes=transfer.MAX_DOWNLOAD + 1)]},
+            {'id': 'a'*32, 'files': [dict(item, sha256='x'*64)]},
+            {'id': 'a'*32, 'files': [dict(item, local='unknown')]},
+        ]:
+            result, paths, target = self.disconnected_run([json.dumps(value).encode()])
+            self.assertEqual((result['output_recovery'], len(paths)), ('invalid_marker', 1))
+            self.assertFalse(target.exists())
+            self.assertEqual(len(result['unsaved_outputs']), 1)
+        for bad in (b'{' , b'x'*16385, b'{"id":"a","id":"b","files":[]}'):
+            result, paths, target = self.disconnected_run([bad])
+            self.assertEqual(result['output_recovery'], 'invalid_marker')
+            self.assertFalse(target.exists())
+
+    def test_corrupt_or_unavailable_file_never_reaches_destination(self):
+        item = {'remote': '/content/result.bin', 'bytes': 3, 'sha256': transfer.hashlib.sha256(b'abc').hexdigest()}
+        for response in (b'xyz', b'ab', b'abcd', OSError('synthetic-private')):
+            marker = json.dumps({'id': 'a'*32, 'files': [item]}).encode()
+            result, paths, target = self.disconnected_run([marker, response])
+            self.assertEqual(result['output_recovery'], 'unverified')
+            self.assertNotIn('synthetic-private', json.dumps(result))
+            self.assertFalse(target.exists())
+            self.assertEqual(len(result['unsaved_outputs']), 1)
+
+    def test_marker_wait_is_bounded_and_does_not_download_without_proof(self):
+        clock = [0]
+        def advance(delay):
+            clock[0] += delay
+        target = str(Path(self.temp.name) / 'missing.bin')
+        outputs = [{'remote': '/content/result.bin', 'local': target}]
+        for reply in (None, OSError('private')):
+            clock[0] = 0
+            client = FakeClient('execute_code')
+            with patch.object(transfer, 'read_manifest', side_effect=[reply] * 60) as read, \
+                 patch.object(transfer, 'download') as download, patch.object(colab.time, 'monotonic', side_effect=lambda: clock[0]), \
+                 patch.object(colab.time, 'sleep', side_effect=advance):
+                result = colab.execute_once(client, self.journal, SPEC, 'pass', outputs=outputs, completion_id='a'*32)
+            self.assertEqual(read.call_count, 60)
+            self.assertEqual(clock[0], 300)
+            self.assertEqual((result['state'], result['cleanup'], result['output_recovery']), ('outcome_unknown', 'closed', 'marker_timeout'))
+            download.assert_not_called()
+
+    def test_invalid_completion_contract_rejected_before_creation(self):
+        output = {'remote': '/content/test', 'local': str(Path(self.temp.name) / 'file')}
+        client = FakeClient()
+        for nonce, outputs in [('a'*31, [output]), ('a'*32, []), ('a'*32, [output, output]),
+                               ('b'*32, [dict(output, remote=transfer.marker_path('b'*32))])]:
+            with self.assertRaises(ValueError):
+                colab.execute_once(client, self.journal, SPEC, 'pass', outputs=outputs, completion_id=nonce)
+        self.assertNotIn('create_runtime', client.calls)
+
+    def test_recovery_keeps_existing_destination_and_never_downloads_it(self):
+        target = Path(self.temp.name) / 'verified.bin'
+        item = {'remote': '/content/result.bin', 'bytes': 3, 'sha256': transfer.hashlib.sha256(b'abc').hexdigest()}
+        marker = json.dumps({'id': 'a'*32, 'files': [item]}).encode()
+        original = transfer.read_manifest
+        def concurrent_writer(*args):
+            target.write_bytes(b'existing')
+            return original(*args)
+        with patch.object(transfer, 'read_manifest', side_effect=concurrent_writer):
+            result, paths, dest = self.disconnected_run([marker])
+        self.assertEqual(dest.read_bytes(), b'existing')
+        self.assertEqual(len(paths), 1)
+        self.assertEqual(result['output_recovery'], 'unverified')
+        self.assertEqual(len(result['unsaved_outputs']), 1)
+
+    def test_failed_cleanup_after_marker_error_stays_pending(self):
+        class Interrupted(FakeClient):
+            def call(self, name, args, timeout=30):
+                if name == 'execute_code':
+                    self.calls.append(name)
+                    raise TimeoutError('private')
+                return super().call(name, args, timeout)
+        client = Interrupted('delete_runtime')
+        target = str(Path(self.temp.name) / 'unavailable.bin')
+        with patch.object(transfer, 'read_manifest', side_effect=ValueError('invalid')):
+            result = colab.execute_once(client, self.journal, SPEC, 'pass',
+                                        outputs=[{'remote': '/content/result.bin', 'local': target}], completion_id='a'*32)
+        self.assertEqual((result['cleanup'], result['state']), ('cleanup_pending', 'outcome_unknown'))
+        self.assertEqual(self.journal.get(result['id'])['state'], 'cleanup_pending')
+        self.assertEqual(client.calls.count('execute_code'), 1)
+
     def test_unknown_execution_closes_and_reports_unsaved(self):
         client = FakeClient('execute_code')
         destination = str(Path(self.temp.name) / 'result.bin')
@@ -461,6 +598,27 @@ class EntryTests(unittest.TestCase):
         body = json.loads(result.stdout.decode('utf-8'))
         self.assertIn('run', [x['name'] for x in body['result']['tools']])
         self.assertIn('打开', body['result']['tools'][0]['description'])
+
+    def test_recovery_opt_in_is_bound_to_the_original_request_without_altering_code(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(main, 'HOME', Path(folder)), \
+             patch.object(auth, 'save') as save, patch.object(main, 'spawn') as spawn:
+            (Path(folder) / 'account.dpapi').write_bytes(b'synthetic')
+            request_id = 'b' * 32
+            code = 'raise RuntimeError("unchanged")'
+            outputs = [{'remote': '/content/result.bin', 'local': str(Path(folder) / 'file')}]
+            main.start_job(request_id, SPEC, code, outputs=outputs, recover_on_disconnect=True)
+            payload = save.call_args.args[1]
+            self.assertEqual(payload['completion_id'], request_id)
+            self.assertEqual(payload['code'], code)
+            main.start_job(request_id, SPEC, code, outputs=outputs, recover_on_disconnect=True)
+            with self.assertRaises(ValueError):
+                main.start_job(request_id, SPEC, code, outputs=outputs)
+            other = 'c' * 32
+            main.start_job(other, SPEC, code, outputs=outputs)
+            self.assertNotIn('completion_id', save.call_args.args[1])
+            main.start_job(other, SPEC, code, outputs=outputs, recover_on_disconnect=False)
+            self.assertEqual(spawn.call_count, 2)
+            self.assertEqual(save.call_count, 2)
 
     def test_duplicate_request_is_not_replayed(self):
         with tempfile.TemporaryDirectory() as home, patch.object(main, 'HOME', Path(home)), patch.object(auth, 'save'), patch.object(main, 'spawn') as spawn:

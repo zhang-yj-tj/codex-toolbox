@@ -75,7 +75,7 @@ def setup(request_id=None, reconnect=False):
     return interaction_launcher.launch(home=HOME, request_id=request_id)
 
 
-def start_job(request_id, spec, code, inputs=None, outputs=None):
+def start_job(request_id, spec, code, inputs=None, outputs=None, recover_on_disconnect=False):
     if not ID.fullmatch(request_id):
         raise ValueError('request_id must be 32 lowercase hexadecimal characters')
     if not (HOME / 'account.dpapi').is_file():
@@ -84,6 +84,11 @@ def start_job(request_id, spec, code, inputs=None, outputs=None):
     jobs.mkdir(parents=True, exist_ok=True)
     marker = jobs / (request_id + '.claim')
     payload = {'spec': spec, 'code': code, 'inputs': inputs or [], 'outputs': outputs or []}
+    if not isinstance(recover_on_disconnect, bool):
+        raise ValueError('INVALID_RECOVERY_OPTION')
+    if recover_on_disconnect:
+        colab.transfer.validate_completion(request_id, payload['inputs'], payload['outputs'])
+        payload['completion_id'] = request_id
     fingerprint = hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode('utf-8')).hexdigest().encode('ascii')
     try:
         with marker.open('xb') as f:
@@ -197,7 +202,8 @@ def schemas():
             tool('account_settings', '打开本机账号窗口，由用户选择是否重新授权；不会自动切换 Google 账号。', {'request_id': string}),
             tool('status', '读取本地凭据存在状态及当前插件创建的待处理运行时。', {}),
             tool('runtime_specs', '查询当前账号可用运行时规格。', {}),
-            tool('run', '按稳定 request_id 启动独占运行时任务；下载结果后关闭。超时或结果未知不得换 ID 重发。', {'request_id': string, 'spec': {'type': 'object'}, 'code': string, 'inputs': {'type': 'array', 'items': file_pair}, 'outputs': {'type': 'array', 'items': file_pair}}, ['request_id', 'spec', 'code']),
+            tool('run', '按稳定 request_id 启动独占运行时任务；下载结果后关闭。超时或结果未知不得换 ID 重发。', {'request_id': string, 'spec': {'type': 'object'}, 'code': string, 'inputs': {'type': 'array', 'items': file_pair}, 'outputs': {'type': 'array', 'items': file_pair}, 'recover_on_disconnect': {
+                'type': 'boolean', 'description': '仅当代码末尾显式原子写入本次 request_id 对应的校验清单时启用。'}}, ['request_id', 'spec', 'code']),
             tool('job_status', '查询相同 request_id 的任务回执。', {'request_id': string}, ['request_id']),
             tool('cleanup', '仅核对和关闭本插件拥有的指定实例；未保存结果可能丢失。', {'job': string}, ['job']),
             tool('recover_outputs', '仅在旧任务仍存在且有待保存结果时尝试恢复文件并关闭。', {'job': string}, ['job'])]
@@ -234,7 +240,7 @@ def mcp():
         try:
             value = json.loads(line.decode('utf-8')); ident = value.get('id'); method = value.get('method')
             if ident is None: continue
-            if method == 'initialize': result = {'protocolVersion': '2025-03-26', 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'colab-compute', 'version': '0.1.3'}}
+            if method == 'initialize': result = {'protocolVersion': '2025-03-26', 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'colab-compute', 'version': '0.1.4'}}
             elif method == 'ping': result = {}
             elif method == 'tools/list': result = {'tools': schemas()}
             elif method == 'tools/call':

@@ -5,7 +5,8 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import tempfile
-from urllib import parse, request
+import time
+from urllib import error, parse, request
 
 MAX_UPLOAD = 32 * 1024 * 1024
 MAX_DOWNLOAD = 256 * 1024 * 1024
@@ -51,7 +52,62 @@ def upload(client, runtime, source, target):
             raise ValueError('UPLOAD_FAILED')
 
 
-def download(client, runtime, source, destination):
+def marker_path(nonce):
+    return '/content/codex-done-' + nonce + '.json'
+
+
+def validate_completion(nonce, inputs, outputs):
+    if not isinstance(nonce, str) or len(nonce) != 32 or any(c not in '0123456789abcdef' for c in nonce):
+        raise ValueError('INVALID_COMPLETION_ID')
+    if not 1 <= len(outputs) <= 16:
+        raise ValueError('COMPLETION_REQUIRES_OUTPUTS')
+    names = [remote_name(item['remote']) for item in outputs]
+    if len(set(names)) != len(names) or any(remote_name(item['remote']) == remote_name(marker_path(nonce))
+                                           for item in [*inputs, *outputs]):
+        raise ValueError('COMPLETION_PATH_CONFLICT')
+
+
+def unique_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError('DUPLICATE_MARKER_KEY')
+    return obj
+
+
+def read_manifest(client, runtime, nonce, outputs, deadline):
+    """Read one small, final marker. Only declared output names can ever be requested."""
+    url, token = connection(client, runtime)
+    req = request.Request(url + '/files/' + remote_name(marker_path(nonce)),
+                          headers={'X-Colab-Runtime-Proxy-Token': token})
+    try:
+        with request.build_opener(NoRedirect).open(req, timeout=10) as response:
+            if response.status != 200:
+                return None
+            raw = response.read(16385)
+    except error.HTTPError as exc:
+        if exc.code == 404:
+            return None
+        raise
+    if len(raw) > 16384 or time.monotonic() >= deadline:
+        raise ValueError('INVALID_COMPLETION_MARKER')
+    data = json.loads(raw.decode('utf-8'), object_pairs_hook=unique_object)
+    if not isinstance(data, dict) or set(data) != {'id', 'files'} or data['id'] != nonce:
+        raise ValueError('INVALID_COMPLETION_MARKER')
+    items = data['files']
+    if not isinstance(items, list) or len(items) != len(outputs):
+        raise ValueError('INVALID_COMPLETION_COUNT')
+    for item, target in zip(items, outputs):
+        if not isinstance(item, dict) or set(item) != {'remote', 'bytes', 'sha256'} or item['remote'] != target['remote']:
+            raise ValueError('UNEXPECTED_COMPLETION_PATH')
+        if type(item['bytes']) is not int or not 0 <= item['bytes'] <= MAX_DOWNLOAD:
+            raise ValueError('INVALID_COMPLETION_SIZE')
+        digest = item['sha256']
+        if not isinstance(digest, str) or len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
+            raise ValueError('INVALID_COMPLETION_HASH')
+    return items
+
+
+def download(client, runtime, source, destination, *, expected=None, deadline=None):
     name = remote_name(source)
     target = Path(destination).absolute()
     if target.exists() or not target.parent.is_dir():
@@ -61,20 +117,33 @@ def download(client, runtime, source, destination):
     fd, temp = tempfile.mkstemp(prefix='.colab-download-', dir=target.parent)
     try:
         size = 0
-        with os.fdopen(fd, 'wb') as out, request.build_opener(NoRedirect).open(req, timeout=90) as response:
+        digest = hashlib.sha256() if expected is not None else None
+        with os.fdopen(fd, 'wb') as out, request.build_opener(NoRedirect).open(req, timeout=15 if deadline is not None else 90) as response:
+            if expected is not None and response.status != 200:
+                raise ValueError('INCOMPLETE_RESPONSE')
             while True:
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise TimeoutError('OUTPUT_RECOVERY_EXPIRED')
                 chunk = response.read(1024 * 1024)
                 if not chunk:
                     break
                 size += len(chunk)
                 if size > MAX_DOWNLOAD:
                     raise ValueError('OUTPUT_TOO_LARGE')
+                if digest is not None:
+                    if size > expected['bytes']:
+                        raise ValueError('OUTPUT_SIZE_MISMATCH')
+                    digest.update(chunk)
                 out.write(chunk)
+            if digest is not None and (size != expected['bytes'] or digest.hexdigest() != expected['sha256']):
+                raise ValueError('OUTPUT_INTEGRITY_MISMATCH')
             out.flush()
             os.fsync(out.fileno())
         # On Windows rename fails if the destination appeared concurrently.
         if os.name != 'nt':
             raise ValueError('WINDOWS_REQUIRED_FOR_EXCLUSIVE_RENAME')
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError('OUTPUT_RECOVERY_EXPIRED')
         os.rename(temp, target)
     finally:
         if os.path.exists(temp):
