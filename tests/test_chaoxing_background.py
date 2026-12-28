@@ -32,7 +32,7 @@ class BackgroundTests(unittest.TestCase):
 
     def test_review_probe_is_fixed_and_dynamic_only(self):
         probe = dict(stage="MARKERS",get_allowed=1,document=1,http_class=2,html=1,closed=1,
-                     scripts=1,styles=1,excluded=2,security=3,errors=4,blocked=5,url="private")
+                     cookie_header=0,policy_seen=1,scripts=1,styles=1,excluded=2,security=3,errors=4,blocked=5,url="private")
         def run(data,view="review_dynamic_readonly"):
             result = {"ok":False,"code":"ASSIGNMENT_TARGET_MISMATCH","error":"private","review_probe":data}
             with patch.object(self.browser,"package",return_value="fixture"),patch.object(self.browser,"node",return_value="node"), \
@@ -43,7 +43,7 @@ class BackgroundTests(unittest.TestCase):
             self.assertNotIn("private",str(error.exception))
             return str(error.exception)
         self.assertIn("stage=MARKERS get_allowed=1 document=1 http_class=2 html=1 closed=1",run(probe))
-        for phase in ("URL_CHANGED","ORIGIN_CHECK","ORIGIN"):
+        for phase in ("CSP_HEADER","URL_CHANGED","ORIGIN_CHECK","ORIGIN"):
             self.assertIn("stage="+phase+" ",run({**probe,"stage":phase}))
         self.assertNotIn("stage=",run(probe,"review_readonly"))
         for change in ({"stage":"private"},{"stage":[]},{"closed":True},{"get_allowed":2},
