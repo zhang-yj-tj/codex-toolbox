@@ -50,6 +50,14 @@ class BackgroundTests(unittest.TestCase):
                        {"http_class":6},{"errors":-1},{"blocked":"private"}):
             self.assertNotIn("stage=",run({**probe,**change}))
 
+        nav=dict(opt_get=1,opt_other=0,opt_nav=1,nav_get=1,nav_https=1,nav_origin=1,nav_mark=1,nav_list=0,
+                 nav_course=1,nav_cpi=1,nav_work=1,nav_class=1,nav_unique=1,nav_only_class=1,raw="private")
+        self.assertIn("nav_only_class=1",run({**probe,"stage":"NAVIGATION","navigation":nav},"review_class_option_readonly"))
+        self.assertNotIn("nav_only_class=",run({**probe,"stage":"NAVIGATION","navigation":nav}))
+        for change in ({"opt_nav":-1},{"nav_get":True},{"nav_origin":"private"},{"nav_course":2}):
+            details={**probe,"stage":"NAVIGATION","navigation":{**nav,**change}}
+            self.assertNotIn("opt_nav=",run(details,"review_class_option_readonly"))
+
     def test_redirect_diagnostic_rejects_raw_or_forged_protocol_data(self):
         shape = {"family":"xuexitong.com","host":"mooc2-ans","path":"/mooc2-ans/mycourse/tch",
                  "courseId":"match","cpi":"different","fields":[["enc","hex",32],["perspectiveType","empty",0]],"omitted":0}

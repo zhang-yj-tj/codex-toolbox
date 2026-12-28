@@ -1493,7 +1493,17 @@ async function probeClassAnchor(cdp,contextId,title,label,target,optionGate) {
           }
           return 'READY';
         };
-        return {anchor,shape,get option(){return candidate},status(){
+        return {anchor,shape,get option(){return candidate},
+          async classTag(salt){
+            const snapshot=readHidden();
+            if (window.origin!=='null' || !snapshot.field || !unchanged(initialClass,snapshot)) return null;
+            // One ephemeral equality token. Never send the hidden value,
+            // digest or salt to the caller or store them in a browser profile.
+            const bytes=new TextEncoder().encode(JSON.stringify([salt,snapshot.value]));
+            const digest=await crypto.subtle.digest('SHA-256',bytes);
+            return [...new Uint8Array(digest)].map(v=>v.toString(16).padStart(2,'0')).join('');
+          },
+          status(){
             const code=refusal(shape());
             if (code==='READY') lockedHandler=candidate.getAttribute('onclick');
             return code;
@@ -1558,7 +1568,12 @@ async function probeClassAnchor(cdp,contextId,title,label,target,optionGate) {
         if (reason==='UNSAFE_CONTROL') option.control_refusal=detail;
         if (option.reason==='READY' && option.direct!==1) option.reason='LISTENER_COUNT';
         if (option.reason==='READY') {
-          await optionGate();
+          const salt=crypto.randomBytes(24).toString('hex');
+          const token=await cdp.send('Runtime.callFunctionOn',{objectId:result.objectId,
+            functionDeclaration:'function(salt){return this.classTag(salt)}',arguments:[{value:salt}],
+            awaitPromise:true,returnByValue:true,objectGroup,timeout:800});
+          if (token.exceptionDetails || !/^[a-f0-9]{64}$/.test(token.result.value||'')) reject();
+          await optionGate(number=>hash([salt,number])===token.result.value);
           const clicked=await clickCount(current.objectId)!==1 ? null :
             await cdp.send('Runtime.callFunctionOn',{objectId:result.objectId,
             functionDeclaration:'function(locked){return this.choose(locked)}',
@@ -1602,6 +1617,47 @@ async function classControlShape(cdp,contextId,label) {
   if (exceptionDetails || !result.value) throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Isolated control scope changed');
   return result.value;
 }
+// This is an attempted navigation, never an authorization to follow it.
+// A second document, alias collision or modified opaque field rules out a
+// class-only transition. Return fixed counters only, including on failure.
+function frozenReviewNavigation(source) {
+  const original=new URL(source),query=original.searchParams;
+  const counts={opt_get:0,opt_other:0,opt_nav:0,nav_get:0,nav_https:0,nav_origin:0,
+    nav_mark:0,nav_list:0,nav_course:0,nav_cpi:0,nav_work:0,nav_class:0,nav_unique:0,nav_only_class:0};
+  const unique=params=>new Set([...params.keys()].map(k=>k.toLowerCase())).size===params.size;
+  const positive=value=>/^[1-9]\d{0,19}$/.test(value||'');
+  const observe=(event,mainFrame,equalClass)=>{
+    const get=event.request.method==='GET' && !event.request.hasPostData;
+    const key=get ? 'opt_get' : 'opt_other';
+    counts[key]=Math.min(200,counts[key]+1);
+    if (event.type!=='Document' || event.frameId!==mainFrame) return;
+    counts.opt_nav=Math.min(200,counts.opt_nav+1);
+    if (counts.opt_nav!==1) {
+      for (const key of Object.keys(counts)) if (key.startsWith('nav_')) counts[key]=0;
+      return;
+    }
+    counts.nav_get=Number(get && !event.redirectResponse);
+    if (!URL.canParse(event.request.url)) return;
+    const url=new URL(event.request.url),p=url.searchParams;
+    const matches=name=>p.getAll(name).length===1 && query.getAll(name).length===1 &&
+      positive(query.get(name)) && p.get(name)===query.get(name);
+    counts.nav_https=Number(url.protocol==='https:');
+    counts.nav_origin=Number(url.origin===original.origin && !url.username && !url.password);
+    counts.nav_mark=Number(url.pathname==='/mooc2-ans/work/mark');
+    counts.nav_list=Number(url.pathname==='/mooc2-ans/work/list');
+    counts.nav_course=Number(matches('courseid'));
+    counts.nav_cpi=Number(matches('cpi'));
+    counts.nav_work=Number(matches('id'));
+    counts.nav_class=Number(p.getAll('clazzid').length===1 && positive(p.get('clazzid')) && equalClass(p.get('clazzid')));
+    counts.nav_unique=Number(unique(p) && unique(query));
+    counts.nav_only_class=Number(counts.nav_get && counts.nav_https && counts.nav_origin && counts.nav_mark &&
+      counts.nav_course && counts.nav_cpi && counts.nav_work && counts.nav_class && counts.nav_unique &&
+      !url.hash && !url.href.includes('#') && p.size===query.size && query.get('clazzid')==='0' &&
+      [...query].every(([name,value])=>p.has(name) && (name==='clazzid' || p.get(name)===value)));
+  };
+  return {counts,observe};
+}
+
 async function readNativeReview(page,list,args,mode) {
   const matches=list.candidates.filter(row=>row.assignment_id===args.assignment_id && row.title===args.assignment_title &&
     row.classes.length===1 && row.classes[0]===args.class_name);
@@ -1632,7 +1688,7 @@ async function readNativeReview(page,list,args,mode) {
   };
   await bound();
   const tab=await context.newPage();
-  let sent=false,denied=false,received=false,shellEvidence,frozen=false,reviewWorld;
+  let sent=false,denied=false,received=false,shellEvidence,frozen=false,reviewWorld,optionEvidence;
   let stage='SETUP',blockedStage=null,failed=null;
   const probe={get_allowed:0,document:0,http_class:0,html:0,closed:0,cookie_header:0,policy_seen:0};
   const sandboxPolicy="sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' "+origin+
@@ -1998,8 +2054,14 @@ async function readNativeReview(page,list,args,mode) {
       frozen=true;
       const requestCounts=()=>({get:0,non_get:0,fetch:0,xhr:0,navigation:0,other:0,groups:[],omitted:0});
       const requests=requestCounts(),optionRequests=requestCounts();
-      let log=requests;
+      let log=requests,equalClass=null;
+      const frameId=optionOnly ? (await cdp.send('Page.getFrameTree')).frameTree.frame.id : null;
+      const evidence=optionOnly ? frozenReviewNavigation(row.href) : null;
       cdp.on('Network.requestWillBeSent',event=>{
+        if (log===optionRequests && equalClass) {
+          evidence.observe(event,frameId,equalClass);
+          if (event.type==='Document' && event.frameId===frameId) block('NAVIGATION');
+        }
         const method=event.request.method==='GET' ? 'get' : 'non_get';
         const kind=event.type==='Fetch' ? 'fetch' : event.type==='XHR' ? 'xhr' : event.type==='Document' ? 'navigation' : 'other';
         log[method]=Math.min(200,log[method]+1);
@@ -2021,12 +2083,14 @@ async function readNativeReview(page,list,args,mode) {
       await cdp.send('Network.setBlockedURLs',{urls:['*']});
       const before=await classControlShape(cdp,reviewWorld,args.class_name);
       if (denied || tab.url()!==row.href) throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Target changed before the read');
-      const optionGate=optionOnly ? async()=>{
+      const optionGate=optionOnly ? async compare=>{
         await bound();
         if (denied || tab.url()!==row.href || await session(context,tab)!==list.identity) {
           throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Class scope changed before selection');
         }
         await cdp.send('Network.setBlockedURLs',{urls:['*']});
+        equalClass=compare;
+        optionEvidence=evidence.counts;
         log=optionRequests;
       } : null;
       const menu=await probeClassAnchor(cdp,reviewWorld,row.title,args.class_name,row.href,optionGate);
@@ -2067,7 +2131,8 @@ async function readNativeReview(page,list,args,mode) {
       failed.review_probe={stage:probe.closed ? blockedStage||stage : 'CLOSE',...probe,
         scripts:counts.received_script,styles:counts.received_stylesheet,excluded:counts.blocked_asset_template,
         security:counts.security_error,errors:counts.script_error,
-        blocked:counts.denied_requests.reduce((n,group)=>n+group.count,counts.omitted)};
+        blocked:counts.denied_requests.reduce((n,group)=>n+group.count,counts.omitted),
+        ...(optionOnly && optionEvidence ? {navigation:optionEvidence} : {})};
     }
     if (!probe.closed) throw failed || new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Isolated review tab closure could not be confirmed');
   }

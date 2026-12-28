@@ -1455,12 +1455,38 @@ async function checkResponseReplay(context) {
       assert.equal(context.pages().length,tabState);
       assert.deepEqual(released,[]);
       assert.deepEqual(escaped,[]);
-      const blockedInline=inlineDoc();
-      blockedInline.body+='<script>function nativeClassMenu(node,event){event.preventDefault();location.assign("'+sink+'/write");}</script>';
-      answer=blockedInline;
-      await assert.rejects(navigate(optionArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
-      assert.equal(context.pages().length,tabState);
-      assert.deepEqual(canaryHits,[]);
+      const exact=unboundHref.replace('clazzid=0','clazzid='+boundClass);
+      const blockedDestinations=[
+        [exact,null],
+        [sink+'/write','nav_https'],
+        [exact.replace(host,'https://other.invalid'),'nav_origin'],
+        [exact.replace('id=3000333','id=3000334'),'nav_work'],
+        [exact+'&clazzid='+boundClass,'nav_unique'],
+        [exact.replace('/work/mark','/work/save'),'nav_mark'],
+        [exact.replace('clazzid='+boundClass,'clazzid=999999'),'nav_class'],
+        [exact.replace('courseid=121','courseid=122'),'nav_course'],
+        [exact.replace('cpi=322','cpi=323'),'nav_cpi'],
+        [exact+'&newParam=neverRender','nav_only_class'],
+      ];
+      for (const [target,negative] of blockedDestinations) {
+        const blockedInline=inlineDoc();
+        blockedInline.body+='<script>function nativeClassMenu(node,event){event.preventDefault();location.assign("'+target+'");}</script>';
+        answer=blockedInline;
+        await assert.rejects(navigate(optionArgs),e=>{
+          const report=bridge.failure(e),observed=report.review_probe;
+          assert.equal(e.code,'ASSIGNMENT_TARGET_MISMATCH');
+          assert.equal(observed.stage,'NAVIGATION');
+          assert.equal(observed.closed,1);
+          assert.equal(observed.navigation.opt_nav,1);
+          assert.equal(observed.navigation.nav_get,1);
+          assert.equal(observed.navigation.nav_only_class,Number(!negative));
+          if (negative) assert.equal(observed.navigation[negative],0);
+          assert.doesNotMatch(JSON.stringify(report),/111333999|76543219|3000333|neverRender|newParam|nativeClassMenu|https?:|snapshot_id/);
+          return true;
+        });
+        assert.equal(context.pages().length,tabState);
+        assert.deepEqual(canaryHits,[]);
+      }
       for (answer of [
         classDoc(classLink+classLink,activate+'});'),
         classDoc('<a href="#">Python 2班</a>',activate+'});'),
@@ -1472,13 +1498,13 @@ async function checkResponseReplay(context) {
         await assert.rejects(navigate(classArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
         assert.equal(context.pages().length,tabState);
       }
-      assert.equal(probes.length,beforeClass+14+assignments.length+optionCases.length);
+      assert.equal(probes.length,beforeClass+13+assignments.length+optionCases.length+blockedDestinations.length);
       assert.ok(probes.every(Boolean));
       assert.deepEqual(released,[]);
       assert.deepEqual(escaped,[]);
       answer=classDoc(classLink,activate+'location.assign("'+sink+'/write");});');
       await assert.rejects(navigate(classArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
-      assert.equal(probes.length,beforeClass+15+assignments.length+optionCases.length);
+      assert.equal(probes.length,beforeClass+14+assignments.length+optionCases.length+blockedDestinations.length);
       assert.equal(context.pages().length,tabState);
       assert.deepEqual(canaryHits,[]);
     } finally {

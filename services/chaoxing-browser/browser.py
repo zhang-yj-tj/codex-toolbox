@@ -24,7 +24,7 @@ _session_spec.loader.exec_module(_sessions)
 ROOT = Path(__file__).resolve().parent
 
 
-def review_probe_summary(probe):
+def review_probe_summary(probe, *, option=False):
     """Only fixed failure phases and aggregate counts cross the service boundary."""
     phases = ("SETUP","SOURCE","GET_GATE","RESPONSE","BODY_READ","CONTINUE","RESPONSE_GATE",
               "HTTP_STATUS","REDIRECT","HTML_POLICY","DOCUMENT","SESSION","CSP_HEADER","ORIGIN_CHECK","URL_CHANGED","ORIGIN","NAVIGATION",
@@ -35,7 +35,14 @@ def review_probe_summary(probe):
               "scripts":64,"styles":64,"excluded":160,"security":99999,"errors":99999,"blocked":99999}
     if any(type(probe.get(k)) is not int or not 0 <= probe[k] <= limit for k,limit in fields.items()):
         return ""
-    return "stage=" + probe["stage"] + " " + " ".join(f"{k}={probe[k]}" for k in fields)
+    receipt = "stage=" + probe["stage"] + " " + " ".join(f"{k}={probe[k]}" for k in fields)
+    nav = probe.get("navigation")
+    if option and isinstance(nav,dict):
+        limits = {"opt_get":200,"opt_other":200,"opt_nav":200,"nav_get":1,"nav_https":1,"nav_origin":1,
+                  "nav_mark":1,"nav_list":1,"nav_course":1,"nav_cpi":1,"nav_work":1,"nav_class":1,"nav_unique":1,"nav_only_class":1}
+        if all(type(nav.get(k)) is int and 0 <= nav[k] <= limit for k,limit in limits.items()):
+            receipt += " " + " ".join(f"{k}={nav[k]}" for k in limits)
+    return receipt
 
 
 def redirect_summary(shape):
@@ -709,7 +716,7 @@ class Browser:
             code = result.get("code") if result.get("code") in messages else "UNSUPPORTED_PAGE"
             if (code == "ASSIGNMENT_TARGET_MISMATCH" and request.get("role") == "teacher"
                     and request.get("operation") == "browse" and request.get("args",{}).get("view") in ("review_dynamic_readonly","review_class_readonly","review_class_option_readonly")):
-                detail = review_probe_summary(result.get("review_probe"))
+                detail = review_probe_summary(result.get("review_probe"),option=request["args"]["view"]=="review_class_option_readonly")
                 if detail:
                     raise ValueError(code + ": " + detail)
             if code == "COURSE_REDIRECT_REFUSED":
