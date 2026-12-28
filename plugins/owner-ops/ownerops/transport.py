@@ -121,10 +121,16 @@ def run_powershell(client,code,timeout=60):
  if not isinstance(code,str) or not code.strip() or len(code)>200000:raise ValueError('PowerShell script must be nonempty and at most 200000 characters')
  command=powershell(code)
  if len(command.encode('utf-16-le'))//2<=7500:return run(client,command,timeout=timeout)
- # SSH transports stdin separately from cmd.exe's command line. Only base64
- # ASCII crosses stdin; the same reviewed script and error policy execute once.
- bootstrap='powershell.exe -NoLogo -NoProfile -NonInteractive -Command "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);$opsScript=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd()));& ([ScriptBlock]::Create($opsScript))"'
- return run(client,bootstrap,timeout=timeout,input_data=command.rsplit(' ',1)[1].encode('ascii'))
+ payload=command.rsplit(' ',1)[1].encode('ascii')
+ # A Windows SSH host may keep the child stdin pipe open after channel EOF.
+ # Read the exact ASCII length and reject a short read before running any code.
+ bootstrap=powershell(
+  f'$opsInput=[char[]]::new({len(payload)});'
+  "if ([Console]::In.ReadBlock($opsInput,0,$opsInput.Length) -ne $opsInput.Length) "
+  "{[Console]::Error.WriteLine('SSH_POWERSHELL_STDIN_INCOMPLETE');exit 125};"
+  '$opsScript=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64CharArray($opsInput,0,$opsInput.Length));'
+  '[Console]::SetIn([IO.TextReader]::Null);& ([ScriptBlock]::Create($opsScript))')
+ return run(client,bootstrap,timeout=timeout,input_data=payload)
 def gateway(profile,store,method='GET',body=None,operation_id=None):
  node=profile['gateway']
  if method not in ('GET','PUT'):raise ValueError('Unsupported gateway method')

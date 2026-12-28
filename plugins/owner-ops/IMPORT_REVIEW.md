@@ -192,3 +192,9 @@ ADDR-OWNER-01：地址变更由本次明确迁移要求授权；最终没有新�
 各聊天可并行读取和准备计划。同一私有目录的写操作串行。apply_plan 返回 waiting 时按 retry_after_ms 等待，随后读回原 operation_status。snapshot_only 表示仍需继续协调，只有 prepared 且原计划、目标和基线仍一致才沿用原 operation_id 与 plan_hash 继续。running 或 unknown 先查实际目标和回执，禁止自动重发。
 
 已检查运行入口、锁的获取与释放、Skill、manifest 和原验证记录。依照所有者本轮明确的并行与等待要求保留已有授权和人工断点，未增加人工确认。仓库根 AGENTS.md 的发布开发规则继续适用，分发模板 docs/templates/AGENTS.md 已同步多聊天续接与独立修复职责。
+
+## 0.1.11 Windows 长脚本传输审查
+
+合成 Paramiko SSH 通道传输了 213880 字节和 SSH EOF。测试服务保持 Windows PowerShell 子进程的输入管道打开时，旧引导程序在 `receive_output` 超时。改为完整定长读取后，子进程在输入管道打开及关闭两种情况下均只执行一次，Unicode 输出正确。真实 PowerShell 回归还验证了显式退出码及截断拒绝。生产 OpenSSH 和原设备仍需另行验收。
+
+仓库根 AGENTS.md 和分发模板 docs/templates/AGENTS.md 已审查。补丁仅调整既有 SSH 路径的传输，现有触发条件、授权、主机身份校验、未知结果读回及禁止自动重放规则继续适用。无需修改两份 AGENTS.md。

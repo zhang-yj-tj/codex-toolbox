@@ -356,6 +356,29 @@ class WindowsCommandTests(unittest.TestCase):
    payload=base64.b64decode(run.call_args.kwargs['input_data']).decode('utf-16-le')
    self.assertIn(code,payload);self.assertIn("$ErrorActionPreference='Stop'",payload)
    self.assertNotIn(code,run.call_args.args[1]);run.assert_called_once()
+ @unittest.skipUnless(os.name=='nt' and shutil.which('powershell.exe'),'Windows PowerShell required')
+ def test_long_script_runs_with_open_pipe_and_rejects_truncation(self):
+  code='#'+('中文🙂'*3000)+"\nif ([Console]::In.Read() -ne -1) {exit 96}; Write-Output '执行一次🙂'; exit 7"
+  with patch('ownerops.transport.run') as run:
+   transport.run_powershell(object(),code)
+  bootstrap=run.call_args.args[1];payload=run.call_args.kwargs['input_data']
+  options={'stdout':subprocess.PIPE,'stderr':subprocess.PIPE,'creationflags':subprocess.CREATE_NO_WINDOW}
+  with subprocess.Popen(bootstrap,stdin=subprocess.PIPE,**options) as child:
+   def write_payload():
+    child.stdin.write(payload);child.stdin.flush()
+   writer=threading.Thread(target=write_payload,daemon=True)
+   writer.start()
+   try:
+    self.assertEqual(child.wait(timeout=10),7)
+   finally:
+    if child.poll() is None:child.kill()
+    writer.join(timeout=10)
+   stdout,_=child.communicate()
+   self.assertEqual(stdout.decode('utf-8').splitlines(),['执行一次🙂'])
+  truncated=subprocess.run(bootstrap,input=payload[:-4],timeout=10,**options)
+  self.assertEqual(truncated.returncode,125)
+  self.assertEqual(truncated.stdout,b'')
+  self.assertIn(b'SSH_POWERSHELL_STDIN_INCOMPLETE',truncated.stderr)
  def test_stdin_is_sent_once_closed_and_legacy_windows_error_is_readable(self):
   channel=Mock();channel.recv_ready.side_effect=[False,False];channel.recv_stderr_ready.side_effect=[True,False,False]
   channel.recv_stderr.return_value='命令行太长。'.encode('gbk');channel.exit_status_ready.return_value=True;channel.recv_exit_status.return_value=1
