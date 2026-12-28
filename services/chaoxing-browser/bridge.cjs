@@ -4240,31 +4240,38 @@ function teacherRowProof(identity,args,capture,receipt) {
       q.get('courseid'),q.get('clazzid'),q.get('workid'),unique[0].status])};
 }
 
-async function nativeReviewStamp(tab) {
+async function nativeReviewStamp(tab,diagnosis={}) {
   // Read the native grading form and the real submission slots, independently
   // of the score inputs that setFields will legitimately change.
   const value=await tab.evaluate(()=>{
     const qs=new URL(location.href).searchParams;
+    const reject=reason=>({reason});
     const answers=[...qs].filter(([k])=>/^(?:workanswerid|answerid)$/i.test(k));
-    if (answers.length!==1 || !/^[1-9]\d{0,19}$/.test(answers[0][1]) || document.querySelector('input[type=password]'))return null;
-    const fields=[...document.querySelectorAll('input[type=hidden]')].filter(n=>!n.closest('.mark_item,.mark_item1,.mark_answer,pre,code,[contenteditable]'));
+    if (answers.length!==1 || !/^[1-9]\d{0,19}$/.test(answers[0][1]))return reject('ANSWER_KEY');
+    if (document.querySelector('input[type=password]'))return reject('LOGIN_FORM');
+    const fields=[...document.querySelectorAll('input[type=hidden]')].filter(n=>!n.closest('.questionLi,.TiMu,.singleQuesId,.question-item,.mark_item,.mark_item1,[role=article],.mark_answer,textarea,pre,code,[contenteditable]'));
     const equal=(keys,id,required=true)=>{
       const slots=fields.filter(n=>keys.includes(n.name)||keys.includes(n.id));
       return (!required || slots.length>0) && slots.every(n=>n.value===id);
     };
-    if (!equal(['courseId','courseid'],qs.get('courseid')) || !equal(['clazzid','clazzId','classId','selectClassid'],qs.get('clazzid')) ||
-        !equal(['workId','workid'],qs.get('workid'),false) ||
-        !equal(['workanswerid','workAnswerId','workAnswerid','answerId','answerid'],answers[0][1],false))return null;
+    if (!equal(['courseId','courseid'],qs.get('courseid')))return reject('COURSE');
+    if (!equal(['clazzid','clazzId','classId','selectClassid'],qs.get('clazzid')))return reject('CLASS');
+    if (!equal(['workId','workid'],qs.get('workid'),false))return reject('WORK');
+    if (!equal(['workanswerid','workAnswerId','workAnswerid','answerId','answerid'],answers[0][1],false))return reject('ANSWER');
     const items=[...document.querySelectorAll('.mark_item,.mark_item1')].filter(n=>n.querySelector('.mark_name') &&
       n.querySelectorAll('.mark_answer').length===1);
-    if(!items.length || items.length>120 || document.querySelectorAll('#form1').length!==1)return null;
+    if(!items.length || items.length>120 || items.length!==document.querySelectorAll('.mark_answer').length)return reject('ITEM_PAIR');
+    if(document.querySelectorAll('#form1').length!==1)return reject('FORM_COUNT');
     const form=document.getElementById('form1');
-    if (form.tagName!=='FORM'||!form.getAttribute('action') || new URL(form.action,location.href).origin!==location.origin)return null;
-    return items.map(item=>[item.querySelector('.mark_name').textContent.trim(),
+    if (form.tagName!=='FORM'||!form.getAttribute('action'))return reject('FORM_ACTION');
+    const action=new URL(form.getAttribute('action'),location.href);
+    if (action.origin!==location.origin || action.username || action.password || action.hash)return reject('FORM_SCOPE');
+    return {reason:'BOUND',slots:[action.href,items.map(item=>[item.querySelector('.mark_name').textContent.trim(),
       [...item.querySelectorAll('dd.stu_Answer,dd.stu-Answer,.student-answer,.studentAnswer,.stuAnswer,.myAnswer')].map(r=>[
-        r.textContent.trim(),[...r.querySelectorAll('img,.Attach[data]')].map(n=>n.getAttribute('src')||n.getAttribute('data'))])]);
+        r.textContent.trim(),[...r.querySelectorAll('img,.Attach[data]')].map(n=>n.getAttribute('src')||n.getAttribute('data'))])])]};
   });
-  return value&&hash(value);
+  diagnosis.native_stamp=value?.reason||'EVALUATION';
+  return value?.slots && hash(value.slots);
 }
 
 async function openNativeAnswer(context,bound,identity,args,guard) {
@@ -4374,7 +4381,7 @@ async function openNativeAnswer(context,bound,identity,args,guard) {
     phase='PROVIDER_SOURCE';
     await guard();
     phase='LIVE_DOCUMENT';
-    const stamp=await nativeReviewStamp(tab).catch(()=>null);
+    const stamp=await nativeReviewStamp(tab,fixed).catch(()=>{fixed.native_stamp='EVALUATION';return null;});
     const shape=await tab.evaluate(()=>({forms:document.querySelectorAll('form').length,
       items:document.querySelectorAll('.mark_item,.mark_item1').length,answers:document.querySelectorAll('.mark_answer').length,
       submit:Number(!!document.querySelector('[onclick*="markAction"]')),password:Number(!!document.querySelector('input[type=password]'))}));
