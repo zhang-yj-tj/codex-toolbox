@@ -1731,7 +1731,24 @@ async function checkResponseReplay(context) {
       assert.deepEqual(switched.roster.visible_pending.map(row=>row.display_name),['syntheticLearner']);
       assert.deepEqual(carryHits,['GET','GET']);
       await context.unroute(selected);
-      for (const entry of [switchTo(carried,'val0="true";'),
+      // A state indicator can begin with a word also used as a
+      // write verb. No caller may supply its value, class or URL.
+      const passive=[['submitFilterEnabled','false'],...carried.slice(1)];
+      const passiveDoc=switchTo(passive);
+      const expectedRead=frozen.replace('isSubmitted','submitFilterEnabled');
+      await context.route(expectedRead,r=>{carryHits.push(r.request().method());return r.fulfill(destinationReply);});
+      answer=passiveDoc;
+      const eventBound=await navigate(rosterArgs);
+      assert.equal(eventBound.roster.visible_pending.length,1);
+      assert.deepEqual(carryHits,['GET','GET','GET']);
+      await context.unroute(expectedRead);
+      const disabled=switchTo(passive);
+      disabled.body=disabled.body.replace('id="chapterId" name="chapterId"','id="chapterId" name="chapterId" disabled="disabled"');
+      for (const entry of [disabled,
+          switchTo([['doCommit','true'],...carried.slice(1)]),
+          switchTo([['submitGrade','false'],...carried.slice(1)]),
+          switchTo([['commit','false'],...carried.slice(1)]),
+          switchTo(carried,'val0="true";'),
           switchTo([['autoCommit','true'],...carried.slice(1)]),
           switchTo([['doSubmit','false'],...carried.slice(1)]),
           switchTo([['hasSubmitAction','true'],...carried.slice(1)]),
@@ -1745,11 +1762,14 @@ async function checkResponseReplay(context) {
         await assert.rejects(navigate(rosterArgs),error=>{
           const form=bridge.failure(error).review_probe.navigation.native_form;
           assert.equal(form.read,0);
+          assert.match(form.checks,/^[01]{16}$/);
+          assert.ok(form.parts.every(part=>/^[01]{6}$/.test(part.checks)));
+          assert.ok(form.parts.some(part=>part.checks.includes('0')));
           assert.ok(['query','forward'].includes(form.parts[0].usage));
           assert.doesNotMatch(JSON.stringify(form),/isSubmitted|nativeClassMenu|3000334|76543219|https:|workId|cohortId|sessionKey/);
           return true;
         });
-        assert.deepEqual(carryHits,['GET','GET']);
+        assert.deepEqual(carryHits,['GET','GET','GET']);
       }
       await context.unroute(frozen);
       const refusalCases=[
@@ -1791,7 +1811,7 @@ async function checkResponseReplay(context) {
         assert.deepEqual(canaryHits,[]);
       }
       assert.deepEqual(reads,Array(6).fill('GET'));
-      assert.equal(probes.length,beforeRoster+31+gateCases.length+refusalCases.length);
+      assert.equal(probes.length,beforeRoster+36+gateCases.length+refusalCases.length);
       await context.unroute(actualTarget);
       for (answer of [
         classDoc(classLink+classLink,activate+'});'),
@@ -1804,13 +1824,13 @@ async function checkResponseReplay(context) {
         await assert.rejects(navigate(classArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
         assert.equal(context.pages().length,tabState);
       }
-      assert.equal(probes.length,beforeClass+44+refusalCases.length+gateCases.length+assignments.length+optionCases.length+blockedDestinations.length);
+      assert.equal(probes.length,beforeClass+49+refusalCases.length+gateCases.length+assignments.length+optionCases.length+blockedDestinations.length);
       assert.ok(probes.every(Boolean));
       assert.deepEqual(released,[]);
       assert.deepEqual(escaped,[]);
       answer=classDoc(classLink,activate+'location.assign("'+sink+'/write");});');
       await assert.rejects(navigate(classArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
-      assert.equal(probes.length,beforeClass+45+refusalCases.length+gateCases.length+assignments.length+optionCases.length+blockedDestinations.length);
+      assert.equal(probes.length,beforeClass+50+refusalCases.length+gateCases.length+assignments.length+optionCases.length+blockedDestinations.length);
       assert.equal(context.pages().length,tabState);
       assert.deepEqual(canaryHits,[]);
     } finally {

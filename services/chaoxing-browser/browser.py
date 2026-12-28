@@ -122,6 +122,11 @@ def review_probe_summary(probe, *, option=False):
                                 state={slot["key"]:slot["state"] for slot in slots}
                                 receipt += " source=" + "".join("MSBC"[values.index(state[k])] for k in order)
                             parts=observed["parts"]
+                            checks=observed.get("checks")
+                            if (isinstance(checks,str) and re.fullmatch("[01]{16}",checks) and len(parts)<=10 and
+                                    all(isinstance(x.get("checks"),str) and re.fullmatch("[01]{6}",x["checks"]) for x in parts)):
+                                # Fixed positions, no original field names or values.
+                                receipt += " gates=" + checks + " inputs=" + ",".join(x["checks"] for x in parts)
                             text = ",".join(f'{part["name"]}/{part["shape"]}/{part["where"]}' for part in parts)
                             if len(receipt)+len(text)>415:
                                 # Fixed-width, position-preserving form for long templates.

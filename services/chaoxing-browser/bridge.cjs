@@ -1732,35 +1732,11 @@ async function probeClassAnchor(cdp,contextId,title,label,target,optionGate,sour
             };
             const authored=identify(sourceTree),rendered=identify(document);
             const labels=labeledInputs(sourceTree),activeLabels=labeledInputs(document);
-            // HTML form names and DOM ids are distinct. Match the original
-            // control by its unique effective key and compare both aliases in
-            // memory. A second owner or replacement never qualifies.
-            const nativeState=root=>{
-              const map=new Map();
-              const nodes=[...root.querySelectorAll('input,select,textarea,button,[id]')];
-              if (nodes.length>4000) return map;
-              const owners=new Set(),duplicates=new Set();
-              for (const node of nodes) {
-                for (const key of new Set([node.id,node.getAttribute('name')])) {
-                  if (!key) continue;
-                  if (owners.has(key)) duplicates.add(key);
-                  owners.add(key);
-                }
-              }
-              for (const node of nodes) {
-                const key=node.name||node.id;
-                if (!key || !rawControls.has(key) || duplicates.has(key) || duplicates.has(node.id) ||
-                    !node.matches('input[type="hidden"]:not([disabled],[form],[formaction],[formmethod])') ||
-                    node.closest('form,table,textarea,[role=grid],template,[contenteditable],fieldset[disabled]') ||
-                    node.value!==rawControls.get(key)) continue;
-                map.set(key,JSON.stringify([node.id,node.name]));
-              }
-              return map;
-            };
-            const originalState=nativeState(sourceTree),liveState=nativeState(document);
-            const roles=[],statePairs=[];
-            for (const [key,val] of nativePairs) {
-              if (originalState.has(key) && originalState.get(key)===liveState.get(key)) statePairs.push(await encode([key,val]));
+            // collectInputs already requires a unique hidden/select pair in
+            // both the inert source and the live document. Duplicate fields,
+            // missing controls and changes do not enter nativePairs.
+            const roles=[];
+            for (const [key] of nativePairs) {
               const role=authored.get(key);
               const label=labels.get(key);
               const linked=role==='control' && rendered.get(key)===role && label && label===activeLabels.get(key);
@@ -1771,7 +1747,7 @@ async function probeClassAnchor(cdp,contextId,title,label,target,optionGate,sour
                 !n.closest('table,[role=grid],[contenteditable]') && n.textContent.length<=120000);
             const rawHandler=marked.length===1 && marked[0].getAttribute('onclick')===lockedHandler &&
               lockedHandler?.length<=160 ? lockedHandler : '';
-            const sourceForms={roles,statePairs,rawHandler,bodyScripts:roots.map(n=>n.textContent).join('\n').slice(0,400000),sameControl:await Promise.all(nativePairs.map(encode)),
+            const sourceForms={roles,rawHandler,bodyScripts:roots.map(n=>n.textContent).join('\n').slice(0,400000),sameControl:await Promise.all(nativePairs.map(encode)),
               declared:await Promise.all(nativeKeys.map(encode)),script:await Promise.all([...declaredKeys].map(encode)),
               selectedLink:await Promise.all(declaredUrls.slice(0,2).map(encode)),getForms};
             return {guard:await encode(value),evidence,digests,sourceForms,
@@ -1862,7 +1838,6 @@ async function probeClassAnchor(cdp,contextId,title,label,target,optionGate,sour
             const tag=value=>hash([salt,value]);
             return {
               usage:controls,
-              stable:(key,value)=>known.statePairs.includes(tag([key,value])),
               linked:key=>known.roles.find(([digest])=>digest===tag(key))?.[2]||'absent',
               role:key=>known.roles.find(([digest])=>digest===tag(key))?.[1]||'absent',
               field:(key,value)=>known.sameControl.includes(tag([key,value])) ? 'bound' :
@@ -2064,9 +2039,7 @@ function frozenReviewNavigation(source) {
           const cache=/^(?:v|_t|t|timestamp|_|version)$/;
           const harmless=/^(?:status|workStatus|reviewStatus|answerStatus|submitStatus|correctStatus|markStatus|selectClassid|selectClazzid|order|sort|sortType|orderBy|page|pages|size|pageSize|pageNum|start|end|isShow|showAll|showScore|isNew|type|workType|listType|showType|newMooc|hideHead|pageHeader|viewType|displayType|timestamp|t|_t|_|key|enc|enc2|openc|ut|search|keyword)$/;
           const action=/(?:save|submit|delete|update|remove|publish|upload|grade|revoke|callback|redirect|logout|token|credential|password|session|secret|modify|approve|insert|destroy|edit|write|returnwork|commit|dispatch|action|command|operation|handler|method|submit|scoreid|answerid|userid|studentid)/i;
-          // A submit/grade substring alone is insufficient to identify a
-          // mutation or a filter. Permit only exact display-state terms with
-          // independent server and live selector / GET-template evidence.
+          // Classification below is only for the fixed-vocabulary receipt.
           const purpose=key=>{
             if (/^(?:isSubmit|isSubmitted|isSubmited|isNotSubmitted|isUnSubmitted|isUnSubmittedWork|submitState|submitType|submissionStatus|showSubmitted|isShowSubmit|isShowSubmitted|isUnSubmit|isNotSubmit)$/.test(key)) return 'submission';
             if (/^(?:isGrade|isGraded|isUnGrade|isNotGrade|isShowGraded|gradeStatus|gradeState|gradeType|showGrade|isShowGrade|isMark|isMarked|isCorrect|isReview|isReviewed|markType|correctType|reviewType)$/.test(key)) return 'marking';
@@ -2084,34 +2057,40 @@ function frozenReviewNavigation(source) {
           };
           const roles=new Map(unknown.map(key=>[key,observed.role(key)]));
           const uses=new Map(unknown.map(key=>[key,observed.usage(key)]));
-          // This capability is produced only by the single selected native
-          // class control while its tab is frozen. There is no URL argument.
-          // Classify the additional fields as one unchanged piece of menu
-          // state, not as a general extension to the mark query allow-list.
-          const nativeField=key=>['query','forward'].includes(uses.get(key));
-          const classState=bodyless && counts.nav_mark && counts.nav_origin && counts.nav_https &&
+          // Only a real class selection can populate this state. Its
+          // actual bodyless GET is captured while the tab is frozen. Compare
+          // the entire unchanged provider state; never generate a destination
+          // or grant authority from a caller-supplied field or arbitrary URL.
+          const sensitive=/(?:^_|(?:user|student|person|staff|answer|score|account|teacher|author|owner|member|operator|login)id|^uid$|^sid$|^stuid$|^stu$|^user$|^account$|^admin$|^mode$|^op$|^do$|^cmd$|^task$|ticket|session|credential|password|token|cookie|auth|secret|signature|nonce|callback|redirect|url|^enc|impersonat|switchuser|switchaccount|changepassword)/i;
+          const menuShape=bodyless && counts.nav_get && counts.nav_mark && counts.nav_origin && counts.nav_https &&
+            counts.nav_course && counts.nav_cpi && counts.nav_class && counts.nav_unique &&
             counts.template.source_shape && counts.template.scope_fixed && counts.template.from_empty &&
-            !counts.template.changed && unknown.length>0 && unknown.length<=10 && unknown.some(nativeField) &&
-            unknown.every(key=>roles.get(key)==='control' && observed.stable(key,p.get(key)) &&
-              /^(?:|[0-9]{1,20}|-1|true|false)$/.test(p.get(key)) &&
-              !/(?:^_|(?:user|student|person|staff|answer|score|account|teacher|author|owner|member|operator|login)id|^uid$|^sid$|^stuid$|^stu$|^user$|^account$|^admin$|^mode$|^op$|^do$|^cmd$|^task$|ticket|session|credential|password|token|cookie|auth|secret|signature|nonce|callback|redirect|url|^enc|impersonat|switchuser|switchaccount|changepassword)/i.test(key));
-          // Submission/commit is also used for display state. Accept a
-          // bound flag only in the native class GET; never accept a command
-          // or grant an operation because its value happens to be false.
-          const passiveState=key=>{
-            if (!classState || !nativeField(key) || !/^(?:true|false)$/.test(p.get(key))) return false;
-            const state=/submit(?:ted|ed)?|commit(?:ted)?/i.exec(key);
-            if (!state || state.index===0) return false;
-            const rest=key.slice(0,state.index)+key.slice(state.index+state[0].length);
-            const imperative=/^(?:do|to|go|post|set|send|run|try|make|apply|start|force|batch|bulk|trigger|invoke|execute|perform|replay|auto|confirm)|(?:now|all|next)$|immediate|execute|force|trigger|batch|save|send|write|publish|finalize|dispatch|confirm|mutat|score|grade/i;
-            return !action.test(rest) && !imperative.test(rest);
-          };
+            !counts.template.changed && unknown.length>0 && unknown.length<=10;
+          const boundControl=k=>roles.get(k)==='control' && observed.field(k,p.get(k))==='bound';
+          const echoed=k=>['query','forward'].includes(uses.get(k));
+          const scalar=k=>/^(?:|[0-9]{1,20}|-1|true|false)$/.test(p.get(k));
+          const classState=menuShape && unknown.some(echoed) && unknown.every(k=>boundControl(k) && scalar(k) && !sensitive.test(k));
+          // Do not infer a write from a word fragment in an unchanged flag
+          // carried by a native class switch. Imperative operations, mixed
+          // commands, identity changes and credential transport remain denied.
+          const command=/^(?:submit|commit|save|post|send|publish|edit|grade|mark|approve|revoke|delete|update|insert|modify|write|upload|autoSubmit|doSubmit|doCommit|batchSubmit|submitAll|submitNow|commitNow|submitScore|submitGrade|commitScore|commitGrade)$/i;
+          const menuState=k=>classState && echoed(k) && /^(?:true|false)$/.test(p.get(k)) &&
+            /(?:submit|commit)/i.test(k) && !command.test(k) &&
+            !/^(?:submit|commit)(?:work|answer|result|paper|task|record|assignment|homework|form|data|review|request|change|comment|batch|all|now|next|grade|score)$/i.test(k) &&
+            !action.test(k.replace(/(?:submit(?:ted|ed)?|commit(?:ted)?)/i,'')) &&
+            !/(?:^do|^post|^send|^save|^set|^apply|^auto|^execute|^force|^run|^go|^invoke|^batch|^trigger|^confirm|^dispatch|^perform|^replay|^re(?:submit|commit)|now$|all$|next$|immediate|trigger|auto|execute|force|batch|score|grade|publish|finalize|confirm|mutate)/i.test(k);
           const fromLabel=k=>roles.get(k)==='control' && observed.linked(k)===purpose(k) && uses.get(k)==='forward';
-          const nativeFilter=k=>passiveState(k) || (roles.get(k)===purpose(k) || fromLabel(k)) &&
+          const nativeFilter=k=>menuState(k) || (roles.get(k)===purpose(k) || fromLabel(k)) &&
             ['submission','marking','sorting'].includes(purpose(k));
-          const forbidden=[...p.keys()].some(k=>k!=='submitStatus' && action.test(k) && !nativeFilter(k));
-          const allSafe=(!forbidden && url.href===event.request.url && !url.hash && !event.request.url.includes('#') &&
+          const blockedKey=k=>k!=='submitStatus' && action.test(k) && !nativeFilter(k);
+          const forbidden=[...p.keys()].some(blockedKey);
+          const canonical=(url.href===event.request.url && !url.hash && !event.request.url.includes('#') &&
             !url.username && !url.password && /^[A-Za-z_][A-Za-z0-9_]{0,39}=[A-Za-z0-9_.~-]{0,96}(?:&[A-Za-z_][A-Za-z0-9_]{0,39}=[A-Za-z0-9_.~-]{0,96}){3,23}$/.test(url.search.slice(1)));
+          const allSafe=canonical && !forbidden;
+          const proof=[bodyless,counts.nav_https,counts.nav_origin,counts.nav_mark,counts.nav_get,counts.nav_unique,
+            counts.nav_course,counts.nav_cpi,counts.nav_class,counts.template.source_shape,counts.template.scope_fixed,
+            counts.template.from_empty,!counts.template.changed,unknown.length>0 && unknown.length<=10,canonical,!forbidden];
+          summary.checks=proof.map(Number).join('');
           const filterOnly=/^(?:status|workStatus|reviewStatus|answerStatus|submitStatus|correctStatus|markStatus|order|sort|sortType|page|pages|size|pageSize|pageNum|showAll|isNew|workType|listType|viewType|displayType|newMooc|hideHead|pageHeader)$/;
           const standard=[...reviewKeys,'topicid','perspectiveType'];
           const slots=[...query.keys()].map(name=>({
@@ -2140,7 +2119,8 @@ function frozenReviewNavigation(source) {
               /^(?:is|has|show|hide|can|allow|need|enable|disable|open|use)[A-Z]/.test(k)?'switch':
               /^(?:.*)(?:Type|Kind|Mode|Style|Flag|Level)$/.test(k)?'display':
               /(?:status|state|order|sort|page|filter|search|find|query|time|date|range|max|min|begin|end)/i.test(k)?'search_term':'unclassified';
-            summary.parts.push({name,shape,where,semantic,role,kind,usage,disposition,attached});
+            const steps=[boundControl(k),echoed(k),scalar(k),!sensitive.test(k),!blockedKey(k)];
+            summary.parts.push({name,shape,where,semantic,role,kind,usage,disposition,attached,checks:steps.map(Number).join('')});
             const labeled=where==='bound' && nativeFilter(k) && /^(?:|[0-9]|-1|true|false)$/.test(v);
             const typed=where==='bound' && ((role==='get' && observed.exactForm) ||
                (role==='control' && usage==='forward')) &&
@@ -2151,7 +2131,9 @@ function frozenReviewNavigation(source) {
             const definite=where==='bound' && filterOnly.test(k) &&
               /^(?:|0|[1-9]\d{0,7}|-1|true|false)$/.test(v);
             const time=cache.test(k) && /^(?:\d{10}|\d{13})$/.test(v) && Math.abs(Date.now()-Number(v.padEnd(13,'0')))<120000;
-            assigned.push(definite || time || labeled || typed || classState);
+            const allow=definite || time || labeled || typed || classState;
+            assigned.push(allow);
+            summary.parts.at(-1).checks+=Number(allow);
           }
           summary.shape=Number(allSafe);
           summary.forbidden=Number(forbidden);
