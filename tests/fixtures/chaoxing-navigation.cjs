@@ -1212,7 +1212,7 @@ async function checkResponseReplay(context) {
     let listEvent=actual,listResponse,method='GET',repeatRequest=false,redirectList=false,wrongClass=false,customRows='';
     await context.route(scriptURL,r=>r.fulfill({contentType:'application/javascript',body:
       'function observeOther(){const extra=new XMLHttpRequest();extra.open("GET","/mooc2-ans/work/getCount?courseid=121&clazzid=76543219&workId=3000333&cpi=322");extra.send()}observeOther();'+
-      'function toMarkWork(obj){var b=obj.closest("ul").querySelector("input[type=checkbox]");'+
+      'function toMarkWork(obj){if(obj.getAttribute("data")){window.open(obj.getAttribute("data"));return;}var b=obj.closest("ul").querySelector("input[type=checkbox]");'+
         'var answer=b.getAttribute("workAnswerId");if(!answer){return;}' +
         'window.open("/mooc2-ans/work/library/review-work?courseid=121&clazzid=76543219&workid=3000333&cpi=322&workAnswerId="+answer);}'+
       'function openReview(workAnswerId,studentId){window.open("/mooc2-ans/work/library/review-work?workAnswerId="+workAnswerId)}'+
@@ -1343,7 +1343,7 @@ async function checkResponseReplay(context) {
     assert.equal(columnFacts.columns.nonhidden_input,5);
     assert.equal(columnFacts.columns.passed,6);
     assert.equal(columnFacts.columns.one_checkbox,7);
-    assert.equal(columnFacts.columns.one_handler,7);
+    assert.equal(columnFacts.columns.one_handler,6);
     assert.equal(columnFacts.columns.mark_this,6);
     assert.equal(columnFacts.columns.declared,6);
     assert.equal(columnFacts.columns.status_slot,7);
@@ -1378,6 +1378,60 @@ async function checkResponseReplay(context) {
     assert.deepEqual(rejectedRow.roster.native_rows,[]);
     assert.doesNotMatch(JSON.stringify(rejectedRow),/411115[18]|无身份|workAnswerId=|https:/);
     assert.deepEqual(answerHits,['GET']);
+    // A second independent action is not an answer opener and is never
+    // copied as an event listener. The unique real control carries its own
+    // provider link, with no cpi in the link and a positive native row id.
+    const nativeDestination=boundAnswer.replace('&cpi=322&workAnswerId=4111151',
+      '&workanswerid=4111151&flag=0&from=&sort=&order=&status=0&pages=1&size=20&topicid=77');
+    let mismatchedCpi=false;
+    const answerReads=[];
+    await context.route(nativeDestination,r=>{
+      answerReads.push(r.request().method());
+      return r.fulfill({contentType:'text/html; charset=utf-8',body:
+        '<h1>循环作业</h1><span>Python 1班</span><span>测试甲</span>'+
+        '<input type="hidden" name="courseid" value="121"><input type="hidden" name="cpi" value="'+(mismatchedCpi?'989898':'322')+'">'+
+        '<input type="hidden" name="workid" value="3000333"><input type="hidden" name="clazzid" value="76543219">'+
+        '<input type="hidden" name="workAnswerId" value="4111151"><div class="questionLi">'+
+        '<h3 class="question-title">列出结果</h3><div class="student-answer"><pre>print(13)</pre></div></div>'});
+    });
+    const pairItem=(name,answer,route,action='saveGrade(this)')=>nativeItem(name,'待批阅',answer)
+      .replace('<ul class="privateCode" data-clazzid="76543219">','<ul id="912333" data-opaque="'+answer+'">')
+      .replace('value="'+answer+'" workAnswerId="'+answer+'"','value=""')
+      .replace('<a href="javascript:;"','<a data="'+route+'" href="javascript:;"')
+      .replace('</a></p>','</a><a onclick="'+action+'" href="#">退回</a></p>');
+    customRows=pairItem('测试甲',4111151,nativeDestination);
+    const dual=await navigate(filteredArgs);
+    assert.deepEqual(dual.roster.native_rows.map(r=>r.display_name),['测试甲']);
+    const gate=dual.roster.binding.native_rows.templates[0];
+    assert.equal(gate.profile.column_gates.one_handler,1);
+    assert.equal(gate.profile.column_gates.handlers,2);
+    assert.equal(gate.profile.column_gates.mark_handlers,1);
+    assert.equal(gate.structure.native_link.row_attrs.length,2);
+    assert.equal(gate.structure.native_link.row_attrs[0].answer,0);
+    assert.equal(gate.structure.native_link.row_attrs[1].answer,1);
+    assert.equal(gate.structure.native_link.cpi_omitted,1);
+    assert.equal(dual.roster.answer_probe.stage,'READ_ONLY_ANSWER',JSON.stringify(dual.roster.answer_probe));
+    assert.deepEqual(dual.answer_preview.questions.map(q=>q.response),['print(13)']);
+    assert.doesNotMatch(JSON.stringify(dual),/411115|76543219|34564222|3000333|912333|toMarkWork|saveGrade|javascript:|data-opaque|https:/);
+    mismatchedCpi=true;
+    const foreignAccount=await navigate(filteredArgs);
+    assert.equal(foreignAccount.roster.answer_probe.stage,'DESTINATION_SCOPE');
+    assert.equal(foreignAccount.roster.answer_probe.binding.cpi,0);
+    assert.equal(foreignAccount.answer_preview,undefined);
+    assert.deepEqual(answerReads,['GET','GET']);
+    mismatchedCpi=false;
+    for (const bad of [
+        pairItem('同名控件',4111151,nativeDestination,'toMarkWork(this)'),
+        pairItem('错页',4111151,nativeDestination.replace('clazzid=76543219','clazzid=76543210')),
+        pairItem('危险操作',4111151,nativeDestination.replace('flag=0','save=1')),
+        pairItem('冲突答卷',4111152,nativeDestination)]) {
+      customRows=bad;
+      const result=await navigate(filteredArgs);
+      assert.equal(result.roster.answer_probe?.read_get||0,0);
+      assert.equal(result.answer_preview,undefined);
+      assert.deepEqual(answerReads,['GET','GET']);
+    }
+    await context.unroute(nativeDestination);
     await context.unroute(boundAnswer);
     customRows='';
     await context.unroute(scriptURL);
@@ -1436,7 +1490,7 @@ async function checkResponseReplay(context) {
     await context.unroute(pagerURL);
     await teacherFrame.evaluate(()=>document.querySelector('span.banji_select_name_text').textContent='Python 2班');
     await assert.rejects(navigate(liveArgs),e=>bridge.failure(e).selection_stage==='HEADER_LABEL');
-    assert.deepEqual(directHits,Array(27).fill('GET'));
+    assert.deepEqual(directHits,Array(33).fill('GET'));
     // The official selector sends a six-field document GET and drops the
     // shell class, page, perspective and search parameters on this template.
     const compactSrc=listUrl+'&clazzid=99&status=0&v=2&size=12&search=&recycle=0';
@@ -1476,7 +1530,7 @@ async function checkResponseReplay(context) {
     const compactRoster=await navigate(compactArgs);
     assert.deepEqual(compactRoster.roster.visible_pending.map(item=>item.display_name),['sample']);
     assert.deepEqual(compactHits,['GET']);
-    assert.deepEqual(directHits,Array(28).fill('GET'));
+    assert.deepEqual(directHits,Array(34).fill('GET'));
     await teacherFrame.evaluate(()=>document.querySelector('#perspectiveType').value='53');
     assert.deepEqual((await bridge.inspect(page,context,'teacher')).frames[1].assignment_list.read_only_rows,[]);
     await context.unroute(compactScope);

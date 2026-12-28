@@ -3327,10 +3327,12 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
         // This read path never depends on the presence, type, value or
         // visibility of a scoring widget. Keep a fixed bit for each gate.
         const checkboxCount=liCells[0]?.querySelectorAll('input[type=checkbox]').length||0;
+        const isMark=el=>/^(?:return\s+)?toMarkWork\s*\(\s*this\s*\)\s*;?$/.test(el.getAttribute('onclick')?.trim()||'');
+        const targets=[...(liCells[9]?.querySelectorAll('a[onclick]')||[])].filter(isMark);
         const clickCount=liCells[9]?.querySelectorAll('[onclick]').length||0;
         const gates={
           ul:Number(row.tagName==='UL'),ten:Number(liCells.length===10),shown:Number(liCells.every(shown)),
-          last:Number(liCells[9]===li),one_checkbox:Number(checkboxCount===1),one_handler:Number(clickCount===1),
+          last:Number(liCells[9]===li),one_checkbox:Number(checkboxCount===1),one_handler:Number(targets.length===1 && targets[0]===a),
           anchor:Number(a.matches('a[onclick]')),paragraph:Number(a.closest('p')?.closest('li')===li),
           mark_this:Number(/^(?:return\s+)?toMarkWork\s*\(\s*this\s*\)\s*;?$/.test(a.getAttribute('onclick')?.trim()||'')),
           single_call:Number(code.kind==='CALL'),declared:Number(code.source===1),no_write:Number(!code.write)};
@@ -3341,7 +3343,7 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
           !node.closest('button,[onclick],[contenteditable]') && safeValue(node.innerText.trim()));
         const statusCell=liCells[5]?.innerText.trim()||'';
         const gateFacts={...gates,passed:Number(exactColumns),checkboxes:Math.min(3,checkboxCount),
-          handlers:Math.min(3,clickCount),visible_cells:Math.min(20,liCells.filter(shown).length),
+          handlers:Math.min(3,clickCount),mark_handlers:Math.min(3,targets.length),visible_cells:Math.min(20,liCells.filter(shown).length),
           name_role:Number(!!liCells[1] && named(liCells[1])),name_leaves:Math.min(3,candidates.length),
           status_slot:Number(state.test(statusCell)),nonhidden_input:Number(!!liCells[8]?.querySelector('input:not([type=hidden])')),
           data_present:Number(!!a.getAttribute('data')?.trim())};
@@ -3419,10 +3421,33 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
           link.row_equal=bind(answerKeys,sourceId);
           link.answer_equal=Number(proofs.size===1 && bind(answerKeys,[...proofs][0]));
           link.user_equal=Number(groupsFound.size===1 && bind(personKeys,[...groupsFound][0]));
+          const rowFields=[...row.attributes].filter(att=>/^[1-9]\d{0,19}$/.test(att.value)).slice(0,12);
+          const attrRole=k=>{
+            const name=k.toLowerCase().replace(/^data-/,'').replace(/[-_]/g,'');
+            return ['id','value','studentid','stuid','userid','uid','userid','answerid','workanswerid','workid','courseid',
+              'answeruserid','workuserid','clazzid','classid','cpi','workansweruserid','isanswered','score','index','user',
+              'workanswer','workanswerids','answerstatus','answer','workstatus'].includes(name)?name:'other';
+          };
+          const rowProbe=att=>({field:attrRole(att.name),data:Number(att.name.startsWith('data-')),
+            answer:bind(answerKeys,att.value),person:bind(personKeys,att.value),box:Number(box?.value===att.value),
+            non_scope:Number(![rosterWork,group,qs.get('courseid'),qs.get('cpi')].includes(att.value)),
+            extra:Number([...params].some(([k,v])=>!access.includes(k.toLowerCase()) && v===att.value))});
+          link.row_attrs=rowFields.map(rowProbe);
+          link.cpi_omitted=Number(![...params.keys()].some(k=>k.toLowerCase()==='cpi'));
+          link.answer_positive=Number(answerKeys.flatMap(k=>params.getAll(k)).length===1 &&
+            answerKeys.some(k=>/^[1-9]\d{0,19}$/.test(params.get(k)||'')));
+          link.unrecognized=[...params].filter(([k])=>!access.includes(k.toLowerCase())).slice(0,4)
+            .map(([k,v])=>({form:/^[A-Za-z]{1,20}$/.test(k)?'word':/^[A-Za-z0-9_-]{1,34}$/.test(k)?'identifier':'other',
+              length:Math.min(48,k.length),value:!v?'empty':/^0$/.test(v)?'zero':/^[1-9]\d{0,19}$/.test(v)?'positive':
+                /^[a-f0-9]{16,128}$/i.test(v)?'digest':'other',matches_row:Number(rowFields.some(att=>att.value===v))}));
+          const equivalent=rowFields.filter(att=>bind(answerKeys,att.value) &&
+            ![rosterWork,group,qs.get('courseid'),qs.get('cpi')].includes(att.value));
+          link.attr_equal=Number(equivalent.length===1 && equivalent[0].name!=='id');
           const alternate=personKeys.flatMap(k=>params.getAll(k));
           link.row_person=bind(personKeys,sourceId);
           if (exactColumns && link.same && link.path==='LIBRARY_REVIEW' && !link.action && !link.duplicates && link.course &&
-              link.cpi && link.work && link.group && (link.row_equal || link.answer_equal)) {
+              (link.cpi || link.cpi_omitted) && link.work && link.group && (link.row_equal || link.answer_equal || link.attr_equal)) {
+            if (link.attr_equal) put(proofs,equivalent[0].value);
             if (link.row_equal) put(proofs,sourceId);
             if (alternate.length===1) put(groupsFound,alternate[0]);
           }
@@ -3684,10 +3709,27 @@ async function observeNativeAnswer(cdp,tab,scope,receipt,assets,guard) {
     check.person=same(['studentId','stuId','userId','uid','userid'],row.person);
     const aliases=['workanswerid','answerid','userid','uid','stuid','studentid','courseid','clazzid','classid','cpi','workid'];
     const keys=[...q.keys()].map(k=>k.toLowerCase());
-    check.fields=keys.slice(0,22).map(k=>aliases.includes(k)?k:'other');
-    if (![check.origin,check.read_path,check.unique,check.group,check.work,check.course,check.cpi,check.answer].every(Boolean) ||
-        (row.rawTarget && !check.row_data) ||
-        keys.some(k=>!aliases.includes(k)) || (row.person && !check.person) ||
+    const nativeFields=['courseid','clazzid','workid','workanswerid',null,'from','sort','order','status','pages','size','topicid'];
+    const nativeShape=keys.length===nativeFields.length && nativeFields.every((k,i)=>k===null || keys[i]===k) &&
+      check.row_data && !q.has('cpi') && !keys.includes('cpi') && row.identity &&
+      row.sourceId && check.answer && check.group && check.work && check.course;
+    check.fields=keys.slice(0,22).map(k=>aliases.includes(k) || nativeFields.includes(k)?k:'other');
+    check.cpi_omitted=Number(!keys.includes('cpi'));
+    check.native_shape=Number(!!nativeShape);
+    if (nativeShape) {
+      // Filter fields originate in this exact row's provider control. A
+      // blank or numeric extension is not an answer identity or authority.
+      const [[extension,extra]]=[...q].slice(4,5);
+      const protectedName=/write|action|save|reset|modify|update|delete|upload|submit|score|grade|callback|return|redirect|logout|publish|token|method|url|link|password|user|student|teacher|send|dispatch|post|login|change|remove|insert|session|create|export|download|account|course|clazz|classid|work|cpi|answer|target|share|auth|dispatch|page|size/i;
+      check.extension=Number(/^[A-Za-z_][A-Za-z0-9_]{0,28}$/.test(extension) && !protectedName.test(extension) &&
+        !aliases.includes(extension.toLowerCase()) && /^(?:-?\d{1,20}|true|false)?$/i.test(extra));
+      check.parameters=Number(q.get('topicid')===p.get('topicid') && /^[1-9]\d{0,3}$/.test(q.get('pages')||'') &&
+        /^[1-9]\d{0,2}$/.test(q.get('size')||'') && Number(q.get('size'))<=200 &&
+        ['from','sort','order','status'].every(k=>/^[A-Za-z0-9_.-]{0,36}$/.test(q.get(k)) && !protectedName.test(q.get(k))));
+      if (!check.extension || !check.parameters || !check.origin || !check.read_path || !check.unique ||
+          (row.person && !check.person)) return {check};
+    } else if (![check.origin,check.read_path,check.unique,check.group,check.work,check.course,check.cpi,check.answer].every(Boolean) ||
+        (row.rawTarget && !check.row_data) || keys.some(k=>!aliases.includes(k)) || (row.person && !check.person) ||
         ![...q.values()].every(value=>/^[1-9]\d{0,19}$/.test(value))) return {check};
     check.stage='BOUND';
     return {check,target:target.href,identity:row.identity||row.sourceId||row.checkbox,person:row.person,name:row.name};
