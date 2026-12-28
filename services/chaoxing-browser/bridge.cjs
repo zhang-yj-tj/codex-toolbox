@@ -2972,7 +2972,11 @@ async function readNativeReview(page,list,args,mode,landing=null) {
     if (shellScope.getAll('clazzid').length!==1 || !/^[1-9]\d{0,19}$/.test(outer||'')) {
       throw reviewSelectionRefusal('SHELL_SCOPE');
     }
-    if (!compactSelected && (frame.getAll('clazzid').length!==1 || outer!==frame.get('clazzid'))) {
+    // The native pager can restore the all-classes frame (literal zero)
+    // while retaining the positive filter. Only the direct, selected
+    // roster link above binds that filter to the unique row and class.
+    const allClasses=selectedSource && frame.get('clazzid')==='0';
+    if (!compactSelected && (frame.getAll('clazzid').length!==1 || (!allClasses && outer!==frame.get('clazzid')))) {
       throw reviewSelectionRefusal('FRAME_SCOPE');
     }
   }

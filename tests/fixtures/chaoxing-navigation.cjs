@@ -1155,14 +1155,15 @@ async function checkResponseReplay(context) {
       '<form><div class="banji_select_box">').replace('</ul></div>','</ul></div></form>');
     const nextHTML=backHTML.replace('class="xl-active">1</li><li>2','>1</li><li class="xl-active">2')
       .replaceAll('3000333','3000339');
-    const pagerURL=filterScope.replace('pages=1','pages=2');
+    const pagedScope=filterScope.replace('clazzid=99','clazzid=0');
+    const pagerURL=pagedScope.replace('pages=1','pages=2');
     await context.unroute(filterScope);
     await context.route(pagerURL,r=>r.fulfill({contentType:'text/html; charset=utf-8',body:nextHTML+
-      '<script>document.querySelector(".pageDiv ul").addEventListener("click",()=>location.assign("'+filterScope+'"))</script>'}));
-    await context.route(filterScope,r=>r.fulfill({contentType:'text/html; charset=utf-8',body:backHTML}));
+      '<script>document.querySelector(".pageDiv ul").addEventListener("click",()=>location.assign("'+pagedScope+'"))</script>'}));
+    await context.route(pagedScope,r=>r.fulfill({contentType:'text/html; charset=utf-8',body:backHTML}));
     const classTurn=(number,snapshot)=>navigate({view:'assignment_page',page_id:filteredArgs.page_id,
       assignment_list_id:snapshot.list_id,page_number:number});
-    const beforeTurn=await returnArgs(filterScope,scopedHTML);
+    const beforeTurn=await returnArgs(pagedScope,scopedHTML);
     const pagerSecond=(await classTurn(2,beforeTurn)).frames[1].assignment_list;
     assert.equal(pagerSecond.current_page,2);
     const pagerFirst=(await classTurn(1,pagerSecond)).frames[1].assignment_list;
@@ -1173,6 +1174,17 @@ async function checkResponseReplay(context) {
     await assert.rejects(navigate({...liveArgs,assignment_title:'错误作业'}),e=>bridge.failure(e).selection_stage==='TITLE');
     const afterPager=await navigate(liveArgs);
     assert.deepEqual(afterPager.roster.visible_pending.map(item=>item.display_name),['sample']);
+    assert.equal(afterPager.roster.load_state,'BOUND_ROWS');
+    assert.ok(afterPager.dynamic_evidence.bootstrap.groups.some(g=>g.shape.verb==='POST'));
+    for (const scope of [pagedScope.replace('clazzid=0','clazzid=5555'),pagedScope+'&clazzid=0',
+        pagedScope.replace('clazzid=0','clazzid=00')]) {
+      const state=await returnArgs(scope,backHTML);
+      await assert.rejects(navigate({...liveArgs,assignment_list_id:state.list_id,
+        assignment_id:state.read_only_rows[0].assignment_id}),e=>bridge.failure(e).selection_stage==='FRAME_SCOPE');
+    }
+    const reset=await returnArgs(pagedScope,backHTML);
+    assert.equal(reset.list_id,pagerFirst.list_id);
+    await context.unroute(pagedScope);
     await context.unroute(pagerURL);
     await teacherFrame.evaluate(()=>document.querySelector('span.banji_select_name_text').textContent='Python 2班');
     await assert.rejects(navigate(liveArgs),e=>bridge.failure(e).selection_stage==='HEADER_LABEL');
