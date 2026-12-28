@@ -24,6 +24,20 @@ _session_spec.loader.exec_module(_sessions)
 ROOT = Path(__file__).resolve().parent
 
 
+def review_probe_summary(probe):
+    """Only fixed failure phases and aggregate counts cross the service boundary."""
+    phases = ("SETUP","SOURCE","GET_GATE","RESPONSE","BODY_READ","CONTINUE","RESPONSE_GATE",
+              "HTTP_STATUS","REDIRECT","HTML_POLICY","DOCUMENT","SESSION","ORIGIN","NAVIGATION",
+              "POPUP","EVALUATE","AUTH","MARKERS","SESSION_RECHECK","CLOSE")
+    if not isinstance(probe,dict) or probe.get("stage") not in phases:
+        return ""
+    fields = {"get_allowed":1,"document":1,"http_class":5,"html":1,"closed":1,
+              "scripts":64,"styles":64,"excluded":160,"security":99999,"errors":99999,"blocked":99999}
+    if any(type(probe.get(k)) is not int or not 0 <= probe[k] <= limit for k,limit in fields.items()):
+        return ""
+    return "stage=" + probe["stage"] + " " + " ".join(f"{k}={probe[k]}" for k in fields)
+
+
 def redirect_summary(shape):
     """Rebuild the public diagnostic from fixed labels, never from bridge error text."""
     if not isinstance(shape,dict):
@@ -693,6 +707,11 @@ class Browser:
                 "UNSUPPORTED_PAGE":"Browser operation failed on the current page; inspect its template and role browser"
             }
             code = result.get("code") if result.get("code") in messages else "UNSUPPORTED_PAGE"
+            if (code == "ASSIGNMENT_TARGET_MISMATCH" and request.get("role") == "teacher"
+                    and request.get("operation") == "browse" and request.get("args",{}).get("view") == "review_dynamic_readonly"):
+                detail = review_probe_summary(result.get("review_probe"))
+                if detail:
+                    raise ValueError(code + ": " + detail)
             if code == "COURSE_REDIRECT_REFUSED":
                 detail = redirect_summary(result.get("redirect_shape"))
                 if detail:

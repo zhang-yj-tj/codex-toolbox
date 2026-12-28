@@ -1077,6 +1077,12 @@ async function readNativeReview(page,list,args,mode) {
   await bound();
   const tab=await context.newPage();
   let sent=false,denied=false,received=false;
+  let stage='SETUP',blockedStage=null,failed=null;
+  const probe={get_allowed:0,document:0,http_class:0,html:0,closed:0};
+  function block(reason) {
+    denied=true;
+    blockedStage ||= reason;
+  }
   try {
     // Ignore service workers and cache. Only the exact native top-level GET
     // can leave this tab. Never replay the link or follow a redirect.
@@ -1092,13 +1098,15 @@ async function readNativeReview(page,list,args,mode) {
         else traffic.summary.script_error++;
       });
       tab.on('dialog',dialog=>dialog.dismiss().catch(()=>{}));
-      tab.on('popup',child=>{denied=true;child.close({runBeforeUnload:false}).catch(()=>{});});
+      tab.on('popup',child=>{block('POPUP');child.close({runBeforeUnload:false}).catch(()=>{});});
     }
     await tab.route('**/*',route=>{
       const r=route.request();
       if (!sent && r.method()==='GET' && r.url()===row.href && r.isNavigationRequest() &&
           r.frame()===tab.mainFrame() && !r.redirectedFrom()) {
         sent=true;
+        probe.get_allowed=1;
+        stage='RESPONSE';
         return route.fallback();
       }
       if (dynamic && received && r.method()==='GET' && !r.isNavigationRequest() &&
@@ -1108,12 +1116,16 @@ async function readNativeReview(page,list,args,mode) {
         return route.fallback();
       }
       if (dynamic) traffic.blocked(r);
-      if (r.isNavigationRequest() && r.frame()===tab.mainFrame()) denied=true;
+      if (r.isNavigationRequest() && r.frame()===tab.mainFrame()) block('NAVIGATION');
       return route.abort();
     });
     cdp.on('Fetch.requestPaused',async event=>{
       try {
       const {requestId,request,responseStatusCode,responseHeaders=[]}=event;
+      if (event.resourceType==='Document' && request.url===row.href && request.method==='GET' && Number.isInteger(responseStatusCode)) {
+        probe.document=1;
+        probe.http_class=Math.floor(responseStatusCode/100);
+      }
       const permit=!received && request.method==='GET' && request.url===row.href && responseStatusCode===200 &&
         responseHeaders.some(h=>/^content-type$/i.test(h.name) && /^text\/html(?:\s*;|$)/i.test(h.value)) &&
         !responseHeaders.some(h=>/^(?:refresh|location|content-disposition)$/i.test(h.name));
@@ -1124,11 +1136,16 @@ async function readNativeReview(page,list,args,mode) {
           /^(?:text|application)\/(?:javascript|x-javascript|ecmascript)(?:\s*;|$)/i : /^text\/css(?:\s*;|$)/i).test(h.value));
       if (permit) {
         if (dynamic) {
+          stage='BODY_READ';
           const body=await cdp.send('Fetch.getResponseBody',{requestId});
           traffic.discover(body.base64Encoded?Buffer.from(body.body,'base64').toString('utf8'):body.body);
         }
         received=true;
-      } else if (event.resourceType==='Document') denied=true;
+        probe.html=1;
+        stage='CONTINUE';
+      } else if (event.resourceType==='Document') {
+        block(probe.http_class===3 ? 'REDIRECT' : responseStatusCode===200 ? 'HTML_POLICY' : 'HTTP_STATUS');
+      }
       if (asset) traffic.summary['received_'+kind]++;
       if (dynamic && [301,302,303,307,308].includes(responseStatusCode)) traffic.summary.redirect_blocked++;
       const policy=dynamic ? "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' "+origin+
@@ -1140,18 +1157,25 @@ async function readNativeReview(page,list,args,mode) {
         {name:'Referrer-Policy',value:'no-referrer'},
         {name:'Cache-Control',value:'no-store'}]}) :
         cdp.send('Fetch.failRequest',{requestId,errorReason:'BlockedByClient'});
-      operation.catch(()=>{denied=true;});
+      operation.catch(()=>block('RESPONSE_GATE'));
       } catch {
-        denied=true;
+        block(stage==='BODY_READ' ? 'BODY_READ' : 'RESPONSE_GATE');
         await cdp.send('Fetch.failRequest',{requestId:event.requestId,errorReason:'BlockedByClient'}).catch(()=>{});
       }
     });
     await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Response'}]});
+    stage='SOURCE';
     await bound();
+    stage='GET_GATE';
     const response=await tab.goto(row.href,{waitUntil:'domcontentloaded',timeout:12000,referer:list.source.href});
-    if (!sent || !received || denied || !response || response.status()!==200 || tab.url()!==row.href ||
-        await session(context,tab)!==list.identity) throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Native read could not be confirmed');
+    stage='DOCUMENT';
+    if (!sent || !received || denied || !response || response.status()!==200 || tab.url()!==row.href) {
+      throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Native read could not be confirmed');
+    }
+    stage='SESSION';
+    if (await session(context,tab)!==list.identity) throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Native read could not be confirmed');
     if (dynamic) {
+      stage='ORIGIN';
       await tab.waitForTimeout(1400);
       if (denied || tab.url()!==row.href || await tab.evaluate(()=>window.origin)!=='null') {
         throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Isolated script origin or review target changed');
@@ -1170,6 +1194,7 @@ async function readNativeReview(page,list,args,mode) {
       outer_frame_equal:Number(!!outerClass && outerClass===frameClass),
       outer_filter_equal:Number(!!outerClass && outerClass===filterClass),
       frame_filter_equal:Number(!!frameClass && frameClass===filterClass)};
+    stage='EVALUATE';
     const facts=await tab.evaluate(({title,course,className,clazzid,outerClass,frameClass,filterClass})=>{
       const text=(document.body?.innerText||'').slice(0,80000);
       const lines=text.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
@@ -1333,10 +1358,13 @@ async function readNativeReview(page,list,args,mode) {
       return {matches,labels,structure,link,scope,auth:!!document.querySelector('input[type=password]') || /重新登录|请登录|无权访问|暂无权限|验证码/.test(text),
         table_rows:rows.length,pending_rows:rows.filter(row=>/(?:^|\s)待批(?:改|阅)?(?:\s|$)/.test(row.innerText)).length};
     },{title:row.title,course:args.course_name,className:args.class_name,clazzid:row.key[1],outerClass,frameClass,filterClass});
+    stage=facts.auth ? 'AUTH' : tab.url()!==row.href ? 'NAVIGATION' : 'MARKERS';
     if (facts.auth || denied || tab.url()!==row.href || !facts.labels.length) {
       throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','No authenticated review evidence was available');
     }
+    stage='SOURCE';
     await bound();
+    stage=tab.url()!==row.href ? 'NAVIGATION' : 'SESSION_RECHECK';
     if (denied || tab.url()!==row.href || await session(context,tab)!==list.identity) {
       throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Review scope changed while reading');
     }
@@ -1357,10 +1385,23 @@ async function readNativeReview(page,list,args,mode) {
       visible_summary:[proof.course && args.course_name,proof.title && row.title,proof.class && args.class_name,...labels].filter(Boolean).join('\n'),
       table_summary:{visible_rows:verified?table_rows:null,pending_status_rows:verified?pending_rows:null,limit:200,scope_verified:verified}};
   } catch (error) {
-    if (error instanceof BridgeError) throw error;
-    throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Isolated review read failed or was blocked');
+    failed=error instanceof BridgeError ? error :
+      new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Isolated review read failed or was blocked');
+    throw failed;
   } finally {
-    if (!tab.isClosed()) await tab.close({runBeforeUnload:false});
+    if (!tab.isClosed()) await tab.close({runBeforeUnload:false}).catch(()=>{});
+    probe.closed=Number(tab.isClosed());
+    if (dynamic && !probe.closed) {
+      failed=new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Isolated review tab closure could not be confirmed');
+    }
+    if (dynamic && failed?.code==='ASSIGNMENT_TARGET_MISMATCH') {
+      const counts=traffic.summary;
+      failed.review_probe={stage:probe.closed ? blockedStage||stage : 'CLOSE',...probe,
+        scripts:counts.received_script,styles:counts.received_stylesheet,excluded:counts.blocked_asset_template,
+        security:counts.security_error,errors:counts.script_error,
+        blocked:counts.denied_requests.reduce((n,group)=>n+group.count,counts.omitted)};
+    }
+    if (!probe.closed) throw failed || new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Isolated review tab closure could not be confirmed');
   }
 }
 async function openAssignment(page,args,mode) {
@@ -2137,6 +2178,9 @@ async function main() {
   process.exit(0);
 }
 function failure(error) {
+  if (error instanceof BridgeError && error.code==='ASSIGNMENT_TARGET_MISMATCH' && error.review_probe) {
+    return {ok:false,code:error.code,error:'Isolated review was not verified',review_probe:error.review_probe};
+  }
   if (error instanceof BridgeError && error.code==='COURSE_REDIRECT_REFUSED' && error.redirect_shape) {
     return {ok:false,code:error.code,error:'Course navigation refused',redirect_shape:error.redirect_shape};
   }

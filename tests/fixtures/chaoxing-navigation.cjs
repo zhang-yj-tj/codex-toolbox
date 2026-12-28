@@ -1092,11 +1092,34 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     assert.deepEqual(escaped,[]);
     assert.equal(context.pages().length,tabState);
     assert.doesNotMatch(JSON.stringify(isolatedProbe),/confidentialPath|courseIdentifier|secret|3000333|opaqueField|notDeclared|https:|students|controls|actions|snapshot_id/);
-    for (answer of [{status:301,headers:{location:observedRead}},{status:302,headers:{location:'https://other.invalid'}}]) {
-      await assert.rejects(navigate(dynamicArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
+    const refusals=[
+      [{status:301,headers:{location:observedRead}},'REDIRECT',3],
+      [{status:302,headers:{location:'https://other.invalid'}},'REDIRECT',3],
+      [{status:403,body:'privateAnswer'},'HTTP_STATUS',4],
+      [{contentType:'text/plain',body:'privateAnswer'},'HTML_POLICY',2],
+      [{contentType:'text/html',body:'<input type="password"><p>privateAnswer</p>'},'AUTH',2],
+      [{contentType:'text/html',body:'<p>privateAnswer</p>'},'MARKERS',2],
+    ];
+    for (const [reply,phase,statusClass] of refusals) {
+      answer=reply;
+      const before=probes.length;
+      await assert.rejects(navigate(dynamicArgs),e=>{
+        const failure=bridge.failure(e);
+        assert.equal(failure.ok,false);
+        assert.equal(failure.code,'ASSIGNMENT_TARGET_MISMATCH');
+        assert.equal(failure.review_probe.stage,phase);
+        assert.equal(failure.review_probe.closed,1);
+        assert.equal(failure.review_probe.get_allowed,1);
+        assert.equal(failure.review_probe.document,1);
+        assert.equal(failure.review_probe.http_class,statusClass);
+        assert.equal(failure.review_probe.html,Number(['AUTH','MARKERS'].includes(phase)));
+        assert.doesNotMatch(JSON.stringify(failure),/privateAnswer|opaqueField|https:|snapshot_id|students|verified":/);
+        return true;
+      });
+      assert.equal(probes.length,before+1);
       assert.equal(context.pages().length,tabState);
     }
-    assert.equal(probes.length,startProbe+3);
+    assert.equal(probes.length,startProbe+1+refusals.length);
     assert.deepEqual(captured,Array(6).fill(['GET',true]));
     assert.deepEqual(released,[]);
     assert.deepEqual(redirected,[]);

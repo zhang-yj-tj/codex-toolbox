@@ -30,6 +30,24 @@ class BackgroundTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_review_probe_is_fixed_and_dynamic_only(self):
+        probe = dict(stage="MARKERS",get_allowed=1,document=1,http_class=2,html=1,closed=1,
+                     scripts=1,styles=1,excluded=2,security=3,errors=4,blocked=5,url="private")
+        def run(data,view="review_dynamic_readonly"):
+            result = {"ok":False,"code":"ASSIGNMENT_TARGET_MISMATCH","error":"private","review_probe":data}
+            with patch.object(self.browser,"package",return_value="fixture"),patch.object(self.browser,"node",return_value="node"), \
+                 patch.object(subprocess,"run",return_value=SimpleNamespace(returncode=1,stdout=json.dumps(result))) as call:
+                with self.assertRaises(ValueError) as error:
+                    self.browser._bridge({"role":"teacher","operation":"browse","args":{"view":view}})
+                call.assert_called_once()
+            self.assertNotIn("private",str(error.exception))
+            return str(error.exception)
+        self.assertIn("stage=MARKERS get_allowed=1 document=1 http_class=2 html=1 closed=1",run(probe))
+        self.assertNotIn("stage=",run(probe,"review_readonly"))
+        for change in ({"stage":"private"},{"stage":[]},{"closed":True},{"get_allowed":2},
+                       {"http_class":6},{"errors":-1},{"blocked":"private"}):
+            self.assertNotIn("stage=",run({**probe,**change}))
+
     def test_redirect_diagnostic_rejects_raw_or_forged_protocol_data(self):
         shape = {"family":"xuexitong.com","host":"mooc2-ans","path":"/mooc2-ans/mycourse/tch",
                  "courseId":"match","cpi":"different","fields":[["enc","hex",32],["perspectiveType","empty",0]],"omitted":0}
