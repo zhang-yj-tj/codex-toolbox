@@ -988,6 +988,75 @@ async function checkResponseReplay(context) {
     // A literal zero is an unbound native selector, not an identity. Never
     // repair the URL using the outer class, a selected control or user text.
     const unboundHref=observedRead.replace('clazzid=444555','clazzid=0');
+    await teacherFrame.evaluate(()=>history.replaceState(null,'',location.href+'&clazzid=99'));
+    const filterScope=host+'/mooc2-ans/work/list?'+isolatedScope+'&clazzid=99&topicid=77&perspectiveType=51&selectClassid=76543219&pages=1';
+    const header=(name,option='')=>'<div class="banji_select_box"><a class="banji_select_name" onclick="showClass(this)" href="javascript:;">'+
+      '<span class="banji_select_name_text">'+name+'</span></a><ul hidden>'+option+'</ul></div>';
+    const drawer=async (items,initialize='')=>{
+      await showNative(unboundHref);
+      await teacherFrame.evaluate(({markup,init})=>{
+        document.body.insertAdjacentHTML('afterbegin',markup);
+        window.showClass=el=>{el.nextElementSibling.hidden=false;};
+        window.chooseClass=node=>location.assign(node.dataset.url);
+        if (init==='post') window.chooseClass=()=>fetch('/mooc2-ans/work/save',{method:'POST'}).catch(()=>{});
+      },{markup:header('全部班级',items),init:initialize});
+      const active=(await bridge.inspect(page,context,'teacher')).frames[1].assignment_list;
+      return {...selectRead,view:'assignment_class_filter',assignment_list_id:active.list_id,assignment_id:active.read_only_rows[0].assignment_id};
+    };
+    const optionHTML=(name=classLabel)=>'<li data-clazzid="76543219" data-url="'+filterScope+'" onclick="chooseClass(this)">'+name+'</li>';
+    await assert.rejects(navigate({...await drawer(optionHTML()),class_name:'Python 11班'}),e=>e.code==='ASSIGNMENT_SELECTION_REQUIRED');
+    await assert.rejects(bridge.browse(page,'student',await drawer(optionHTML()),'background'),e=>e.code==='ASSIGNMENT_SELECTION_REQUIRED');
+    const ambiguousMenu=await navigate(await drawer(optionHTML()+optionHTML()));
+    assert.equal(ambiguousMenu.class_filter.menu.reason,'DUPLICATE');
+    assert.equal(ambiguousMenu.class_filter.activated,false);
+    assert.doesNotMatch(JSON.stringify(ambiguousMenu),/76543219|chooseClass|https:|opaqueField/);
+    const refusedMenu=await navigate(await drawer(optionHTML().replace('chooseClass','deleteClass')));
+    assert.equal(refusedMenu.class_filter.activated,false);
+    const refusedFilter=await navigate(await drawer(optionHTML(),'post'));
+    assert.equal(refusedFilter.class_filter.list_get,0);
+    assert.ok(refusedFilter.class_filter.denied>0);
+    const wrongFilter=await navigate(await drawer(optionHTML().replace('data-clazzid="76543219"','data-clazzid="76543218"')));
+    assert.equal(wrongFilter.class_filter.list_get,0);
+    assert.ok(wrongFilter.class_filter.denied>0);
+    assert.equal(teacherFrame.url(),listUrl+'&clazzid=99');
+    const scopedHTML=header(classLabel)+'<input type="hidden" name="topicid" value="77">'+
+      '<input type="hidden" id="perspectiveType" value="51"><ul>'+nativeRow(80,observedRead.replace('clazzid=444555','clazzid=76543219'),classLabel)+'</ul>'+
+      '<div class="pageDiv"><ul><li class="xl-active">1</li><li>2</li></ul></div>';
+    const filterHits=[];
+    await context.route(filterScope,r=>{filterHits.push(r.request().method());return r.fulfill({contentType:'text/html; charset=utf-8',body:scopedHTML});});
+    const activated=await navigate(await drawer(optionHTML()));
+    assert.equal(activated.class_filter.status,'SELECTED',JSON.stringify(activated.class_filter));
+    assert.equal(activated.class_filter.class_bound,1);
+    assert.equal(activated.class_filter.matched_work,1);
+    assert.equal(activated.class_filter.certified,true);
+    assert.equal(activated.frames[1].assignment_list.read_only_rows[0].class_id_bound,true);
+    assert.deepEqual(filterHits,['GET']);
+    assert.equal(page.url(),shellUrl);
+    const directURL=observedRead.replace('clazzid=444555','clazzid=76543219');
+    const directHits=[];
+    await context.route(directURL,r=>{
+      directHits.push(r.request().method());
+      return r.fulfill({contentType:'text/html; charset=utf-8',body:
+        '<h1>循环作业</h1><a href="#">Python 1班</a><p>待批阅</p>'+
+        '<input type="hidden" name="clazzid" value="76543219"><input type="hidden" name="workId" value="3000333">'+
+        '<table><thead><tr><th>学生姓名</th><th>班级</th><th>状态</th><th>操作</th></tr></thead><tbody>'+
+        '<tr><td>sample</td><td>Python 1班</td><td>待批阅</td><td><a href="/mooc2-ans/work/library/review-work?courseid=121&amp;cpi=322&amp;workId=3000333&amp;clazzid=76543219&amp;answerId=222222">批阅</a></td></tr>'+
+        '</tbody></table><script>fetch("/mooc2-ans/work/save",{method:"POST"}).catch(()=>{})</script>'});
+    });
+    const filteredSummary=activated.frames[1].assignment_list;
+    const filteredArgs={...selectRead,view:'review_roster_readonly',assignment_list_id:filteredSummary.list_id,
+      assignment_id:filteredSummary.read_only_rows[0].assignment_id};
+    const scopedRoster=await navigate(filteredArgs);
+    assert.deepEqual(scopedRoster.roster.visible_pending.map(row=>row.display_name),['sample']);
+    assert.deepEqual(directHits,['GET']);
+    assert.equal(scopedRoster.review_read_only,true);
+    assert.equal(scopedRoster.verified,false);
+    await teacherFrame.evaluate(()=>document.querySelector('span.banji_select_name_text').textContent='Python 2班');
+    await assert.rejects(navigate(filteredArgs),e=>e.code==='ASSIGNMENT_SELECTION_REQUIRED');
+    assert.deepEqual(directHits,['GET']);
+    await context.unroute(directURL);
+    await context.unroute(filterScope);
+    await teacherFrame.goto(listUrl);
     const unboundList=await showNative(unboundHref);
     assert.equal(unboundList.diagnostics.native_selection.unbound_class,1);
     assert.deepEqual(unboundList.rows,[]);
