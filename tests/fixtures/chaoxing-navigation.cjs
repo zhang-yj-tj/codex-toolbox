@@ -1745,6 +1745,7 @@ async function checkResponseReplay(context) {
     assert.equal(bridge.providerReceipt({status:1},false,true).accepted,false);
     assert.equal(bridge.providerReceipt({status:false},true,true).accepted,false);
     assert.equal(bridge.providerReceipt({status:true},true,true).accepted,true);
+    let injectDuplicate=false;
     const activeCalls=[], sideEffects=[];
     await context.route('**/fixture/review-write',r=>{sideEffects.push('write');return r.abort();});
     await context.route('**/danger',r=>{sideEffects.push('unexpected');return r.abort();});
@@ -1757,7 +1758,8 @@ async function checkResponseReplay(context) {
         '<form id="form1" action="/fixture/review-write"><input type="hidden" id="fullScore" value="20">'+
         '<input type="hidden" id="passingStandard" value="12"><input id="tmpscore" type="text" value="12">'+
         '<div class="mark_item"><div class="mark_name">程序题</div><div class="mark_answer"><div class="student-answer">safe answer'+
-        '<script>fetch("/danger",{method:"POST"})</script><img src="/work/delete" onerror="document.body.innerHTML=123"></div></div>'+
+        (injectDuplicate?'<img src="/copied" onerror="markAction(1)">':'')+
+        '<script>fetch("/danger",{method:"POST"})</script><img src="/work/delete"  onerror="document.body.innerHTML=123"></div></div>'+
         '<div class="mark_answer_score"><label>题目评分<input id="testScore" name="score" type="text" class="questionScore" onblur="markScoreItem(this,8);" max="8" value="0"></label></div></div>'+
         '<iframe src="/no-frame"></iframe><a onclick="markAction(1)">提交</a></form>'});
     });
@@ -1782,7 +1784,12 @@ async function checkResponseReplay(context) {
     assert.equal(submission.prepared,false);
     assert.equal(submission.submitted,false);
     assert.equal(await officialTab.evaluate(()=>typeof window.markAction),'function');
-    assert.equal(await bridge.assertNativeReview(officialTab,context,submission.source_binding),true);
+    // Engine.encode serializes snapshots with sort_keys=True before prepare.
+    const originalReceipt=submission.source_binding;
+    const sortedReceipt=JSON.parse(JSON.stringify(originalReceipt,(_,x)=>x && x.constructor===Object ?
+      Object.fromEntries(Object.entries(x).sort(([a],[b])=>a.localeCompare(b))) : x));
+    assert.notDeepEqual(Object.keys(originalReceipt.source_context),Object.keys(sortedReceipt.source_context));
+    assert.equal(await bridge.assertNativeReview(officialTab,context,sortedReceipt),true);
     assert.equal((await bridge.inspect(officialTab,context,'teacher')).native_receipt_required,true);
     assert.deepEqual(activeCalls,['GET','GET']);
     await assert.rejects(bridge.assertNativeReview(officialTab,context,{...submission.source_binding,account:'wrong'}));
@@ -1792,18 +1799,25 @@ async function checkResponseReplay(context) {
     const reading=await bridge.inspect(officialTab,context,'teacher');
     const gradeAction=reading.frames[0].actions.find(a=>a.native?.mode===1);
     const pointField=reading.frames[0].controls.find(c=>c.binding.id==='testScore');
-    const sample={kind:'grade',native_scope:submission.source_binding,native_submit_acknowledged:true,
+    const receiptPlan={kind:'grade',native_scope:submission.source_binding,native_submit_acknowledged:true,
       context:submission.source_binding.source_context,session:reading.session,action:gradeAction,url:reading.url,
       review_policy:{final_score:'12'},expected:[{control_id:pointField.key,binding:pointField.binding,purpose:'score',after:'0'}]};
-    const checked=await bridge.verify(officialTab,context,'teacher',sample);
+    const checked=await bridge.verify(officialTab,context,'teacher',receiptPlan);
     assert.equal(checked.verified,true,JSON.stringify(checked));
-    const saved=await bridge.verify(officialTab,context,'teacher',{...sample,native_submit_acknowledged:false});
+    const saved=await bridge.verify(officialTab,context,'teacher',{...receiptPlan,native_submit_acknowledged:false});
     assert.equal(saved.verified,false);
     assert.deepEqual(sideEffects,[]);
     assert.equal((await officialTab.locator('form').count()),1);
     await officialTab.evaluate(()=>document.querySelector('.student-answer').textContent='changed');
     await assert.rejects(bridge.assertNativeReview(officialTab,context,submission.source_binding));
     await officialTab.close();
+    injectDuplicate=true;
+    const tainted=await navigate({...openingArgs,view:'review_native_grade'});
+    assert.equal(tainted.control_probe.phase,'PROVIDER_CALLBACKS');
+    assert.equal(tainted.control_probe.closed,1);
+    assert.equal(tainted.submitted,false);
+    assert.equal(tainted.page_id,undefined);
+    assert.deepEqual(sideEffects,[]);
     await context.unroute('**/fixture/review-write');
     await context.unroute('**/danger');
     await context.unroute(officialJS);
@@ -1866,7 +1880,7 @@ async function checkResponseReplay(context) {
     await context.unroute(pagerURL);
     await teacherFrame.evaluate(()=>document.querySelector('span.banji_select_name_text').textContent='Python 2班');
     await assert.rejects(navigate(liveArgs),e=>bridge.failure(e).selection_stage==='HEADER_LABEL');
-    assert.deepEqual(directHits,Array(65).fill('GET'));
+    assert.deepEqual(directHits,Array(66).fill('GET'));
     // The official selector sends a six-field document GET and drops the
     // shell class, page, perspective and search parameters on this template.
     const compactSrc=listUrl+'&clazzid=99&status=0&v=2&size=12&search=&recycle=0';
@@ -1906,7 +1920,7 @@ async function checkResponseReplay(context) {
     const compactRoster=await navigate(compactArgs);
     assert.deepEqual(compactRoster.roster.visible_pending.map(item=>item.display_name),['sample']);
     assert.deepEqual(compactHits,['GET']);
-    assert.deepEqual(directHits,Array(66).fill('GET'));
+    assert.deepEqual(directHits,Array(67).fill('GET'));
     await teacherFrame.evaluate(()=>document.querySelector('#perspectiveType').value='53');
     assert.deepEqual((await bridge.inspect(page,context,'teacher')).frames[1].assignment_list.read_only_rows,[]);
     await context.unroute(compactScope);

@@ -4276,7 +4276,10 @@ async function assertNativeReview(page,context,proof) {
   if (source===page || await session(context,source)!==proof.account)throw deny();
   const current=await openAssignment(source,proof.selection,'background',true);
   if (current?.native_evidence!==proof.native_evidence || current.answer_scope!==proof.answer_scope || current.account!==proof.account ||
-      current.destination!==proof.destination || hash(current.source_context)!==hash(proof.source_context) ||
+      current.destination!==proof.destination || !proof.source_context || Object.keys(proof.source_context).length!==3 ||
+      // SQLite snapshots sort object keys. Bind the exact three native
+      // values rather than their process-specific JSON insertion order.
+      ['course','assignment','student'].some(k=>!current.source_context[k] || current.source_context[k]!==proof.source_context[k]) ||
       await nativeReviewStamp(page)!==proof.document || await session(context,page)!==proof.account)throw deny();
   return true;
 }
