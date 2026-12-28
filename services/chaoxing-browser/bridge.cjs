@@ -2689,15 +2689,19 @@ function rosterRequests(href,traffic) {
     // when it is declared by an executing provider asset, never a path input.
     const leaf=url.pathname.split('/').pop();
     const scriptsOnStack=frames.filter(f=>scripts.has(f.url)).map(f=>scripts.get(f.url));
+    // The list XHR uses lower-case workid. The native row URL itself
+    // names the assignment id. Bind either observed case exactly once.
+    const workKeys=['workid','workId'].filter(k=>p.has(k));
+    const workKey=workKeys.length===1 && p.getAll(workKeys[0]).length===1 ? workKeys[0] : null;
     const leafMatch=event.type==='XHR' && req.method==='GET' && !event.redirectResponse && !req.hasPostData && !req.postData &&
       url.origin===doc.origin && !url.username && !url.password && !url.hash && url.pathname==='/mooc2-ans/work/'+leaf &&
       /^(?:[A-Za-z]{8}|[A-Za-z]{2,6}[-_][A-Za-z]{2,6})$/.test(leaf) && leaf.length<=9 &&
       scriptsOnStack.some(js=>js.includes('/work/'+leaf) || js.includes('"'+leaf+'"') || js.includes("'"+leaf+"'")) &&
       ['courseid','cpi','clazzid'].every(k=>p.getAll(k).length===1 && p.get(k)===scope.get(k)) &&
-      p.getAll('workId').length===1 && p.get('workId')===scope.get('id');
+      workKey && p.get(workKey)===scope.get('id');
     if (leafMatch && p.size===4) result.related_handler=leaf;
     if (leafMatch && p.size===16 && p.has('pages') && p.has('size')) result.list_handler=leaf;
-    const exact=['courseid','clazzid','workId','submit','status',null,'cpi','evaluation','sort','order',null,'search',null,'topicid','pages','size'];
+    const exact=['courseid','clazzid',workKey || 'workId','submit','status',null,'cpi','evaluation','sort','order',null,'search',null,'topicid','pages','size'];
     const keys=[...p.keys()];
     // Only the top-level platform script's initial list load is eligible.
     // In particular the unrelated four-key bootstrap call has no read grant.
@@ -2707,6 +2711,7 @@ function rosterRequests(href,traffic) {
     result.attempts=Math.min(9,result.attempts+1);
     approved=null;
     if (result.attempts!==1) {result.gate='AMBIGUOUS';return;}
+    result.work_field=workKey==='workid'?'LOWER':workKey==='workId'?'CAMEL':'INVALID';
     const tail=url.pathname.split('/').pop();
     // Match only a provider-declared list operation. No route is built
     // from this vocabulary. Unknown endpoints cannot leave the browser.
@@ -2728,21 +2733,24 @@ function rosterRequests(href,traffic) {
       result.gate='ROUTE';return;
     }
     result.shape_errors=exact.flatMap((name,i)=>name!==null && keys[i]!==name ? [i+1] : []);
-    if (keys.length!==exact.length || keys.some((k,i)=>exact[i]!==null && k!==exact[i]) ||
+    if (!workKey || keys.length!==exact.length || keys.some((k,i)=>exact[i]!==null && k!==exact[i]) ||
         keys.length!==new Set(keys.map(k=>k.toLowerCase())).size ||
         !/^[A-Za-z_][A-Za-z0-9_]*=[^&]*(&[A-Za-z_][A-Za-z0-9_]*=[^&]*){15}$/.test(url.search.slice(1))) {
       result.gate='SHAPE';return;
     }
     if (!['courseid','cpi','clazzid'].every(k=>scope.getAll(k).length===1 && p.get(k)===scope.get(k)) ||
-        scope.getAll('id').length!==1 || p.get('workId')!==scope.get('id') ||
+        scope.getAll('id').length!==1 || p.get(workKey)!==scope.get('id') ||
         p.get('topicid')!==scope.get('topicid') || !/^[1-9]\d{0,19}$/.test(p.get('clazzid'))) {
       result.gate='BINDING';return;
     }
     const policy=/save|delete|modify|remove|submit|publish|update|score|grade|reset|send|dispatch|logout|create|upload|return|insert|token|session|password|callback|redirect|url|action|method|login|userid|studentid|teacherid|operator|commit|edit|write|publish|download/i;
-    if ([5,10,12].some(i=>!(/^[A-Za-z_][A-Za-z0-9_]{0,35}$/.test(keys[i])) || policy.test(keys[i]) ||
-        !source.some(js=>js.includes(keys[i])) || !/^(?:-?\d{1,20}|true|false|all)?$/i.test(p.get(keys[i])))) {
-      result.gate='EXTENSION';return;
-    }
+    result.extensions=[5,10,12].map(i=>{
+      const k=keys[i],v=p.get(k);
+      if (!/^[A-Za-z_][A-Za-z0-9_]{0,35}$/.test(k) || policy.test(k)) return 'POLICY';
+      if (!source.some(js=>js.includes(k))) return 'UNDECLARED';
+      return /^(?:-?\d{1,20}|true|false|all)?$/i.test(v)?'FILTER':'UNSUPPORTED';
+    });
+    if (result.extensions.some(x=>x!=='FILTER')) {result.gate='EXTENSION';return;}
     const numeric=/^(?:-?\d{1,4}|true|false|all)?$/i;
     result.filter_flags={first:Number(p.get('pages')==='1'),size:Number(/^[1-9]\d{0,2}$/.test(p.get('size')) && Number(p.get('size'))<=200),
       search:Number(p.get('search')===''),submit:Number(numeric.test(p.get('submit'))),status:Number(numeric.test(p.get('status'))),
@@ -2750,6 +2758,8 @@ function rosterRequests(href,traffic) {
     if (!Object.values(result.filter_flags).every(Boolean)) {
       result.gate='FILTER';return;
     }
+    result.first_page=1;
+    result.page_limit=Number(p.get('size'));
     result.gate='CAPTURED';
     approved=req.url;
   }
@@ -3103,14 +3113,53 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
         actions.bound_links++;
         roster.push({name:student,href:dest.href});
       }
+      // Describe only the native pager and action forms. A numeric button
+      // provides no authority to assemble another XHR or to run a handler.
+      const numbers=new Set(),active=new Set();
+      const pagers=[...root.querySelectorAll('div.pageDiv,.pagination,[role=navigation][aria-label*=页]')].filter(shown).slice(0,8);
+      const pagination={containers:pagers.length,current:null,visible_pages:[],next:false,handlers:0,links:0};
+      for (const pager of pagers) for (const el of [...pager.querySelectorAll('li,a,button,[role=button]')].slice(0,200)) {
+        if (!shown(el) || el.matches('[disabled],[aria-disabled=true],.xl-disabled,.disabled')) continue;
+        const value=el.innerText.trim();
+        if (/^[1-9]\d{0,3}$/.test(value)) {
+          numbers.add(Number(value));
+          if (el.matches('.xl-active,.active,[aria-current=page]')) active.add(Number(value));
+        }
+        if (el.matches('.xl-nextPage,[rel=next]') || value==='下一页') pagination.next=true;
+        if (el.matches('[onclick]')) pagination.handlers++;
+        if (el.matches('a[href]') && !/^(?:#|javascript:|$)/i.test(el.getAttribute('href').trim())) pagination.links++;
+      }
+      if (pagers.length===1) {
+        pagination.current=active.size===1?[...active][0]:null;
+        pagination.visible_pages=[...numbers].sort((a,b)=>a-b).slice(0,20);
+      }
+      if (fragment && pagination.current!==null && pagination.current!==1) return {failure:'ROSTER_BINDING',evidence};
+      const entry={declared:0,href:0,delegated:0,placeholder:0,library:0,other:0,answer:0,class:0,course:0,work:0,cpi:0};
+      for (const a of controls) {
+        entry.declared++;
+        if (a.closest('[onclick]')) entry.delegated++;
+        const raw=a.getAttribute('href')?.trim();
+        if (!raw || /^(?:#|javascript:)/i.test(raw)) {entry.placeholder++;continue;}
+        if (!URL.canParse(raw,expected)) continue;
+        const dest=new URL(raw,expected),q=dest.searchParams;
+        if (dest.origin!==url.origin || dest.username || dest.password || dest.hash) continue;
+        entry.href++;
+        if (dest.pathname==='/mooc2-ans/work/library/review-work') entry.library++;
+        else entry.other++;
+        for (const [field,keys,scope] of [['class',['clazzid','clazzId','classId'],group],['course',['courseid','courseId'],qs.get('courseid')],
+            ['cpi',['cpi'],qs.get('cpi')],['work',['workId','workid'],rosterWork],['answer',['answerId','answerid','workAnswerId'],null]]) {
+          const values=keys.flatMap(k=>q.getAll(k));
+          if (values.length===1 && (scope===null?/^[1-9]\d{0,19}$/.test(values[0]):values[0]===scope)) entry[field]++;
+        }
+      }
       if (new Set(roster.map(row=>row.href)).size!==roster.length) return {failure:'ROSTER_DUPLICATE',evidence};
-      return {roster,table_seen:Number(tables.length>0),structure,evidence};
+      return {roster,table_seen:Number(tables.length>0),structure,evidence,pagination,entry};
     })
   });
   if (exceptionDetails || !result?.value) throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Native roster evaluation failed');
   if (result.value.failure) return {failure:result.value.failure,evidence:result.value.evidence};
   return {review_read_only:true,verified:false,session_confirmed:true,tab_closed:true,
-    roster:{scope_confirmed:true,binding:result.value.evidence,table_seen:result.value.table_seen,structure:result.value.structure,visible_pending:result.value.roster.map((row,index)=>({
+    roster:{scope_confirmed:true,binding:result.value.evidence,pagination:result.value.pagination,entry:result.value.entry,table_seen:result.value.table_seen,structure:result.value.structure,visible_pending:result.value.roster.map((row,index)=>({
       position:index+1,display_name:row.name,read_only_row:hash([sourceKey,doc,row.href,row.name])})),limit:200}};
 }
 
