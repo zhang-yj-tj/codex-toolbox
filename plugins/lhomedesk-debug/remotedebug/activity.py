@@ -12,13 +12,15 @@ from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from time import monotonic
 
 from . import VERSION
 
 
-MAX_FILE_BYTES = 256 * 1024 * 1024
 MAX_LINE_BYTES = 16 * 1024 * 1024
 MAX_EVENTS_PER_POLL = 100_000
+SCAN_BATCH_BYTES = 4 * 1024 * 1024
+MAX_SCAN_SECONDS = 5
 
 
 class ActivityError(RuntimeError):
@@ -153,6 +155,7 @@ class ActivityReader:
         self._offset = 0
         self._previous_size = 0
         self._previous_mtime = 0
+        self._failed = False
 
     def _lookup_path(self) -> Path:
         _ordinary_path(self.home, directory=True)
@@ -186,8 +189,8 @@ class ActivityReader:
             return candidate
         raise ActivityError("The registered rollout is outside Codex session storage.")
 
-    def _header(self, stream) -> tuple[tuple, int, bool]:
-        line = stream.readline(MAX_LINE_BYTES + 1)
+    def _header(self, stream, opening_size) -> tuple[tuple, int, bool]:
+        line = stream.readline(min(MAX_LINE_BYTES + 1, opening_size))
         if not line.endswith(b"\n") or len(line) > MAX_LINE_BYTES:
             raise ActivityError("Activity storage has an incomplete header.")
         record = _record(line)
@@ -249,14 +252,19 @@ class ActivityReader:
 
     def poll(self) -> list[ActivityEvent]:
         """Return newly appended, qualifying message timestamps in file order."""
+        if self._failed:
+            raise ActivityError("The activity reader can no longer verify this chat.")
         try:
             return self._poll()
         except ActivityError:
+            self._failed = True
             raise
         except (OSError, ValueError, TypeError, sqlite3.Error):
+            self._failed = True
             raise ActivityError("The local activity source is unavailable.") from None
 
     def _poll(self) -> list[ActivityEvent]:
+        deadline = monotonic() + MAX_SCAN_SECONDS
         path = self._lookup_path()
         if self._path is not None and path != self._path:
             raise ActivityError("The activity rollout moved.")
@@ -266,15 +274,13 @@ class ActivityReader:
             identity = (info.st_dev, info.st_ino)
             if identity != (before.st_dev, before.st_ino):
                 raise ActivityError("The activity rollout changed while opening.")
-            if info.st_size > MAX_FILE_BYTES:
-                raise ActivityError("The activity rollout exceeds the supported size.")
             if self._file_identity is not None and self._file_identity != identity:
                 raise ActivityError("The activity rollout was replaced.")
             if info.st_size < self._previous_size or (
                 self._previous_size == info.st_size and self._previous_mtime != info.st_mtime_ns
             ):
                 raise ActivityError("The activity rollout was modified outside its append stream.")
-            header, header_end, modern = self._header(stream)
+            header, header_end, modern = self._header(stream, info.st_size)
             if self._header_identity is not None and (header != self._header_identity or header_end > self._offset):
                 raise ActivityError("The activity rollout header changed.")
             if self._path is None:
@@ -286,8 +292,15 @@ class ActivityReader:
 
             stream.seek(self._offset)
             events = []
-            while stream.tell() < info.st_size:
-                start = stream.tell()
+            # Budget the scan rather than the file's lifetime size. Keep reading
+            # from the verified offset and deliver events only after a complete
+            # scan of the complete records in the opening snapshot.
+            batch_end = self._offset
+            while self._offset < info.st_size:
+                start = self._offset
+                if start >= batch_end:
+                    self._check_deadline(deadline)
+                    batch_end = start + SCAN_BATCH_BYTES
                 # Limit reads to the opening size so concurrent appends cannot
                 # turn a polling operation into an unbounded scan.
                 line = stream.readline(min(MAX_LINE_BYTES + 1, info.st_size - start))
@@ -306,8 +319,17 @@ class ActivityReader:
                         raise ActivityError("The activity rollout has too many unread message events.")
                     events.append(ActivityEvent(timestamp, start, revoked(record)))
                 self._offset = stream.tell()
+            after = os.fstat(stream.fileno())
+            if after.st_size < info.st_size:
+                raise ActivityError("The activity rollout was truncated while being read.")
+            if after.st_size == info.st_size and after.st_mtime_ns != info.st_mtime_ns:
+                raise ActivityError("The activity rollout was modified while being read.")
+            self._check_deadline(deadline)
             self._previous_size = info.st_size
             self._previous_mtime = info.st_mtime_ns
-            if os.fstat(stream.fileno()).st_size < info.st_size:
-                raise ActivityError("The activity rollout was truncated while being read.")
             return events
+
+    @staticmethod
+    def _check_deadline(deadline):
+        if monotonic() >= deadline:
+            raise ActivityError("The activity rollout could not be verified within the scan budget.")

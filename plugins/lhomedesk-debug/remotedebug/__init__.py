@@ -1,4 +1,4 @@
 """LHomeDesk remote debugging integration."""
 
-VERSION = '0.1.15'
+VERSION = '0.1.16'
 __version__ = VERSION

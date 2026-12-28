@@ -1,4 +1,10 @@
 {
+  "candidate_0_1_16": {
+    "version": "0.1.16",
+    "scope": "Stream complete large current-chat activity snapshots within a bounded scan budget; preserve authorization, revocation and expiry checks.",
+    "current_chat_candidate_read_only_check": "verified",
+    "actual_remote_device_tested": false
+  },
   "candidate_0_1_15": {
     "version": "0.1.15",
     "scope": "Affirmative punctuation, direct-object device binding, negative conditions and mode separation in synthetic chat fixtures.",

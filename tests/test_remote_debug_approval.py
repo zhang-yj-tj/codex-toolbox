@@ -10,6 +10,7 @@ import unittest
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/lhomedesk-debug"))
@@ -296,6 +297,60 @@ class RemoteDebugApprovalTests(unittest.TestCase):
         self.assertEqual(len(events), 1)
         self.assertNotIn("private partial body", repr(events) + repr(reader.__dict__))
         self.assertEqual(reader.poll(), [])
+
+    def test_scan_timeout_does_not_return_partial_activity_or_resume_after_it(self):
+        reader = ActivityReader(self.home, "chat-a")
+        self.rollout.user()
+        with patch("remotedebug.activity.SCAN_BATCH_BYTES", 1), patch(
+            "remotedebug.activity.monotonic", side_effect=[0, 0, 10]
+        ), self.assertRaisesRegex(ActivityError, "scan budget"):
+            reader.poll()
+        with self.assertRaisesRegex(ActivityError, "can no longer verify"):
+            reader.poll()
+        self.assertEqual(len(ActivityReader(self.home, "chat-a").poll()), 2)
+
+    def test_scan_excludes_concurrent_append_until_next_snapshot(self):
+        reader = ActivityReader(self.home, "chat-a")
+        original = reader._message
+
+        def append_during_read(record):
+            self.rollout.user()
+            return original(record)
+
+        with patch.object(reader, "_message", side_effect=append_during_read):
+            self.assertEqual(len(reader.poll()), 1)
+        self.assertEqual(len(reader.poll()), 1)
+        self.assertEqual(reader.poll(), [])
+
+    def test_truncation_during_scan_denies_activity(self):
+        reader = ActivityReader(self.home, "chat-a")
+        original = reader._message
+
+        def truncate_during_read(record):
+            with self.rollout.path.open("r+b") as stream:
+                stream.truncate(0)
+            return original(record)
+
+        with patch.object(reader, "_message", side_effect=truncate_during_read):
+            with self.assertRaisesRegex(ActivityError, "truncated"):
+                reader.poll()
+
+    def test_oversized_and_malformed_tool_records_fail_closed(self):
+        for mode in ("oversized", "malformed"):
+            with self.subTest(mode=mode):
+                rollout = Rollout(self.home, mode, self.clock)
+                rollout.user()
+                if mode == "oversized":
+                    rollout.append("response_item", {"type": "function_call_output", "output": "x" * 1024})
+                    reason = "record exceeds"
+                else:
+                    with rollout.path.open("ab") as stream:
+                        stream.write(b'{"type":"response_item",invalid}\n')
+                    reason = "unreadable record"
+                rollout.user()
+                with patch("remotedebug.activity.MAX_LINE_BYTES", 1024):
+                    with self.assertRaisesRegex(ActivityError, reason):
+                        ActivityReader(self.home, mode).poll()
 
     def test_legacy_messages_only_in_exact_rollout(self):
         legacy = Rollout(self.home, "legacy-chat", self.clock, modern=False)
