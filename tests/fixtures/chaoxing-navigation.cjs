@@ -1743,14 +1743,14 @@ async function checkResponseReplay(context) {
     const activeCalls=[];
     await context.route(nativeDestination,r=>{
       activeCalls.push(r.request().method());
-      return r.fulfill({contentType:'text/html; charset=utf-8',body:
+      return r.fulfill({headers:{'Content-Security-Policy':"object-src 'none'","Content-Type":"text/html; charset=utf-8"},body:
         '<input type="hidden" name="courseid" value="121"><input type="hidden" name="clazzid" value="76543219">'+
         '<form id="form1" action="/fixture/review-write"><input type="hidden" id="fullScore" value="20">'+
         '<input type="hidden" id="passingStandard" value="12"><input id="tmpscore" type="text" value="12">'+
         '<div class="mark_item"><div class="mark_name">程序题</div><div class="mark_answer"><div class="student-answer">safe answer'+
         '<script>fetch("/danger",{method:"POST"})</script><img src="/work/delete" onerror="document.body.innerHTML=123"></div></div>'+
         '<div class="mark_answer_score"><label>题目评分<input id="testScore" name="score" type="text" class="questionScore" max="8" value="0"></label></div></div>'+
-        '<a onclick="markAction(1)">提交</a></form>'});
+        '<iframe src="/no-frame"></iframe><a onclick="markAction(1)">提交</a></form>'});
     });
     customRows=pairItem('测试甲',4111151,nativeDestination);
     const openingArgs={...filteredArgs,view:'review_native_answer',read_only_row:dual.roster.selected_row};

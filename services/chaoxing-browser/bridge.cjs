@@ -4289,6 +4289,14 @@ async function openNativeAnswer(context,bound,identity,args,guard) {
     // submit-capable page. Safety travels with the document after disconnect.
     const makeRules=()=>"sandbox allow-same-origin; default-src 'none'; base-uri 'none'; object-src 'none'; frame-src 'none'; "+
       "script-src 'none'; style-src 'self' 'unsafe-inline'; connect-src 'none'; form-action 'none'; frame-ancestors 'none'";
+    // Read Chromium's effective document headers. Playwright also receives
+    // ExtraInfo for the unmodified server reply, whose CSP can differ.
+    let browserPolicy=false;
+    cdp.on('Network.responseReceived',({type,response})=>{
+      if(type!=='Document' || response.url!==target || response.status!==200 || !approvedDoc)return;
+      browserPolicy=Object.entries(response.headers).some(([key,value])=>
+        key.toLowerCase()==='content-security-policy' && value.split(/[,\r\n]+/).some(p=>p.trim()===makeRules()));
+    });
     cdp.on('Fetch.requestPaused',async event=>{
       const {requestId,responseHeaders:headers=[],responseStatusCode:code}=event;
       const deny=async()=>{
@@ -4346,10 +4354,15 @@ async function openNativeAnswer(context,bound,identity,args,guard) {
     await tab.route('**/*',admit);
     phase='REQUEST';
     const response=await tab.goto(target,{referer:scope,waitUntil:'domcontentloaded',timeout:13500});
-    phase='PROVIDER_READBACK';
-    if(!served || !approvedDoc || !evidenceReady || !response?.ok() || navigationFailure || tab.url()!==target ||
-        !response.headers()['content-security-policy']?.includes("script-src 'none'") ||
-        await session(context,tab)!==identity)throw mismatch();
+    phase='PROVIDER_RESPONSE_STATUS';
+    if(!served || !approvedDoc || !evidenceReady || !response?.ok())throw mismatch();
+    phase='PROVIDER_NAVIGATION';
+    if(navigationFailure || tab.url()!==target || response.url()!==target)throw mismatch();
+    phase='PROVIDER_POLICY';
+    if(!browserPolicy)throw mismatch();
+    phase='PROVIDER_ACCOUNT';
+    if(await session(context,tab)!==identity)throw mismatch();
+    phase='PROVIDER_SOURCE';
     await guard();
     phase='LIVE_DOCUMENT';
     const stamp=await nativeReviewStamp(tab).catch(()=>null);
