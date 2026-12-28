@@ -4109,11 +4109,16 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
         // A second DD, if present, must be a distinct native reference.
         const pairedReference=key && key!==mine && key.parentElement!==mine?.parentElement &&
           key.parentElement.parentElement===mine?.parentElement.parentElement && !key.matches(student) && !key.querySelector(student);
-        const referenceFree=referenceSlots.length===0 && nativeReplies.length===1 && nativeReplies[0]===mine &&
+        // An additional style class may defeat an exact DD class match.
+        // Require the unique student term, its sole direct adjacent DD and
+        // the native answer parent; a separate student DD still conflicts.
+        const referenceFree=!!mine && referenceSlots.length===0 &&
+          (!nativeReplies.length || nativeReplies.length===1 && nativeReplies[0]===mine) &&
+          mine.parentElement.children.length===2 &&
           mine.parentElement.parentElement.matches('.mark_answer') &&
           [...mine.parentElement.parentElement.children].filter(n=>n.matches('dl')).every(n=>n===mine.parentElement ||
             (n.children.length===1 && n.firstElementChild?.tagName==='DT' &&
-             (!text(n.firstElementChild) || standardTag.test(text(n.firstElementChild))) &&
+             (!text(n.firstElementChild) || standardTag.test(text(n.firstElementChild)) || standardTag.test(n.firstElementChild.textContent.trim())) &&
              !n.querySelector('img,a,input,textarea,iframe,object,.Attach[data]')));
         const providerCell=mine && nativeItem && nativeReplies.length<=1 && (!nativeReplies.length || nativeReplies[0]===mine) &&
           (pairedReference || referenceFree) && !mine.querySelector('dd,dt,dl') &&

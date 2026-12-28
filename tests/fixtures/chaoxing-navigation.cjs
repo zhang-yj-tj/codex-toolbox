@@ -1616,8 +1616,8 @@ async function checkResponseReplay(context) {
       '<img src="/images/icon.png"><span>源代码</span></div><button>题目批语</button></dd></dl>'+
       '<dl><dt><i>参考答案：</i></dt><dd>参考示例</dd></dl><div class="mark_answer_score"><div class="Attach" data="ignore_12345">教师下载</div></div></div><div class="file-Attach" data="placeholder_123"><div>无法确认.py</div></div></div>'+
       '<div class="mark_item"><h3 class="mark_name">3（论述题，5分）界面截图</h3><div class="mark_answer">'+
-      '<dl class="mark_color_mark_Pic_student_Ans"><dt><i>学生答案：</i></dt><dd class="stu_Answer"><p><img class="ans_img" src="/images/no-rule.png"></p></dd></dl>'+
-      '<dl class="mark_color_hidden_Answer_Text_Wrap"><dt></dt></dl>'+
+      '<dl class="mark_color_mark_Pic_student_Ans"><dt><i>学生答案：</i></dt><dd class="stu_AnswerPlatform extra"><p><img class="ans_img" src="/images/no-rule.png"></p></dd></dl>'+
+      '<dl class="mark_color_hidden_Answer_Text_Wrap"><dt><i>参考答案：</i></dt></dl>'+
       '<div class="mark_answer_score"><img src="/images/rubric.png">评分</div></div></div>'+
       '<div class="mark_item"><h3 class="mark_name">4（论述题，5分）冲突</h3><div class="mark_answer">'+
       '<dl class="mark_color_mark_Pic_student_Ans"><dt><i>学生答案：</i></dt><dd class="stu_Answer"><img class="ans_img" src="/images/duplicate.png"></dd></dl>'+
@@ -1629,6 +1629,7 @@ async function checkResponseReplay(context) {
     assert.deepEqual(scopedAssets.resources.map(a=>[a.kind,a.number,a.part]),[['image',1,'response'],['attachment',2,'response'],['image',3,'response']]);
     assert.equal(scopedAssets.questions[2].answer_source,'STUDENT_MATERIAL');
     assert.equal(scopedAssets.questions[2].reference_answer,'');
+    assert.equal(scopedAssets.questions[2].material_binding.replies,0);
     assert.equal(scopedAssets.questions[2].material_binding.exact,1);
     assert.equal(scopedAssets.questions[3].material_binding.exact,0);
     assert.equal(scopedAssets.questions[3].image_count,0);
