@@ -1120,6 +1120,52 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
       assert.equal(context.pages().length,tabState);
     }
     assert.equal(probes.length,startProbe+1+refusals.length);
+    // All documents below are synthetic. Deliberately remove the sandbox
+    // only on a local test response to model a failed browser policy.
+    const originalSession=context.newCDPSession;
+    for (const [source,scenario,expected] of [
+      ['window.origin=location.origin','isolated',null],
+      ['window.origin="null"','nonopaque','ORIGIN'],
+      ['setTimeout(()=>location.hash="privateAnswer",400)','isolated','URL_CHANGED'],
+      ['setTimeout(()=>location.href="/mooc2-ans/work/save",400)','isolated','NAVIGATION'],
+      ['','unavailable','ORIGIN_CHECK'],
+    ]) {
+      const before=probes.length;
+      answer={contentType:'text/html; charset=utf-8',body:'<p>批阅</p><script>'+source+'</script>'};
+      context.newCDPSession=async function(tab) {
+        const cdp=await originalSession.call(context,tab);
+        const send=cdp.send.bind(cdp);
+        cdp.send=async (method,params)=>{
+          if (method==='Fetch.continueResponse' && scenario==='nonopaque') {
+            const csp=params.responseHeaders.find(h=>h.name==='Content-Security-Policy');
+            csp.value=csp.value.replace('sandbox allow-scripts;', 'sandbox allow-scripts allow-same-origin;');
+          }
+          if (method==='Page.createIsolatedWorld' && scenario==='unavailable') throw Error('privateAnswer');
+          return send(method,params);
+        };
+        return cdp;
+      };
+      try {
+        if (expected===null) {
+          const result=await navigate(dynamicArgs);
+          assert.equal(result.verified,false);
+          assert.equal(result.dynamic_evidence.sandbox_opaque,1);
+        } else {
+          await assert.rejects(navigate(dynamicArgs),error=>{
+            const failure=bridge.failure(error);
+            assert.equal(failure.code,'ASSIGNMENT_TARGET_MISMATCH');
+            assert.equal(failure.review_probe.stage,expected);
+            assert.equal(failure.review_probe.closed,1);
+            assert.doesNotMatch(JSON.stringify(failure),/privateAnswer|https:|snapshot_id|verified":/);
+            return true;
+          });
+        }
+      } finally {
+        context.newCDPSession=originalSession;
+      }
+      assert.equal(probes.length,before+1);
+      assert.equal(context.pages().length,tabState);
+    }
     assert.deepEqual(captured,Array(6).fill(['GET',true]));
     assert.deepEqual(released,[]);
     assert.deepEqual(redirected,[]);

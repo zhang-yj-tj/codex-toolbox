@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parent
 def review_probe_summary(probe):
     """Only fixed failure phases and aggregate counts cross the service boundary."""
     phases = ("SETUP","SOURCE","GET_GATE","RESPONSE","BODY_READ","CONTINUE","RESPONSE_GATE",
-              "HTTP_STATUS","REDIRECT","HTML_POLICY","DOCUMENT","SESSION","ORIGIN","NAVIGATION",
+              "HTTP_STATUS","REDIRECT","HTML_POLICY","DOCUMENT","SESSION","ORIGIN_CHECK","URL_CHANGED","ORIGIN","NAVIGATION",
               "POPUP","EVALUATE","AUTH","MARKERS","SESSION_RECHECK","CLOSE")
     if not isinstance(probe,dict) or probe.get("stage") not in phases:
         return ""

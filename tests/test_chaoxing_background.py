@@ -43,6 +43,8 @@ class BackgroundTests(unittest.TestCase):
             self.assertNotIn("private",str(error.exception))
             return str(error.exception)
         self.assertIn("stage=MARKERS get_allowed=1 document=1 http_class=2 html=1 closed=1",run(probe))
+        for phase in ("URL_CHANGED","ORIGIN_CHECK","ORIGIN"):
+            self.assertIn("stage="+phase+" ",run({**probe,"stage":phase}))
         self.assertNotIn("stage=",run(probe,"review_readonly"))
         for change in ({"stage":"private"},{"stage":[]},{"closed":True},{"get_allowed":2},
                        {"http_class":6},{"errors":-1},{"blocked":"private"}):

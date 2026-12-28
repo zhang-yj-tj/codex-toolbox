@@ -1175,10 +1175,29 @@ async function readNativeReview(page,list,args,mode) {
     stage='SESSION';
     if (await session(context,tab)!==list.identity) throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Native read could not be confirmed');
     if (dynamic) {
-      stage='ORIGIN';
+      stage='ORIGIN_CHECK';
       await tab.waitForTimeout(1400);
-      if (denied || tab.url()!==row.href || await tab.evaluate(()=>window.origin)!=='null') {
-        throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Isolated script origin or review target changed');
+      const checkDestination=()=>{
+        if (denied || tab.url()!==row.href) {
+          stage='URL_CHANGED';
+          throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Isolated review target changed');
+        }
+      };
+      checkDestination();
+      // Window.origin is replaceable in the page world. Check the serialized
+      // environment origin in a fresh world with no cross-origin privileges.
+      const {frame}= (await cdp.send('Page.getFrameTree')).frameTree;
+      const {executionContextId}=await cdp.send('Page.createIsolatedWorld',{frameId:frame.id});
+      const {result,exceptionDetails}=await cdp.send('Runtime.evaluate',{
+        contextId:executionContextId,expression:'window.origin',returnByValue:true,timeout:1500
+      });
+      checkDestination();
+      if (exceptionDetails || result.type!=='string') {
+        throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Isolated origin check was unavailable');
+      }
+      if (result.value!=='null') {
+        stage='ORIGIN';
+        throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Isolated script origin changed');
       }
     }
     // Only compare the three observed scopes locally. Neither a matching
