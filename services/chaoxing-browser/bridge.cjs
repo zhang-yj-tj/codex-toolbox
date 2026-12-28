@@ -1615,7 +1615,64 @@ async function probeClassAnchor(cdp,contextId,title,label,target,optionGate,sour
               evidence.raw_title && evidence.raw_group && evidence.raw_scope;
             const shape=info=>({fields:Math.min(info.cells.length,9),dedicated:Math.min(info.explicit.length,9),
               unique:Number(info.consistent)});
-            return {guard:await encode(value),evidence,digests,
+            // Compare declarations under this one random salt. Never return
+            // native attribute names, script fragments, parameter values or
+            // reusable tokens in any bridge response.
+            const collectInputs=root=>{
+              const entries=[...root.querySelectorAll('input[type="hidden"][name],input[type="hidden"][id],select[name]')];
+              const map=new Map();
+              if (entries.length>500) return map;
+              for (const input of entries) {
+                if (input.closest('table,textarea,[role="grid"],[contenteditable],template,[hidden][data-answer]')) continue;
+                const name=input.name||input.id,raw=input.value;
+                if (!/^[A-Za-z_][A-Za-z0-9_]{0,39}$/.test(name) || raw.length>96) continue;
+                map.set(name,map.has(name) ? null : raw);
+              }
+              return map;
+            };
+            const rawControls=collectInputs(sourceTree),liveControls=collectInputs(document);
+            const nativePairs=[],nativeKeys=[],declaredUrls=[],getForms=[];
+            const declared=[...sourceTree.querySelectorAll('a[href]')].slice(0,400);
+            for (const el of declared) {
+              if (!withLabel(el) || !selected(el) || el.matches('[download],[ping],[target]') || el.closest('form,[onclick]')) continue;
+              const raw=el.getAttribute('href').trim();
+              if (!raw || !URL.canParse(raw,destination)) continue;
+              const url=new URL(raw,destination);
+              if (url.origin===doc.origin && url.pathname===doc.pathname && !url.hash && !url.username && !url.password) {
+                declaredUrls.push(url.href);
+              }
+            }
+            for (const form of [...sourceTree.querySelectorAll('form[action]')].slice(0,16)) {
+              const action=form.getAttribute('action');
+              if (!action || !URL.canParse(action,destination) || (form.getAttribute('method')||'get').trim().toLowerCase()!=='get') continue;
+              const endpoint=new URL(action,destination);
+              if (endpoint.origin!==doc.origin || endpoint.pathname!==doc.pathname || endpoint.search || endpoint.hash ||
+                  endpoint.username || endpoint.password || form.querySelector('[formaction],[formmethod],input[type="password"],table,textarea')) continue;
+              const fields=[...form.querySelectorAll('input[name],select[name],button[name]')];
+              if (fields.length<4 || fields.length>24 || fields.some(n=>n.type!=='hidden' || n.disabled ||
+                  n.closest('[disabled]') || !/^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(n.name) || n.value.length>96)) continue;
+              const pairs=fields.map(n=>[n.name,n.value]);
+              if (new Set(pairs.map(([key])=>key.toLowerCase())).size!==pairs.length) continue;
+              getForms.push(await Promise.all(pairs.map(pair=>encode(pair))));
+            }
+            // Authored field declarations are hints only. An inline string
+            // or the literal text of a handler never authorizes a read.
+            const scripts=[...sourceTree.querySelectorAll('script:not([src])')].slice(0,48)
+              .map(s=>s.textContent.slice(0,18000)).join('\n').slice(0,220000);
+            const declaredKeys=new Set();
+            for (const match of scripts.matchAll(/(?:[?&]|^|["'])([A-Za-z_][A-Za-z0-9_]{0,39})\s*(?:=|["']\s*:)/gm)) {
+              if (declaredKeys.size>=140) break;
+              declaredKeys.add(match[1]);
+            }
+            for (const [key,val] of rawControls) {
+              if (val===null || nativeKeys.length>=100 || !liveControls.has(key) || liveControls.get(key)===null) continue;
+              nativeKeys.push(key);
+              if (liveControls.get(key)===val) nativePairs.push([key,val]);
+            }
+            const sourceForms={sameControl:await Promise.all(nativePairs.map(encode)),
+              declared:await Promise.all(nativeKeys.map(encode)),script:await Promise.all([...declaredKeys].map(encode)),
+              selectedLink:await Promise.all(declaredUrls.slice(0,2).map(encode)),getForms};
+            return {guard:await encode(value),evidence,digests,sourceForms,
               hiddenProof:{raw:shape(raw),live:shape(live),stable:Number(!!exact),safe:Number(headerSafe)},
               rawOne:raw.one ? await encode(raw.one) : null,liveOne:live.one ? await encode(live.one) : null,
               originalWork:originalScope ? await encode(raw.one) : null};
@@ -1697,6 +1754,16 @@ async function probeClassAnchor(cdp,contextId,title,label,target,optionGate,sour
               work_inputs:{...data.hiddenProof,raw_equal:Number(data.rawOne===tag),live_equal:Number(data.liveOne===tag)}};
             for (const [kind,values] of Object.entries(data.digests)) evidence[kind+'_target']=Number(values.includes(tag));
             return evidence;
+          },(params,target)=>{
+            const known=data.sourceForms;
+            const tag=value=>hash([salt,value]);
+            return {
+              field:(key,value)=>known.sameControl.includes(tag([key,value])) ? 'bound' :
+                known.declared.includes(tag(key)) ? 'changed' : known.script.includes(tag(key)) ? 'literal' : 'unknown',
+              exactLink:known.selectedLink.length===1 && known.selectedLink[0]===tag(target),
+              exactForm:known.getForms.filter(form=>form.length===params.size &&
+                [...params].every(pair=>form.includes(tag(pair)))).length===1
+            };
           });
           const clicked=await clickCount(current.objectId)!==1 ? null :
             await cdp.send('Runtime.callFunctionOn',{objectId:result.objectId,
@@ -1752,7 +1819,7 @@ function frozenReviewNavigation(source) {
   const unique=params=>new Set([...params.keys()].map(k=>k.toLowerCase())).size===params.size;
   const positive=value=>/^[1-9]\d{0,19}$/.test(value||'');
   let captured=null;
-  const observe=(event,mainFrame,equalClass,compareWork)=>{
+  const observe=(event,mainFrame,equalClass,compareWork,compareForm)=>{
     const get=event.request.method==='GET' && !event.request.hasPostData;
     const key=get ? 'opt_get' : 'opt_other';
     counts[key]=Math.min(200,counts[key]+1);
@@ -1780,6 +1847,7 @@ function frozenReviewNavigation(source) {
       delete counts.alias_bound;
       delete counts.binding;
       delete counts.template;
+      delete counts.native_form;
       captured=null;
       return;
     }
@@ -1830,6 +1898,49 @@ function frozenReviewNavigation(source) {
           extension_equal:Number([...p].every(([k,v])=>reviewKeys.includes(k) || ['topicid','perspectiveType'].includes(k) || v===query.get(k))),
           missing:Math.min(12,[...query.keys()].filter(k=>!p.has(k)).length),
           changed:Math.min(12,[...query.keys()].filter(k=>!['id','clazzid'].includes(k)&&p.has(k)&&p.get(k)!==query.get(k)).length)};
+        if (compareForm && event.request.url.length<=2600 && p.size<=24) {
+          const observed=compareForm(p,event.request.url);
+          const summary={pairs:p.size,link:Number(observed.exactLink),form:Number(observed.exactForm),
+            hidden:0,changed:0,literal:0,unknown:0,shape:0,read:0,forbidden:0,parts:[]};
+          const cache=/^(?:v|_t|t|timestamp|_|version)$/;
+          const harmless=/^(?:status|workStatus|reviewStatus|answerStatus|submitStatus|correctStatus|markStatus|selectClassid|selectClazzid|order|sort|sortType|orderBy|page|pages|size|pageSize|pageNum|start|end|isShow|showAll|showScore|isNew|type|workType|listType|showType|newMooc|hideHead|pageHeader|viewType|displayType|timestamp|t|_t|_|key|enc|enc2|openc|ut|search|keyword)$/;
+          const action=/(?:save|submit|delete|update|remove|publish|upload|grade|revoke|callback|redirect|logout|token|credential|password|session|secret|modify|approve|insert|destroy|edit|write|returnwork|commit|dispatch|action|command|operation|handler|method|submit|scoreid|answerid|userid|studentid)/i;
+          const forbidden=[...p.keys()].some(k=>k!=='submitStatus' && action.test(k));
+          const allSafe=(!forbidden && url.href===event.request.url && !url.hash && !event.request.url.includes('#') &&
+            !url.username && !url.password && /^[A-Za-z_][A-Za-z0-9_]{0,39}=[A-Za-z0-9_.~-]{0,96}(?:&[A-Za-z_][A-Za-z0-9_]{0,39}=[A-Za-z0-9_.~-]{0,96}){3,23}$/.test(url.search.slice(1)));
+          const filterOnly=/^(?:status|workStatus|reviewStatus|answerStatus|submitStatus|correctStatus|markStatus|order|sort|sortType|page|pages|size|pageSize|pageNum|showAll|isNew|workType|listType|viewType|displayType|newMooc|hideHead|pageHeader)$/;
+          const standard=[...reviewKeys,'topicid','perspectiveType'];
+          const slots=[...query.keys()].map(name=>({
+            key:standard.includes(name) ? name : 'extension',
+            state:!p.has(name) ? 'missing' : p.get(name)===query.get(name) ? 'same' :
+              ['id','clazzid'].includes(name) ? 'bound' : 'changed'
+          }));
+          summary.slots=slots;
+          const assigned=[];
+          for (const k of unknown) {
+            const v=p.get(k),where=observed.field(k,v);
+            const name=harmless.test(k) ? k : 'other';
+            const shape=!v ? 'blank' : /^\d{1,20}$/.test(v) ? 'number' :
+              /^-\d{1,4}$/.test(v) ? 'minus' : /^(?:true|false)$/.test(v) ? 'boolean' :
+              /^[A-Za-z0-9_.~-]{1,96}$/.test(v) ? 'text' : 'unsupported';
+            summary[where==='bound' ? 'hidden' : where]++;
+            summary.parts.push({name,shape,where});
+            const definite=where==='bound' && filterOnly.test(k) &&
+              /^(?:|0|[1-9]\d{0,7}|-1|true|false)$/.test(v);
+            const time=cache.test(k) && /^(?:\d{10}|\d{13})$/.test(v) && Math.abs(Date.now()-Number(v.padEnd(13,'0')))<120000;
+            assigned.push(definite || time);
+          }
+          summary.shape=Number(allSafe);
+          summary.forbidden=Number(forbidden);
+          // The native event must bind every additional field, either by
+          // exact full server declaration or stable read-only filter controls.
+          const exactEvidence=observed.exactLink || observed.exactForm;
+          summary.read=Number(allSafe && unknown.length<=10 && !counts.template.changed &&
+            ((!unknown.length && validWire) || (unknown.length>0 &&
+             (assigned.every(Boolean) || (exactEvidence && unknown.every(k=>filterOnly.test(k) &&
+                 /^(?:|0|[1-9]\d{0,7}|-1|true|false)$/.test(p.get(k))))))));
+          counts.native_form=summary;
+        }
         if (counts.binding.unique_native_hidden && bodyless) captured=event.request.url;
       }
       const originalFields=[...query.keys()].filter(k=>!['clazzid','id'].includes(k));
@@ -1866,11 +1977,14 @@ function frozenReviewNavigation(source) {
     if (!proof.raw_equal || !proof.live_equal || !proof.stable) return refusal('HIDDEN_CHANGED');
     if (!counts.binding.unique_native_hidden || !counts.binding.hidden_target || counts.binding.hidden_source) return refusal('HIDDEN_ROLE');
     if (!raw || !wire.bodyless) return refusal('DOCUMENT_METHOD');
-    if (!wire.wire) return refusal('QUERY_FORM');
-    if (wire.unknown) return refusal('UNKNOWN_FIELD');
+    const native=counts.native_form;
+    const supported=native?.read && native.shape && !native.forbidden && !wire.changed;
+    if (!wire.wire && !supported) return refusal('QUERY_FORM');
+    if (wire.unknown && !supported) return refusal('UNKNOWN_FIELD');
     if (!wire.scope_fixed) return refusal('SCOPE_FIELD');
     if (!wire.from_empty) return refusal('SOURCE_FIELD');
-    if (!wire.extension_equal) return refusal('OPAQUE_FIELD');
+    if (!wire.extension_equal && !supported) return refusal('OPAQUE_FIELD');
+    if (wire.changed) return refusal('OPAQUE_FIELD');
     return raw;
   }
   return {counts,observe,take};
@@ -2358,12 +2472,12 @@ async function readNativeReview(page,list,args,mode,landing=null) {
       frozen=true;
       const requestCounts=()=>({get:0,non_get:0,fetch:0,xhr:0,navigation:0,other:0,groups:[],omitted:0});
       const requests=requestCounts(),optionRequests=requestCounts();
-      let log=requests,equalClass=null,compareWork=null;
+      let log=requests,equalClass=null,compareWork=null,compareForm=null;
       const frameId=optionOnly ? (await cdp.send('Page.getFrameTree')).frameTree.frame.id : null;
       const evidence=optionOnly ? frozenReviewNavigation(row.href) : null;
       cdp.on('Network.requestWillBeSent',event=>{
         if (log===optionRequests && equalClass) {
-          evidence.observe(event,frameId,equalClass,compareWork);
+          evidence.observe(event,frameId,equalClass,compareWork,compareForm);
           if (event.type==='Document' && event.frameId===frameId) block('NAVIGATION');
         }
         const method=event.request.method==='GET' ? 'get' : 'non_get';
@@ -2387,7 +2501,7 @@ async function readNativeReview(page,list,args,mode,landing=null) {
       await cdp.send('Network.setBlockedURLs',{urls:['*']});
       const before=await classControlShape(cdp,reviewWorld,args.class_name);
       if (denied || tab.url()!==row.href) throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Target changed before the read');
-      const optionGate=optionOnly ? async (compare,workEvidence)=>{
+      const optionGate=optionOnly ? async (compare,workEvidence,formEvidence)=>{
         await bound();
         if (denied || tab.url()!==row.href || await session(context,tab)!==list.identity) {
           throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Class scope changed before selection');
@@ -2395,6 +2509,7 @@ async function readNativeReview(page,list,args,mode,landing=null) {
         await cdp.send('Network.setBlockedURLs',{urls:['*']});
         equalClass=compare;
         compareWork=workEvidence;
+        compareForm=formEvidence;
         optionEvidence=evidence.counts;
         log=optionRequests;
       } : null;

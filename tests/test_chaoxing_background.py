@@ -94,6 +94,24 @@ class BackgroundTests(unittest.TestCase):
                     {"binding":{**binding,"work_inputs":{**work_inputs,"stable":True}}}):
             self.assertNotIn("guard=",receipt({**case,**bad}))
 
+        native = dict(pairs=17,shape=1,link=0,form=0,hidden=4,changed=1,literal=2,unknown=0,read=0,forbidden=0,
+                      parts=[dict(name="status",shape="minus",where="bound",private="private"),
+                             dict(name="other",shape="blank",where="literal")])
+        scoped={**case,"roster_refusal":"QUERY_FORM","native_form":native}
+        self.assertIn("fields=status/minus/bound,other/blank/literal",receipt(scoped))
+        for change in ({"parts":[{"name":"private","shape":"number","where":"bound"}]},
+                       {"read":True},{"pairs":999},{"parts":[{"name":[],"shape":0}]}):
+            self.assertNotIn(" fields=",receipt({**scoped,"native_form":{**native,**change}}))
+
+        slots=[{"key":k,"state":"same"} for k in ("courseid","clazzid","id","cpi","evaluation","from",
+            "v","prePageNum","topicid","perspectiveType","extension")]
+        slots[5]["state"]="missing"
+        receipt_long=receipt({**scoped,"native_form":{**native,"slots":slots,
+                 "parts":[{"name":"reviewStatus","shape":"unsupported","where":"literal"}]*20}})
+        self.assertIn("source=SSSSSMSSSSS",receipt_long)
+        self.assertEqual(len(receipt_long.split(" fields=")[1].split(",")),20)
+        self.assertLess(len(receipt_long),500)
+
     def test_redirect_diagnostic_rejects_raw_or_forged_protocol_data(self):
         shape = {"family":"xuexitong.com","host":"mooc2-ans","path":"/mooc2-ans/mycourse/tch",
                  "courseId":"match","cpi":"different","fields":[["enc","hex",32],["perspectiveType","empty",0]],"omitted":0}

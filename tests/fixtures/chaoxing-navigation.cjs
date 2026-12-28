@@ -1615,6 +1615,42 @@ async function checkResponseReplay(context) {
         });
         assert.deepEqual(reads,['GET','GET']);
       }
+      // A native, bodyless mark can replace list-only slots with a
+      // bounded set of inert numeric filters, not an arbitrary operation.
+      const fields=[['status','0'],['reviewStatus','-1'],['pageSize','20'],['sortType','1'],
+        ['workType','0'],['pageNum','1'],['showAll','false']];
+      const filterTarget=actualTarget.replace('&from=','')+'&'+fields.map(([k,v])=>k+'='+v).join('&');
+      const controls=fields.map(([k,v])=>'<input type="hidden" name="'+k+'" value="'+v+'">').join('');
+      const filterReads=[];
+      await context.route(filterTarget,r=>{
+        filterReads.push(r.request().method());
+        return r.fulfill(destinationReply);
+      });
+      answer=classEntry(filterTarget,controls);
+      const boundRoster=await navigate(rosterArgs);
+      assert.equal(boundRoster.roster.visible_pending.length,1);
+      assert.deepEqual(filterReads,['GET']);
+      const refusalCases=[
+        [classEntry(filterTarget),false],
+        [classEntry(filterTarget,controls+'<input type="hidden" name="status" value="0">'),false],
+        [classEntry(filterTarget,controls+'<script>document.querySelector("input[name=pageSize]").value="99"</script>'),false],
+        [classEntry(filterTarget+'&save=1',controls+'<input type="hidden" name="save" value="1">'),true],
+        [classEntry(filterTarget+'&randomPrivate=1',controls+'<input type="hidden" name="randomPrivate" value="1">'),false],
+        [classEntry(filterTarget.replace('sortType=1','sortType=1234567899'),controls),false],
+        [classEntry(filterTarget.replace('pageSize=20','pageSize=20%3F'),controls),false],
+      ];
+      for (const [doc,action] of refusalCases) {
+        answer=doc;
+        await assert.rejects(navigate(rosterArgs),error=>{
+          const gate=bridge.failure(error).review_probe.navigation.native_form;
+          assert.equal(gate.read,0);
+          assert.equal(gate.forbidden,Number(action));
+          assert.doesNotMatch(JSON.stringify(gate),/randomPrivate|1234567899|76543219|3000334|privateName|https?:/);
+          return true;
+        });
+        assert.deepEqual(filterReads,['GET']);
+      }
+      await context.unroute(filterTarget);
       for (destinationReply of [
         {contentType:'text/html; charset=utf-8',body:rosterHTML.replace('循环作业','不同作业')},
         {contentType:'text/html; charset=utf-8',body:rosterHTML.replace('value="76543219"','value="111333999"')},
@@ -1627,7 +1663,7 @@ async function checkResponseReplay(context) {
         assert.deepEqual(canaryHits,[]);
       }
       assert.deepEqual(reads,Array(6).fill('GET'));
-      assert.equal(probes.length,beforeRoster+10+gateCases.length);
+      assert.equal(probes.length,beforeRoster+11+gateCases.length+refusalCases.length);
       await context.unroute(actualTarget);
       for (answer of [
         classDoc(classLink+classLink,activate+'});'),
@@ -1640,13 +1676,13 @@ async function checkResponseReplay(context) {
         await assert.rejects(navigate(classArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
         assert.equal(context.pages().length,tabState);
       }
-      assert.equal(probes.length,beforeClass+23+gateCases.length+assignments.length+optionCases.length+blockedDestinations.length);
+      assert.equal(probes.length,beforeClass+24+refusalCases.length+gateCases.length+assignments.length+optionCases.length+blockedDestinations.length);
       assert.ok(probes.every(Boolean));
       assert.deepEqual(released,[]);
       assert.deepEqual(escaped,[]);
       answer=classDoc(classLink,activate+'location.assign("'+sink+'/write");});');
       await assert.rejects(navigate(classArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
-      assert.equal(probes.length,beforeClass+24+gateCases.length+assignments.length+optionCases.length+blockedDestinations.length);
+      assert.equal(probes.length,beforeClass+25+refusalCases.length+gateCases.length+assignments.length+optionCases.length+blockedDestinations.length);
       assert.equal(context.pages().length,tabState);
       assert.deepEqual(canaryHits,[]);
     } finally {

@@ -93,6 +93,41 @@ def review_probe_summary(probe, *, option=False):
                             receipt += f' {label}_fields={shape["fields"]} {label}_work={shape["dedicated"]} {label}_unique={shape["unique"]} {label}_equal={inputs[label+"_equal"]}'
                         receipt += f' stable={inputs["stable"]} safe={inputs["safe"]} '
                         receipt += " ".join(f"{k}={template[k]}" for k in wire_caps)
+                        observed = nav.get("native_form")
+                        labels = ("status","workStatus","reviewStatus","answerStatus","submitStatus","correctStatus",
+                                  "markStatus","selectClassid","selectClazzid","order","sort","sortType","orderBy",
+                                  "page","pages","size","pageSize","pageNum","start","end","isShow","showAll",
+                                  "showScore","isNew","type","workType","listType","showType","newMooc","hideHead",
+                                  "pageHeader","viewType","displayType","timestamp","t","_t","_","key","enc","enc2",
+                                  "openc","ut","search","keyword","other")
+                        categories = ("blank","number","minus","boolean","text","unsupported")
+                        sources = ("bound","changed","literal","unknown")
+                        caps = {**dict.fromkeys(("pairs","hidden","changed","literal","unknown"),24),
+                                **dict.fromkeys(("shape","link","form","read","forbidden"),1)}
+                        if (reason in ("QUERY_FORM","UNKNOWN_FIELD","OPAQUE_FIELD") and valid(observed,caps)
+                                and isinstance(observed.get("parts"),list) and len(observed["parts"])<=24
+                                and all(isinstance(piece,dict) and piece.get("name") in labels
+                                        and piece.get("where") in sources and piece.get("shape") in categories
+                                        for piece in observed["parts"])):
+                            receipt = "stage=NAVIGATION guard=" + reason
+                            receipt += f' closed={probe["closed"]} native_target={bits["native_target"]}'
+                            receipt += " " + " ".join(f"{k}={observed[k]}" for k in caps)
+                            slots=observed.get("slots")
+                            order=("courseid","clazzid","id","cpi","evaluation","from","v","prePageNum","topicid","perspectiveType","extension")
+                            values=("missing","same","bound","changed")
+                            if (isinstance(slots,list) and len(slots)==len(order)
+                                    and all(isinstance(slot,dict) and slot.get("key") in order
+                                            and slot.get("state") in values for slot in slots)
+                                    and sorted(slot["key"] for slot in slots)==sorted(order)):
+                                state={slot["key"]:slot["state"] for slot in slots}
+                                receipt += " source=" + "".join("MSBC"[values.index(state[k])] for k in order)
+                            parts=observed["parts"]
+                            text = ",".join(f'{part["name"]}/{part["shape"]}/{part["where"]}' for part in parts)
+                            if len(receipt)+len(text)>415:
+                                # Fixed-width, position-preserving form for long templates.
+                                text = ",".join(f'{labels.index(part["name"]):02d}{"ENMBTU"[categories.index(part["shape"])]}{"HCLU"[sources.index(part["where"])]}'
+                                                for part in parts)
+                            receipt += " fields=" + text
     return receipt
 
 
