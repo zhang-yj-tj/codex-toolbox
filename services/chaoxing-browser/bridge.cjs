@@ -468,8 +468,41 @@ function assignmentStructure(publicFields) {
   return JSON.stringify({...result,nodes:[...elements.values()]});
 }
 function readAssignmentDOM() {
-  // Match names in the teacher list only. Do not read form values or transport
-  // control identifiers. Slot numbers refer to this row's in-memory query order.
+  // Only the two public list filters below may be compared to a hidden input.
+  // No unknown control value/identifier or script source is transported.
+  const scope=new URL(location.href);
+  const knownFilters=new Set(['topicid','perspectiveType']);
+  const hidden=new Map(),localLinks=new Set(),localForms=new Set(),declarations=new Set();
+  function listResource(raw) {
+    try {
+      const u=new URL(raw,location.href);
+      if (u.origin!==scope.origin || u.username || u.password || u.hash ||
+          !['/mooc2-ans/work/list','/mooc2-ans/work/library/view-work'].includes(u.pathname)) return null;
+      if (!['courseid','cpi'].every(k=>scope.searchParams.getAll(k).length===1 && !!scope.searchParams.get(k) &&
+          u.searchParams.getAll(k).length===1 && u.searchParams.get(k)===scope.searchParams.get(k))) return null;
+      return u;
+    } catch { return null; }
+  }
+  // Compare fixed native list/preview templates only. Never navigate, request a
+  // resource, execute scripts or treat the occurrence of a name as permission.
+  for (const a of [...document.querySelectorAll('a[href]')].slice(0,500)) {
+    if (a.matches('[onclick],.piyueBtn') || !/^(?:作业列表|全部作业|查看作业|预览作业|预览)$/.test(a.innerText.trim())) continue;
+    const link=listResource(a.href);
+    if (link) for (const key of link.searchParams.keys()) localLinks.add(key);
+  }
+  for (const form of [...document.forms].slice(0,32)) {
+    if (form.method!=='get' || form.hasAttribute('onsubmit') || !listResource(form.action)) continue;
+    for (const el of form.elements) {
+      if (el.name && ['SELECT','INPUT'].includes(el.tagName)) localForms.add(el.name);
+    }
+  }
+  for (const script of [...document.querySelectorAll('head > script:not([src]),body > script:not([src])')].slice(0,24)) {
+    if (!['','text/javascript','application/javascript','module'].includes(script.type)) continue;
+    const code=script.textContent||'';
+    if (code.length>131072) continue;
+    // A literal declaration is a lexical hint, not a claim about script effects.
+    for (const match of code.matchAll(/(?:^|[;{}\n])\s*(?:var|let|const)\s+([A-Za-z]{11})\s*(?:=|;)/g)) declarations.add(match[1]);
+  }
   const controls=new Map();
   for (const el of document.querySelectorAll('input,select')) {
     const kind=el.tagName==='SELECT' ? 'select' :
@@ -478,8 +511,13 @@ function readAssignmentDOM() {
       if (!name) continue;
       controls.set(name,controls.has(name) && controls.get(name)!==kind ? 'mixed' : kind);
     }
+    if (kind==='hidden') {
+      for (const name of new Set([el.name,el.id])) {
+        if (knownFilters.has(name)) hidden.set(name,hidden.has(name) ? null : el);
+      }
+    }
   }
-  const controlSlots=[];
+  const controlSlots=[],extraSlots=[];
   const visible=el=>el.getClientRects().length && getComputedStyle(el).visibility==='visible' &&
     (!el.checkVisibility || el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}));
   const rows=[],stages={identified:0,visible:0,content:0,any_review:0,last_div_review:0,unique_review:0,
@@ -508,15 +546,26 @@ function readAssignmentDOM() {
     const counters=[...detail.matchAll(/(?:^|\s)(\d{1,6})\s{0,8}待批(?:阅|改)?(?=\s|$)/g)];
     const pending=counters.length===1 ? Number(counters[0][1]) : 'unknown';
     stages.title_and_classes++;
-    const matched=[];
+    const matched=[],signals=[];
     try {
       let slot=0;
-      for (const name of new URL(links[0].href).searchParams.keys()) {
+      const parameters=new URL(links[0].href).searchParams;
+      for (const [name,value] of parameters) {
         if (controls.has(name)) matched.push([slot,controls.get(name)]);
+        if (knownFilters.has(name)) {
+          const input=hidden.get(name);
+          const status=!hidden.has(name) ? 'absent' : !input ? 'duplicate' :
+            !/^\d{1,20}$/.test(value) || !/^\d{1,20}$/.test(input.value) ? 'unsupported' :
+            input.value===value ? 'match' : 'different';
+          signals.push([slot,status]);
+        } else if (/^[A-Za-z]{11}$/.test(name)) {
+          signals.push([slot,localLinks.has(name),localForms.has(name),declarations.has(name)]);
+        }
         slot++;
       }
     } catch { /* The normal URL validator rejects invalid links. */ }
     controlSlots.push(matched);
+    extraSlots.push(signals);
     rows.push({title,classes:classes.split(/[,，、]/).map(v=>v.trim()).filter(Boolean),href:links[0].href,pending});
   }
   const pagers=[...document.querySelectorAll('div.pageDiv > ul')].filter(visible);
@@ -556,7 +605,7 @@ function readAssignmentDOM() {
     catch { state='opaque_sheet'; }
     return {type:'stylesheet',url:el.href,state};
   });
-  return JSON.stringify({source:location.href,rows,current,pages:current ? [...new Set(pages)] : [],stages,controlSlots,pagerLayout,assets,pagerOnly});
+  return JSON.stringify({source:location.href,rows,current,pages:current ? [...new Set(pages)] : [],stages,controlSlots,extraSlots,pagerLayout,assets,pagerOnly});
 }
 const reviewKeys=['courseid','clazzid','id','cpi','evaluation','from','v','prePageNum'];
 // Diagnostic labels only. Never merge these names into the navigation keys.
@@ -571,11 +620,13 @@ function reviewValueShape(value) {
   if (/^[a-zA-Z0-9_.~-]+$/.test(value)) return 'safe_text';
   return 'unsupported';
 }
-function countExtraFields(params,diagnostics,source,outer,slots) {
+function countExtraFields(params,diagnostics,source,outer,slots,extraSlots) {
   const counts=new Map();
   const controlNames=new Map(),positions=new Map(slots);
+  const signals=new Map(extraSlots.map(([index,...values])=>[index,values])),observed=new Map();
   let index=0;
   for (const name of params.keys()) {
+    if (signals.has(index)) observed.set(name,signals.get(index));
     if (positions.has(index)) controlNames.set(name,positions.get(index));
     index++;
     if (!reviewKeys.includes(name)) counts.set(name,(counts.get(name)||0)+1);
@@ -616,9 +667,28 @@ function countExtraFields(params,diagnostics,source,outer,slots) {
       const kinds=bucket.control_types ||= {};
       kinds[control]=(kinds[control]||0)+1;
     }
+    const signal=observed.get(name);
+    if (['topicid','perspectiveType'].includes(key)) {
+      const counts=bucket.bindings ||= {};
+      for (const [location,query] of [['frame',source.searchParams],['outer',outer.searchParams],['hidden',null]]) {
+        const values=query?.getAll(name);
+        const state=repetitions!==1 ? 'duplicate' : !query ? signal?.[0] :
+          !values.length ? 'absent' : values.length>1 ? 'duplicate' :
+          !/^\d{1,20}$/.test(values[0]) || !/^\d{1,20}$/.test(params.get(name)) ? 'unsupported' :
+          values[0]===params.get(name) ? 'match' : 'different';
+        if (!['absent','duplicate','unsupported','match','different'].includes(state)) continue;
+        const group=counts[location] ||= {};
+        group[state]=(group[state]||0)+1;
+      }
+    } else if (key==='?' && form==='letters' && name.length===11) {
+      const hints=bucket.local_hints ||= {native_link:0,get_form:0,inline_declaration:0};
+      for (const [index,label] of ['native_link','get_form','inline_declaration'].entries()) {
+        if (signal?.[index]===true) hints[label]++;
+      }
+    }
   }
 }
-function classifyAssignmentLink(source,outer,href,diagnostics,slots) {
+function classifyAssignmentLink(source,outer,href,diagnostics,slots,extraSlots) {
   let url;
   try { url=new URL(href); } catch { return null; }
   const params=url.searchParams;
@@ -644,7 +714,7 @@ function classifyAssignmentLink(source,outer,href,diagnostics,slots) {
   if (diagnostics) {
     for (const [key,pass] of Object.entries(checks)) diagnostics.links[key]=(diagnostics.links[key]||0)+Number(pass);
     diagnostics.links.exact_keys=(diagnostics.links.exact_keys||0)+Number(exact);
-    countExtraFields(params,diagnostics,source,outer,slots);
+    countExtraFields(params,diagnostics,source,outer,slots,extraSlots);
     for (const key of reviewKeys) {
       const all=params.getAll(key),value=all[0];
       const kind=!all.length ? 'missing' : all.length>1 ? 'duplicate' : !value ? 'empty' :
@@ -666,7 +736,7 @@ async function assignmentList(page,frame) {
   const source=new URL(frame.url()),outer=new URL(page.url());
   if (raw.source!==source.href) throw new BridgeError('PAGE_NOT_READY','Work list changed while reading');
   const page_id=await readers.pageId(page), identity=await session(page.context(),page);
-  const {stages,controlSlots,pagerLayout,assets,pagerOnly,...evidence}=raw;
+  const {stages,controlSlots,extraSlots,pagerLayout,assets,pagerOnly,...evidence}=raw;
   const list_id=hash([page_id,identity,outer.href,evidence]);
   const diagnostics={dom:stages,account_bound:!!identity,outer_same_origin:outer.origin===source.origin,
     outer_teacher_path:outer.pathname==='/mooc2-ans/mycourse/tch',links:{parsed:0,extra_keys:0},bindings:{},value_shapes:{},
@@ -683,7 +753,7 @@ async function assignmentList(page,frame) {
   // initial review navigation and destination verification.
   const rows=[],visible_rows=[],visibleKeys=[];
   for (const [index,row] of raw.rows.entries()) {
-    const binding=classifyAssignmentLink(source,outer,row.href,diagnostics,controlSlots[index]);
+    const binding=classifyAssignmentLink(source,outer,row.href,diagnostics,controlSlots[index],extraSlots[index]);
     if (!binding || !identity) continue;
     const {key,exact}=binding,{title,classes,pending}=row;
     visibleKeys.push(key);

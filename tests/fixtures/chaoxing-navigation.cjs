@@ -514,7 +514,8 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
       {key:'?',form:'separators',length:1,repetitions:1,groups:2,value_forms:{safe_text:2}},
       {key:'?',form:'non_ascii',length:1,repetitions:1,groups:2,value_forms:{safe_text:2}},
       {key:'?',form:'empty',length:0,repetitions:1,groups:2,value_forms:{safe_text:2}},
-      {key:'?',form:'letters',length:11,repetitions:1,groups:2,value_forms:{safe_text:2}},
+      {key:'?',form:'letters',length:11,repetitions:1,groups:2,value_forms:{safe_text:2},
+        local_hints:{native_link:0,get_form:0,inline_declaration:0}},
       {key:'enc',form:'letters',length:3,repetitions:1,groups:2,value_forms:{safe_text:2}},
       {key:'?',form:'identifier',length:9,repetitions:1,groups:2,value_forms:{safe_text:2}},
     ]);
@@ -530,10 +531,12 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     assert.equal(linked.assignment_list.list_id,beforeOrigins);
     assert.deepEqual(linked.assignment_list.rows,[]);
     assert.deepEqual(linked.assignment_list.diagnostics.extra_key_shapes,[
-      {key:'?',form:'letters',length:11,repetitions:1,groups:2,sources:{frame_query:2,control:2},value_forms:{safe_text:2},control_types:{hidden:2}},
+      {key:'?',form:'letters',length:11,repetitions:1,groups:2,sources:{frame_query:2,control:2},value_forms:{safe_text:2},control_types:{hidden:2},
+        local_hints:{native_link:0,get_form:0,inline_declaration:0}},
       {key:'?',form:'letters',length:7,repetitions:2,groups:2,sources:{outer_query:2,control:2},value_forms:{duplicate:2},control_types:{select:2}},
       {key:'newMooc',form:'letters',length:7,repetitions:1,groups:2,value_forms:{safe_text:2}},
-      {key:'perspectiveType',form:'letters',length:15,repetitions:1,groups:2,sources:{outer_query:2},value_forms:{empty:2}}
+      {key:'perspectiveType',form:'letters',length:15,repetitions:1,groups:2,sources:{outer_query:2},value_forms:{empty:2},
+        bindings:{frame:{absent:2},outer:{unsupported:2},hidden:{absent:2}}}
     ]);
     assert.doesNotMatch(JSON.stringify([linked.assignment_list.diagnostics,linked.assignment_structure]),
       /hiddenShape|opaqueX|masked|controlSecret|sourceOnly|outerOnly/);
@@ -554,6 +557,35 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     assert.deepEqual(groups[2].value_forms,{unsupported:1});
     assert.deepEqual(groups[3].value_forms,{empty:1});
     assert.doesNotMatch(JSON.stringify(probe.diagnostics),/123456789|opaqueX|hiddenShape|Masked|controlSecret|formSecret|345|https:/);
+    const boundLink=review+'&topicid=742915&perspectiveType=3471&maskedToken=44883&noProofSeen=2839';
+    await workFrame.evaluate(()=>history.replaceState(null,'',location.href+'&topicid=742915&perspectiveType=3471'));
+    await page.evaluate(()=>history.replaceState(null,'',location.href.replace('perspectiveType=','perspectiveType=3471')));
+    await workFrame.setContent('<ul>'+nativeRow(35,boundLink,'Python 1班')+'</ul>'+
+      '<input type="hidden" name="topicid" value="742915"><input type="hidden" name="perspectiveType" value="3481">'+
+      '<a href="'+source+'&maskedToken=linkSecret">作业列表</a>'+
+      '<a href="'+source.replace('C01','C92')+'&noProofSeen=privateLink">预览</a>'+
+      '<form action="'+source+'" method="get"><select id="privateControl" name="maskedToken"></select></form>'+
+      '<form action="'+source+'" method="post"><input id="privateControl2" name="noProofSeen"></form>');
+    const beforeScript=(await bridge.inspect(page,context,'teacher')).frames[1].assignment_list;
+    // Insert inert text. A diagnostic must not execute this or load a script.
+    await workFrame.evaluate(()=>{
+      document.body.insertAdjacentHTML('beforeend','<script>const maskedToken="scriptSecret";window.executed=true;</script>'+
+        '<script type="application/json">const noProofSeen="masked";</script>');
+    });
+    const evidenceOnly=(await bridge.inspect(page,context,'teacher')).frames[1].assignment_list;
+    assert.equal(await workFrame.evaluate(()=>window.executed),undefined);
+    assert.equal(evidenceOnly.list_id,beforeScript.list_id);
+    assert.deepEqual(evidenceOnly.rows,[]);
+    const extra=evidenceOnly.diagnostics.extra_key_shapes;
+    assert.deepEqual(extra[0].bindings,{frame:{match:1},outer:{absent:1},hidden:{match:1}});
+    assert.deepEqual(extra[1].bindings,{frame:{match:1},outer:{match:1},hidden:{different:1}});
+    assert.deepEqual(extra[2].local_hints,{native_link:1,get_form:1,inline_declaration:1});
+    assert.equal(extra[2].groups,2);
+    assert.doesNotMatch(JSON.stringify(evidenceOnly.diagnostics),/maskedToken|noProofSeen|742915|3471|3481|44883|2839|privateControl|privateLink|scriptSecret|linkSecret|https:/);
+    await workFrame.evaluate(()=>document.body.insertAdjacentHTML('beforeend','<input type="hidden" id="topicid" value="742915">'));
+    const repeated=(await bridge.inspect(page,context,'teacher')).frames[1].assignment_list;
+    assert.deepEqual(repeated.diagnostics.extra_key_shapes[0].bindings.hidden,{duplicate:1});
+    assert.deepEqual(repeated.rows,[]);
     // Extra query names can identify a visible row, never a review target.
     const displayRow=(n,count)=>nativeRow(n,observed.replace('foo1','opaque'+n),'Python 1班，Python 2班')
       .replace('待批阅 1',count);
