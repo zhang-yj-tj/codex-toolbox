@@ -1212,6 +1212,9 @@ async function checkResponseReplay(context) {
     let listEvent=actual,listResponse,method='GET',repeatRequest=false,redirectList=false,wrongClass=false,customRows='';
     await context.route(scriptURL,r=>r.fulfill({contentType:'application/javascript',body:
       'function observeOther(){const extra=new XMLHttpRequest();extra.open("GET","/mooc2-ans/work/getCount?courseid=121&clazzid=76543219&workId=3000333&cpi=322");extra.send()}observeOther();'+
+      'function toMarkWork(obj){var b=obj.closest("ul").querySelector("input[type=checkbox]");'+
+        'var answer=b.getAttribute("workAnswerId");if(!answer){return;}' +
+        'window.open("/mooc2-ans/work/library/review-work?courseid=121&clazzid=76543219&workid=3000333&cpi=322&workAnswerId="+answer);}'+
       'function openReview(workAnswerId,studentId){window.open("/mooc2-ans/work/library/review-work?workAnswerId="+workAnswerId)}'+
       'function loadRoster(){const xhr=new XMLHttpRequest();xhr.open("'+method+'","'+listEvent+'");xhr.send()}loadRoster();'+
       (repeatRequest?'loadRoster();':'')}));
@@ -1309,6 +1312,31 @@ async function checkResponseReplay(context) {
     assert.equal(nativeList.verified,false);
     assert.deepEqual(requestsOut,['GET','GET','GET','GET']);
     assert.equal(context.pages().length,beforeDynamic);
+    const nativeItem=(name,status,answer,belongs='76543219',handler='toMarkWork(this)')=>
+      '<ul class="privateCode" data-clazzid="'+belongs+'"><li><input type="checkbox" value="'+answer+'" workAnswerId="'+answer+'"></li>'+
+      '<li class="work_line_name"><div class="fl_name">'+name+'</div></li><li>34564222</li><li>2025-05-02</li><li>A</li>'+
+      '<li><span>'+status+'</span></li><li></li><li></li><li><input type="text" name="score"></li>'+
+      '<li><p><a href="javascript:;" onclick="'+handler+'">批阅</a></p></li></ul>';
+    customRows=nativeItem('测试甲','待批阅',4111151)+nativeItem('测试乙','已批阅',4111152)+
+      nativeItem('测试丙','已提交',4111153)+nativeItem('超出班级','待批阅',4111154,'76543211')+
+      nativeItem('非法写入','待批阅',4111155,'76543219','saveGrade(this)')+
+      nativeItem('重复甲','待批阅',4111156)+nativeItem('重复乙','待批阅',4111156);
+    const tenCells=await navigate(filteredArgs);
+    const columnFacts=tenCells.roster.binding.native_rows;
+    assert.equal(columnFacts.rows,7,JSON.stringify(columnFacts));
+    assert.equal(columnFacts.name,6);
+    assert.equal(columnFacts.status,7);
+    assert.equal(columnFacts.conflict,1);
+    assert.equal(columnFacts.duplicate,2);
+    assert.deepEqual(tenCells.roster.native_rows.map(r=>r.display_name),['测试甲','测试乙','测试丙']);
+    assert.deepEqual(tenCells.roster.visible_pending.map(r=>r.display_name),['测试甲']);
+    assert.equal(columnFacts.templates[0].profile.handler.reader.checkbox,1);
+    assert.ok(columnFacts.templates[0].profile.handler.keys.includes('workanswerid'));
+    assert.equal(columnFacts.templates[0].profile.handler.review,1);
+    assert.doesNotMatch(JSON.stringify(tenCells),/privateCode|411115|76543219|34564222|3000333|toMarkWork|javascript:|批阅入口|超出班级|非法写入|重复甲/);
+    assert.equal(tenCells.roster.native_rows[0].entry_kind,'DECLARED_REVIEW');
+    assert.equal(tenCells.verified,false);
+    assert.deepEqual(requestsOut,Array(5).fill('GET'));
     customRows='';
     await context.unroute(scriptURL);
     await context.unroute('**/mooc2-ans/work/mark-list*');
@@ -1366,7 +1394,7 @@ async function checkResponseReplay(context) {
     await context.unroute(pagerURL);
     await teacherFrame.evaluate(()=>document.querySelector('span.banji_select_name_text').textContent='Python 2班');
     await assert.rejects(navigate(liveArgs),e=>bridge.failure(e).selection_stage==='HEADER_LABEL');
-    assert.deepEqual(directHits,Array(25).fill('GET'));
+    assert.deepEqual(directHits,Array(26).fill('GET'));
     // The official selector sends a six-field document GET and drops the
     // shell class, page, perspective and search parameters on this template.
     const compactSrc=listUrl+'&clazzid=99&status=0&v=2&size=12&search=&recycle=0';
@@ -1406,7 +1434,7 @@ async function checkResponseReplay(context) {
     const compactRoster=await navigate(compactArgs);
     assert.deepEqual(compactRoster.roster.visible_pending.map(item=>item.display_name),['sample']);
     assert.deepEqual(compactHits,['GET']);
-    assert.deepEqual(directHits,Array(26).fill('GET'));
+    assert.deepEqual(directHits,Array(27).fill('GET'));
     await teacherFrame.evaluate(()=>document.querySelector('#perspectiveType').value='53');
     assert.deepEqual((await bridge.inspect(page,context,'teacher')).frames[1].assignment_list.read_only_rows,[]);
     await context.unroute(compactScope);

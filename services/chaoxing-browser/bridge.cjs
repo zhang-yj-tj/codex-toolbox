@@ -3207,7 +3207,16 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
           let m;
           while ((m=bodyPattern.exec(source)) && bodies.length<3) {
             const params=m[1].split(',').map(t=>t.trim());
-            const start=bodyPattern.lastIndex,end=source.indexOf('}',start);
+            const start=bodyPattern.lastIndex;
+            let depth=1,end=start,quote='';
+            while (end<source.length && end-start<=4500 && depth) {
+              const ch=source[end++];
+              if (quote) {if (ch==='\\') end++;else if (quote===ch) quote='';continue;}
+              if (ch==='"' || ch==="'" || ch==='\x60') {quote=ch;continue;}
+              if (ch==='{') depth++;
+              if (ch==='}') depth--;
+            }
+            if (depth) continue;
             if (end>start && end-start<=4500) bodies.push([params,source.slice(start,end)]);
           }
         }
@@ -3218,6 +3227,22 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
           const [params,body]=bodies[0];
           signature.source=1;
           signature.review=Number(body.includes('/work/library/review-work') && /(?:window\.open|location\.href|\.src\s*=)/.test(body));
+          signature.write=Number(/(?:save|delete|submit|publish|post|fetch|ajax|update|logout|reset|remove|write|upload|score|grade)\s*[\s.(=]/i.test(body));
+          signature.scope=params.map((k,i)=>keys.includes(k)?k:args[i]==='this'?'this':'other').slice(0,18);
+          signature.reader={
+            review:Number(body.includes('/work/library/review-work')),mark:Number(/\/work\/mark(?:[?"']|$)/.test(body)),
+            work:Number(body.includes('/work/')),library:Number(body.includes('/work/library/')),
+            open:Number(/\b(?:window\.)?open\s*\(/.test(body)),location:Number(/\blocation(?:\.href)?\s*=/.test(body)),
+            source:Number(/\.src\s*=/.test(body)),ajax:Number(/\.ajax\s*\(|\.get\s*\(|\bfetch\s*\(|XMLHttpRequest/.test(body)),
+            nearest:Number(/\.(?:parent|parents|closest)\s*\(/.test(body)),select:Number(/\.find\s*\(/.test(body)),
+            checkbox:Number(/checkbox/i.test(body)),val:Number(/\.val\s*\(\s*\)/.test(body)),
+            answer:Number(/(?:work)?answerid/i.test(body)),person:Number(/userid|studentid|stuid|uid\b/i.test(body))};
+          signature.keys=[...new Set([...body.matchAll(/(?:\.attr|\.data|\.getAttribute)\s*\(\s*['"]([a-zA-Z_-]{1,36})['"]\s*\)/g)].slice(0,32)
+            .map(m=>m[1].replace(/^data-/,'').replace(/[-_]/g,'').toLowerCase()).map(key=>
+            ['workanswerid','workanswerids','answerid','userid','uid','stuid','studentid','workid','courseid',
+              'clazzid','classid','cpi','value','id','name','url','href','status','index','workstatus','answerstatus','type'].includes(key)?key:'other'))];
+          signature.source=1;
+          signature.review=Number(signature.reader.review && (signature.reader.open || signature.reader.location || signature.reader.source));
           signature.write=Number(/(?:save|delete|submit|publish|post|fetch|ajax|update|logout|reset|remove|write|upload|score|grade)\s*[\s.(=]/i.test(body));
           signature.scope=params.map((k,i)=>keys.includes(k)?k:args[i]==='this'?'this':'other').slice(0,18);
           for (const [k,names] of [['answer',['workAnswerId','workAnswerid','answerId','answerid']],['user',['userId','userid','uid','stuId','studentId']]]) {
@@ -3297,6 +3322,55 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
         const {answer,user,...event}=code;
         if (answer) put(proofs,answer);
         if (user) put(groupsFound,user);
+        const liCells=[...row.children].filter(n=>n.tagName==='LI');
+        const box=liCells[0]?.querySelector('input[type=checkbox]');
+        const exactColumns=row.tagName==='UL' && liCells.length===10 && liCells.every(shown) && liCells[9]===li &&
+          liCells[0].querySelectorAll('input[type=checkbox]').length===1 && liCells[9].querySelectorAll('[onclick]').length===1 &&
+          liCells[8].querySelector('input:not([type=hidden])') && a.matches('a[onclick]') &&
+          a.closest('p')?.closest('li')===li && /^(?:return\s+)?toMarkWork\s*\(\s*this\s*\)\s*;?$/.test(a.getAttribute('onclick').trim()) &&
+          code.kind==='CALL' && code.source===1 && !code.write;
+        // This platform template uses CSS columns instead of labelled text:
+        // a single name leaf in slot two and an independent status in six.
+        if (exactColumns) {
+          fields.add('native_columns');
+          const role=/(?:^|[\s_-])name(?:$|[\s_-])/i;
+          const candidates=[...liCells[1].querySelectorAll('div')].filter(node=>
+            role.test(node.className) && shown(node) && !node.querySelector('button,textarea,input,select,[onclick]') &&
+            !node.closest('button,[onclick],[contenteditable]') && safeValue(node.innerText.trim()));
+          if (role.test(liCells[1].className) && candidates.length===1) {
+            acceptName(candidates[0].innerText);
+            fields.add('native_name');
+          }
+          const status=liCells[5].innerText.trim();
+          if (state.test(status)) {states.add(status);fields.add('native_status');}
+        }
+        const fixedAttrs=el=>{
+          if (!el) return [];
+          const keys=['id','value','name','type','workid','workanswerid','workanswerids','answerid','workuserid','userid','uid',
+            'stuid','studentid','user','classid','clazzid','selectclassid','cpi','courseid','status','submit','evaluation','workstatus',
+            'markstatus','studentname','stuname','username','realname','name','answer','work','answerkey','action','url','href',
+            'data','class','onclick','title','target','tabindex','index','aria-hidden','checked','disabled','topicid','answerstatus','stuworkid'];
+          return [...el.attributes].slice(0,28).map(attr=>{
+            const key=attr.name.toLowerCase().replace(/^data-/,'').replace(/[-_]/g,'');
+            const v=attr.value;
+            return {key:keys.includes(key)?key:'other',data:Number(attr.name.startsWith('data-')),
+              kind:!v?'EMPTY':v==='0'?'ZERO':/^[1-9]\d{0,19}$/.test(v)?'POSITIVE':/^\d+[_|,.-]\d+$/.test(v)?'PAIR':
+                /^(?:https:|\/)/.test(v)?'LINK':/^[a-zA-Z_$][\w$]*\s*\(/.test(v)?'CALL':'OTHER',
+              binding:/^[1-9]\d{0,19}$/.test(v) && v===qs.get('courseid')?'COURSE':
+                v===rosterWork?'WORK':v===group?'GROUP':v===qs.get('cpi')?'CPI':'OTHER'};
+          });
+        };
+        const nativeFields={row:fixedAttrs(row),checkbox:fixedAttrs(box),action:fixedAttrs(a),parent:fixedAttrs(a.parentElement)};
+        if (exactColumns) {
+          // Keep unknown provider handles inside the response scope. A
+          // checkbox alone is never interpreted as a work answer identifier.
+          if (box && !box.disabled && /^[1-9]\d{0,19}$/.test(box.getAttribute('value')||'') &&
+              ![rosterWork,group,qs.get('courseid'),qs.get('cpi')].includes(box.value)) {
+            fields.add('positive_checkbox');
+          }
+          const checkboxKeys=['workanswerid','workanswerids','answerid','answerids'];
+          if (box && checkboxKeys.includes((box.name||'').replace(/[-_]/g,'').toLowerCase())) put(proofs,box.value);
+        }
         const cells=[...row.children].filter(shown);
         const shortTag=node=>['LI','UL','OL','DIV','P','SPAN','A','BUTTON','EM','INPUT','IMG','I','LABEL','STRONG','TD','TR']
           .includes(node?.tagName)?node.tagName:'OTHER';
@@ -3317,7 +3391,7 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
             controls:Math.min(9,node.querySelectorAll('input').length),
             children:[...node.children].slice(0,6).map(c=>[shortTag(c),...Array.from(c.classList).slice(0,2).map(shape)])};
         };
-        const summary={container:meta(row),columns:cells.slice(0,16).map(meta),
+        const summary={native_fields:nativeFields,container:meta(row),columns:cells.slice(0,16).map(meta),
           action_path:[a,a.parentElement,li].filter(el=>el && row.contains(el)).map(meta)};
         const profile={tag:row.tagName==='UL'?'UL':row.tagName==='LI'?'LI':row.tagName==='DIV'?'DIV':'OTHER',
           siblings:Math.min(cells.length,24),role_map:cells.slice(0,16).map(c=>{
@@ -3346,15 +3420,16 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
           facts.conflict++;continue;
         }
         if (nameSet.size!==1 || states.size>1 || proofs.size>1 || groupsFound.size>1) {facts.ambiguous++;continue;}
-        if (code.kind!=='CALL' || code.write || (proofs.size!==1 && groupsFound.size!==1)) {facts.blocked++;continue;}
+        const checkbox=exactColumns && fields.has('positive_checkbox')?box.value:null;
+        if (code.kind!=='CALL' || code.write || (proofs.size!==1 && groupsFound.size!==1 && !checkbox)) {facts.blocked++;continue;}
         const identity=proofs.size?[...proofs][0]:null;
         const person=groupsFound.size?[...groupsFound][0]:null;
         const status=[...states][0]||null;
-        matches.push({name:[...nameSet][0],status,identity,person,
-          answer_entry:!!(identity && code.review && code.source && !code.write),binding:[identity,person]});
+        matches.push({name:[...nameSet][0],status,identity,person,checkbox,control:Number(!!exactColumns),
+          answer_entry:!!(identity && code.review && code.source && !code.write),binding:[identity,person,checkbox]});
       }
       for (const item of matches) {
-        if (matches.filter(x=>item.identity && item.identity===x.identity || item.person && item.person===x.person).length!==1) {
+        if (matches.filter(x=>item.identity && item.identity===x.identity || item.person && item.person===x.person || item.checkbox && item.checkbox===x.checkbox).length!==1) {
           facts.duplicate++;continue;
         }
         facts.positive++;
@@ -3426,7 +3501,7 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
   if (exceptionDetails || !result?.value) throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Native roster evaluation failed');
   if (result.value.failure) return {failure:result.value.failure,evidence:result.value.evidence};
   const nativeRows=(result.value.records||[]).map((item,i)=>({position:i+1,display_name:item.name,
-    status:item.status,entry_kind:item.answer_entry?'DECLARED_REVIEW':'NATIVE_ROW',
+    status:item.status,entry_kind:item.answer_entry?'DECLARED_REVIEW':item.control?'NATIVE_MARK_CONTROL':'NATIVE_ROW',
     read_only_row:hash([sourceKey,doc,args.assignment_id,args.class_name,item.binding,item.name,item.status])}));
   return {review_read_only:true,verified:false,session_confirmed:true,tab_closed:true,
     roster:{scope_confirmed:true,binding:result.value.evidence,native_rows:nativeRows,pagination:result.value.pagination,entry:result.value.entry,table_seen:result.value.table_seen,structure:result.value.structure,visible_pending:result.value.roster.length ? result.value.roster.map((row,index)=>({
