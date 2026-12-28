@@ -1143,6 +1143,86 @@ async function readNativeReview(page,list,args,mode) {
         menu_ancestors:labelsOnly.filter(el=>el.closest('li,[role="option"],[role="tab"],[role="menuitem"]')).length,
         selected_ancestors:labelsOnly.filter(el=>el.closest('.current,.active,.selected,[aria-selected="true"]')).length,
         class_markers:labelsOnly.filter(el=>el.closest('[data-clazzid],[data-classid],[data-class-id],[data-clazz-id]')).length};
+      // Only aggregate identity evidence. No text, identifier, address, student
+      // count or writable target leaves the document, even on a perfect match.
+      const scope={hidden_positive:0,hidden_agree:0,hidden_conflict:0,nearby_positive:0,nearby_agree:0,
+        table_with_class:0,ambiguous_header:0,student_header:0,status_header:0,usable_table:0,
+        matching_cells:0,matching_link:0,placeholder:0,not_native:0,same_origin:0,known_review_path:0,
+        matching_course:0,matching_account:0,matching_work:0,positive_class:0,matching_class:0,aligned_shape:0};
+      const numeric=s=>/^[1-9]\d{0,19}$/.test(s||'');
+      const agrees=s=>numeric(s) && s===outerClass && s===frameClass;
+      for (const input of [...document.querySelectorAll('input[type="hidden"]')].filter(local).slice(0,128)) {
+        if (![input.name,input.id].some(n=>['clazzid','clazzId','selectClassid'].includes(n)) || !numeric(input.value)) continue;
+        scope.hidden_positive++;
+        if (agrees(input.value)) scope.hidden_agree++;
+        else scope.hidden_conflict++;
+      }
+      for (const leaf of labelsOnly) {
+        const a=leaf.closest('a[href]');
+        if (!a || anchors.length!==1) continue;
+        for (const el of new Set([leaf,a,a.parentElement])) {
+          if (!el || !local(el)) continue;
+          for (const attr of ['data-clazzid','data-classid','data-class-id','data-clazz-id']) {
+            const value=el.getAttribute(attr);
+            if (numeric(value)) { scope.nearby_positive++; if (agrees(value)) scope.nearby_agree++; }
+          }
+        }
+      }
+      const doc=new URL(location.href);
+      const clear=el=>shown(el) && !el.closest('[hidden],[aria-hidden="true"],[contenteditable="true"]') &&
+        (!el.checkVisibility || el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}));
+      for (const table of [...document.querySelectorAll('table')].filter(clear).slice(0,8)) {
+        const header=[...(table.tHead?.rows || table.rows)].filter(tr=>clear(tr) &&
+          (tr.parentElement===table.tHead || tr.querySelector(':scope > th'))).slice(0,2);
+        const cells=header.length===1 ? [...header[0].cells] : [];
+        const headers=cells.map(c=>c.innerText.trim());
+        const columns=headers.map((s,i)=>/^(?:班级|所属班级|学生班级|班级名称)$/.test(s)?i:-1).filter(i=>i>=0);
+        if (!columns.length) { if (header.length>1) scope.ambiguous_header++; continue; }
+        scope.table_with_class++;
+        const student=headers.some(s=>/^(?:姓名|学生姓名|学号|学生学号)$/.test(s));
+        const status=headers.some(s=>/^(?:状态|批阅状态|提交状态|提交时间|批阅情况|提交情况|操作)$/.test(s));
+        if (student) scope.student_header++;
+        if (status) scope.status_header++;
+        if (columns.length!==1 || cells.some(c=>!clear(c)||c.colSpan!==1||c.rowSpan!==1)) { scope.ambiguous_header++; continue; }
+        if (!student || !status) continue;
+        scope.usable_table++;
+        const body=[...table.tBodies].flatMap(group=>[...group.rows]).filter(clear).slice(0,200);
+        for (const tr of body) {
+          const fields=[...tr.cells];
+          if (fields.length!==cells.length || fields.some(c=>!clear(c)||c.colSpan!==1||c.rowSpan!==1)) continue;
+          const cell=fields[columns[0]];
+          if (cell.innerText.trim()!==className || cell.querySelector('input,textarea,table,[contenteditable]')) continue;
+          scope.matching_cells++;
+          const targets=[...tr.querySelectorAll('a[href]')].filter(a=>a.closest('tr')===tr && clear(a) &&
+            /^(?:批阅|查看作答|查看答卷|查看作业)$/.test(a.innerText.trim()));
+          if (targets.length!==1) continue;
+          scope.matching_link++;
+          const a=targets[0],raw=a.getAttribute('href')?.trim()||'';
+          if (!raw || /^(?:#|javascript:|data:|blob:)/i.test(raw)) { scope.placeholder++; continue; }
+          if (a.closest('form,[onclick]') || a.matches('[download],[ping],[aria-disabled="true"]') ||
+              document.querySelector('base[href]') || /[#\\\s]/.test(raw) || !URL.canParse(raw,doc.href)) { scope.not_native++; continue; }
+          const dest=new URL(raw,doc.href);
+          if (dest.origin!==doc.origin || dest.protocol!=='https:' || dest.username || dest.password) continue;
+          scope.same_origin++;
+          if (dest.pathname!=='/mooc2-ans/work/library/review-work') continue;
+          scope.known_review_path++;
+          const p=dest.searchParams;
+          const one=names=>{
+            const values=names.flatMap(key=>p.getAll(key));
+            return values.length===1 && numeric(values[0]) ? values[0] : null;
+          };
+          const courseMatch=one(['courseid','courseId'])===doc.searchParams.get('courseid');
+          const accountMatch=one(['cpi'])===doc.searchParams.get('cpi');
+          const workMatch=one(['workId','workid'])===doc.searchParams.get('id');
+          const group=one(['clazzid','clazzId','classId']);
+          if (courseMatch) scope.matching_course++;
+          if (accountMatch) scope.matching_account++;
+          if (workMatch) scope.matching_work++;
+          if (group) scope.positive_class++;
+          if (agrees(group)) scope.matching_class++;
+          if (courseMatch && accountMatch && workMatch && agrees(group)) scope.aligned_shape++;
+        }
+      }
       const headings=[...document.querySelectorAll('h1,h2,h3,[role="heading"]')].filter(shown).map(el=>el.innerText.trim());
       const reviewLabels=['批阅','待批','待批阅','已批阅','未提交','已提交','作业批阅','学生姓名','学号','班级','提交时间'];
       const labels=reviewLabels.filter(label=>lines.some(line=>line.split(/\s+/).includes(label)));
@@ -1150,7 +1230,7 @@ async function readNativeReview(page,list,args,mode) {
       const matches={course:lines.includes(course),title:lines.includes(title),title_heading:headings.includes(title),
         class:lines.some(s=>s.split(/[,，、]/).some(c=>c.trim()===className)),
         selected_class:selected.length===1,class_scope:clazzid!=='0' && selected.length===1 && selected[0].value===clazzid};
-      return {matches,labels,structure,link,auth:!!document.querySelector('input[type=password]') || /重新登录|请登录|无权访问|暂无权限|验证码/.test(text),
+      return {matches,labels,structure,link,scope,auth:!!document.querySelector('input[type=password]') || /重新登录|请登录|无权访问|暂无权限|验证码/.test(text),
         table_rows:rows.length,pending_rows:rows.filter(row=>/(?:^|\s)待批(?:改|阅)?(?:\s|$)/.test(row.innerText)).length};
     },{title:row.title,course:args.course_name,className:args.class_name,clazzid:row.key[1],outerClass,frameClass,filterClass});
     if (facts.auth || denied || tab.url()!==row.href || !facts.labels.length) {
@@ -1168,7 +1248,7 @@ async function readNativeReview(page,list,args,mode) {
     if (row.key[1]==='0') {
       return {review_read_only:true,tab_closed:true,verified:false,session_confirmed:true,
         identity_evidence:{...proof,class_id_bound:false,class_scope:false},
-        class_structure:{source:sourceEvidence,destination:facts.structure,native_link:facts.link},
+        class_structure:{source:sourceEvidence,destination:facts.structure,native_link:facts.link,static_scope:facts.scope},
         table_summary:{visible_rows:null,pending_status_rows:null,scope_verified:false}};
     }
     const verified=proof.course && proof.title && proof.title_heading && proof.selected_class && proof.class && proof.class_scope;

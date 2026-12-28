@@ -999,7 +999,46 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     assert.deepEqual(exactZero.rows,[]);
     assert.deepEqual(exactZero.read_only_rows,[]);
     assert.equal(captured.length,6);
-    assert.equal(probes.length,4+examples.length);
+    const sample=host+'/mooc2-ans/work/library/review-work?'+isolatedScope+'&workId=3000333&clazzid=99';
+    const tableHeading='<thead><tr><th>学号</th><th>班级</th><th>提交状态</th><th>操作</th></tr></thead>';
+    const privateEntry=(href,label='Python 1班')=>'<tr><td>maskedStudent</td><td>'+label+
+      '</td><td>已提交</td><td><a href="'+href+'">批阅</a></td></tr>';
+    answer={contentType:'text/html; charset=utf-8',body:'<h1>循环作业</h1><p>批阅</p>'+
+      '<div data-clazzid="99">'+anchor('javascript:void(0)')+'</div>'+
+      '<input type="hidden" name="clazzid" value="99"><input type="hidden" name="clazzid" value="333333">'+
+      '<table>'+tableHeading+'<tbody>'+privateEntry(sample)+privateEntry(sample.replace('clazzid=99','clazzid=81'))+
+      privateEntry(sample+'&clazzid=99')+privateEntry('javascript:void(0)')+
+      privateEntry(sample.replace('3000333','3000335'))+privateEntry(sample.replace(host,'https://other.invalid'))+
+      privateEntry(sample.replace('/review-work','/submit'))+privateEntry(sample,'Python 11班')+
+      '<tr hidden><td>maskedStudent</td><td>Python 1班</td><td>已提交</td><td>批阅</td></tr></tbody></table>'+
+      '<table>'+tableHeading.replace('<th>班级</th>','<th>班级</th><th>班级</th>')+'<tbody>'+privateEntry(sample)+'</tbody></table>'+
+      '<table><thead><tr><th>班级</th><th>备注</th></tr></thead><tbody><tr><td>Python 1班</td><td>privateRemark</td></tr></tbody></table>'};
+    await teacherFrame.evaluate(()=>history.replaceState(null,'',location.href+'&clazzid=99'));
+    const evidenceList=await showNative(unboundHref);
+    const aggregate=await navigate({...menuArgs,assignment_list_id:evidenceList.list_id,
+      assignment_id:evidenceList.read_only_rows[0].assignment_id});
+    const scopeReport=aggregate.class_structure.static_scope;
+    assert.equal(scopeReport.hidden_positive,2);
+    assert.equal(scopeReport.hidden_agree,1);
+    assert.equal(scopeReport.hidden_conflict,1);
+    assert.equal(scopeReport.nearby_agree,1);
+    assert.equal(scopeReport.table_with_class,3);
+    assert.equal(scopeReport.ambiguous_header,1);
+    assert.equal(scopeReport.usable_table,1);
+    assert.equal(scopeReport.matching_cells,7);
+    assert.equal(scopeReport.matching_link,7);
+    assert.equal(scopeReport.placeholder,1);
+    assert.equal(scopeReport.same_origin,5);
+    assert.equal(scopeReport.known_review_path,4);
+    assert.equal(scopeReport.positive_class,3);
+    assert.equal(scopeReport.matching_class,2);
+    assert.equal(scopeReport.aligned_shape,1);
+    assert.equal(aggregate.verified,false);
+    assert.equal(aggregate.table_summary.visible_rows,null);
+    assert.ok(Object.values(scopeReport).every(Number.isSafeInteger));
+    assert.doesNotMatch(JSON.stringify(aggregate),/maskedStudent|privateRemark|Python|3000333|3000335|333333|https:|clazzid|opaqueField|javascript:|review-work|snapshot_id/);
+    assert.equal(context.pages().length,tabState);
+    assert.deepEqual(probes,Array(5+examples.length).fill(true));
     assert.deepEqual(redirected,[]);
     assert.deepEqual(escaped,[]);
     await page.goto('https://passport2.chaoxing.com/login');
