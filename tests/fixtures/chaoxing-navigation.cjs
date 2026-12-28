@@ -1270,6 +1270,74 @@ async function checkResponseReplay(context) {
     assert.deepEqual(escaped,[]);
     assert.equal(context.pages().length,tabState);
     assert.doesNotMatch(JSON.stringify(isolatedProbe),/confidentialPath|courseIdentifier|secret|3000333|opaqueField|notDeclared|https:|students|controls|actions|snapshot_id/);
+    // Leave a loopback mutation canary reachable to detect any escaped
+    // navigation. The untrusted selector may never reach even this server.
+    const canaryHits=[];
+    const canary=require('node:http').createServer((req,res)=>{
+      canaryHits.push(req.method);
+      res.writeHead(302,{location:'/redirect-target'});res.end();
+    });
+    await new Promise((resolve,reject)=>canary.once('error',reject).listen(0,'127.0.0.1',resolve));
+    const sink='http://127.0.0.1:'+canary.address().port;
+    await context.route(sink+'/**',r=>r.continue());
+    try {
+      const classArgs={...dynamicArgs,view:'review_class_readonly'};
+      const classLink='<a href="#">Python 1班</a>';
+      const classDoc=(links,code='',work='循环作业')=>({contentType:'text/html; charset=utf-8',
+        body:'<h1>'+work+'</h1><p>批阅</p><div>'+links+'</div><script>const a=document.querySelector("a");'+code+'</script>'});
+      const activate='a.addEventListener("click",event=>{event.preventDefault();';
+      const beforeClass=probes.length;
+      answer=classDoc(classLink,activate+
+        'const s=document.createElement("select");s.innerHTML="<option>Python 1班</option>";document.body.append(s);'+
+        'const pane=document.createElement("iframe");pane.src="/mooc2-ans/work/leak?secret=privateValue";document.body.append(pane);'+
+        'fetch("/mooc2-ans/work/confidentialPath?secret=privateValue").catch(()=>{});'+
+        'fetch("/mooc2-ans/work/save",{method:"POST",body:"privateAnswer"}).catch(()=>{});'+
+        'const xhr=new XMLHttpRequest();xhr.open("GET","/mooc2-ans/work/leak?private=privateValue");xhr.send();'+
+        'for(let i=0;i<17;i++)fetch("/mooc2-ans/work/"+"z".repeat(1+i)).catch(()=>{});'+
+        'try{window.open("/mooc2-ans/work/delete")}catch{}'+
+        'const form=document.createElement("form");form.action="/mooc2-ans/work/submit";form.method="POST";document.body.append(form);form.submit();});');
+      const once=await navigate(classArgs);
+      assert.ok(once.class_probe.blocked_requests.groups.some(g=>g.verb==='POST'));
+      assert.equal(once.class_probe.blocked_requests.groups.length,12);
+      assert.ok(once.class_probe.blocked_requests.omitted>0);
+      assert.equal(once.class_probe.activations,1);
+      assert.equal(once.class_probe.before.options,0);
+      assert.equal(once.class_probe.after.matching,1);
+      assert.equal(once.class_probe.after.frames,1);
+      assert.ok(once.class_probe.blocked_requests.groups.some(g=>g.verb==='GET'));
+      assert.equal(once.verified,false);
+      assert.doesNotMatch(JSON.stringify(once),/privateValue|privateAnswer|secret|confidentialPath|Python|3000333|https:|students|snapshot_id|verified":true/);
+      assert.equal(once.tab_closed,true);
+      assert.deepEqual(released,[]);
+      answer=classDoc(classLink,activate+'document.body.insertAdjacentHTML("beforeend","<select><option>Python 1班</option></select>");});');
+      const domOnly=await navigate(classArgs);
+      assert.equal(domOnly.class_probe.after.matching,1);
+      assert.equal(domOnly.class_probe.blocked_requests.get,0);
+      for (answer of [
+        classDoc(classLink+classLink,activate+'});'),
+        classDoc('<a href="#">Python 2班</a>',activate+'});'),
+        classDoc(classLink,'document.addEventListener("click",()=>{});'),
+        classDoc(classLink,activate+'});','其他作业'),
+        classDoc('<a href="javascript:fetch(\'/mooc2-ans/work/save\')">Python 1班</a>',activate+'});'),
+        classDoc(classLink,activate+'location.replace("/mooc2-ans/work/delete");});'),
+      ]) {
+        await assert.rejects(navigate(classArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
+        assert.equal(context.pages().length,tabState);
+      }
+      assert.equal(probes.length,beforeClass+8);
+      assert.ok(probes.every(Boolean));
+      assert.deepEqual(released,[]);
+      assert.deepEqual(escaped,[]);
+      answer=classDoc(classLink,activate+'location.assign("'+sink+'/write");});');
+      await assert.rejects(navigate(classArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
+      assert.equal(probes.length,beforeClass+9);
+      assert.equal(context.pages().length,tabState);
+      assert.deepEqual(canaryHits,[]);
+    } finally {
+      await context.unroute(sink+'/**');
+      canary.close();
+    }
+    const afterClass=probes.length;
     const refusals=[
       [{status:301,headers:{location:observedRead}},'REDIRECT',3],
       [{status:302,headers:{location:'https://other.invalid'}},'REDIRECT',3],
@@ -1297,7 +1365,7 @@ async function checkResponseReplay(context) {
       assert.equal(probes.length,before+1);
       assert.equal(context.pages().length,tabState);
     }
-    assert.equal(probes.length,startProbe+1+refusals.length);
+    assert.equal(probes.length,afterClass+refusals.length);
     // All documents below are synthetic. Deliberately remove the sandbox
     // only on a local test response to model a failed browser policy.
     const originalSession=context.newCDPSession;

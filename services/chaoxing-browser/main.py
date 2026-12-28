@@ -99,7 +99,7 @@ def main(argv=None):
                                  "official_site_families":["chaoxing.com","xuexitong.com"],
                                  "student_list_navigation":True,"teacher_course_navigation":True,"teacher_assignment_navigation":True,
                                  "independent_course_page":True,"native_teacher_course_page":True,"independent_teacher_portal":True,
-                                 "native_review_readonly":True,"native_review_dynamic_readonly":True})
+                                 "native_review_readonly":True,"native_review_dynamic_readonly":True,"native_review_class_readonly":True})
 
         def do_POST(self):
             if not self.authorized():
