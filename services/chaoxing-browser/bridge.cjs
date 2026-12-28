@@ -3837,8 +3837,8 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
   const {result,exceptionDetails}=await cdp.send('Runtime.callFunctionOn',{
     executionContextId:world,returnByValue:true,timeout:3000,
     arguments:[{value:markup},{value:scope},{value:args.assignment_title},{value:args.class_name},
-      {value:name},{value:answer},{value:person},{value:target}],
-    functionDeclaration:String(function(body,expected,title,group,name,answer,user,target) {
+      {value:name},{value:answer},{value:person},{value:target},{value:!!check.native_shape}],
+    functionDeclaration:String(function(body,expected,title,group,name,answer,user,target,native) {
       if (window.origin!=='null' || location.href!==expected) return {reason:'WORLD'};
       const tpl=document.createElement('template');
       tpl.innerHTML=body;
@@ -3870,17 +3870,35 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
         work:match('work',['workid','workId'],params.get('id')),course:match('course',['courseid','courseId'],params.get('courseid')),
         cpi:match('cpi',['cpi'],params.get('cpi')),answer:match('answer',['answerId','answerid','workAnswerId','workanswerid','workAnswerid'],answer),
         user:user?match('user',['uid','userId','studentId','stuId'],user):1});
-      // Account continuity is checked around the original GET. The native
-      // link may omit cpi; a contradictory destination always blocks.
-      if (!exam.name || !exam.answer || !exam.user || exam.states.cpi==='CONFLICT' ||
-          !['course','work','clazz'].every(k=>exam[k] || exam.states[k]==='ABSENT') ||
-          !(exam.work || exam.assignment) || !(exam.clazz || exam.label) || !(exam.course || (exam.assignment && exam.label))) return {exam};
       const questions=[...root.querySelectorAll(sections)].filter(q=>q.querySelector(stem) &&
         ![...q.querySelectorAll(sections)].some(inner=>inner.querySelector(stem)));
+      const nativeItems=questions.filter(q=>q.matches('.mark_item,.mark_item1') &&
+        q.querySelectorAll('.mark_name').length===1 && q.querySelectorAll('.mark_answer').length===1);
+      exam.paired=nativeItems.length;
+      exam.answer_shape=nativeItems.slice(0,6).map(q=>{
+        const area=q.querySelector('.mark_answer');
+        const category=el=>[...el.classList].flatMap(v=>v.replace(/([a-z])([A-Z])/g,'$1_$2').toLowerCase().split(/[-_]/))
+          .filter(v=>['mark','name','answer','student','stu','my','reply','analysis','correct','score','error','right','wrong','file',
+            'attach','attachment','content','item','list','type','option','icon','text','result','title','info','infor','detail','result','con'].includes(v)).slice(0,5);
+        return {images:area.querySelectorAll('img').length,attachments:area.querySelectorAll(files+',a[href]').length,
+          blocks:[...area.children].slice(0,7).map(el=>({kind:['DIV','P','UL','SPAN','LI','H3','DL'].includes(el.tagName)?el.tagName:'OTHER',
+            family:category(el),text:Number(!!el.textContent.trim()),children:Math.min(40,el.children.length)}))};
+      });
+      // A native row supplies the unique workAnswerId and the one exact
+      // bodyless GET. The response can omit fields echoed by classic pages.
+      // Reject any contradictory identifiers before reading question content.
+      const classic=exam.name && exam.answer && exam.user && !Object.values(exam.states).includes('CONFLICT') &&
+        (exam.work || exam.assignment) && (exam.clazz || exam.label) && (exam.course || (exam.assignment && exam.label));
+      const direct=native && exam.course && exam.clazz && exam.user && questions.length>0 &&
+        nativeItems.length===questions.length && exam.mark_answer===questions.length &&
+        !Object.values(exam.states).includes('CONFLICT') && new URL(target).searchParams.get('workanswerid')===answer;
+      exam.proof=classic?'DESTINATION':direct?'BOUND_NATIVE_ROW':'UNCONFIRMED';
+      if (!classic && !direct) return {exam};
       if (questions.length>120) return {exam,reason:'LIMIT'};
       const text=el=>{
         const copy=el.cloneNode(true);
         for (const child of copy.querySelectorAll('button,input,textarea,select,[contenteditable],[hidden],.mark_answer_score,.answer-analysis,.correctAnswer,.standardAnswer')) child.remove();
+        for (const child of copy.querySelectorAll('.mark_answer_analysis,.mark_answer_right,.mark_answer_correct,.mark_answer_comment,.mark_answer_tips,.rightAnswer,.referenceAnswer,.answerAnalysis,.analysis,.score,.teacher-comment,[aria-hidden=true]')) child.remove();
         for (const br of copy.querySelectorAll('br')) br.replaceWith('\n');
         for (const p of copy.querySelectorAll('p,div,pre,li')) p.append('\n');
         return (copy.textContent||'').trim().slice(0,12000);
@@ -3888,8 +3906,13 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
       const resources=[],list=[];
       let limit=80000,missing=exam.frames+exam.embedded;
       const collect=(el,number,part)=>{
+        if (el.matches('img,'+files+',a[href]')) {
+          const holder=document.createElement('div');
+          holder.append(el.cloneNode(true));el=holder;
+        }
         const nodes=[...el.querySelectorAll('img,'+files+',a[href]')];
         for (const n of nodes) {
+          if (n.closest('[hidden],.standardAnswer,.answer-analysis,.correctAnswer,.mark_answer_score,.mark_answer_analysis,.mark_answer_right,.mark_answer_correct,.mark_answer_comment,.mark_answer_tips,.rightAnswer,.referenceAnswer,.answerAnalysis,.analysis,.score,.teacher-comment,[aria-hidden=true]')) continue;
           if (resources.length>=100) {missing++;continue;}
           const kind=n.tagName==='IMG'?'image':n.matches('a[href]')?'file':'attachment';
           const raw=kind==='image'?(n.getAttribute('data-original')||n.getAttribute('data-src')||n.getAttribute('src')):
@@ -3908,7 +3931,8 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
         const header=section.querySelector(stem);
         const candidates=[...section.querySelectorAll(student)].filter(el=>!el.querySelector(student) &&
           !el.closest('[hidden],.standardAnswer,.answer-analysis,.correctAnswer,.mark_answer_score'));
-        if (!candidates.length) {
+        let bodyKind='STUDENT_FIELD';
+        if (!candidates.length && !nativeItems.includes(section)) {
           const labels=[...section.querySelectorAll('span,strong,em,b,p,div')].filter(el=>!el.children.length &&
             /^(?:我的答案|学生答案|学生作答|考生答案|我的作答)[：:]?$/.test(el.textContent.trim()));
           exam.answer_labels+=labels.length;
@@ -3916,13 +3940,26 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
               !labels[0].nextElementSibling.closest('[hidden],.standardAnswer,.answer-analysis,.correctAnswer,.mark_answer_score'))
             candidates.push(labels[0].nextElementSibling);
         }
+        if (!candidates.length && nativeItems.includes(section)) {
+          const panel=section.querySelector('.mark_answer');
+          if (panel.closest('[hidden],.correctAnswer,.standardAnswer,.answer-analysis,.mark_answer_score')) {exam.blocked++;continue;}
+          const copy=panel.cloneNode(true);
+          for (const child of copy.querySelectorAll('[hidden],.standardAnswer,.answer-analysis,.correctAnswer,.mark_answer_score,.mark_answer_analysis,.mark_answer_right,.mark_answer_correct,.mark_answer_comment,.mark_answer_tips,.rightAnswer,.referenceAnswer,.answerAnalysis,.analysis,.score,.teacher-comment,[aria-hidden=true]')) child.remove();
+          const raw=text(copy);
+          const labeled=/^(?:我的答案|学生答案|学生作答|考生答案|我的作答)\s*[：:]/.test(raw);
+          const mixed=/(?:正确答案|标准答案|参考答案|答案解析|教师评语|教师点评|我的评分|批阅意见)\s*[：:]/.test(raw);
+          if (mixed) {exam.blocked++;continue;}
+          bodyKind=labeled?'STUDENT_LABEL':'MARK_ANSWER';
+          candidates.push(copy);
+        }
         if (candidates.length!==1 || header.contains(candidates[0]) || candidates[0].contains(header)) {exam.blocked++;continue;}
-        const reply=candidates[0],prompt=text(header),response=text(reply);
+        const reply=candidates[0],prompt=text(header),response=text(reply).replace(/^(?:我的答案|学生答案|学生作答|考生答案|我的作答)\s*[：:]\s*/,'');
         if ((!prompt && !header.querySelector('img')) || (limit-=prompt.length+response.length)<0) {exam.blocked++;continue;}
         const number=index+1;
         collect(header,number,'prompt');
         collect(reply,number,'response');
-        list.push({number,prompt,response,image_count:Math.min(100,reply.querySelectorAll('img').length),
+        if (bodyKind==='MARK_ANSWER' || !response || response.length===12000 || prompt.length===12000) missing++;
+        list.push({number,prompt,response,answer_source:bodyKind,image_count:Math.min(100,reply.querySelectorAll('img').length),
           file_count:Math.min(100,reply.querySelectorAll(files+',a[href]').length)});
       }
       return {exam,questions:list,resources,missing};
@@ -3941,6 +3978,7 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
   check.stage=questions.length?'READ_ONLY_ANSWER':'ANSWER_TEMPLATE';
   const snapshot=hash([identity,args.assignment_id,args.class_name,answer,name,markup]);
   const preview={review_read_only:true,display_name:name,scope_confirmed:true,questions,snapshot_id:snapshot,
+    binding_source:exam.proof,write_enabled:false,
     source:'NATIVE_REVIEW_RESPONSE',materials_incomplete:!!(missing || resources.length || exam.blocked || !questions.length)};
   if (resources.length) {
     const saved=await readers.answerSnapshot(context,target,identity,snapshot,resources);

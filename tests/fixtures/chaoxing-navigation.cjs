@@ -1535,6 +1535,30 @@ async function checkResponseReplay(context) {
     await context.unroute('**/images/test.png');
     await context.unroute('**/files/test.py');
     await context.unroute(nativeDestination);
+    // The native library template echoes course and class but has no
+    // display fields, account query or answer inputs. Never follow frames.
+    let conflictField='';
+    await context.route(nativeDestination,r=>r.fulfill({contentType:'text/html;charset=utf-8',body:
+      '<input type="hidden" name="courseid" value="121"><input type="hidden" name="clazzid" value="76543219">'+
+      conflictField+'<iframe src="/work/update"></iframe><article role="article">'+
+      Array.from({length:15},(_,i)=>'<div class="mark_item"><h3 class="mark_name">题目'+(i+1)+'</h3>'+
+        '<div class="mark_answer"><span>我的答案：</span><p>print('+i+')</p><span class="correctAnswer">禁止混入</span>'+
+        '<div class="mark_answer_score"><input type="text" value="wrong"></div><script>fetch("/work/delete")</script></div></div>').join('')+'</article>'}));
+    const linked=await navigate(filteredArgs);
+    assert.equal(linked.roster.answer_probe.binding.proof,'BOUND_NATIVE_ROW',JSON.stringify(linked.roster.answer_probe));
+    assert.equal(linked.answer_preview.questions.length,15);
+    assert.equal(linked.answer_preview.questions[1].response,'print(1)');
+    assert.equal(linked.answer_preview.questions[1].answer_source,'STUDENT_LABEL');
+    assert.doesNotMatch(JSON.stringify(linked.answer_preview),/禁止混入|work\/delete|4111151|fetch\(/);
+    assert.equal(linked.answer_preview.write_enabled,false);
+    for (const key of ['workAnswerId','workid','clazzid','courseid','cpi']) {
+      conflictField='<input type="hidden" name="'+key+'" value="888888">';
+      const denied=await navigate(filteredArgs);
+      assert.equal(denied.roster.answer_probe.stage,'DESTINATION_SCOPE');
+      assert.equal(denied.answer_preview,undefined);
+      assert.doesNotMatch(JSON.stringify(denied.roster.answer_probe),/print\(|测试甲|禁止混入|888888/);
+    }
+    await context.unroute(nativeDestination);
     await context.unroute(boundAnswer);
     customRows='';
     await context.unroute(scriptURL);
@@ -1593,7 +1617,7 @@ async function checkResponseReplay(context) {
     await context.unroute(pagerURL);
     await teacherFrame.evaluate(()=>document.querySelector('span.banji_select_name_text').textContent='Python 2班');
     await assert.rejects(navigate(liveArgs),e=>bridge.failure(e).selection_stage==='HEADER_LABEL');
-    assert.deepEqual(directHits,Array(45).fill('GET'));
+    assert.deepEqual(directHits,Array(51).fill('GET'));
     // The official selector sends a six-field document GET and drops the
     // shell class, page, perspective and search parameters on this template.
     const compactSrc=listUrl+'&clazzid=99&status=0&v=2&size=12&search=&recycle=0';
@@ -1633,7 +1657,7 @@ async function checkResponseReplay(context) {
     const compactRoster=await navigate(compactArgs);
     assert.deepEqual(compactRoster.roster.visible_pending.map(item=>item.display_name),['sample']);
     assert.deepEqual(compactHits,['GET']);
-    assert.deepEqual(directHits,Array(46).fill('GET'));
+    assert.deepEqual(directHits,Array(52).fill('GET'));
     await teacherFrame.evaluate(()=>document.querySelector('#perspectiveType').value='53');
     assert.deepEqual((await bridge.inspect(page,context,'teacher')).frames[1].assignment_list.read_only_rows,[]);
     await context.unroute(compactScope);
