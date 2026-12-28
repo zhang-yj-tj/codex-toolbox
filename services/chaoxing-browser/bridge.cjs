@@ -946,6 +946,17 @@ function assignmentClassMenu({group,phase}) {
   const visible=n=>n && n.isConnected && n.getClientRects().length>0 && getComputedStyle(n).visibility==='visible' &&
     !n.closest('[inert],[hidden],[aria-hidden=true],[aria-disabled=true],[disabled]') &&
     (!n.checkVisibility || n.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}));
+  // Pagination can replace the interactive chooser with a plain label
+  // or a form-wrapped header. A readback never executes its handler.
+  if (phase==='readback') {
+    const headers=[...document.querySelectorAll('div.banji_select_box .banji_select_name_text')]
+      .filter(el=>visible(el) && !el.closest('li,table,template,[role=option],[role=menuitem],[contenteditable]'));
+    if (headers.length!==1) return {header:'UNKNOWN'};
+    const label=headers[0],value=label.innerText.trim();
+    if (label.closest('[title]')?.title?.trim() && label.closest('[title]').title.trim()!==group &&
+        label.closest('[title]').closest('div.banji_select_box') && value===group) return {header:'CONFLICT'};
+    return {header:value===group?'TARGET':'OTHER'};
+  }
   const choices=[...document.querySelectorAll('div.banji_select_box > a.banji_select_name')].filter(visible);
   const report={phase,headers:Math.min(choices.length,20),header:'UNKNOWN',visible:0,matching:0,items:[],reason:'HEADER',
     heading_visible:false,placeholder:false,show_handler:false,contains_form:false,visible_lists:0,hidden_lists:0,
@@ -995,7 +1006,6 @@ function assignmentClassMenu({group,phase}) {
     HTMLElement.prototype.click.call(anchor);
     report.reason='OPENED';return report;
   }
-  if (phase==='readback') {report.reason='READBACK';return report;}
   report.reason=matches.size>1?'DUPLICATE':!matches.size?'NOT_FOUND':'UNSUPPORTED';
   for (const el of (matches.size ? matches : options)) {
     if (report.items.length>=6) break;
@@ -2919,12 +2929,17 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
       position:index+1,display_name:row.name,read_only_row:hash([sourceKey,doc,row.href,row.name])})),limit:200}};
 }
 
+function reviewSelectionRefusal(step) {
+  const error=new BridgeError('ASSIGNMENT_SELECTION_REQUIRED','Verify the native assignment list selection');
+  error.selection_stage=step;
+  return error;
+}
 async function readNativeReview(page,list,args,mode,landing=null) {
-  const matches=list.candidates.filter(row=>row.assignment_id===args.assignment_id && row.title===args.assignment_title &&
-    row.classes.length===1 && row.classes[0]===args.class_name);
-  if (matches.length!==1 || !list.summary.current_page) {
-    throw new BridgeError('ASSIGNMENT_SELECTION_REQUIRED','Choose a unique single-class read-only row');
-  }
+  const matches=list.candidates.filter(row=>row.assignment_id===args.assignment_id);
+  if (matches.length!==1) throw reviewSelectionRefusal('ROW');
+  if (matches[0].title!==args.assignment_title) throw reviewSelectionRefusal('TITLE');
+  if (matches[0].classes.length!==1 || matches[0].classes[0]!==args.class_name) throw reviewSelectionRefusal('LABEL');
+  if (!list.summary.current_page) throw reviewSelectionRefusal('PAGER');
   if (mode!=='background') throw new BridgeError('ASSIGNMENT_BACKGROUND_REQUIRED','Use a background review tab');
   const nativeSource=matches[0],context=page.context();
   const roster=args.view==='review_roster_readonly';
@@ -2935,9 +2950,10 @@ async function readNativeReview(page,list,args,mode,landing=null) {
   if (selectedSource) {
     const params=list.source.searchParams;
     const menu=await list.frame.evaluate(assignmentClassMenu,{group:args.class_name,phase:'readback'});
-    if (menu.header!=='TARGET' || params.getAll('selectClassid').length!==1 ||
-        params.get('selectClassid')!==nativeSource.key[1]) {
-      throw new BridgeError('ASSIGNMENT_SELECTION_REQUIRED','Bind the active teacher class on the original list');
+    if (menu.header!=='TARGET') throw reviewSelectionRefusal(
+      menu.header==='UNKNOWN'?'HEADER_MISSING':menu.header==='CONFLICT'?'HEADER_CONFLICT':'HEADER_LABEL');
+    if (params.getAll('selectClassid').length!==1 || params.get('selectClassid')!==nativeSource.key[1]) {
+      throw reviewSelectionRefusal('FILTER');
     }
     landing=nativeSource.href;
   }
@@ -2949,11 +2965,16 @@ async function readNativeReview(page,list,args,mode,landing=null) {
   const bootstrap=roster && landing ? rosterRequests(row.href,traffic) : null;
   const shellScope=new URL(page.url()).searchParams;
   const compactSelected=selectedSource && compactClassList(list.source.searchParams);
-  if (dynamic && ((!selectedSource && row.key[1]!=='0') || !list.identity || list.frame.isDetached() ||
-      shellScope.getAll('clazzid').length!==1 || !/^[1-9]\d{0,19}$/.test(shellScope.get('clazzid')||'') ||
-      (!compactSelected && (list.source.searchParams.getAll('clazzid').length!==1 ||
-        shellScope.get('clazzid')!==list.source.searchParams.get('clazzid'))))) {
-    throw new BridgeError('ASSIGNMENT_SELECTION_REQUIRED','A single teacher class and matching native list scope are required');
+  if (dynamic) {
+    if (!selectedSource && row.key[1]!=='0') throw reviewSelectionRefusal('SOURCE');
+    if (!list.identity || list.frame.isDetached()) throw reviewSelectionRefusal('ACCOUNT');
+    const outer=shellScope.get('clazzid'),frame=list.source.searchParams;
+    if (shellScope.getAll('clazzid').length!==1 || !/^[1-9]\d{0,19}$/.test(outer||'')) {
+      throw reviewSelectionRefusal('SHELL_SCOPE');
+    }
+    if (!compactSelected && (frame.getAll('clazzid').length!==1 || outer!==frame.get('clazzid'))) {
+      throw reviewSelectionRefusal('FRAME_SCOPE');
+    }
   }
   const bound=async()=>{
     const current=await checkedList(page,args);
@@ -4250,6 +4271,9 @@ async function main() {
   process.exit(0);
 }
 function failure(error) {
+  if (error instanceof BridgeError && error.code==='ASSIGNMENT_SELECTION_REQUIRED' && error.selection_stage) {
+    return {ok:false,code:error.code,error:'Native row selection refused',selection_stage:error.selection_stage};
+  }
   if (error instanceof BridgeError && error.code==='ASSIGNMENT_TARGET_MISMATCH' && error.review_probe) {
     return {ok:false,code:error.code,error:'Isolated review was not verified',review_probe:error.review_probe};
   }

@@ -1136,9 +1136,47 @@ async function checkResponseReplay(context) {
     assert.equal(cards.roster.structure.scope_mismatch,1);
     assert.equal(cards.roster.complete,false);
     changeRoster=body=>body;
+    const returnArgs=async (scope,html)=>{
+      await teacherFrame.evaluate(({scope,html})=>{
+        history.replaceState(null,'',scope);
+        document.body.innerHTML=html;
+        document.querySelector('.pageDiv ul').addEventListener('click',e=>{
+          const li=e.target;
+          const target=new URL(location.href);
+          target.searchParams.set('pages',li.innerText.trim());
+          location.assign(target.href);
+        });
+      },{scope,html});
+      return (await bridge.inspect(page,context,'teacher')).frames[1].assignment_list;
+    };
+    // A native page turn can regenerate the selector as a read-only
+    // form-wrapped label, retaining a shell class different from the filter.
+    const backHTML=scopedHTML.replace('onclick="showClass(this)"','').replace('<div class="banji_select_box">',
+      '<form><div class="banji_select_box">').replace('</ul></div>','</ul></div></form>');
+    const nextHTML=backHTML.replace('class="xl-active">1</li><li>2','>1</li><li class="xl-active">2')
+      .replaceAll('3000333','3000339');
+    const pagerURL=filterScope.replace('pages=1','pages=2');
+    await context.unroute(filterScope);
+    await context.route(pagerURL,r=>r.fulfill({contentType:'text/html; charset=utf-8',body:nextHTML+
+      '<script>document.querySelector(".pageDiv ul").addEventListener("click",()=>location.assign("'+filterScope+'"))</script>'}));
+    await context.route(filterScope,r=>r.fulfill({contentType:'text/html; charset=utf-8',body:backHTML}));
+    const classTurn=(number,snapshot)=>navigate({view:'assignment_page',page_id:filteredArgs.page_id,
+      assignment_list_id:snapshot.list_id,page_number:number});
+    const beforeTurn=await returnArgs(filterScope,scopedHTML);
+    const pagerSecond=(await classTurn(2,beforeTurn)).frames[1].assignment_list;
+    assert.equal(pagerSecond.current_page,2);
+    const pagerFirst=(await classTurn(1,pagerSecond)).frames[1].assignment_list;
+    assert.equal(pagerFirst.current_page,1);
+    const freshRow=pagerFirst.read_only_rows[0];
+    assert.deepEqual(freshRow.class_scope,{outer:'different',frame:'different',filter:'match'});
+    const liveArgs={...filteredArgs,assignment_list_id:pagerFirst.list_id,assignment_id:freshRow.assignment_id};
+    await assert.rejects(navigate({...liveArgs,assignment_title:'错误作业'}),e=>bridge.failure(e).selection_stage==='TITLE');
+    const afterPager=await navigate(liveArgs);
+    assert.deepEqual(afterPager.roster.visible_pending.map(item=>item.display_name),['sample']);
+    await context.unroute(pagerURL);
     await teacherFrame.evaluate(()=>document.querySelector('span.banji_select_name_text').textContent='Python 2班');
-    await assert.rejects(navigate(filteredArgs),e=>e.code==='ASSIGNMENT_SELECTION_REQUIRED');
-    assert.deepEqual(directHits,Array(11).fill('GET'));
+    await assert.rejects(navigate(liveArgs),e=>bridge.failure(e).selection_stage==='HEADER_LABEL');
+    assert.deepEqual(directHits,Array(12).fill('GET'));
     // The official selector sends a six-field document GET and drops the
     // shell class, page, perspective and search parameters on this template.
     const compactSrc=listUrl+'&clazzid=99&status=0&v=2&size=12&search=&recycle=0';
@@ -1178,7 +1216,7 @@ async function checkResponseReplay(context) {
     const compactRoster=await navigate(compactArgs);
     assert.deepEqual(compactRoster.roster.visible_pending.map(item=>item.display_name),['sample']);
     assert.deepEqual(compactHits,['GET']);
-    assert.deepEqual(directHits,Array(12).fill('GET'));
+    assert.deepEqual(directHits,Array(13).fill('GET'));
     await teacherFrame.evaluate(()=>document.querySelector('#perspectiveType').value='53');
     assert.deepEqual((await bridge.inspect(page,context,'teacher')).frames[1].assignment_list.read_only_rows,[]);
     await context.unroute(compactScope);
