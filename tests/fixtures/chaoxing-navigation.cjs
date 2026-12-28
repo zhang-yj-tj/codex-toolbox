@@ -1136,7 +1136,10 @@ async function checkResponseReplay(context) {
     const nestedStyle=host+'/mooc2-ans/portal/work/theme/css/mark.min.css?v=1.2';
     const deniedAssets=['portal/work/js/save.js','portal/work/js/updateScore.js','portal/work/js/page.js?op=del',
       'portal/work/js/reset.js','portal/work/js/data.js?v=1&v=2','portal/work/js/data.js?uid=1',
-      'portal/work/library/content.js','portal/work/js/data.jsp','portal/work/js/blocked.css',
+      'portal/work/library/content.js','portal/work/js/data.jsp',
+      'portal/work/javascript/confidentialMissingIdentifier.min.js','portal/work/javascript/UE.js',
+      'portal/work/js/score/main.js','portal/work/js/obscored.js','portal/work/js/score-card.js',
+      'portal/work/library/a.PasswordBar.js','portal/work/library/b.PasswordBar.js','portal/work/js/blocked.css',
       'portal/work/js/render.js#privateAnswer','portal/work/js/submitJob.js'];
     await context.route(host+'/mooc2-ans/portal/**',route=>{
       const url=route.request().url();
@@ -1161,7 +1164,9 @@ async function checkResponseReplay(context) {
         'fetch("/mooc2-ans/work/submit",{method:"DELETE"}).catch(()=>{});'+
         'setTimeout(()=>{localStorage.getItem("not-a-real-key")},1);'+
         'setTimeout(()=>{jQuery(".not-a-real-control")},2);'+
-        'setTimeout(()=>{confidentialMissingIdentifier()},3);'});});
+        'setTimeout(()=>{confidentialMissingIdentifier()},3);'+
+        'setTimeout(()=>{PasswordBar()},4);'+
+        'setTimeout(()=>{UE()},5);'});});
     await context.route(ownedStyle,route=>{files.push('style');return route.fulfill({contentType:'text/css',body:'h1{display:block}'});});
     await context.route(redirectAsset,route=>{files.push('redirect');return route.fulfill({status:302,headers:{location:host+'/mooc2-ans/work/delete'}});});
     await context.route('**/mooc2-ans/work/{confidentialPath,save,delete,submit,leak}*',route=>{
@@ -1208,7 +1213,16 @@ async function checkResponseReplay(context) {
     assert.ok(facts.script_exceptions.some(item=>item.kind==='ReferenceError' && item.dependency==='jQuery' && item.source==='native_script'));
     assert.ok(facts.script_exceptions.some(item=>item.kind==='ReferenceError' && item.dependency==='unclassified'));
     assert.ok(facts.script_exceptions.some(item=>item.kind==='TypeError' && item.source==='document'));
-    assert.doesNotMatch(JSON.stringify(facts),/confidentialMissingIdentifier|privateValue|privateField|opaqueDirectory|credential|unlisted|jQuery\(|not-a-real-control|https:/);
+    assert.ok(facts.declaration_denials.some(item=>item.reason==='unknown_directory' && item.directory==='javascript'));
+    assert.ok(facts.declaration_denials.some(item=>item.action_scope==='directory' && item.boundary==='entire'));
+    for (const boundary of ['entire','word_part','substring']) {
+      assert.ok(facts.declaration_denials.some(item=>item.action_scope==='file' && item.boundary===boundary));
+    }
+    assert.ok(facts.script_exceptions.some(item=>item.dependency==='unclassified' && item.correlation==='filename' &&
+      item.denial==='unknown_directory' && item.local_matches===1));
+    assert.ok(facts.script_exceptions.some(item=>item.dependency==='UE' && item.correlation==='filename'));
+    assert.ok(facts.script_exceptions.some(item=>item.correlation==='ambiguous' && item.local_matches===2));
+    assert.doesNotMatch(JSON.stringify(facts),/PasswordBar|obscored|score-card|confidentialMissingIdentifier|privateValue|privateField|opaqueDirectory|credential|unlisted|jQuery\(|not-a-real-control|https:/);
     // Chromium can suppress an opaque-origin non-simple request before a
     // Playwright route exists. Assert the network boundary independently.
     assert.deepEqual(released,[]);

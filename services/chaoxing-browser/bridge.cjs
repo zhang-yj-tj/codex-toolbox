@@ -1002,11 +1002,31 @@ async function turnAssignmentPage(page,list,number) {
 }
 // The dynamic probe is a single, bounded observation. No live student API
 // template has been confirmed; not even a same-origin XHR is forwarded.
+const reviewAction=/(?:submit|grade|delete|remove|publish|upload|update|save|logout|score|returnwork|commit|withdraw|revoke|reset|write|destroy|modify|insert|toggle|undo|send|approve|reject|dispatch|export|download|import|redirect|callback)/i;
+function reviewAssetHint(url,reason) {
+  const segments=url.pathname.split('/').slice(2);
+  const file=segments.pop()||'';
+  if (reason==='unknown_directory') {
+    const directory=segments.some(part=>/^javascript$/i.test(part)) ? 'javascript' :
+      segments.some(part=>/^stylesheet[s]?$/i.test(part)) ? 'stylesheet' : 'other';
+    return {directory};
+  }
+  if (reason!=='action_path') return {};
+  const actionDir=segments.find(part=>reviewAction.test(part));
+  const segment=actionDir || file.replace(/\.(?:js|css)$/i,'');
+  const match=reviewAction.exec(segment);
+  if (!match) return {};
+  const split=i=>i===0 || i===segment.length || /[^a-z0-9]/i.test(segment[i-1]+segment[i]) ||
+    /[a-z][A-Z]/.test(segment[i-1]+segment[i]);
+  const boundary=segment.length===match[0].length ? 'entire' :
+    split(match.index) && split(match.index+match[0].length) ? 'word_part' : 'substring';
+  return {action_scope:actionDir ? 'directory' : 'file',boundary};
+}
 function reviewAssetPolicy(raw,type,base) {
   if (!['script','stylesheet'].includes(type) || !allowed(raw)) return 'unsupported_origin';
   const url=new URL(raw);
   if (url.origin!==base || url.username || url.password || url.hash || !url.pathname.startsWith('/mooc2-ans/')) return 'unsupported_origin';
-  if (/(?:submit|grade|delete|remove|publish|upload|update|save|logout|score|returnwork|commit|withdraw|revoke|reset|write|destroy|modify|insert|toggle|undo|send|approve|reject|dispatch|export|download|import|redirect|callback)/i.test(url.pathname)) return 'action_path';
+  if (reviewAction.test(url.pathname)) return 'action_path';
   return pagerAssetPolicy(type,raw);
 }
 function reviewAssetResponse(kind,request,responseStatusCode,responseHeaders) {
@@ -1017,6 +1037,7 @@ function reviewAssetResponse(kind,request,responseStatusCode,responseHeaders) {
 function reviewTraffic(documentURL) {
   const base=new URL(documentURL).origin;
   const declared=new Map(),used=new Set(),parsed=new Set(),loaded=new Set(),excluded=new Map();
+  const rejectedScripts=[];
   const summary={sandbox_opaque:1,declared_script:0,declared_stylesheet:0,blocked_asset_template:0,
     received_script:0,received_stylesheet:0,redirect_blocked:0,security_error:0,script_error:0,
     denied_requests:[],declaration_denials:[],script_exceptions:[],omitted:0};
@@ -1033,9 +1054,22 @@ function reviewTraffic(documentURL) {
     const kind=/^(ReferenceError|TypeError|SecurityError|SyntaxError|RangeError|EvalError|URIError):/.exec(firstLine)?.[1] || 'other';
     const location=details.stackTrace?.callFrames?.[0]?.url || details.url;
     const source=loaded.has(location) ? 'native_script' : location===documentURL ? 'document' : 'unknown';
-    const missing=/^ReferenceError: (\$|jQuery|Zepto|Vue|layer|layui|axios|require|define|Swiper) is not defined(?:\r?\n|$)/.exec(firstLine);
-    const dependency=missing ? (missing[1]==='$' ? 'dollar' : missing[1]) : 'unclassified';
-    tally(summary.script_exceptions,{source,kind,dependency});
+    const missing=/^ReferenceError: ([a-zA-Z_$][a-zA-Z0-9_$]{0,63}) is not defined(?:\r?\n|$)/.exec(firstLine)?.[1];
+    const known=['jQuery','Zepto','Vue','layer','layui','axios','require','define','Swiper',
+      'UE','UEditor','CKEDITOR','tinymce','MathJax','moment','dayjs','echarts','Handlebars','Mustache',
+      'Sortable','CryptoJS','WebUploader','PDFJS','jPlayer','artDialog','Qiniu','SparkMD5','ClipboardJS'];
+    const dependency=missing==='$' ? 'dollar' : known.includes(missing) ? missing : 'unclassified';
+    const fields={source,kind,dependency};
+    if (missing && source==='native_script') {
+      // In-memory comparisons only. These hints never grant a network request.
+      const id=missing.toLowerCase();
+      const matches=rejectedScripts.filter(item=>item.stem===id || item.tokens.includes(id));
+      fields.local_matches=matches.length;
+      fields.correlation=matches.length>1 ? 'ambiguous' : !matches.length ? 'none' :
+        matches[0].stem===id ? 'filename' : 'word_part';
+      fields.denial=matches.length===1 ? matches[0].reason : 'unconfirmed';
+    }
+    tally(summary.script_exceptions,fields);
   }
   function discover(markup) {
     if (markup.length>3000000) return;
@@ -1056,9 +1090,17 @@ function reviewTraffic(documentURL) {
       const href=new URL(ref[1].replace(/&amp;/g,'&'),documentURL).href;
       const reason=reviewAssetPolicy(href,type,base);
       if (reason!=='permitted') {
+        const url=new URL(href);
+        if (type==='script' && !excluded.has(href) && ['unknown_directory','action_path'].includes(reason) &&
+            /\.js$/i.test(url.pathname)) {
+          const stem=url.pathname.split('/').pop().replace(/\.js$/i,'').replace(/(?:[._-](?:min|bundle|\d+))+$/i,'');
+          const words=stem.replace(/([a-z])([A-Z])/g,'$1.$2');
+          const tokens=(stem+'.'+words).toLowerCase().split(/[._-]+/);
+          rejectedScripts.push({reason,stem:stem.toLowerCase(),tokens});
+        }
         excluded.set(href,reason);
         summary.blocked_asset_template++;
-        tally(summary.declaration_denials,{type,reason});
+        tally(summary.declaration_denials,{type,reason,...reviewAssetHint(url,reason)});
         continue;
       }
       if (declared.has(href)) continue;
