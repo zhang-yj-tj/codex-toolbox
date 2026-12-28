@@ -1771,7 +1771,7 @@ async function checkResponseReplay(context) {
     await context.route('**/fixture/review-write',r=>{sideEffects.push('write');return r.abort();});
     await context.route('**/danger',r=>{sideEffects.push('unexpected');return r.abort();});
     const officialJS=host+'/mooc2-ans/work/js/teacherEntry.js';
-    await context.route(officialJS,r=>r.fulfill({contentType:'application/javascript',body:'function markScoreItem(){}function markAction(){throw new Error("Never submit during preflight")}'}));
+    await context.route(officialJS,r=>r.fulfill({contentType:'application/javascript',body:'function updateObjectiveScore(num,max,status){document.getElementById("score"+num).value=status==="right"?String(max):"0";}function markScoreItem(){}function markAction(){throw new Error("Never submit during preflight")}'}));
     await context.route(nativeDestination,r=>{
       activeCalls.push(r.request().method());
       return r.fulfill({headers:{'Content-Security-Policy':"object-src 'none'","Content-Type":"text/html; charset=utf-8"},body:
@@ -1782,6 +1782,10 @@ async function checkResponseReplay(context) {
         (injectDuplicate?'<img src="/copied" onerror="markAction(1)">':'')+
         '<script>fetch("/danger",{method:"POST"})</script><img src="/work/delete"  onerror="document.body.innerHTML=123"></div></div>'+
         '<div class="mark_answer_score"><label>题目评分<input id="testScore" name="score" type="text" class="questionScore" onblur="markScoreItem(this,8);" max="8" value="0"></label></div></div>'+
+        '<div class="mark_item"><h3 class="mark_name">2（单选题，6.7分）</h3><div class="mark_answer"><div class="mark_answer_score">'+
+        '<div class="totalScore"><input type="text" id="score226" name="score226" readonly value="0"></div>'+
+        '<div><span>点击修改</span><ul hidden><li onclick="updateObjectiveScore(226,6.7,&quot;right&quot;,0,0)"></li>'+
+        '<li onclick="updateObjectiveScore(226,6.7,&quot;wrong&quot;,0,0)"></li></ul></div></div></div></div>'+
         '<iframe src="/no-frame"></iframe><a onclick="markAction(1)">提交</a></form>'});
     });
     customRows=pairItem('测试甲',4111151,nativeDestination);
@@ -1818,6 +1822,10 @@ async function checkResponseReplay(context) {
     await assert.rejects(bridge.assertNativeReview(officialTab,context,sortedReceipt));
     customRows=pairItem('测试甲',4111151,nativeDestination);
     const reading=await bridge.inspect(officialTab,context,'teacher');
+    const nativeChoice=reading.frames[0].controls.find(c=>c.binding?.objective_menu);
+    assert.equal(nativeChoice?.key,'f0:o2',JSON.stringify(reading.frames[0].objective_menus));
+    assert.deepEqual(nativeChoice.platform_choices,['0','6.7']);
+    assert.equal(await officialTab.locator('#score226').inputValue(),'0');
     const gradeAction=reading.frames[0].actions.find(a=>a.native?.mode===1);
     const pointField=reading.frames[0].controls.find(c=>c.binding.id==='testScore');
     const receiptPlan={kind:'grade',native_scope:submission.source_binding,native_submit_acknowledged:true,

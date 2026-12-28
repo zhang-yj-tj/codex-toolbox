@@ -3877,12 +3877,23 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
         if(el.matches('a,button,input[type=button]') && !el.closest(unsafeArea) && /^\s*(?:return\s+)?markAction\s*\(\s*1\s*\)\s*;?\s*$/.test(click||''))permittedHandlers.push(click);
         if(el.matches('.mark_answer_score input.questionScore') && /^\s*markScoreItem\s*\(\s*this\s*,\s*\d+(?:\.\d+)?\s*\)\s*;?\s*$/.test(blur||''))permittedHandlers.push(blur);
       }
+      const exactObjective=/^\s*(?:return\s+)?(?:updateObjectiveScore|update_objective_score)\s*\(\s*(['"]?)([1-9]\d{0,19})\1\s*,\s*(['"]?)(\d{1,3}(?:\.\d{1,3})?)\3\s*,\s*(['"])(right|wrong|correct|error|incorrect|full|zero|allright|allwrong)\5\s*,\s*(['"]?)0\7\s*,\s*(['"]?)0\8\s*\)\s*;?\s*$/;
+      const objectiveControl=el=>{
+        if(!el.matches('li[onclick]') || el.closest('dd,.mark_name,code,pre,[contenteditable]'))return false;
+        const item=el.closest('.mark_item,.mark_item1');
+        const group=el.closest('.mark_answer_score');
+        const score=group?.querySelector('.totalScore input[readonly][type=text]');
+        const args=exactObjective.exec(el.getAttribute('onclick'));
+        return !!(args && group && item && group.closest('.mark_answer')===item.querySelector('.mark_answer') &&
+          group.querySelectorAll('.totalScore input[type=text]').length===1 && score?.id?.match(/\d+$/)?.[0]===args[2]);
+      };
+      for(const el of root.querySelectorAll('.mark_answer_score li[onclick]'))if(objectiveControl(el))permittedHandlers.push(el.getAttribute('onclick'));
       // CSP event hashes are reusable across attributes. Refuse a copied
       // grading callback even on an otherwise ignored image or student node.
       const uniqueCallbacks=[...new Set(permittedHandlers)];
-      const gradeCallbacks=uniqueCallbacks.length<=24 && ![...root.querySelectorAll('*')].some(n=>
+      const gradeCallbacks=uniqueCallbacks.length<=240 && ![...root.querySelectorAll('*')].some(n=>
         [...n.attributes].some(a=>/^on/i.test(a.name) && uniqueCallbacks.includes(a.value) &&
-          !(a.name==='onclick' && n.matches('button,a,input[type=button]') && !n.closest(unsafeArea) ||
+          !(a.name==='onclick' && objectiveControl(n) || a.name==='onclick' && n.matches('button,a,input[type=button]') && !n.closest(unsafeArea) ||
             a.name==='onblur' && n.matches('.mark_answer_score input.questionScore') && !n.closest('.mark_answer,.mark_name,dd,pre,code,[contenteditable]')))) ? uniqueCallbacks : null;
       if(!root.querySelector('base,meta[http-equiv=refresh i],input[type=password]')){
         for(const el of root.querySelectorAll('script[src],link[rel=stylesheet][href]')){
@@ -5262,6 +5273,116 @@ async function frozenTeacherPage(page) {
   // provider JS. Even the inspect/prepare path must not offer actions.
   return await page.evaluate(()=>window.name==='teacher-static-native-read');
 }
+// The platform's objective field is a read-only receipt. A writable
+// capability can refer only to the original, unique, semantically labelled
+// pair of local grade menu options on this same platform document.
+function objectiveMenu({index,selection=null}) {
+  const deny=()=>{throw new Error('Objective grade option changed or was not bound');};
+  const items=[],diagnosis=[];
+  const visible=el=>el && !!el.getClientRects().length && getComputedStyle(el).visibility!=='hidden';
+  const trusted=window.name==='teacher-live-native-grade' && typeof window.markAction==='function';
+  const lexeme=raw=>{
+    const value=String(raw||'').trim().replace(/^(?:判为|改为|选为|设为|设置为|标记为|判定为)/,'').replace(/\s+/g,'').toLowerCase();
+    if(/^(?:正确|对|全对|满分|判对|给满分|right|correct|rightanswer|rightscore|truescore|full|fullscore|allright|alright|success)$/.test(value))return 'FULL';
+    if(/^(?:错误|错|全错|零分|判错|给零分|wrong|error|incorrect|wronganswer|wrongscore|falsescore|zero|zeroscore|allwrong)$/.test(value))return 'ZERO';
+    return null;
+  };
+  const classify=node=>{
+    const modes=new Set();
+    for(const n of [node,...node.querySelectorAll(':scope > span,:scope > i')]){
+      for(const t of [n.title,n.getAttribute('aria-label'),n.textContent,...[...n.classList].flatMap(c=>[c,...c.split(/[-_]/)])]){
+        const role=lexeme(t);
+        if(role)modes.add(role);
+      }
+    }
+    return modes.size===1?[...modes][0]:modes.size?'CONFLICT':'UNKNOWN';
+  };
+  const valueTag=v=>/^\d{1,3}(?:\.\d{1,3})?$/.test(v)?'NUMBER':!v?'EMPTY':/^[A-Za-z]{1,25}$/.test(v)?'WORD':'OTHER';
+  const signatures=(n,field)=>{
+    const raw=n.getAttribute('onclick')||'';
+    const match=/^\s*(?:return\s+)?(updateObjectiveScore|update_objective_score)\s*\(\s*(['"]?)([1-9]\d{0,19})\2\s*,\s*(['"]?)(\d{1,3}(?:\.\d{1,3})?)\4\s*,\s*(['"]?)([a-zA-Z_-]{1,26})\6\s*,\s*(['"]?)0\8\s*,\s*(['"]?)0\9\s*\)\s*;?\s*$/.exec(raw);
+    const bits=/^\s*(?:return\s+)?([\w$]{1,40})\s*\(([^()]*)\)\s*;?\s*$/.exec(raw);
+    const symbol=bits?.[1]||'';
+    const short=symbol.replace(/([a-z])([A-Z])/g,'$1_$2').toLowerCase().split(/[_$]/)
+      .filter(v=>['mark','item','fill','answer','score','change','edit','update','work','set','correct','blank','right','wrong','obj','objective','modify','check','type','show','choose','select'].includes(v)).join('_');
+    const command=bits?.[2].split(',').map(k=>k.trim().replace(/^(['"])([^'"]*)\1$/,'$2'))||[];
+    const role=classify(n),arg=lexeme(command[2]);
+    const mode=arg&&role!=='UNKNOWN' && role!==arg?'CONFLICT':arg||role;
+    const target=field.id?.match(/(\d+)$/)?.[1];
+    const script=Object.getOwnPropertyDescriptor(window,symbol)?.value;
+    const marker=Object.getOwnPropertyDescriptor(window,symbol);
+    const implementation=typeof marker?.value==='function'?Function.prototype.toString.call(marker.value):'';
+    const activity=implementation && (!/\b(?:fetch|ajax|submit|submitForm|requestSubmit|post|saveScore|markAction|open|XMLHttpRequest|location|sendBeacon|window\.open|eval|callApi|\.send)\b/.test(implementation));
+    const info={callback:short||'OTHER',option:mode,role,third:arg||valueTag(command[2]||''),
+      third_form:command[2]==='this'?'THIS':/^\$\(this\)$/.test(command[2]||'')?'JQUERY':/^(?:true|false)$/.test(command[2]||'')?'BOOLEAN':valueTag(command[2]||''),
+      side:Number(n.hasAttribute('onmousedown')||n.hasAttribute('onmouseup')||n.hasAttribute('href')),
+      direct_action:Number(!!implementation&&!activity),field_equal:Number(!!target&&command[0]===target),native_shape:Number(!!match),native_function:Number(typeof script==='function'),
+      inline_ready:Number(typeof n.onclick==='function'),args:command.slice(0,7).map(v=>!v?'EMPTY':v==='this'?'SELF':v==='0'?'ZERO':v==='1'?'ONE':v===target?'FIELD_SUFFIX':valueTag(v))};
+    if(!match || !activity || !target || target!==match[3] || info.side || !arg || !['FULL','ZERO'].includes(mode) ||
+       !info.inline_ready || typeof script!=='function')return {info};
+    return {info,option:mode,target:n,source:raw,max:match[5]};
+  };
+  const terms=[...document.querySelectorAll('.totalScore input[type="text"]')];
+  const candidates=[...document.querySelectorAll('.mark_item,.mark_item1')].filter(el=>
+    el.querySelectorAll('.mark_name').length===1 && el.querySelectorAll('.mark_answer').length===1);
+  for(const [i,section] of candidates.slice(0,120).entries()){
+    const slots=terms.filter(input=>section.contains(input));
+    if(slots.length!==1 || !slots[0].readOnly)continue;
+    const box=slots[0],owner=box.closest('.mark_answer_score')||box.closest('.totalScore')?.parentElement;
+    const panel=section.querySelector('.mark_answer');
+    if(!owner || !panel.contains(owner) || owner.closest('dd,pre,code,.mark_name,.stu_Answer,.student-answer,[contenteditable]'))continue;
+    const operations=[...owner.querySelectorAll('li[onclick]')].filter(li=>!li.closest('dd,pre,code,.mark_name,.stu_Answer,.student-answer,[contenteditable]'));
+    const pairs=operations.slice(0,3).map(li=>signatures(li,box));
+    const blanks=[...panel.querySelectorAll('dd')].filter(dd=>dd.parentElement?.tagName==='DL' &&
+      /(?:学生答案|学生作答|我的答案|我的作答|考生答案|考生作答)\s*[:：]/.test(dd.parentElement.querySelector(':scope > dt')?.textContent||''));
+    const blankFacts=blanks.slice(0,16).map(dd=>{
+      // Only the provider's direct scoring widget, never arbitrary nested answer HTML.
+      const widgets=[...dd.children].filter(el=>el.matches('div') && el.querySelectorAll(':scope > input[type=hidden]').length===2 &&
+        el.querySelectorAll(':scope > div > ul > li[onclick]').length===2);
+      if(widgets.length!==1)return {widgets:widgets.length};
+      const widgetsHere=[...widgets[0].querySelectorAll(':scope > div > ul > li[onclick]')];
+      const privateFields=[...widgets[0].querySelectorAll(':scope > input[type=hidden]')];
+      return {widgets:1,options:widgetsHere.map(m=>signatures(m,box).info),
+        hidden:privateFields.map(m=>({name:/score/i.test(m.name||m.id)?'SCORE':/status|right|correct/i.test(m.name||m.id)?'STATE':'OTHER',
+           shape:valueTag(m.value||''),state:m.value==='0'?'ZERO':m.value==='1'?'ONE':'OTHER'}))};
+    });
+    const caps=section.querySelector('.mark_name').textContent.trim().slice(0,110).match(/(?:[（(【\s,，]|满分[：:]?)\s*(\d{1,3}(?:\.\d{1,2})?)\s*分(?:[）)】\s,，]|$)/);
+    const maximum=caps?.[1];
+    const hasUniqueId=!!box.id && document.querySelectorAll('[id]').length>0 &&
+      [...document.querySelectorAll('[id]')].filter(el=>el.id===box.id).length===1;
+    const distinctBinding=hasUniqueId && box.form===document.getElementById('form1') && box.name &&
+      [...document.querySelectorAll('input')].filter(el=>el.name===box.name).length===1;
+    const valid=trusted && visible(box) && !box.disabled && distinctBinding &&
+      box.type==='text' && !box.classList.contains('questionScore') && !owner.querySelector('.questionScore') &&
+      operations.length===2 && operations[0].parentElement===operations[1].parentElement &&
+      /^\d{1,3}(?:\.\d{1,3})?$/.test(box.value) && Number(maximum)>0 && Number(box.value)<=Number(maximum) &&
+      ['FULL','ZERO'].every(k=>pairs.filter(r=>r.option===k && Number(r.max)===Number(maximum)).length===1);
+    diagnosis.push({question:i+1,menu:pairs.map(r=>r.info),enabled:Number(valid),blanks:blankFacts,
+      checks:{grade:Number(trusted),visible:Number(visible(box)),bound_id:Number(hasUniqueId),named:Number(!!box.name),
+        unique:Number(!!distinctBinding),cap:Number(!!maximum),pair:Number(operations.length===2),
+        cap_matches:Number(pairs.length===2 && pairs.every(op=>Number(op.max)===Number(maximum)))}});
+
+    if(!valid)continue;
+    const binding={id:box.id,name:box.name,objective_menu:true,question:i+1,ceiling:maximum};
+    const option={key:'f'+index+':o'+(i+1),label:'原生第'+(i+1)+'题判分菜单',purpose:'score',tag:'LI',type:'native-choice',
+      writable:true,max:maximum,value:box.value,binding,platform_choices:['0',maximum],counts_toward_total:true};
+    if(selection?.key===option.key){
+      const same=Object.entries(binding).every(([k,v])=>selection.binding[k]===v);
+      if(!same || selection.before!==box.value || !option.platform_choices.includes(selection.value) ||
+         Number(selection.before)===Number(selection.value))throw deny();
+      const entry=pairs.find(r=>r.option===(selection.value==='0'?'ZERO':'FULL'));
+      if(!entry?.target?.isConnected || entry.target.getAttribute('onclick')!==entry.source)throw deny();
+      const untouched=terms.filter(t=>t!==box).map(t=>[t,t.value]);
+      entry.target.click();
+      if(untouched.some(([el,v])=>!el.isConnected || el.value!==v))throw deny();
+      if(box.value.trim()==='' || Number(box.value)!==Number(selection.value) || !box.readOnly || !box.isConnected)throw deny();
+      return true;
+    }
+    items.push(option);
+  }
+  if(selection)throw deny();
+  return {items,diagnosis};
+}
 async function inspectOnce(page, context, role) {
   if (loginPage(page)) throw new BridgeError('LOGIN_REQUIRED', 'The role browser is on a login page; complete login there');
   const frames = [];
@@ -5432,6 +5553,11 @@ async function inspectOnce(page, context, role) {
           required_scores:[...document.querySelectorAll('.mark_answer_score .questionScore')].map(el=>({id:el.id,name:el.name,value:el.value}))},review_status:document.getElementById('status')?.value || null} : {})});
     }, {index, role}), value=>value.index===index && ['links','images','rows','controls','actions'].every(k=>Array.isArray(value[k])));
     data.url = frame.url();
+    if(index===0 && role==='teacher' && data.review_limits){
+      const menus=await frame.evaluate(objectiveMenu,{index});
+      data.controls.push(...menus.items);
+      data.objective_menus=menus.diagnosis;
+    }
     if (role === 'teacher' && teacherWorkList(page,frame)) {
       data.assignment_structure = readers.frameData(await frame.evaluate(assignmentStructure,publicReviewFields),
         value=>Array.isArray(value.nodes) && Array.isArray(value.review));
@@ -5737,6 +5863,25 @@ async function setFields(page, plan) {
   const bindings = new Map(plan.expected.map(e=>[e.control_id,e.binding]));
   const changes=[...plan.changes].sort((a,b)=>Number(bindings.get(a.control_id)?.id === 'tmpscore')-Number(bindings.get(b.control_id)?.id === 'tmpscore'));
   for (const change of changes) {
+    const binding=bindings.get(change.control_id);
+    if(binding?.objective_menu){
+      const expected=plan.expected.find(t=>t.control_id===change.control_id);
+      const field=/^f0:o[1-9]\d{0,2}$/.test(change.control_id);
+      if(!field || !plan.native_scope || plan.kind!=='grade' || !expected)throw new Error('Bound native grade required');
+      // A score correction may only change the current page locally.
+      // If the widget attempts a network write or a navigation, stop before
+      // allowing the existing, separately authorized grading action.
+      let blocked=false;
+      const freeze=route=>{blocked=true;return route.abort();};
+      await page.route('**/*',freeze);
+      try{
+        await page.mainFrame().evaluate(objectiveMenu,{index:0,selection:{key:change.control_id,binding,before:expected.before,value:change.value}});
+        await page.waitForTimeout(180);
+        if(blocked)throw Error('Native objective change attempted a network request');
+      }finally{await page.unroute('**/*',freeze);}
+
+      continue;
+    }
     const m = /^f(\d+):([ce])(\d+)$/.exec(change.control_id);
     const frame = page.frames()[Number(m[1])];
     await frame.evaluate(({n,type,value,binding}) => {
@@ -5841,8 +5986,10 @@ async function verifyPlatform(page, context, role, plan) {
   const bindingEqual=(a,b)=>a&&b&&Object.keys(a).length===Object.keys(b).length&&Object.keys(a).every(k=>a[k]===b[k]);
   const matched = plan.expected.map(e => {
     const frameIndex=Number(/^f(\d+):/.exec(e.control_id)?.[1]);
-    const candidates=e.binding?current.frames.filter(f=>f.index===frameIndex).flatMap(f=>f.controls).filter(c=>bindingEqual(c.binding,e.binding)):[controls.get(e.control_id)].filter(Boolean);
-    const score=e.purpose==='score'&&candidates[0]?.purpose==='score';
+    const candidates=e.binding?current.frames.filter(f=>f.index===frameIndex).flatMap(f=>f.controls).filter(c=>
+      e.binding.objective_menu ? c.binding?.id===e.binding.id && c.binding?.name===e.binding.name && c.counts_toward_total && !c.binding.objective_menu :
+      bindingEqual(c.binding,e.binding)):[controls.get(e.control_id)].filter(Boolean);
+    const score=e.purpose==='score'&&(candidates[0]?.purpose==='score'||e.binding?.objective_menu);
     const matches=score?String(candidates[0].value).trim()!==''&&Number.isFinite(Number(candidates[0].value))&&Number(candidates[0].value)===Number(e.after):candidates[0]?.value===e.after;
     return {control_id:e.control_id,matched:candidates.length===1&&matches};
   });
@@ -5908,6 +6055,13 @@ async function execute(page, context, role, plan) {
     const limits=ready.frames.find(f=>f.index===Number(m[1]))?.review_limits,policy=plan.review_policy;
     if(!limits||!policy)throw Error('Native teacher review policy unavailable');
     if(limits.required_scores.some(s=>!String(s.value).trim()||!Number.isFinite(Number(s.value))))throw Error('Incomplete questions; complete grading first');
+    if(plan.native_scope && plan.expected.some(e=>e.binding?.objective_menu)){
+      for(const change of plan.expected.filter(e=>e.binding?.objective_menu)){
+        const matched=limits.total_terms.filter(el=>el.id===change.binding.id && el.name===change.binding.name);
+        if(matched.length!==1 || !String(matched[0].value).trim() || Number(matched[0].value)!==Number(change.after))
+          throw Error('Native objective readback changed before grading confirmation');
+      }
+    }
     if(!String(limits.total_score).trim()||!Number.isFinite(Number(limits.total_score))||Number(limits.total_score)!==Number(policy.final_score)||Number(limits.passing_score)!==Number(policy.passing_score))throw Error('Native computed score or passing boundary changed');
     if(Number(limits.total_score)===0&&!policy.allow_zero||Number(limits.total_score)<Number(limits.passing_score)&&!policy.allow_return)throw Error('Native grading effect lacks explicit authorization');
   }

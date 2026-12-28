@@ -9,7 +9,7 @@ import threading
 import time
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
-VERSION = "0.4.100"
+VERSION = "0.4.101"
 KINDS = {"teacher": {"grade", "return"}, "student": {"draft", "submit"}}
 
 
@@ -184,6 +184,17 @@ class Engine:
                     raise ValueError("Numeric score and rubric max_score required") from None
                 if not all(math.isfinite(x) for x in (value, maximum, platform_max)) or not 0 <= value <= min(maximum, platform_max):
                     raise ValueError("Score outside the rubric or platform range")
+        menus=[ch for ch in changes if controls[ch["control_id"]].get("binding",{}).get("objective_menu")]
+        if menus:
+            if not binding or args["kind"]!='grade':
+                raise ValueError("Native objective menus require a bound pending answer")
+            if any(controls[ch['control_id']].get('review_total') for ch in changes):
+                raise ValueError("Native per-item scoring requires the provider-computed total")
+            for change in menus:
+                control=controls[change['control_id']]
+                if (change['value'] not in control['platform_choices'] or not control.get('counts_toward_total') or
+                        Decimal(change['value'])==Decimal(control['value'])):
+                    raise ValueError("Use one exact provider choice for this objective question")
         if args["kind"] == "grade" and not changes:
             raise ValueError("A grade plan must contain a score/comment change")
         review_policy=teacher_review_policy(snap,action,controls,changes,args) if role=='teacher' and action.get('native',{}).get('handler')=='markAction' else None

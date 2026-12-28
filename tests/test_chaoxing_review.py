@@ -45,6 +45,17 @@ class ReviewTests(unittest.TestCase):
    args={'snapshot_id':snap['snapshot_id'],'kind':'grade','action_id':'f0:a0','context':{'course':'Course','assignment':'Assignment','student':'Student'},
          'changes':[{'control_id':'f0:c0','value':'81'}],'max_score':100}
    with self.assertRaises(ValueError):engine.prepare('teacher',{**args,'context':{**args['context'],'student':'Other'}})
+   browser.snapshot['frames'][0]['controls'].append({'key':'f0:o7','purpose':'score','writable':True,'value':'0',
+     'max':'6.7','counts_toward_total':True,'binding':{'id':'score7','name':'score7','objective_menu':True,'question':7,'ceiling':'6.7'},
+     'platform_choices':['0','6.7']})
+   browser.snapshot['frames'][0]['review_limits']['total_terms'].append({'id':'score7','name':'score7','value':'0'})
+   scoped=engine.snapshot('teacher',{'page_id':'native'})
+   changes={'snapshot_id':scoped['snapshot_id'],'changes':args['changes']+[{'control_id':'f0:o7','value':'6.7'}]}
+   preview=engine.prepare('teacher',{**args,**changes})
+   self.assertEqual(preview['preview']['review_policy']['final_score'],'87.7')
+   changes['changes'][1]['value']='1.3'
+   with self.assertRaisesRegex(ValueError,'exact provider choice'):engine.prepare('teacher',{**args,**changes})
+   self.assertEqual(browser.writes,0)
    first=engine.prepare('teacher',args)
    args['changes'][0]['value']='82'
    other=engine.prepare('teacher',args)

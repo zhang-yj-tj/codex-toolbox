@@ -68,3 +68,5 @@ execute_plan 的 completed 表示重新访问原页面后的读回验证通过�
 `review_native_answer` 仅以当前名单指定行只读检查原站评分控件，脚本和提交受禁；不能用其页面评分或提交。
 
 `review_native_grade` 仅按绑定名单行打开真实评分页。必须 inspect 页面，核对题目、学生及材料完整后 prepare_plan，再按已授权范围执行；回执未知先 operation_status，不得重复提交。
+
+原生客观题仅可使用绑定题目且已验证的评分菜单选项；无可核实选项时不得更改或猜测分值。

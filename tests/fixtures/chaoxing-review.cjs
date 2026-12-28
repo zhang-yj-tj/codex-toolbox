@@ -68,6 +68,40 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
   assert.doesNotMatch(JSON.stringify(line),/12345|forged|1\.3|点击修改/);
   assert.equal(passiveView.controls[0].writable,false);
   assert.equal(await passive.evaluate(()=>window.activations),0);
+  const conditions='<form id="form1" action="/fixture/review-write">'+
+    '<div class="mark_item"><h3 class="mark_name">1（单选题，6.7分）</h3><div class="mark_answer">'+
+    '<div class="mark_answer_score"><div class="totalScore"><input id="score9941" name="score9941" type="text" readonly value="0"></div>'+
+    '<div><span>点击修改</span><ul hidden><li onclick="updateObjectiveScore(9941,6.7,&quot;right&quot;,0,0)"><span></span></li>'+
+    '<li onclick="updateObjectiveScore(9941,6.7,&quot;wrong&quot;,0,0)"><span></span></li></ul></div></div></div></div>'+
+    '<input id="tmpscore" value="0"><button type="button" onclick="markAction(1)">提交</button></form>'+
+    '<script>window.name="teacher-live-native-grade";window.touched=0;function markAction(){throw Error("No submit")};'+
+    'function updateObjectiveScore(n,max,status){window.touched++;document.getElementById("score"+n).value=status==="right"?String(max):"0";}</script>';
+  await passive.setContent(conditions);
+  const objectiveSnapshot=(await bridge.inspect(passive,context,'teacher')).frames[0];
+  const menu=objectiveSnapshot.controls.find(control=>control.binding?.objective_menu);
+  assert.ok(menu,JSON.stringify(objectiveSnapshot.objective_menus));
+  assert.equal(menu.key,'f0:o1');
+  assert.deepEqual(menu.platform_choices,['0','6.7']);
+  assert.equal(objectiveSnapshot.controls.find(c=>c.binding?.id==='score9941'&&!c.binding.objective_menu).writable,false);
+  assert.equal(await passive.evaluate(()=>window.touched),0);
+  const scorePlan={native_scope:{},kind:'grade',expected:[{control_id:menu.key,binding:menu.binding,before:'0'}],
+    changes:[{control_id:menu.key,value:'6.7'}]};
+  await assert.rejects(bridge.setFields(passive,{...scorePlan,native_scope:undefined}));
+  await assert.rejects(bridge.setFields(passive,{...scorePlan,changes:[{control_id:menu.key,value:'1.3'}]}));
+  assert.equal(await passive.evaluate(()=>window.touched),0);
+  await bridge.setFields(passive,scorePlan);
+  assert.equal(await passive.locator('#score9941').inputValue(),'6.7');
+  assert.equal(await passive.locator('#score9941').getAttribute('readonly'),'');
+  assert.equal(await passive.evaluate(()=>window.touched),1);
+  await assert.rejects(bridge.setFields(passive,scorePlan));
+  for(const malformed of [conditions.replace('9941,6.7','9981,6.7'),conditions.replace('6.7分','6.8分'),
+    conditions.replace('right&quot;', 'guess&quot;'),conditions.replace('wrong&quot;','right&quot;'),
+    conditions.replace('>点击修改',' onclick="saveScore()">点击修改').replace('0,0)"','0,0);markAction(1)"'),
+    conditions.replace('id="tmpscore"','id="score9941"')]){
+   await passive.setContent(malformed);
+   await assert.rejects(bridge.setFields(passive,scorePlan));
+   assert.equal(await passive.evaluate(()=>window.touched),0);
+  }
   await passive.close();
   const snap=await bridge.inspect(page,context,'teacher'),controls=snap.frames[0].controls;
   const grades=snap.frames[0].actions.filter(a=>a.kind==='grade');assert.equal(grades.length,2);
