@@ -4276,7 +4276,7 @@ async function openNativeAnswer(context,bound,identity,args,guard) {
   // real response is paused. Continue this response only after inert
   // verification. Neither HTML replay nor a synthetic grading form qualifies.
   const tab=await context.newPage();
-  let kept=false,served=false,navigationFailure=false;
+  let kept=false,served=false,navigationFailure=null;
   try {
     await guard();
     const base=new URL(target).origin,assets=new Set();
@@ -4300,7 +4300,7 @@ async function openNativeAnswer(context,bound,identity,args,guard) {
     cdp.on('Fetch.requestPaused',async event=>{
       const {requestId,responseHeaders:headers=[],responseStatusCode:code}=event;
       const deny=async()=>{
-        navigationFailure=true;
+        navigationFailure='PROVIDER_RESPONSE_DENIED';
         await cdp.send('Fetch.failRequest',{requestId,errorReason:'BlockedByClient'}).catch(()=>{});
       };
       try {
@@ -4348,7 +4348,13 @@ async function openNativeAnswer(context,bound,identity,args,guard) {
       if(approvedDoc && req.method()==='GET' && !req.postData() && !req.redirectedFrom() &&
         req.frame()===tab.mainFrame() && !req.isNavigationRequest() && assets.has(req.url()) &&
         reviewAssetPolicy(req.url(),req.resourceType(),base)==='permitted')return route.fallback();
-      if(req.isNavigationRequest() || req.method()!=='GET')navigationFailure=true;
+      // A rejected nested document cannot replace the main-frame answer.
+      // Missing frame provenance still fails closed.
+      if(req.method()!=='GET')navigationFailure='PROVIDER_NON_GET';
+      if(req.isNavigationRequest()){
+        try { if(req.frame()===tab.mainFrame())navigationFailure='PROVIDER_TOP_NAV'; }
+        catch {navigationFailure='PROVIDER_FRAME_UNKNOWN';}
+      }
       return route.abort();
     };
     await tab.route('**/*',admit);
@@ -4356,8 +4362,11 @@ async function openNativeAnswer(context,bound,identity,args,guard) {
     const response=await tab.goto(target,{referer:scope,waitUntil:'domcontentloaded',timeout:13500});
     phase='PROVIDER_RESPONSE_STATUS';
     if(!served || !approvedDoc || !evidenceReady || !response?.ok())throw mismatch();
-    phase='PROVIDER_NAVIGATION';
-    if(navigationFailure || tab.url()!==target || response.url()!==target)throw mismatch();
+    if(navigationFailure){phase=navigationFailure;throw mismatch();}
+    phase='PROVIDER_TAB_CHANGED';
+    if(tab.url()!==target)throw mismatch();
+    phase='PROVIDER_WIRE_CHANGED';
+    if(response.url()!==target)throw mismatch();
     phase='PROVIDER_POLICY';
     if(!browserPolicy)throw mismatch();
     phase='PROVIDER_ACCOUNT';
@@ -4378,7 +4387,8 @@ async function openNativeAnswer(context,bound,identity,args,guard) {
     if (evidence.session!==identity || evidence.url!==target || !doc)throw mismatch();
     const controls=doc.controls.filter(c=>c.purpose==='score');
     await guard();
-    if (navigationFailure || tab.url()!==target || await session(context,tab)!==identity)throw mismatch();
+    if(navigationFailure){phase=navigationFailure;throw mismatch();}
+    if (tab.url()!==target || await session(context,tab)!==identity)throw mismatch();
     const page_id=evidence.page_id;
     await cdp.send('Fetch.disable');
     await cdp.detach();
