@@ -1496,6 +1496,45 @@ async function checkResponseReplay(context) {
     hiddenKey='';
     openSuffix='';
     await context.unroute(nativeDestination);
+    // Inert frames and marked answer columns are common on the official
+    // read page. None of the student's markup may become active content.
+    const readers=require('../../services/chaoxing-browser/readers.cjs');
+    let assetHits=[];
+    await context.route('**/files/test.py',r=>{
+      assetHits.push(r.request().method());
+      return r.fulfill({contentType:'text/plain;charset=utf-8',body:'print("sample")'});
+    });
+    await context.route('**/images/test.png',r=>{
+      assetHits.push(r.request().method());
+      return r.fulfill({contentType:'image/png',body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC','base64')});
+    });
+    await context.route(nativeDestination,r=>r.fulfill({contentType:'text/html;charset=utf-8',body:
+      '<iframe src="/write"></iframe><h1>循环作业</h1><span>Python 1班</span><span>测试甲</span>'+
+      '<input type="hidden" name="courseid" value="121"><input type="hidden" name="workid" value="3000333">'+
+      '<input type="hidden" name="clazzid" value="76543219"><input type="hidden" name="workanswerid" value="4111151">'+
+      '<div class="mark_item"><h3 class="mark_name">首题<img src="/images/test.png"></h3>'+
+      '<div class="mark_answer_infor"><pre>print(17)</pre><script>fetch("/write")</script>'+
+      '<a download href="/files/test.py">附件</a><img src="/work/delete"></div></div>'}));
+    const marked=await navigate(filteredArgs);
+    assert.equal(marked.roster.answer_probe.stage,'READ_ONLY_ANSWER',JSON.stringify(marked.roster.answer_probe));
+    assert.equal(marked.roster.answer_probe.binding.frames,1);
+    const staticRead=marked.answer_preview;
+    assert.equal(staticRead.questions[0].response,'print(17)\n附件');
+    assert.equal(staticRead.materials_incomplete,true);
+    assert.equal(staticRead.resources.length,2,JSON.stringify(staticRead));
+    assert.equal(staticRead.unavailable,1);
+    assert.doesNotMatch(JSON.stringify(staticRead),/https?:|test\.py|4111151|\/write|\/work\/delete/);
+    const snapshotPage=await readers.selectById(context.pages(),staticRead.page_id);
+    assert.deepEqual(assetHits,[]);
+    const [pic,codeFile]=staticRead.resources;
+    assert.equal((await readers.readResource(snapshotPage,'teacher',pic.resource_id)).mimeType,'image/png');
+    assert.equal((await readers.readResource(snapshotPage,'teacher',codeFile.resource_id)).text,'print("sample")');
+    await assert.rejects(readers.readResource(page,'teacher',codeFile.resource_id),e=>e.code==='RESOURCE_NOT_FOUND');
+    assert.deepEqual(assetHits,['GET','GET']);
+    await snapshotPage.close();
+    await context.unroute('**/images/test.png');
+    await context.unroute('**/files/test.py');
+    await context.unroute(nativeDestination);
     await context.unroute(boundAnswer);
     customRows='';
     await context.unroute(scriptURL);
@@ -1554,7 +1593,7 @@ async function checkResponseReplay(context) {
     await context.unroute(pagerURL);
     await teacherFrame.evaluate(()=>document.querySelector('span.banji_select_name_text').textContent='Python 2班');
     await assert.rejects(navigate(liveArgs),e=>bridge.failure(e).selection_stage==='HEADER_LABEL');
-    assert.deepEqual(directHits,Array(44).fill('GET'));
+    assert.deepEqual(directHits,Array(45).fill('GET'));
     // The official selector sends a six-field document GET and drops the
     // shell class, page, perspective and search parameters on this template.
     const compactSrc=listUrl+'&clazzid=99&status=0&v=2&size=12&search=&recycle=0';
@@ -1594,7 +1633,7 @@ async function checkResponseReplay(context) {
     const compactRoster=await navigate(compactArgs);
     assert.deepEqual(compactRoster.roster.visible_pending.map(item=>item.display_name),['sample']);
     assert.deepEqual(compactHits,['GET']);
-    assert.deepEqual(directHits,Array(45).fill('GET'));
+    assert.deepEqual(directHits,Array(46).fill('GET'));
     await teacherFrame.evaluate(()=>document.querySelector('#perspectiveType').value='53');
     assert.deepEqual((await bridge.inspect(page,context,'teacher')).frames[1].assignment_list.read_only_rows,[]);
     await context.unroute(compactScope);

@@ -62,11 +62,60 @@ async function selectById(pages,id){
 async function listPages(pages,active){
  return {pages:await Promise.all(pages.map(async p=>({page_id:await pageId(p),url:publicURL(p.url()),title:(await p.title()).slice(0,300),active:p===active}))),selection_required:!active&&pages.length>1};
 }
+// Preserve only inert, scoped pointers across the one-shot bridge calls.
+// No provider HTML, automatic asset loads, scripts, links or grading controls.
+async function answerSnapshot(context,target,identity,snapshot,assets){
+ const origin=new URL(target).origin;
+ const list=assets.filter(item=>{
+  if(item.kind==='attachment')return /^[a-zA-Z0-9_-]{8,128}$/.test(item.object_id);
+  if(!owned(item.source))return false;
+  const url=new URL(item.source);
+  if(item.kind==='file')return url.origin===origin&&directFileURL(url.href);
+  return item.kind==='image'&&(!url.search||!/(?:action|submit|save|delete|logout|redirect|callback|grade|score|write|returnwork)/i.test(url.search))&&
+   (url.origin===origin?directFileURL(url.href)||/^\/(?:images?|static|ueditorupload|assets)\/[a-z0-9_./-]+\.(?:jpg|jpeg|webp|png|gif)$/i.test(url.pathname):
+    /^(?:p\d+|image\d*|img\d*|d\d+|s\d+)\.(?:chaoxing\.com|xuexitong\.com|cldisk\.com)$/i.test(url.hostname));
+ });
+ if(!list.length)return null;
+ const tab=await context.newPage();
+ try{
+  const location=origin+'/#review-snapshot-'+snapshot;
+  const content=JSON.stringify({identity,snapshot,list}).replaceAll('<','\\u003c');
+  await tab.route('**/*',route=>{
+   const req=route.request();
+   if(req.frame()!==tab.mainFrame()||!req.isNavigationRequest()||req.url()!==origin+'/'||req.method()!=='GET')return route.abort();
+   return route.fulfill({status:200,headers:{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store',
+    'Content-Security-Policy':"default-src 'none'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    'Referrer-Policy':'no-referrer'},body:'<!doctype html><title>只读作答材料</title><p>只读作答材料</p><template id="review-materials">'+content+'</template>'});
+  });
+  await tab.goto(location,{waitUntil:'domcontentloaded',timeout:4500});
+  await tab.unroute('**/*');
+  const items=await resources(tab,'teacher',identity);
+  if(items.length!==list.length)throw new ReadError('RESOURCE_NOT_FOUND','Static reference mismatch');
+  return {page_id:await pageId(tab),resources:publicResources(items),unavailable:assets.length-items.length};
+ }catch{
+  await tab.close({runBeforeUnload:false}).catch(()=>{});
+  return null;
+ }
+}
 async function resources(page,role,expectedIdentity){
  const pid=await pageId(page);const identity=await pageSession(page);const result=[];
  if(expectedIdentity!==undefined&&identity!==expectedIdentity)throw new ReadError('PAGE_NOT_READY','Account identity changed while reading the page');
  for(const [frame_index,frame] of page.frames().entries()){
   if(!owned(frame.url()))continue;
+  if(role==='teacher'&&identity&&frame===page.mainFrame()&&/^#review-snapshot-[a-f0-9]{64}$/.test(new URL(frame.url()).hash)){
+   const doc=frameData(await frame.evaluate(()=>document.querySelector('template#review-materials')?.content.textContent),
+      x=>Array.isArray(x.list)&&x.list.length<=100);
+   if(doc.identity!==identity||new URL(frame.url()).hash!=='#review-snapshot-'+doc.snapshot)continue;
+   for(const [index,r] of doc.list.entries()){
+    if(!['attachment','image','file'].includes(r.kind)||
+        (r.kind==='attachment'?!/^[a-zA-Z0-9_-]{8,128}$/.test(r.object_id):!owned(r.source)) ||
+        (r.kind==='file'&&!directFileURL(r.source)))continue;
+    const resource_id=hash([pid,role,identity,frame.url(),index,r]);
+    result.push({...r,label:'第'+r.number+'题'+(r.part==='response'?'作答':'题干')+(r.kind==='image'?'图片':'附件'),
+      resource_id,frame,frame_index,page_id:pid,snapshot:true});
+   }
+   continue;
+  }
   const rows=frameData(await frame.evaluate(()=>{
    const visible=el=>!!el.getClientRects().length&&getComputedStyle(el).visibility!=='hidden';const out=[];
    [...document.images].forEach((el,index)=>{const r=el.getBoundingClientRect();if(visible(el)&&r.width>=32&&r.height>=20)out.push({kind:'image',index,source:el.currentSrc||el.src,label:el.alt||'图片',loaded:el.complete&&el.naturalWidth>0,width:el.naturalWidth,height:el.naturalHeight});});
@@ -85,7 +134,7 @@ async function resources(page,role,expectedIdentity){
  }
  return result;
 }
-function publicResources(rows){return rows.map(r=>({resource_id:r.resource_id,page_id:r.page_id,frame_index:r.frame_index,kind:r.kind,label:r.label,...(r.kind==='image'?{loaded:r.loaded,width:r.width,height:r.height}:{})}));}
+function publicResources(rows){return rows.map(r=>({resource_id:r.resource_id,page_id:r.page_id,frame_index:r.frame_index,kind:r.kind,label:r.label,...(r.snapshot?{number:r.number,part:r.part}:r.kind==='image'?{loaded:r.loaded,width:r.width,height:r.height}:{})}));}
 async function bounded(promise,ms,code){let timer;try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new ReadError(code,'The selected page render did not respond in time; no operation was retried')),ms);})]);}finally{clearTimeout(timer);}}
 async function capture(page,clip){
  if(page.isClosed())throw new ReadError('PAGE_NOT_FOUND','The selected page was closed');
@@ -162,8 +211,8 @@ async function readResource(page,role,id,download=anonymousGet){
  if(!item)throw new ReadError('RESOURCE_NOT_FOUND','The resource is not on this page/account anymore; inspect again');
  const family=platformFamily(new URL(item.frame.url()).hostname);
  if(item.kind==='image'){
-  if(!item.loaded)throw new ReadError('IMAGE_NOT_LOADED','The image has not loaded; inspect the page network/template rather than inventing its content');
-  if(!Number.isSafeInteger(item.width)||!Number.isSafeInteger(item.height)||item.width<1||item.height<1||item.width*item.height>16000000)throw new ReadError('RESOURCE_TOO_LARGE','Source image dimensions exceed the bounded read limit');
+  if(!item.snapshot&&!item.loaded)throw new ReadError('IMAGE_NOT_LOADED','The image has not loaded; inspect the page network/template rather than inventing its content');
+  if(!item.snapshot&&(!Number.isSafeInteger(item.width)||!Number.isSafeInteger(item.height)||item.width<1||item.height<1||item.width*item.height>16000000))throw new ReadError('RESOURCE_TOO_LARGE','Source image dimensions exceed the bounded read limit');
   let result;
   if(item.source.startsWith('data:')){
    if(item.source.length>Math.ceil(LIMIT/3)*4+256)throw new ReadError('RESOURCE_TOO_LARGE','Embedded image exceeds the four MiB read limit');
@@ -181,6 +230,15 @@ async function readResource(page,role,id,download=anonymousGet){
    /^(?:GIF87a|GIF89a)$/.test(bytes.subarray(0,6).toString('ascii'))?'image/gif':
    bytes.length>=12&&bytes.subarray(0,4).toString('ascii')==='RIFF'&&bytes.subarray(8,12).toString('ascii')==='WEBP'?'image/webp':null;
   if(!mime)throw new ReadError('IMAGE_FORMAT_UNSUPPORTED','The endpoint did not return a supported source image; no page crop was substituted');
+  if(item.snapshot){
+   const dimensions=await bounded(item.frame.evaluate(async data=>{
+    const bytes=Uint8Array.from(atob(data),c=>c.charCodeAt(0));
+    const image=await createImageBitmap(new Blob([bytes]));
+    try{return [image.width,image.height];}finally{image.close();}
+   },bytes.toString('base64')),4000,'IMAGE_FORMAT_UNSUPPORTED');
+   [item.width,item.height]=dimensions;
+   if(!item.width||!item.height||item.width*item.height>16000000)throw new ReadError('RESOURCE_TOO_LARGE','Source image dimensions exceed the bounded read limit');
+  }
   if(!(await resources(page,role)).some(r=>r.resource_id===id))throw new ReadError('RESOURCE_NOT_FOUND','Page, account or source image changed during the read; inspect again');
   // A page-region screenshot composites fixed/sticky overlays and neighbours.
   // Return the bounded original bytes instead; never silently fall back to it.
@@ -205,4 +263,4 @@ async function readResource(page,role,id,download=anonymousGet){
  }
  return {...base,data:result.bytes.toString('base64')};
 }
-module.exports={ReadError,frameData,pageId,selectById,listPages,resources,publicResources,capture,readResource,cdnURL,privateAddress,anonymousGet,platformFamily,owned,providerCookies,uidCookies,accountIdentity,pageSession};
+module.exports={answerSnapshot,ReadError,frameData,pageId,selectById,listPages,resources,publicResources,capture,readResource,cdnURL,privateAddress,anonymousGet,platformFamily,owned,providerCookies,uidCookies,accountIdentity,pageSession};

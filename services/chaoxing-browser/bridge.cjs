@@ -3835,66 +3835,118 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
   check.result=receipt.gate;
   if (!markup) return {check};
   const {result,exceptionDetails}=await cdp.send('Runtime.callFunctionOn',{
-    executionContextId:world,returnByValue:true,timeout:1500,
+    executionContextId:world,returnByValue:true,timeout:3000,
     arguments:[{value:markup},{value:scope},{value:args.assignment_title},{value:args.class_name},
-      {value:name},{value:answer},{value:person}],
-    functionDeclaration:String(function(body,expected,title,group,name,answer,user) {
-      if (window.origin!=='null' || location.href!==expected) return null;
+      {value:name},{value:answer},{value:person},{value:target}],
+    functionDeclaration:String(function(body,expected,title,group,name,answer,user,target) {
+      if (window.origin!=='null' || location.href!==expected) return {reason:'WORLD'};
       const tpl=document.createElement('template');
       tpl.innerHTML=body;
-      const root=tpl.content;
-      if (root.querySelector('base,input[type=password],iframe,object,embed')) return null;
-      const params=new URL(expected).searchParams;
-      const scope=[...root.querySelectorAll('input[type=hidden]')].filter(el=>!el.closest('li,.questionLi,[role=row]'));
-      const match=(keys,id)=>{
-        const all=scope.filter(el=>[el.name,el.id].some(n=>keys.includes(n)));
-        return Number(!!id && all.length>0 && all.every(el=>el.value===id));
+      const root=tpl.content,params=new URL(expected).searchParams;
+      const count=selector=>Math.min(500,root.querySelectorAll(selector).length);
+      const sections='.questionLi,.TiMu,.singleQuesId,.question-item,.mark_item,.mark_item1,[role=article]';
+      const stem='.mark_name,.question-title,.questionTitle,.Zy_TItle,.Cy_TItle,.qtContent,.stem,[role=heading]';
+      const student='.studentAnswer,.student-answer,.stuAnswer,.myAnswer,.answerCon,.answer-content,.mark_answer_infor,.mark_answer_content,.mark_answerCon';
+      const files='.attach[data],.attachNew span[data],.attachment-generate-div .attach-item[data],a[download],a.attachment,a.download';
+      const exam={frames:count('iframe,frame'),embedded:count('object,embed'),scripts:count('script'),forms:count('form'),
+        hidden:count('input[type=hidden]'),textareas:count('textarea'),pre:count('pre,code'),images:count('img'),files:count(files),
+        items:count(sections),headers:count(stem),replies:count(student),score_slots:count('.mark_answer_score,.questionScore'),
+        mark_item:count('.mark_item,.mark_item1'),mark_answer:count('.mark_answer'),question_li:count('.questionLi'),
+        answer_labels:0,blocked:0,states:{}};
+      if (root.querySelector('base,input[type=password]')) return {reason:'AUTH_OR_BASE',exam};
+      for (const node of root.querySelectorAll('script,style,template,object,iframe,frame,embed,noscript,link,meta,svg,math')) node.remove();
+      const fields=[...root.querySelectorAll('input[type=hidden]')].filter(el=>!el.closest(sections+',textarea,pre,code,[contenteditable],.mark_answer'));
+      const markers=new Set([...root.querySelectorAll('h1,h2,h3,h4,[role=heading],a,span,em,p,strong,div,li,b,dt,dd,label')].filter(el=>
+          !el.closest(sections+',table,.subject,[role=row],textarea,pre,code,[contenteditable],.mark_answer,[hidden]') &&
+          !el.children.length).map(el=>el.textContent.trim()));
+      const seen=v=>Number(!!v && markers.has(v));
+      const match=(key,keys,id)=>{
+        const all=fields.filter(el=>[el.name,el.id].some(n=>keys.includes(n)));
+        exam.states[key]=!all.length?'ABSENT':!id?'UNBOUND':all.every(el=>el.value===id)?'MATCH':'CONFLICT';
+        return Number(exam.states[key]==='MATCH');
       };
-      const markers=[...root.querySelectorAll('h1,h2,h3,h4,[role=heading],a,span,em,p,strong,div')]
-        .filter(el=>!el.closest('table,.questionLi,.subject,[role=row],textarea,pre,code,[contenteditable]') &&
-          !el.querySelector('input,select,button') && !el.children.length);
-      const seen=v=>Number(markers.some(el=>el.textContent.trim()===v));
-      const exam={assignment:seen(title),label:seen(group),name:seen(name),
-        clazz:match(['clazzid','classId','clazzId','selectClassid'],params.get('clazzid')),
-        work:match(['workid','workId'],params.get('id')),course:match(['courseid','courseId'],params.get('courseid')),
-        cpi:match(['cpi'],params.get('cpi')),answer:match(['answerId','answerid','workAnswerId','workanswerid'],answer),
-        user:user?match(['uid','userId','studentId','stuId'],user):1,
-        items:Math.min(200,root.querySelectorAll('.questionLi,.TiMu,.singleQuesId,[role=article],.question-item').length),
-        textareas:Math.min(200,root.querySelectorAll('textarea').length),pre:Math.min(200,root.querySelectorAll('pre,code').length),
-        images:Math.min(200,root.querySelectorAll('img').length)};
-      if (!['assignment','label','name','clazz','work','course','cpi','answer','user'].every(k=>exam[k])) return {exam};
-      const list=[];
-      const sections='.questionLi,.TiMu,.singleQuesId,.question-item,[role=article]';
-      const questions=[...root.querySelectorAll(sections)].filter(q=>!q.parentElement?.closest(sections));
-      if (questions.length>120) return {exam};
+      Object.assign(exam,{assignment:seen(title),label:seen(group),name:seen(name),
+        clazz:match('clazz',['clazzid','classId','clazzId','selectClassid'],params.get('clazzid')),
+        work:match('work',['workid','workId'],params.get('id')),course:match('course',['courseid','courseId'],params.get('courseid')),
+        cpi:match('cpi',['cpi'],params.get('cpi')),answer:match('answer',['answerId','answerid','workAnswerId','workanswerid','workAnswerid'],answer),
+        user:user?match('user',['uid','userId','studentId','stuId'],user):1});
+      // Account continuity is checked around the original GET. The native
+      // link may omit cpi; a contradictory destination always blocks.
+      if (!exam.name || !exam.answer || !exam.user || exam.states.cpi==='CONFLICT' ||
+          !['course','work','clazz'].every(k=>exam[k] || exam.states[k]==='ABSENT') ||
+          !(exam.work || exam.assignment) || !(exam.clazz || exam.label) || !(exam.course || (exam.assignment && exam.label))) return {exam};
+      const questions=[...root.querySelectorAll(sections)].filter(q=>q.querySelector(stem) &&
+        ![...q.querySelectorAll(sections)].some(inner=>inner.querySelector(stem)));
+      if (questions.length>120) return {exam,reason:'LIMIT'};
       const text=el=>{
-        if (!el) return '';
         const copy=el.cloneNode(true);
-        for (const child of copy.querySelectorAll('script,style,template,object,iframe,embed,button,input,textarea,select,[contenteditable],[hidden]')) child.remove();
+        for (const child of copy.querySelectorAll('button,input,textarea,select,[contenteditable],[hidden],.mark_answer_score,.answer-analysis,.correctAnswer,.standardAnswer')) child.remove();
         for (const br of copy.querySelectorAll('br')) br.replaceWith('\n');
+        for (const p of copy.querySelectorAll('p,div,pre,li')) p.append('\n');
         return (copy.textContent||'').trim().slice(0,12000);
       };
-      let limit=80000;
-      for (const section of questions) {
-        const header=[...section.querySelectorAll('.mark_name,.question-title,.questionTitle,.Zy_TItle,.stem,[role=heading]')];
-        const reply=[...section.querySelectorAll('.studentAnswer,.student-answer,.stuAnswer,.myAnswer,.answerCon,.answer-content')];
-        if (header.length!==1 || reply.length!==1 || header[0].contains(reply[0]) ||
-            reply[0].closest('[hidden],.standardAnswer,.answer-analysis,.correctAnswer')) continue;
-        const prompt=text(header[0]),response=text(reply[0]);
-        if (!prompt || (limit-=prompt.length+response.length)<0) continue;
-        list.push({number:questions.indexOf(section)+1,prompt,response,
-          image_count:Math.min(30,reply[0].querySelectorAll('img').length),
-          file_count:Math.min(30,reply[0].querySelectorAll('a[href],[data-attachment]').length)});
+      const resources=[],list=[];
+      let limit=80000,missing=exam.frames+exam.embedded;
+      const collect=(el,number,part)=>{
+        const nodes=[...el.querySelectorAll('img,'+files+',a[href]')];
+        for (const n of nodes) {
+          if (resources.length>=100) {missing++;continue;}
+          const kind=n.tagName==='IMG'?'image':n.matches('a[href]')?'file':'attachment';
+          const raw=kind==='image'?(n.getAttribute('data-original')||n.getAttribute('data-src')||n.getAttribute('src')):
+            kind==='file'?n.getAttribute('href'):n.getAttribute('data');
+          if (!raw || raw.length>4096) {missing++;continue;}
+          if (kind==='attachment') {
+            if (!/^[a-zA-Z0-9_-]{8,128}$/.test(raw)) {missing++;continue;}
+            resources.push({kind,object_id:raw,number,part});
+          } else {
+            if (!URL.canParse(raw,target)) {missing++;continue;}
+            resources.push({kind,source:new URL(raw,target).href,number,part});
+          }
+        }
+      };
+      for (const [index,section] of questions.entries()) {
+        const header=section.querySelector(stem);
+        const candidates=[...section.querySelectorAll(student)].filter(el=>!el.querySelector(student) &&
+          !el.closest('[hidden],.standardAnswer,.answer-analysis,.correctAnswer,.mark_answer_score'));
+        if (!candidates.length) {
+          const labels=[...section.querySelectorAll('span,strong,em,b,p,div')].filter(el=>!el.children.length &&
+            /^(?:我的答案|学生答案|学生作答|考生答案|我的作答)[：:]?$/.test(el.textContent.trim()));
+          exam.answer_labels+=labels.length;
+          if (labels.length===1 && labels[0].nextElementSibling?.matches('div,p,pre,code,span') &&
+              !labels[0].nextElementSibling.closest('[hidden],.standardAnswer,.answer-analysis,.correctAnswer,.mark_answer_score'))
+            candidates.push(labels[0].nextElementSibling);
+        }
+        if (candidates.length!==1 || header.contains(candidates[0]) || candidates[0].contains(header)) {exam.blocked++;continue;}
+        const reply=candidates[0],prompt=text(header),response=text(reply);
+        if ((!prompt && !header.querySelector('img')) || (limit-=prompt.length+response.length)<0) {exam.blocked++;continue;}
+        const number=index+1;
+        collect(header,number,'prompt');
+        collect(reply,number,'response');
+        list.push({number,prompt,response,image_count:Math.min(100,reply.querySelectorAll('img').length),
+          file_count:Math.min(100,reply.querySelectorAll(files+',a[href]').length)});
       }
-      return {exam,questions:list};
+      return {exam,questions:list,resources,missing};
     })
   });
   await guard();
-  if (exceptionDetails || !result?.value) {check.stage='DESTINATION_UNREADABLE';return {check};}
-  check.binding=result.value.exam;
-  if (!result.value.questions) {check.stage='DESTINATION_SCOPE';return {check};}
-  check.stage=result.value.questions.length?'READ_ONLY_ANSWER':'ANSWER_TEMPLATE';
-  return {check,preview:{review_read_only:true,display_name:name,scope_confirmed:true,questions:result.value.questions}};
+  if (exceptionDetails || !result?.value || result.value.reason) {
+    check.stage='DESTINATION_UNREADABLE';
+    check.reason=exceptionDetails?'EVALUATION':result?.value?.reason||'NO_RESULT';
+    if (result?.value?.exam) check.binding=result.value.exam;
+    return {check};
+  }
+  const {exam,questions,resources,missing}=result.value;
+  check.binding=exam;
+  if (!questions) {check.stage='DESTINATION_SCOPE';return {check};}
+  check.stage=questions.length?'READ_ONLY_ANSWER':'ANSWER_TEMPLATE';
+  const snapshot=hash([identity,args.assignment_id,args.class_name,answer,name,markup]);
+  const preview={review_read_only:true,display_name:name,scope_confirmed:true,questions,snapshot_id:snapshot,
+    source:'NATIVE_REVIEW_RESPONSE',materials_incomplete:!!(missing || resources.length || exam.blocked || !questions.length)};
+  if (resources.length) {
+    const saved=await readers.answerSnapshot(context,target,identity,snapshot,resources);
+    if (saved) Object.assign(preview,saved);
+  }
+  return {check,preview};
 }
 function reviewSelectionRefusal(step) {
   const error=new BridgeError('ASSIGNMENT_SELECTION_REQUIRED','Verify the native assignment list selection');
