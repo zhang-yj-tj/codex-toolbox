@@ -1,3 +1,11 @@
+## 0.1.2 创建回执和幂等续接审查
+
+复核 plugin.json、允许自动调用的 Skill、mcp.json、main.py 的 run / job_status / cleanup 入口，以及 colab.py 的工具响应、任务日志、执行与回收路径。COLAB-AUTH-01 和 COLAB-AUTH-02 仍保留官方登录与用户自选重新授权，COLAB-RUN-01 仍按原授权使用和回收独占实例。COLAB-RECOVERY-01 细化创建回执，沿用所有者核对原操作、避免重复执行和如实报告清理状态的要求。共保留四项，新增和删除均为零，无待决审批。依赖、安装入口和登录程序沿用原包。
+
+依据 [Google create_runtime 文档](https://developers.google.com/colab/api/reference/mcp/tools_list/create_runtime)，首次创建明确拒绝才记录 not_created。服务端明确超时后只使用原 requestId、runtimeId 和规格续等一次。续等失败、传输中断或错误含混时仍核对原实例，空列表不结束未知创建。历史未知记录缺乏原始证据，保留待核对。回执仅输出识别出的状态码。
+
+根 AGENTS.md 已要求稳定请求和未知写入保护，无需更改。docs/templates/AGENTS.md 已覆盖 Colab 调用、按需选择规格、关闭后核对及未确认状态，无需更改。隔离模拟验证了拒绝、超时续接、网络中断和清理，未连接真实账号或重现历史请求。沙箱内合成凭据的 Windows DPAPI 回环返回 DPAPI_UNAVAILABLE，未验证真实登录或远端错误封装。
+
 ## 0.1.1 独立 EXE 集成审查
 
 独立登录 EXE 包含本插件登录实现及已安装 Windows CoWork 的 tkinter 窗口宿主；插件通过验证后的控制器启动，检查单文件启动器及其同路径子进程、窗口身份和本机回执。以隔离账号状态在真实 Windows 桌面实测完整启动、窗口租约、显示、取消和最终回执链，结果为 cancelled；Google 授权完成回执尚未重新实测，既有凭据保留。

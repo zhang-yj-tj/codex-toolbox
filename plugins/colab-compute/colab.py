@@ -20,6 +20,28 @@ class RemoteError(RuntimeError):
     pass
 
 
+CREATE_REJECTIONS = ('FAILED_PRECONDITION', 'RESOURCE_EXHAUSTED')
+CREATE_STATUSES = (*CREATE_REJECTIONS, 'DEADLINE_EXCEEDED')
+
+
+class CreateError(RemoteError):
+    """Only expose recognized service statuses, never the raw tool message."""
+
+
+def create_status(value):
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            # Accept a canonical status prefix, never a mention in free text.
+            value = value.partition(':')[0].strip()
+    if isinstance(value, dict):
+        detail = value.get('error', value)
+        if isinstance(detail, dict):
+            value = detail.get('status') or detail.get('code')
+    return value if value in CREATE_STATUSES else None
+
+
 class Client:
     def __init__(self, account_file):
         self.account_file = Path(account_file)
@@ -57,7 +79,7 @@ class Client:
 
     def open(self):
         self.rpc('initialize', {'protocolVersion': '2025-03-26', 'capabilities': {},
-                                'clientInfo': {'name': 'codex-colab-compute', 'version': '0.1.0'}})
+                                'clientInfo': {'name': 'codex-colab-compute', 'version': '0.1.2'}})
         body = json.dumps({'jsonrpc': '2.0', 'method': 'notifications/initialized'}).encode()
         headers = {'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream',
                    'x-goog-user-project': self.project}
@@ -76,6 +98,12 @@ class Client:
             self.open()
         value = self.rpc('tools/call', {'name': name, 'arguments': arguments}, timeout)
         if value.get('isError'):
+            if name == 'create_runtime' and value['isError'] is True:
+                parts = [item.get('text') for item in value.get('content', []) if item.get('type') == 'text']
+                statuses = {create_status(part) for part in [value.get('structuredContent'), *parts]}
+                statuses.discard(None)
+                if len(statuses) == 1:
+                    raise CreateError(statuses.pop())
             raise RemoteError('REMOTE_TOOL_ERROR')
         if 'structuredContent' in value:
             return value['structuredContent']
@@ -127,6 +155,10 @@ class Journal:
             outputs.remove(item)
             db.execute('UPDATE jobs SET outputs=?,updated=? WHERE id=?', (json.dumps(outputs, ensure_ascii=False), time.time(), job))
 
+    def creation_rejected(self, job):
+        with self.db() as db:
+            db.execute("UPDATE jobs SET state='not_created',outputs='[]',updated=? WHERE id=?", (time.time(), job))
+
     def clear_outputs_before_execution(self, job):
         with self.db() as db:
             db.execute("UPDATE jobs SET outputs='[]',updated=? WHERE id=?", (time.time(), job))
@@ -142,7 +174,7 @@ class Journal:
 
     def pending(self):
         with self.db() as db:
-            rows = db.execute("SELECT id,runtime,request_id,state FROM jobs WHERE state != 'closed'").fetchall()
+            rows = db.execute("SELECT id,runtime,request_id,state FROM jobs WHERE state NOT IN ('closed', 'not_created')").fetchall()
         return [dict(zip(('id', 'runtime', 'request_id', 'state'), row)) for row in rows]
 
 
@@ -150,8 +182,8 @@ def close_owned(client, journal, job):
     record = journal.get(job)
     if not RUNTIME.fullmatch(record['runtime']):
         raise ValueError('INVALID_OWNERSHIP_RECORD')
-    if record['state'] == 'closed':
-        return {'id': job, 'state': 'closed'}
+    if record['state'] in ('closed', 'not_created'):
+        return {'id': job, 'state': record['state']}
     if record['state'] in ('closing', 'cleanup_pending'):
         try:
             available = client.call('list_runtimes', {})
@@ -244,8 +276,22 @@ def execute_once(client, journal, spec, code, inputs=None, outputs=None):
     execution_started = False
     execution_finished = False
     try:
-        client.call('create_runtime', {'runtime': {'runtimeSpec': spec},
-                    'runtimeId': record['runtime'].split('/')[1], 'requestId': record['request_id']}, timeout=610)
+        arguments = {'runtime': {'runtimeSpec': spec}, 'runtimeId': record['runtime'].split('/')[1],
+                     'requestId': record['request_id']}
+        try:
+            client.call('create_runtime', arguments, timeout=610)
+        except CreateError as exc:
+            result['creation_error'] = str(exc)
+            if str(exc) in CREATE_REJECTIONS:
+                journal.creation_rejected(record['id'])
+                result['state'] = 'creation_failed'
+                return result
+            if str(exc) != 'DEADLINE_EXCEEDED':
+                raise
+            # Colab documents one identical call as waiting on the same create.
+            # A rejection of this continuation cannot rule out the first create.
+            client.call('create_runtime', arguments, timeout=610)
+            del result['creation_error']
         journal.update(record['id'], 'running')
         for item in inputs:
             transfer.upload(client, record['runtime'], item['local'], item['remote'])

@@ -104,6 +104,73 @@ class LifecycleTests(unittest.TestCase):
         self.assertNotIn('delete_runtime', client.calls)
         self.assertEqual(len(self.journal.pending()), 1)
 
+    def run_with_create_responses(self, responses):
+        service = FakeClient()
+        creates = []
+
+        def rpc(method, params, timeout):
+            name, args = params['name'], params['arguments']
+            if name == 'create_runtime':
+                creates.append(json.loads(json.dumps(args)))
+                if responses:
+                    reply = responses.pop(0)
+                    if isinstance(reply, Exception):
+                        raise reply
+                    return reply
+            return {'structuredContent': service.call(name, args, timeout)}
+
+        with patch.object(auth, 'load', return_value={'project': 'example'}):
+            client = colab.Client('unused')
+        with patch.object(client, 'open'), patch.object(client, 'rpc', side_effect=rpc):
+            result = colab.execute_once(client, self.journal, SPEC, 'print(1)')
+        return result, creates, service
+
+    def test_explicit_create_rejections_are_terminal_and_sanitized(self):
+        for code, response in [
+            ('FAILED_PRECONDITION', {'structuredContent': {'error': {'status': 'FAILED_PRECONDITION', 'message': 'private'}}}),
+            ('RESOURCE_EXHAUSTED', {'content': [{'type': 'text', 'text': 'RESOURCE_EXHAUSTED: private'}]}),
+        ]:
+            with self.subTest(code=code):
+                result, creates, service = self.run_with_create_responses([{'isError': True, **response}])
+                self.assertEqual((result['state'], result['cleanup']), ('creation_failed', 'not_created'))
+                self.assertEqual(result['creation_error'], code)
+                self.assertNotIn('private', json.dumps(result))
+                self.assertEqual(len(creates), 1)
+                self.assertEqual(service.calls, ['list_runtime_specs'])
+                self.assertFalse(self.journal.pending())
+                self.assertEqual(colab.close_owned(service, self.journal, result['id'])['state'], 'not_created')
+
+    def test_deadline_waits_once_with_identical_request_and_executes_once(self):
+        deadline = {'isError': True, 'content': [{'type': 'text', 'text': '{"status":"DEADLINE_EXCEEDED"}'}]}
+        result, creates, service = self.run_with_create_responses([deadline])
+        self.assertEqual((result['state'], result['cleanup']), ('completed', 'closed'))
+        self.assertNotIn('creation_error', result)
+        self.assertEqual(len(creates), 2)
+        self.assertEqual(creates[0], creates[1])
+        self.assertEqual(creates[0]['requestId'], self.journal.get(result['id'])['request_id'])
+        self.assertEqual(service.calls.count('execute_code'), 1)
+        self.assertFalse(service.active)
+
+    def test_deadline_then_rejection_or_lost_response_preserves_pending_create(self):
+        deadline = {'isError': True, 'structuredContent': {'status': 'DEADLINE_EXCEEDED'}}
+        for second in (deadline, OSError('network'), {'isError': True, 'structuredContent': {'status': 'RESOURCE_EXHAUSTED'}}):
+            result, creates, service = self.run_with_create_responses([deadline, second])
+            self.assertEqual(len(creates), 2)
+            self.assertEqual(creates[0], creates[1])
+            self.assertEqual((result['state'], result['cleanup']), ('outcome_unknown', 'creation_unresolved'))
+            self.assertEqual(service.calls, ['list_runtime_specs', 'list_runtimes'])
+            self.assertEqual(self.journal.get(result['id'])['state'], 'creating')
+
+    def test_ambiguous_create_is_never_replayed_or_inferred_from_empty_list(self):
+        for reply in (OSError('network'), {'isError': True, 'content': [{'type': 'text', 'text': 'maybe RESOURCE_EXHAUSTED'}]},
+                      {'isError': True, 'structuredContent': {'status': 'FAILED_PRECONDITION'},
+                       'content': [{'type': 'text', 'text': 'DEADLINE_EXCEEDED'}]}):
+            result, creates, service = self.run_with_create_responses([reply])
+            self.assertEqual((result['state'], result['cleanup']), ('outcome_unknown', 'creation_unresolved'))
+            self.assertEqual(len(creates), 1)
+            self.assertEqual(service.calls, ['list_runtime_specs', 'list_runtimes'])
+            self.assertEqual(self.journal.get(result['id'])['state'], 'creating')
+
     def test_failed_delete_is_pending(self):
         client = FakeClient('delete_runtime')
         result = colab.execute_once(client, self.journal, SPEC, 'print(1)')
@@ -336,8 +403,10 @@ class EntryTests(unittest.TestCase):
     def test_stdio_utf8_tool_discovery(self):
         command = [sys.executable, '-B', str(Path(main.__file__))]
         data = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list', 'params': {}}, ensure_ascii=False).encode('utf-8') + b'\n'
-        env = dict(os.environ, PYTHONIOENCODING='cp1252')
-        result = subprocess.run(command, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=10)
+        with tempfile.TemporaryDirectory() as home:
+            env = dict(os.environ, PYTHONIOENCODING='cp1252', COLAB_COMPUTE_HOME=home)
+            result = subprocess.run(command, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=10,
+                                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         self.assertEqual(result.returncode, 0)
         body = json.loads(result.stdout.decode('utf-8'))
         self.assertIn('run', [x['name'] for x in body['result']['tools']])

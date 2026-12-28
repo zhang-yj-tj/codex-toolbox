@@ -11,4 +11,6 @@ description: Run user-authorized Python tasks using a dedicated Google Colab run
 
 运行前使用 `runtime_specs` 核对当前可用规格，根据任务需求、模型大小、显存和资格按需选择 CPU 或 GPU；轻量任务优先 CPU，不擅自购买或升级。确认输入文件和需要下载的输出路径。为每个新任务生成 32 位小写 UUID 十六进制 `request_id`；`run` 是后台任务，使用相同 ID 通过 `job_status` 读取结果，不因未知回执换 ID 重发。最多 16 个输入文件、每个 32 MiB，最多 16 个输出文件、每个 256 MiB；远程路径限于 `/content/`，输出不覆盖已有文件。必要时解释资源可用性和使用配额以当前 Google 状态为准。
 
+首次创建明确返回 `FAILED_PRECONDITION` 或 `RESOURCE_EXHAUSTED` 时，回执为 `creation_failed`，`cleanup=not_created` 表示服务明确拒绝创建，代码尚未执行。前者请核对可用规格、配额和已有实例，后者需退避后再安排任务。只有服务明确返回 `DEADLINE_EXCEEDED` 才会按原参数和原请求 ID 续等一次。遇到 `creation_unresolved` 时继续核对原任务，单次空列表无法确认创建已经终止。
+
 无论执行成功、失败或下载失败，先尽力保存指定结果，最终关闭本插件创建的独占实例并读回；不得删除用户既有实例。未保存的结果会报告并可能因关闭而丢失。多步操作可在同一任务代码中完成后关闭。读取 `cleanup` 和 `status`，只有确认 `closed` 才称已关闭。关闭暂时失败会在后台有限重试，启动 MCP 时也会尝试恢复未完成的清理；可用 `cleanup` 续接。未知的执行不得重跑。网络断开、Google 不可达或本机断电时不能保证即时关闭，未确认必须报告待处理状态。
