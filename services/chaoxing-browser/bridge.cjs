@@ -3333,11 +3333,11 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
         // a single name leaf in slot two and an independent status in six.
         if (exactColumns) {
           fields.add('native_columns');
-          const role=/(?:^|[\s_-])name(?:$|[\s_-])/i;
+          const named=el=>[...el.classList].some(k=>/(?:^|[-_])name$/i.test(k) || /Name$/.test(k));
           const candidates=[...liCells[1].querySelectorAll('div')].filter(node=>
-            role.test(node.className) && shown(node) && !node.querySelector('button,textarea,input,select,[onclick]') &&
+            named(node) && shown(node) && !node.querySelector('button,textarea,input,select,[onclick]') &&
             !node.closest('button,[onclick],[contenteditable]') && safeValue(node.innerText.trim()));
-          if (role.test(liCells[1].className) && candidates.length===1) {
+          if (named(liCells[1]) && candidates.length===1) {
             acceptName(candidates[0].innerText);
             fields.add('native_name');
           }
@@ -3371,6 +3371,47 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
           const checkboxKeys=['workanswerid','workanswerids','answerid','answerids'];
           if (box && checkboxKeys.includes((box.name||'').replace(/[-_]/g,'').toLowerCase())) put(proofs,box.value);
         }
+        const sourceId=exactColumns && /^[1-9]\d{0,19}$/.test(row.id||'') &&
+          ![rosterWork,group,qs.get('courseid'),qs.get('cpi')].includes(row.id)?row.id:null;
+        const data=exactColumns ? a.getAttribute('data')?.trim() : null;
+        const nativeTarget=data && data.length<=3800 && !/[\\#\s]/.test(data) && URL.canParse(data,expected)?
+          new URL(data,expected):null;
+        const link={present:Number(!!data),same:0,path:'UNOBSERVED',keys:[],course:0,cpi:0,work:0,group:0,
+          row_equal:0,answer_equal:0,user_equal:0,duplicates:0,action:0};
+        if (nativeTarget) {
+          const dest=nativeTarget,params=dest.searchParams;
+          const access=['courseid','clazzid','classid','cpi','workid','id','answerid','workanswerid','userid','uid','studentid',
+            'stuid','workansweruserid','workanswerclassid','answeruserid','workanswer','topicid','status','type',
+            'evaluation','search','pages','size','order','sort','mode','from','v','enc','enc2','ut','time','t','perspectivetype','ispreview','selectclassid'];
+          link.same=Number(dest.origin===url.origin && !dest.username && !dest.password && dest.protocol==='https:');
+          link.path=!link.same?'OFFSITE':dest.pathname==='/mooc2-ans/work/library/review-work'?'LIBRARY_REVIEW':
+            dest.pathname==='/mooc2-ans/work/mark'?'MARK':dest.pathname.startsWith('/mooc2-ans/work/')?'WORK':'OTHER';
+          link.segments=dest.pathname.split('/').slice(1,7).map(v=>
+            ['mooc2-ans','work','library','review-work','review','mark','mark-work','marking','view','answer','answer-detail','paper','work-answer','answer-view','view-work'].includes(v)?v:'other');
+          link.keys=[...params.keys()].slice(0,24).map(k=>access.includes(k.toLowerCase())?k.toLowerCase():'other');
+          link.duplicates=Number(params.size!==new Set([...params.keys()].map(k=>k.toLowerCase())).size);
+          link.action=Number(/save|submit|delete|logout|post|action|publish|remove|remove|update|write|upload|score|grade|reset|logout|dispatch|send|edit|callback|redirect|login|token|password/i.test(dest.pathname+' '+[...params.keys()].join(' ')));
+          const bind=(keys,value)=>{
+            const values=keys.flatMap(k=>params.getAll(k));
+            return Number(!!value && values.length===1 && values[0]===value);
+          };
+          link.course=bind(['courseid','courseId'],qs.get('courseid'));
+          link.cpi=bind(['cpi'],qs.get('cpi'));
+          link.work=bind(['workid','workId'],rosterWork);
+          link.group=bind(['clazzid','clazzId','classId'],group);
+          const answerKeys=['workAnswerId','workAnswerid','workanswerid','answerid','answerId'];
+          const personKeys=['userId','userid','uid','studentId','stuId'];
+          link.row_equal=bind(answerKeys,sourceId);
+          link.answer_equal=Number(proofs.size===1 && bind(answerKeys,[...proofs][0]));
+          link.user_equal=Number(groupsFound.size===1 && bind(personKeys,[...groupsFound][0]));
+          const alternate=personKeys.flatMap(k=>params.getAll(k));
+          link.row_person=bind(personKeys,sourceId);
+          if (link.same && link.path==='LIBRARY_REVIEW' && !link.action && !link.duplicates && link.course &&
+              link.cpi && link.work && link.group && (link.row_equal || link.answer_equal)) {
+            if (link.row_equal) put(proofs,sourceId);
+            if (alternate.length===1) put(groupsFound,alternate[0]);
+          }
+        }
         const cells=[...row.children].filter(shown);
         const shortTag=node=>['LI','UL','OL','DIV','P','SPAN','A','BUTTON','EM','INPUT','IMG','I','LABEL','STRONG','TD','TR']
           .includes(node?.tagName)?node.tagName:'OTHER';
@@ -3391,7 +3432,7 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
             controls:Math.min(9,node.querySelectorAll('input').length),
             children:[...node.children].slice(0,6).map(c=>[shortTag(c),...Array.from(c.classList).slice(0,2).map(shape)])};
         };
-        const summary={native_fields:nativeFields,container:meta(row),columns:cells.slice(0,16).map(meta),
+        const summary={native_link:link,native_fields:nativeFields,container:meta(row),columns:cells.slice(0,16).map(meta),
           action_path:[a,a.parentElement,li].filter(el=>el && row.contains(el)).map(meta)};
         const profile={tag:row.tagName==='UL'?'UL':row.tagName==='LI'?'LI':row.tagName==='DIV'?'DIV':'OTHER',
           siblings:Math.min(cells.length,24),role_map:cells.slice(0,16).map(c=>{
@@ -3421,15 +3462,32 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
         }
         if (nameSet.size!==1 || states.size>1 || proofs.size>1 || groupsFound.size>1) {facts.ambiguous++;continue;}
         const checkbox=exactColumns && fields.has('positive_checkbox')?box.value:null;
-        if (code.kind!=='CALL' || code.write || (proofs.size!==1 && groupsFound.size!==1 && !checkbox)) {facts.blocked++;continue;}
+        if (code.kind!=='CALL' || code.write || (proofs.size!==1 && groupsFound.size!==1 && !checkbox && !sourceId)) {facts.blocked++;continue;}
         const identity=proofs.size?[...proofs][0]:null;
         const person=groupsFound.size?[...groupsFound][0]:null;
         const status=[...states][0]||null;
-        matches.push({name:[...nameSet][0],status,identity,person,checkbox,control:Number(!!exactColumns),
-          answer_entry:!!(identity && code.review && code.source && !code.write),binding:[identity,person,checkbox]});
+        const inertClone=el=>{
+          const allowed=['UL','LI','DIV','P','SPAN','A','EM','INPUT','I','LABEL','STRONG','SMALL','B','IMG','TIME','H3','H4'];
+          const attributes=[...el.attributes].filter(a=>/^(?:class|id|name|type|value|checked|disabled|(?:data-)?[a-zA-Z_-]{1,42})$/.test(a.name) &&
+            !/^(?:on|src|href|aria|style|nonce|is$|action|form|integrity|ping|title|role|target|autofocus|download|name$)/i.test(a.name) &&
+            /^[A-Za-z0-9_. -]{1,140}$/.test(a.value)).map(a=>[a.name,a.value]);
+          const tag=allowed.includes(el.tagName)?el.tagName:'SPAN';
+          if (tag==='INPUT' && !['checkbox','hidden'].includes(el.type)) return ['SPAN',[],[]];
+          return [tag,attributes,[...el.children].slice(0,32).map(inertClone),Number(el===a)];
+        };
+        if (nativeTarget && (!link.same || link.action || link.duplicates ||
+            (nativeTarget.searchParams.has('courseid') && !link.course) ||
+            (nativeTarget.searchParams.has('cpi') && !link.cpi) ||
+            (nativeTarget.searchParams.has('clazzid') && !link.group) ||
+            (nativeTarget.searchParams.has('workid') && !link.work))) {facts.conflict++;continue;}
+        const trusted=exactColumns && status && /^(?:待批|待批阅|待批改|未批阅|未批改|待评阅)$/.test(status) &&
+          (identity || checkbox || sourceId) && !code.write && code.source===1;
+        matches.push({name:[...nameSet][0],status,identity,person,checkbox,sourceId,rawTarget:nativeTarget?.href,control:Number(!!exactColumns),
+          mirror:trusted ? inertClone(row):null,
+          answer_entry:!!(identity && code.review && code.source && !code.write),binding:[identity,person,checkbox,sourceId]});
       }
       for (const item of matches) {
-        if (matches.filter(x=>item.identity && item.identity===x.identity || item.person && item.person===x.person || item.checkbox && item.checkbox===x.checkbox).length!==1) {
+        if (matches.filter(x=>item.identity && item.identity===x.identity || item.person && item.person===x.person || item.checkbox && item.checkbox===x.checkbox || item.sourceId && item.sourceId===x.sourceId || item.rawTarget && item.rawTarget===x.rawTarget).length!==1) {
           facts.duplicate++;continue;
         }
         facts.positive++;
@@ -3503,11 +3561,200 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
   const nativeRows=(result.value.records||[]).map((item,i)=>({position:i+1,display_name:item.name,
     status:item.status,entry_kind:item.answer_entry?'DECLARED_REVIEW':item.control?'NATIVE_MARK_CONTROL':'NATIVE_ROW',
     read_only_row:hash([sourceKey,doc,args.assignment_id,args.class_name,item.binding,item.name,item.status])}));
-  return {review_read_only:true,verified:false,session_confirmed:true,tab_closed:true,
+  const receipt={review_read_only:true,verified:false,session_confirmed:true,tab_closed:true,
     roster:{scope_confirmed:true,binding:result.value.evidence,native_rows:nativeRows,pagination:result.value.pagination,entry:result.value.entry,table_seen:result.value.table_seen,structure:result.value.structure,visible_pending:result.value.roster.length ? result.value.roster.map((row,index)=>({
       position:index+1,display_name:row.name,read_only_row:hash([sourceKey,doc,row.href,row.name])})) : nativeRows.filter(item=>/^(?:待批|待批阅|待批改|未批阅|未批改|待评阅)$/.test(item.status||'')),limit:200}};
+  const first=result.value.records?.findIndex(item=>item.mirror);
+  if (first>=0) Object.defineProperty(receipt,'boundControl',{value:result.value.records[first]});
+  return receipt;
 }
 
+// Invoke the declared provider control once against a detached structural
+// copy. Only already-approved provider code can be called. The response
+// fragment, its event strings and all student text remain inert.
+async function observeNativeAnswer(cdp,tab,scope,receipt,assets,guard) {
+  const row=receipt.boundControl;
+  const check={stage:'NO_BOUND_CONTROL',activated:0,targets:0,origin:0,read_path:0,work:0,group:0,course:0,cpi:0,answer:0,person:0,
+    method_get:0,unique:0,blocked:1,read_get:0};
+  if (!row?.mirror || !assets.length) return {check};
+  check.stage='SCRIPT';
+  const records=[];
+  const pending=event=>{
+    if (event.type==='Document' && records.length<3) records.push({href:event.request.url,method:event.request.method});
+  };
+  cdp.on('Network.requestWillBeSent',pending);
+  try {
+    await guard();
+    await cdp.send('Network.setBlockedURLs',{urls:['*']});
+    const code=await cdp.send('Runtime.evaluate',{
+      expression:"Object.getOwnPropertyDescriptor(window,'toMarkWork')?.value",returnByValue:false,timeout:700
+    });
+    if (code.exceptionDetails || code.result?.type!=='function' || !code.result.objectId) return {check};
+    const native=await cdp.send('Runtime.callFunctionOn',{objectId:code.result.objectId,returnByValue:true,timeout:700,
+      functionDeclaration:"function(){return Function.prototype.toString.call(this)}"});
+    const source=native.result?.value;
+    if (typeof source!=='string' || source.length>7500 || !assets.some(js=>js.includes(source)) ||
+        !/^function\s*(?:toMarkWork)?\s*\(\s*[a-zA-Z_$][\w$]*\s*\)/.test(source)) return {check};
+    if (/\bFunction\s*\(|\bconstructor\s*\(/.test(source) ||
+        /(?:\b(?:fetch|XMLHttpRequest|eval|WebSocket|sendBeacon|postMessage|post|submit|save|upload|score|grade|delete|remove|saveGrade|publish|dispatch|edit|upload|write|update|modify|assign|confirm|prompt|alert|reset|logout|print)\s*[\s.(=]|\b(?:localStorage|sessionStorage|indexedDB|cookie|serviceWorker|document\.write)\b|\.ajax\s*\(|\.click\s*\(|\.trigger\s*\()/i.test(source)) {
+      check.stage='NON_NAVIGATION';return {check};
+    }
+    if (!/\b(?:window\.)?open\s*\(|location(?:\.href)?\s*=|\.src\s*=/.test(source)) {
+      check.stage='NO_DESTINATION';return {check};
+    }
+    check.stage='LOCK';
+    const {result,exceptionDetails}=await cdp.send('Runtime.callFunctionOn',{
+      objectId:code.result.objectId,returnByValue:true,timeout:1100,userGesture:false,arguments:[{value:row.mirror},{value:row.rawTarget||null}],
+      functionDeclaration:String(function(tree,targetData) {
+        if (window.origin!=='null' || window!==top || this!==window.toMarkWork) return {stage:'POLICY'};
+        const nativeOpen=Object.getOwnPropertyDescriptor(window,'open');
+        if (nativeOpen && !nativeOpen.configurable) return {stage:'POLICY'};
+        let trigger=null,hit=0,total=0;
+        const make=(spec,level)=>{
+          if (!Array.isArray(spec) || level>12 || ++total>160 ||
+              !['UL','LI','DIV','P','SPAN','A','EM','INPUT','I','LABEL','STRONG','SMALL','B','IMG','TIME','H3','H4'].includes(spec[0])) {
+            throw new Error('Unsupported row');
+          }
+          const n=document.createElement(spec[0]);
+          for (const [k,v] of spec[1]) {
+            if (!k || /^(?:on|href|src|form|style|is$|nonce|download|action|target|name$|poster|ping|autofocus)/i.test(k) ||
+                !/^[A-Za-z0-9_. -]{1,140}$/.test(v)) throw new Error('Inert attributes required');
+            n.setAttribute(k,v);
+          }
+          if (spec[3]) {trigger=n;hit++;}
+          for (const child of spec[2]) n.append(make(child,level+1));
+          return n;
+        };
+        const root=make(tree,0);
+        if (hit!==1 || root.tagName!=='UL' || root.querySelectorAll(':scope>li').length!==10 ||
+            !trigger?.matches('ul>li:last-child>p>a') || root.querySelectorAll('input[type=checkbox]').length!==1 ||
+            !root.firstElementChild.querySelector('input[type=checkbox]')) return {stage:'ROW'};
+        if (targetData) trigger.setAttribute('data',targetData);
+        const targets=[];
+        const intercept=url=>{if (targets.length<3) targets.push(typeof url==='string' && url.length<3600?url:'');return null;};
+        Object.defineProperty(window,'open',{configurable:true,writable:false,value:intercept});
+        if (window.open!==intercept) return {stage:'LOCK'};
+        let error=0;
+        try {
+          // No user script, HTML, action attribute, scoring input, or UI
+          // click is interpreted. The frozen sandbox has no transport.
+          Reflect.apply(this,trigger,[trigger]);
+        } catch {error=1;}
+        return {stage:'OBSERVED',targets,error};
+      })
+    });
+    if (exceptionDetails || !result.value) {check.stage='CALL_REFUSED';return {check};}
+    if (result.value.stage!=='OBSERVED') {check.stage='MIRROR';return {check};}
+    check.activated=1;
+    check.exception=result.value.error;
+    await tab.waitForTimeout(110);
+    const destinations=[...result.value.targets.map(href=>({href,method:'GET'})),...records];
+    check.targets=destinations.length;
+    check.stage='TARGET';
+    if (destinations.length!==1) return {check};
+    const {href,method}=destinations[0];
+    check.method_get=Number(method==='GET');
+    if (method!=='GET' || !href || !URL.canParse(href,scope) || /[#\\\s]/.test(href)) return {check};
+    const target=new URL(href,scope),q=target.searchParams,doc=new URL(scope),p=doc.searchParams;
+    check.origin=Number(target.origin===doc.origin && target.protocol==='https:' && !target.username && !target.password && !target.hash);
+    check.read_path=Number(target.pathname==='/mooc2-ans/work/library/review-work');
+    check.unique=Number(q.size===new Set([...q.keys()].map(k=>k.toLowerCase())).size);
+    const same=(names,value)=>{const all=names.flatMap(k=>q.getAll(k));return Number(!!value && all.length===1 && all[0]===value);};
+    check.row_data=Number(!!row.rawTarget && row.rawTarget===target.href);
+    check.group=same(['clazzid','clazzId','classId'],p.get('clazzid'));
+    check.work=same(['workid','workId'],p.get('id'));
+    check.course=same(['courseid','courseId'],p.get('courseid'));
+    check.cpi=same(['cpi'],p.get('cpi'));
+    check.answer=same(['workAnswerId','workAnswerid','workanswerid','answerId','answerid'],row.identity||row.sourceId||row.checkbox);
+    check.person=same(['studentId','stuId','userId','uid','userid'],row.person);
+    const aliases=['workanswerid','answerid','userid','uid','stuid','studentid','courseid','clazzid','classid','cpi','workid'];
+    const keys=[...q.keys()].map(k=>k.toLowerCase());
+    check.fields=keys.slice(0,22).map(k=>aliases.includes(k)?k:'other');
+    if (![check.origin,check.read_path,check.unique,check.group,check.work,check.course,check.cpi,check.answer].every(Boolean) ||
+        (row.rawTarget && !check.row_data) ||
+        keys.some(k=>!aliases.includes(k)) || (row.person && !check.person) ||
+        ![...q.values()].every(value=>/^[1-9]\d{0,19}$/.test(value))) return {check};
+    check.stage='BOUND';
+    return {check,target:target.href,identity:row.identity||row.sourceId||row.checkbox,person:row.person,name:row.name};
+  } catch {
+    check.stage='ISOLATION';return {check};
+  } finally {
+    cdp.off('Network.requestWillBeSent',pending);
+  }
+}
+// Return plain question and response text only after both the native
+// request and response agree with this unique pending teacher control.
+async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured,guard) {
+  const {check,target,name,identity:answer,person}=captured;
+  if (!target || check.stage!=='BOUND') return {check};
+  const receipt={read_get:0,closed:0};
+  const markup=await receiveRoster(context,target,scope,identity,guard,receipt);
+  check.read_get=receipt.read_get;
+  check.closed=receipt.closed;
+  check.result=receipt.gate;
+  if (!markup) return {check};
+  const {result,exceptionDetails}=await cdp.send('Runtime.callFunctionOn',{
+    executionContextId:world,returnByValue:true,timeout:1500,
+    arguments:[{value:markup},{value:scope},{value:args.assignment_title},{value:args.class_name},
+      {value:name},{value:answer},{value:person}],
+    functionDeclaration:String(function(body,expected,title,group,name,answer,user) {
+      if (window.origin!=='null' || location.href!==expected) return null;
+      const tpl=document.createElement('template');
+      tpl.innerHTML=body;
+      const root=tpl.content;
+      if (root.querySelector('base,input[type=password],iframe,object,embed')) return null;
+      const params=new URL(expected).searchParams;
+      const scope=[...root.querySelectorAll('input[type=hidden]')].filter(el=>!el.closest('li,.questionLi,[role=row]'));
+      const match=(keys,id)=>{
+        const all=scope.filter(el=>[el.name,el.id].some(n=>keys.includes(n)));
+        return Number(!!id && all.length>0 && all.every(el=>el.value===id));
+      };
+      const markers=[...root.querySelectorAll('h1,h2,h3,h4,[role=heading],a,span,em,p,strong,div')]
+        .filter(el=>!el.closest('table,.questionLi,.subject,[role=row],textarea,pre,code,[contenteditable]') &&
+          !el.querySelector('input,select,button') && !el.children.length);
+      const seen=v=>Number(markers.some(el=>el.textContent.trim()===v));
+      const exam={assignment:seen(title),label:seen(group),name:seen(name),
+        clazz:match(['clazzid','classId','clazzId','selectClassid'],params.get('clazzid')),
+        work:match(['workid','workId'],params.get('id')),course:match(['courseid','courseId'],params.get('courseid')),
+        cpi:match(['cpi'],params.get('cpi')),answer:match(['answerId','answerid','workAnswerId','workanswerid'],answer),
+        user:user?match(['uid','userId','studentId','stuId'],user):1,
+        items:Math.min(200,root.querySelectorAll('.questionLi,.TiMu,.singleQuesId,[role=article],.question-item').length),
+        textareas:Math.min(200,root.querySelectorAll('textarea').length),pre:Math.min(200,root.querySelectorAll('pre,code').length),
+        images:Math.min(200,root.querySelectorAll('img').length)};
+      if (!['assignment','label','name','clazz','work','course','cpi','answer','user'].every(k=>exam[k])) return {exam};
+      const list=[];
+      const sections='.questionLi,.TiMu,.singleQuesId,.question-item,[role=article]';
+      const questions=[...root.querySelectorAll(sections)].filter(q=>!q.parentElement?.closest(sections));
+      if (questions.length>120) return {exam};
+      const text=el=>{
+        if (!el) return '';
+        const copy=el.cloneNode(true);
+        for (const child of copy.querySelectorAll('script,style,template,object,iframe,embed,button,input,textarea,select,[contenteditable],[hidden]')) child.remove();
+        for (const br of copy.querySelectorAll('br')) br.replaceWith('\n');
+        return (copy.textContent||'').trim().slice(0,12000);
+      };
+      let limit=80000;
+      for (const section of questions) {
+        const header=[...section.querySelectorAll('.mark_name,.question-title,.questionTitle,.Zy_TItle,.stem,[role=heading]')];
+        const reply=[...section.querySelectorAll('.studentAnswer,.student-answer,.stuAnswer,.myAnswer,.answerCon,.answer-content')];
+        if (header.length!==1 || reply.length!==1 || header[0].contains(reply[0]) ||
+            reply[0].closest('[hidden],.standardAnswer,.answer-analysis,.correctAnswer')) continue;
+        const prompt=text(header[0]),response=text(reply[0]);
+        if (!prompt || (limit-=prompt.length+response.length)<0) continue;
+        list.push({number:questions.indexOf(section)+1,prompt,response,
+          image_count:Math.min(30,reply[0].querySelectorAll('img').length),
+          file_count:Math.min(30,reply[0].querySelectorAll('a[href],[data-attachment]').length)});
+      }
+      return {exam,questions:list};
+    })
+  });
+  await guard();
+  if (exceptionDetails || !result?.value) {check.stage='DESTINATION_UNREADABLE';return {check};}
+  check.binding=result.value.exam;
+  if (!result.value.questions) {check.stage='DESTINATION_SCOPE';return {check};}
+  check.stage=result.value.questions.length?'READ_ONLY_ANSWER':'ANSWER_TEMPLATE';
+  return {check,preview:{review_read_only:true,display_name:name,scope_confirmed:true,questions:result.value.questions}};
+}
 function reviewSelectionRefusal(step) {
   const error=new BridgeError('ASSIGNMENT_SELECTION_REQUIRED','Verify the native assignment list selection');
   error.selection_stage=step;
@@ -4021,6 +4268,7 @@ async function readNativeReview(page,list,args,mode,landing=null) {
           ...(optionOnly ? {option_blocked:optionRequests} : {}),network_closed:true}};
     }
     if (landing) {
+      let answerEvidence,answerPage;
       stage='ROSTER_FREEZE';
       frozen=true;
       await cdp.send('Network.setBlockedURLs',{urls:['*']});
@@ -4044,6 +4292,12 @@ async function readNativeReview(page,list,args,mode,landing=null) {
           if (fragment) {
             stage='ROSTER_EVALUATE';
             receipt=await readBoundRoster(cdp,reviewWorld,sourceBody,row.href,args,list.identity,selectedSource,fragment,candidateScripts);
+            if (!receipt.failure && receipt.boundControl) {
+              const observedAnswer=await observeNativeAnswer(cdp,tab,row.href,receipt,candidateScripts,guard);
+              const answer=await boundAnswerPreview(cdp,reviewWorld,context,row.href,list.identity,args,observedAnswer,guard);
+              answerEvidence=answer.check;
+              if (answer.preview) answerPage=answer.preview;
+            }
           }
         }
       }
@@ -4060,8 +4314,8 @@ async function readNativeReview(page,list,args,mode,landing=null) {
       }
       const trafficEvidence={...traffic.summary,shape:shellEvidence?.shape,frames:shellEvidence?.frames,
         bootstrap:bootstrap.result,policy_seen:probe.policy_seen};
-      return {...receipt,dynamic_evidence:trafficEvidence,roster:{...receipt.roster,
-        source_pending:nativeSource.pending,complete:false,
+      return {...receipt,...(answerPage?{answer_preview:answerPage}:{}),dynamic_evidence:trafficEvidence,roster:{...receipt.roster,
+        source_pending:nativeSource.pending,complete:false,answer_probe:answerEvidence,
         roster_controls:receipt.roster.binding.native_rows?.rows||0,
         status_confirmed:receipt.roster.binding.native_rows?.status||0,
         page_estimate:Number.isSafeInteger(nativeSource.pending) && bootstrap.result.page_limit ?

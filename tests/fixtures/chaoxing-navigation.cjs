@@ -1314,13 +1314,23 @@ async function checkResponseReplay(context) {
     assert.equal(context.pages().length,beforeDynamic);
     const nativeItem=(name,status,answer,belongs='76543219',handler='toMarkWork(this)')=>
       '<ul class="privateCode" data-clazzid="'+belongs+'"><li><input type="checkbox" value="'+answer+'" workAnswerId="'+answer+'"></li>'+
-      '<li class="work_line_name"><div class="fl_name">'+name+'</div></li><li>34564222</li><li>2025-05-02</li><li>A</li>'+
+      '<li class="workColumnName"><div class="flName">'+name+'</div></li><li>34564222</li><li>2025-05-02</li><li>A</li>'+
       '<li><span>'+status+'</span></li><li></li><li></li><li><input type="text" name="score"></li>'+
       '<li><p><a href="javascript:;" onclick="'+handler+'">批阅</a></p></li></ul>';
     customRows=nativeItem('测试甲','待批阅',4111151)+nativeItem('测试乙','已批阅',4111152)+
       nativeItem('测试丙','已提交',4111153)+nativeItem('超出班级','待批阅',4111154,'76543211')+
       nativeItem('非法写入','待批阅',4111155,'76543219','saveGrade(this)')+
       nativeItem('重复甲','待批阅',4111156)+nativeItem('重复乙','待批阅',4111156);
+    const answerHits=[];
+    const boundAnswer=host+'/mooc2-ans/work/library/review-work?courseid=121&clazzid=76543219&workid=3000333&cpi=322&workAnswerId=4111151';
+    await context.route(boundAnswer,r=>{
+      answerHits.push(r.request().method());
+      return r.fulfill({contentType:'text/html; charset=utf-8',body:'<h1>循环作业</h1><span>Python 1班</span><span>测试甲</span>'+
+        '<input type="hidden" name="courseid" value="121"><input type="hidden" name="cpi" value="322">'+
+        '<input type="hidden" name="workid" value="3000333"><input type="hidden" name="clazzid" value="76543219">'+
+        '<input type="hidden" name="workAnswerId" value="4111151"><div class="questionLi">'+
+        '<h3 class="question-title">列出结果</h3><div class="student-answer"><pre>print(13)</pre><script>fetch("/write")</script></div></div>'});
+    });
     const tenCells=await navigate(filteredArgs);
     const columnFacts=tenCells.roster.binding.native_rows;
     assert.equal(columnFacts.rows,7,JSON.stringify(columnFacts));
@@ -1337,6 +1347,14 @@ async function checkResponseReplay(context) {
     assert.equal(tenCells.roster.native_rows[0].entry_kind,'DECLARED_REVIEW');
     assert.equal(tenCells.verified,false);
     assert.deepEqual(requestsOut,Array(5).fill('GET'));
+    assert.equal(tenCells.roster.answer_probe?.stage,'READ_ONLY_ANSWER',JSON.stringify(tenCells.roster.answer_probe));
+    assert.deepEqual(answerHits,['GET']);
+    assert.deepEqual(tenCells.answer_preview.questions.map(q=>q.response),['print(13)']);
+    assert.deepEqual(tenCells.answer_preview.questions.map(q=>q.prompt),['列出结果']);
+    assert.equal(tenCells.roster.answer_probe.activated,1);
+    assert.equal(tenCells.roster.answer_probe.closed,1);
+    assert.equal(context.pages().length,beforeDynamic);
+    await context.unroute(boundAnswer);
     customRows='';
     await context.unroute(scriptURL);
     await context.unroute('**/mooc2-ans/work/mark-list*');
