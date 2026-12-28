@@ -1623,17 +1623,36 @@ async function classControlShape(cdp,contextId,label) {
 function frozenReviewNavigation(source) {
   const original=new URL(source),query=original.searchParams;
   const counts={opt_get:0,opt_other:0,opt_nav:0,nav_get:0,nav_https:0,nav_origin:0,
-    nav_mark:0,nav_list:0,nav_course:0,nav_cpi:0,nav_work:0,nav_class:0,nav_unique:0,nav_only_class:0};
+    nav_mark:0,nav_list:0,nav_course:0,nav_cpi:0,nav_work:0,nav_class:0,nav_unique:0,nav_only_class:0,
+    opt_xhr:0,opt_fetch:0,opt_asset:0,opt_external:0,opt_misc:0,opt_data_img:0,work_get:0};
   const unique=params=>new Set([...params.keys()].map(k=>k.toLowerCase())).size===params.size;
   const positive=value=>/^[1-9]\d{0,19}$/.test(value||'');
   const observe=(event,mainFrame,equalClass)=>{
     const get=event.request.method==='GET' && !event.request.hasPostData;
     const key=get ? 'opt_get' : 'opt_other';
     counts[key]=Math.min(200,counts[key]+1);
-    if (event.type!=='Document' || event.frameId!==mainFrame) return;
+    if (event.type!=='Document' || event.frameId!==mainFrame) {
+      if (!get) return;
+      const url=URL.canParse(event.request.url) ? new URL(event.request.url) : null;
+      // Chromium's local blocked-navigation error page declares data images.
+      // They are browser observations, never provider HTTP requests.
+      const group=event.type==='Image' && event.request.url.startsWith('data:image/') ? 'opt_data_img' :
+        url?.origin!==original.origin ? 'opt_external' :
+        event.type==='XHR' ? 'opt_xhr' : event.type==='Fetch' ? 'opt_fetch' :
+        ['Script','Stylesheet','Image','Font','Media'].includes(event.type) ? 'opt_asset' : 'opt_misc';
+      counts[group]=Math.min(200,counts[group]+1);
+      if (url?.origin===original.origin && url.pathname.startsWith('/mooc2-ans/work/')) {
+        counts.work_get=Math.min(200,counts.work_get+1);
+      }
+      return;
+    }
     counts.opt_nav=Math.min(200,counts.opt_nav+1);
     if (counts.opt_nav!==1) {
       for (const key of Object.keys(counts)) if (key.startsWith('nav_')) counts[key]=0;
+      delete counts.work_shape;
+      delete counts.work_alias;
+      delete counts.rest_same;
+      delete counts.alias_bound;
       return;
     }
     counts.nav_get=Number(get && !event.redirectResponse);
@@ -1650,6 +1669,33 @@ function frozenReviewNavigation(source) {
     counts.nav_work=Number(matches('id'));
     counts.nav_class=Number(p.getAll('clazzid').length===1 && positive(p.get('clazzid')) && equalClass(p.get('clazzid')));
     counts.nav_unique=Number(unique(p) && unique(query));
+    // The native row uses id. Only workId/workid are attested elsewhere
+    // in this teacher template. These are comparison labels, never builders.
+    if (counts.nav_https && counts.nav_origin && counts.nav_mark) {
+      const workShape=values=>{
+        if (!values.length) return 'absent';
+        if (values.length!==1) return 'duplicate';
+        const [value]=values;
+        if (!value) return 'empty';
+        if (value==='0') return 'zero';
+        if (!positive(value)) return 'unsupported';
+        return value===query.get('id') ? 'equal' : 'different';
+      };
+      const direct=p.getAll('id');
+      const aliases=['workId','workid'].flatMap(k=>p.getAll(k));
+      counts.work_shape=workShape(direct);
+      counts.work_alias=workShape(aliases);
+      const originalFields=[...query.keys()].filter(k=>!['clazzid','id'].includes(k));
+      const targetFields=[...p.keys()].filter(k=>!['clazzid','id','workId','workid'].includes(k));
+      counts.rest_same=Number(counts.nav_unique && originalFields.length===targetFields.length &&
+        originalFields.every(k=>p.get(k)===query.get(k)));
+      // A conflicting or additional alias must not be treated as a match,
+      // even when one of the two independently equals the assignment.
+      counts.alias_bound=Number(counts.nav_get && !url.href.includes('#') && counts.nav_course &&
+        counts.nav_cpi && counts.nav_class && counts.rest_same && query.get('clazzid')==='0' &&
+        counts.work_shape==='absent' && counts.work_alias==='equal' && positive(query.get('id')) &&
+        !query.has('workId') && !query.has('workid') && p.size===query.size);
+    }
     counts.nav_only_class=Number(counts.nav_get && counts.nav_https && counts.nav_origin && counts.nav_mark &&
       counts.nav_course && counts.nav_cpi && counts.nav_work && counts.nav_class && counts.nav_unique &&
       !url.hash && !url.href.includes('#') && p.size===query.size && query.get('clazzid')==='0' &&

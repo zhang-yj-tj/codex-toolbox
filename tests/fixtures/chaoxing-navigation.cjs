@@ -1456,7 +1456,16 @@ async function checkResponseReplay(context) {
       assert.deepEqual(released,[]);
       assert.deepEqual(escaped,[]);
       const exact=unboundHref.replace('clazzid=0','clazzid='+boundClass);
+      const byAlias=exact.replace('&id=3000333','&workId=3000333');
       const blockedDestinations=[
+        [byAlias,'nav_work','absent','equal',1],
+        [byAlias.replace('workId=','workid='),'nav_work','absent','equal',1],
+        [byAlias.replace('workId=3000333','workId=3000334'),'nav_work','absent','different',0],
+        [exact.replace('&id=3000333','&id=0'),'nav_work','zero','absent',0],
+        [exact+'&workId=3000333','nav_only_class','equal','equal',0],
+        [byAlias+'&workid=3000333','nav_unique','absent','duplicate',0],
+        [exact.replace('&id=3000333','&id='),'nav_work','empty','absent',0],
+        [exact.replace('&id=3000333','&id=opaqueUnknown'),'nav_work','unsupported','absent',0],
         [exact,null],
         [sink+'/write','nav_https'],
         [exact.replace(host,'https://other.invalid'),'nav_origin'],
@@ -1468,9 +1477,13 @@ async function checkResponseReplay(context) {
         [exact.replace('cpi=322','cpi=323'),'nav_cpi'],
         [exact+'&newParam=neverRender','nav_only_class'],
       ];
-      for (const [target,negative] of blockedDestinations) {
+      for (const [target,negative,shape,alias,equivalent] of blockedDestinations) {
         const blockedInline=inlineDoc();
-        blockedInline.body+='<script>function nativeClassMenu(node,event){event.preventDefault();location.assign("'+target+'");}</script>';
+        const extra=target===byAlias ?
+          'fetch("/mooc2-ans/work/list?privateProbe=neverRender").catch(()=>{});'+
+          'const xhr=new XMLHttpRequest();xhr.open("GET","/mooc2-ans/work/list?opaqueField=fake");xhr.send();'+
+          'fetch("/mooc2-ans/common/testData?secret=NEVER").catch(()=>{});' : '';
+        blockedInline.body+='<script>function nativeClassMenu(node,event){event.preventDefault();'+extra+'location.assign("'+target+'");}</script>';
         answer=blockedInline;
         await assert.rejects(navigate(optionArgs),e=>{
           const report=bridge.failure(e),observed=report.review_probe;
@@ -1481,7 +1494,32 @@ async function checkResponseReplay(context) {
           assert.equal(observed.navigation.nav_get,1);
           assert.equal(observed.navigation.nav_only_class,Number(!negative));
           if (negative) assert.equal(observed.navigation[negative],0);
-          assert.doesNotMatch(JSON.stringify(report),/111333999|76543219|3000333|neverRender|newParam|nativeClassMenu|https?:|snapshot_id/);
+          if (shape) {
+            assert.equal(observed.navigation.work_shape,shape);
+            assert.equal(observed.navigation.work_alias,alias);
+            assert.equal(observed.navigation.alias_bound,equivalent);
+          }
+          if (target===exact || target===byAlias) {
+            assert.equal(observed.navigation.opt_external,0);
+            assert.equal(observed.navigation.opt_asset,0);
+            assert.equal(observed.navigation.opt_misc,0);
+          }
+          if (target===exact) {
+            assert.equal(observed.navigation.opt_get-observed.navigation.opt_data_img,1);
+            assert.equal(observed.navigation.opt_fetch+observed.navigation.opt_xhr,0);
+          }
+          if (target===byAlias) {
+            assert.equal(observed.navigation.opt_get-observed.navigation.opt_data_img,4);
+            assert.equal(observed.navigation.opt_other,0);
+            assert.equal(observed.navigation.opt_fetch,2);
+            assert.equal(observed.navigation.opt_xhr,1);
+            assert.equal(observed.navigation.work_get,2);
+          }
+          if (negative==='nav_origin' || negative==='nav_https' || negative==='nav_mark') {
+            assert.equal(observed.navigation.work_shape,undefined);
+            assert.equal(observed.navigation.alias_bound,undefined);
+          }
+          assert.doesNotMatch(JSON.stringify(report),/111333999|76543219|3000333|opaqueUnknown|privateProbe|neverRender|newParam|nativeClassMenu|https?:|snapshot_id/);
           return true;
         });
         assert.equal(context.pages().length,tabState);

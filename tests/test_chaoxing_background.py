@@ -58,6 +58,20 @@ class BackgroundTests(unittest.TestCase):
             details={**probe,"stage":"NAVIGATION","navigation":{**nav,**change}}
             self.assertNotIn("opt_nav=",run(details,"review_class_option_readonly"))
 
+        extended={**nav,"work_shape":"absent","work_alias":"equal","rest_same":1,"alias_bound":1,
+                  "nav_work":0,"nav_only_class":0,"opt_get":4,"opt_xhr":1,"opt_fetch":1,"opt_asset":1,
+                  "opt_external":0,"opt_misc":0,"opt_data_img":0,"work_get":2}
+        def receipt(change):
+            return run({**probe,"stage":"NAVIGATION","navigation":{**extended,**change}},"review_class_option_readonly")
+        self.assertIn("work_shape=absent work_alias=equal rest_same=1 alias_bound=1",receipt({}))
+        self.assertIn("opt_xhr=1 opt_fetch=1 opt_asset=1 opt_external=0 opt_misc=0 opt_data_img=0 work_get=2",receipt({}))
+        self.assertLess(len(receipt({"work_shape":"unsupported","work_alias":"unsupported","opt_get":200,
+                                      "opt_asset":200,"opt_data_img":200,"opt_xhr":200,"opt_fetch":200,
+                                      "opt_external":200,"opt_misc":200,"work_get":200})),500)
+        for change in ({"opt_nav":2},{"work_alias":"private"},{"work_shape":[]},{"alias_bound":True},{"nav_origin":0}):
+            self.assertNotIn("alias_bound=",receipt(change))
+        self.assertNotIn("opt_xhr=",receipt({"opt_xhr":"private"}))
+
     def test_redirect_diagnostic_rejects_raw_or_forged_protocol_data(self):
         shape = {"family":"xuexitong.com","host":"mooc2-ans","path":"/mooc2-ans/mycourse/tch",
                  "courseId":"match","cpi":"different","fields":[["enc","hex",32],["perspectiveType","empty",0]],"omitted":0}

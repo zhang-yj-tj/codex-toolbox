@@ -41,7 +41,21 @@ def review_probe_summary(probe, *, option=False):
         limits = {"opt_get":200,"opt_other":200,"opt_nav":200,"nav_get":1,"nav_https":1,"nav_origin":1,
                   "nav_mark":1,"nav_list":1,"nav_course":1,"nav_cpi":1,"nav_work":1,"nav_class":1,"nav_unique":1,"nav_only_class":1}
         if all(type(nav.get(k)) is int and 0 <= nav[k] <= limit for k,limit in limits.items()):
+            # This class-option refusal also passes through a 500-character
+            # service error boundary. Keep the GET/closure evidence and reserve
+            # room for all identity checks, including the longest fixed labels.
+            if nav["opt_nav"] and probe["stage"]=="NAVIGATION":
+                receipt = "stage=NAVIGATION " + " ".join(f"{k}={probe[k]}" for k in
+                    ("get_allowed","document","http_class","html","closed","cookie_header","policy_seen","blocked"))
             receipt += " " + " ".join(f"{k}={nav[k]}" for k in limits)
+            extras = ("opt_xhr","opt_fetch","opt_asset","opt_external","opt_misc","opt_data_img","work_get")
+            if all(type(nav.get(k)) is int and 0 <= nav[k] <= 200 for k in extras):
+                receipt += " " + " ".join(f"{k}={nav[k]}" for k in extras)
+            shapes = ("absent","duplicate","empty","zero","unsupported","equal","different")
+            if (nav["opt_nav"] == nav["nav_https"] == nav["nav_origin"] == nav["nav_mark"] == 1
+                    and nav.get("work_shape") in shapes and nav.get("work_alias") in shapes
+                    and all(type(nav.get(k)) is int and nav[k] in (0,1) for k in ("rest_same","alias_bound"))):
+                receipt += f' work_shape={nav["work_shape"]} work_alias={nav["work_alias"]} rest_same={nav["rest_same"]} alias_bound={nav["alias_bound"]}'
     return receipt
 
 
