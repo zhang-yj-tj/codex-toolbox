@@ -6057,6 +6057,10 @@ function reviewReceiptFields(current,plan){
   const same=(a,b)=>a && b && Object.keys(a).length===Object.keys(b).length && Object.keys(a).every(k=>a[k]===b[k]);
   const numeric=(a,b)=>String(a??'').trim()!=='' && String(b??'').trim()!=='' &&
     Number.isFinite(Number(a)) && Number.isFinite(Number(b)) && Number(a)===Number(b);
+  // A blank grade is distinct from a numeric zero or missing input. Do not
+  // disclose scores, comments or markup while explaining initial-state checks.
+  const scoreType=v=>v==null?'MISSING':v===''?'EMPTY':typeof v==='string'&&!v.trim()?'SPACE':
+    !/^(?:0|[1-9]\d*)(?:\.\d+)?$/.test(String(v))?'OTHER':Number(v)===0?'ZERO':'POSITIVE';
   return plan.expected.map(change=>{
     const frame=Number(/^f(\d+):/.exec(change.control_id)?.[1]);
     const owner=current.frames.find(f=>f.index===frame),binding=change.binding;
@@ -6068,7 +6072,9 @@ function reviewReceiptFields(current,plan){
     const compare=(expected)=>!!field && (change.purpose==='score' && (menu || field.purpose==='score') ?
       numeric(field.value,expected) : field.value===expected);
     return {control_id:change.control_id,matched:compare(change.after),...(plan.native_scope ?
-      {initial:compare(change.before),slots:Math.min(2,controls.length),from:menu?'TOTAL_TERM':'CONTROL'}:{})};
+      {initial:compare(change.before),slots:Math.min(2,controls.length),from:menu?'TOTAL_TERM':'CONTROL',
+       ...(change.purpose==='score'?{before_type:scoreType(change.before),observed_type:scoreType(field?.value),
+          exact_initial:!!field && (menu||field.purpose==='score') && typeof change.before==='string' && field.value===change.before}:{})}:{})};
   });
 }
 async function verify(page, context, role, plan) {

@@ -73,6 +73,18 @@ function nativePicture(url){
    /^\/star4\/[a-f0-9]{24,64}\/[a-z0-9_-][a-z0-9_.-]{0,171}\.(?:png|jpe?g|gif|webp)$/i.test(url.pathname) &&
    !url.pathname.includes('..') && !/(?:^|[-_/.])(?:submit|save|delete|logout|redirect|update|returnwork|publish|score|grade|write|callback)(?:[-_/.]|$)/i.test(url.pathname);
 }
+// Report only a predefined host category. This classification grants no
+// access; neither a free-form subdomain nor a tenant label is returned.
+function diskHostRole(host){
+ const label=host.slice(0,-'.cldisk.com'.length);
+ if(label.includes('.'))return 'NESTED';
+ if(/^d[0-9]$/.test(label))return label.toUpperCase();
+ if(/^d[0-9]+$/.test(label))return 'D_NUMBER';
+ if(/^p[0-9]*$/.test(label))return 'P_IMAGE';
+ if(/^(?:img|image)[0-9]*$/.test(label))return 'IMAGE';
+ if(/^s[0-9]+$/.test(label))return 'S_NUMBER';
+ return 'OTHER';
+}
 function reviewAssets(target,assets){
  const origin=new URL(target).origin;
  const report=[];
@@ -115,7 +127,7 @@ function reviewAssets(target,assets){
      /^(?:objectid|id|fileid|resourceid|imageid|object|file|fid|uuid)$/i.test(k)?'OBJECT':'OTHER');
    report.push({number:item.number,part:item.part,kind:item.kind,
     protocol:url.protocol==='https:'?'HTTPS':url.protocol==='http:'?'HTTP':url.protocol==='data:'?'INLINE':'OTHER',
-    provider:type,segments:family||possible?tokens:[],keys:family||possible?query:[],
+    provider:type,...(possible?{disk_host:diskHostRole(url.hostname)}:{}),segments:family||possible?tokens:[],keys:family||possible?query:[],
     credentials:Number(!!(url.username||url.password)),port:Number(!!url.port),
     cause:!known?'ORIGIN':action?'QUERY':url.origin===origin?'SAME_PATH':'STATIC_PATH'});
   }

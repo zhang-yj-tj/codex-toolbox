@@ -63,6 +63,14 @@ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42
   assert.ok(diskProof.unavailable_shapes.some(s=>s.provider==='CLOUD_DISK'));
   assert.ok(diskProof.unavailable_shapes.some(s=>s.provider==='CLOUD_DISK_DOWNLOAD'));
   assert.doesNotMatch(JSON.stringify(diskProof),/private|da12|https?:|demo@|response_12/);
+  const roles=['D0','D1','D9','D_NUMBER','P_IMAGE','IMAGE','S_NUMBER','NESTED','OTHER'];
+  const rejected=['d0','d1','d9','d1234','p1','img5','s2','d0.neverexpose','neverexpose'];
+  const diagnostic=await readers.answerSnapshot(context,preview.url(),await readers.pageSession(preview),'a'.repeat(64),
+    rejected.map(host=>({kind:'image',number:1,part:'response',source:disk.replace('d0.',host+'.')+'?sig=private'})));
+  assert.deepEqual(diagnostic.resources,[]);
+  assert.deepEqual(diagnostic.unavailable_shapes.map(s=>s.disk_host),roles);
+  assert.doesNotMatch(JSON.stringify(diagnostic),/cldisk|private|da12|d1234|neverexpose|https?:|response_12/);
+  assert.equal(diskProof.unavailable_shapes.find(s=>s.provider==='OTHER').disk_host,undefined);
   const diskPage=await readers.selectById(context.pages(),diskProof.page_id);
   const diskPng=Buffer.from(await preview.evaluate(()=>{
    const c=document.createElement('canvas');c.width=1;c.height=1;return c.toDataURL().split(',')[1];

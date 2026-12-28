@@ -102,7 +102,17 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
   const exactChoice={control_id:'f0:o7',binding:{objective_menu:true,id:'score9941',name:'score9941'},purpose:'score',before:'0',after:'6.7'};
   const evidenceFor=(snapshot,slot)=>bridge.reviewReceiptFields({frames:[snapshot]},{native_scope:{},expected:[slot]})[0];
   assert.equal(collapsedView.controls.some(c=>c.binding?.id==='score9941'),false);
-  assert.deepEqual(evidenceFor(collapsedView,exactChoice),{control_id:'f0:o7',matched:false,initial:true,slots:1,from:'TOTAL_TERM'});
+  assert.deepEqual(evidenceFor(collapsedView,exactChoice),{control_id:'f0:o7',matched:false,initial:true,slots:1,from:'TOTAL_TERM',before_type:'ZERO',observed_type:'ZERO',exact_initial:true});
+  const emptyItem={control_id:'f0:c0',purpose:'score',before:'',after:'6.7',binding:{name:'initialFixture'}};
+  for(const [value,type,equal] of [['','EMPTY',true],['0','ZERO',false],[' ','SPACE',false],['1.2','POSITIVE',false],
+    ['secret-text','OTHER',false],[undefined,'MISSING',false]]){
+    const probe=evidenceFor({index:0,controls:[{purpose:'score',binding:emptyItem.binding,value}]},emptyItem);
+    assert.equal(probe.before_type,'EMPTY');
+    assert.equal(probe.observed_type,type);
+    assert.equal(probe.exact_initial,equal);
+    assert.equal(probe.initial,false);
+    assert.doesNotMatch(JSON.stringify(probe),/secret-text|initialFixture/);
+  }
   const physical=collapsedView.review_limits.total_terms;
   physical[0].value='6.70';
   assert.equal(evidenceFor(collapsedView,exactChoice).matched,true);
