@@ -1209,9 +1209,10 @@ async function checkResponseReplay(context) {
       assert.equal(check.gate.take(),null);
       assert.doesNotMatch(JSON.stringify(check.gate.result),/native-event|foreign|https:|onlyMine|76543219|3000333/);
     }
-    let listEvent=actual,listResponse,method='GET',repeatRequest=false,redirectList=false,wrongClass=false;
+    let listEvent=actual,listResponse,method='GET',repeatRequest=false,redirectList=false,wrongClass=false,customRows='';
     await context.route(scriptURL,r=>r.fulfill({contentType:'application/javascript',body:
       'function observeOther(){const extra=new XMLHttpRequest();extra.open("GET","/mooc2-ans/work/getCount?courseid=121&clazzid=76543219&workId=3000333&cpi=322");extra.send()}observeOther();'+
+      'function openReview(workAnswerId,studentId){window.open("/mooc2-ans/work/library/review-work?workAnswerId="+workAnswerId)}'+
       'function loadRoster(){const xhr=new XMLHttpRequest();xhr.open("'+method+'","'+listEvent+'");xhr.send()}loadRoster();'+
       (repeatRequest?'loadRoster();':'')}));
     await context.route('**/mooc2-ans/work/mark-list*',r=>{
@@ -1222,7 +1223,7 @@ async function checkResponseReplay(context) {
     await context.route('**/mooc2-ans/work/delete-list*',r=>{requestsOut.push('forbidden');return r.abort();});
     changeRoster=body=>{
       const table=body.match(/<table>[\s\S]+?<\/table>/)[0];
-      listResponse={contentType:'text/html;charset=utf-8',body:table+'<div class="pageDiv"><ul><li class="xl-active">1</li><li>2</li>'+
+      listResponse={contentType:'text/html;charset=utf-8',body:(customRows||table)+'<div class="pageDiv"><ul><li class="xl-active">1</li><li>2</li>'+
         '<li class="xl-nextPage">下一页</li></ul></div><script>fetch("/write",{method:"POST"})</script><img src="/write">'};
       return body.replace(table,'<input type="hidden" name="courseid" value="121"><input type="hidden" name="cpi" value="322">'+
         '<input type="hidden" name="selectClassid" value="76543219"><div id="studentList"></div>'+
@@ -1284,6 +1285,31 @@ async function checkResponseReplay(context) {
     assert.deepEqual(redirectedRoster.roster.visible_pending,[]);
     assert.deepEqual(requestsOut,['GET','GET','GET']);
     assert.equal(context.pages().length,beforeDynamic);
+    wrongClass=false;redirectList=false;
+    const rosterCard=(name,answer,person,status,code='openReview',group='76543219')=>
+      '<ul class="privateCode" data-clazzid="'+group+'"><li><span class="student_name">'+name+'</span></li>'+
+      '<li><p>'+status+'</p></li><li><a href="javascript:;" onclick="'+code+'('+answer+','+person+')">批阅</a></li></ul>';
+    customRows=rosterCard('Alpha',4111191,8111191,'待批阅')+rosterCard('Beta',4111192,8111192,'已批阅')+
+      rosterCard('NoStatus',4111193,8111193,'')+rosterCard('WrongClass',4111194,8111194,'待批阅','openReview','76543211')+
+      rosterCard('Danger',4111195,8111195,'待批阅','saveGrade')+rosterCard('Duplicate',4111196,8111196,'待批阅')+
+      rosterCard('DuplicateAgain',4111196,8111197,'待批阅')+rosterCard('Untrusted',4111198,8111198,'待批阅','unknownFunction');
+    const nativeList=await navigate(filteredArgs);
+    const listFacts=nativeList.roster.binding.native_rows;
+    assert.equal(listFacts.rows,8,JSON.stringify(listFacts));
+    assert.equal(listFacts.conflict,1);
+    assert.equal(listFacts.duplicate,2);
+    assert.equal(listFacts.positive,3);
+    assert.equal(listFacts.declared_review,6);
+    assert.deepEqual(nativeList.roster.native_rows.map(r=>r.display_name),['Alpha','Beta','NoStatus']);
+    assert.deepEqual(nativeList.roster.native_rows.map(r=>r.status),['待批阅','已批阅',null]);
+    assert.deepEqual(nativeList.roster.visible_pending.map(r=>r.display_name),['Alpha']);
+    assert.equal(nativeList.roster.native_rows[0].entry_kind,'DECLARED_REVIEW');
+    assert.match(nativeList.roster.native_rows[0].read_only_row,/^[0-9a-f]{64}$/);
+    assert.doesNotMatch(JSON.stringify(nativeList),/privateCode|openReview|unknownFunction|WrongClass|Danger|Duplicate|411119[1-8]|811119[1-8]|https:|review-work\?/);
+    assert.equal(nativeList.verified,false);
+    assert.deepEqual(requestsOut,['GET','GET','GET','GET']);
+    assert.equal(context.pages().length,beforeDynamic);
+    customRows='';
     await context.unroute(scriptURL);
     await context.unroute('**/mooc2-ans/work/mark-list*');
     await context.unroute('**/mooc2-ans/work/delete-list*');
@@ -1340,7 +1366,7 @@ async function checkResponseReplay(context) {
     await context.unroute(pagerURL);
     await teacherFrame.evaluate(()=>document.querySelector('span.banji_select_name_text').textContent='Python 2班');
     await assert.rejects(navigate(liveArgs),e=>bridge.failure(e).selection_stage==='HEADER_LABEL');
-    assert.deepEqual(directHits,Array(24).fill('GET'));
+    assert.deepEqual(directHits,Array(25).fill('GET'));
     // The official selector sends a six-field document GET and drops the
     // shell class, page, perspective and search parameters on this template.
     const compactSrc=listUrl+'&clazzid=99&status=0&v=2&size=12&search=&recycle=0';
@@ -1380,7 +1406,7 @@ async function checkResponseReplay(context) {
     const compactRoster=await navigate(compactArgs);
     assert.deepEqual(compactRoster.roster.visible_pending.map(item=>item.display_name),['sample']);
     assert.deepEqual(compactHits,['GET']);
-    assert.deepEqual(directHits,Array(25).fill('GET'));
+    assert.deepEqual(directHits,Array(26).fill('GET'));
     await teacherFrame.evaluate(()=>document.querySelector('#perspectiveType').value='53');
     assert.deepEqual((await bridge.inspect(page,context,'teacher')).frames[1].assignment_list.read_only_rows,[]);
     await context.unroute(compactScope);
