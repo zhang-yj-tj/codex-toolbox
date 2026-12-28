@@ -5480,23 +5480,25 @@ function objectiveMenu({index,selection=null}) {
     const option={key:'f'+index+':o'+(i+1),label:'原生第'+(i+1)+'题'+(correctBlank?'第'+wrong[0].index+'空判对':'判分菜单'),purpose:'score',tag:'LI',type:'native-choice',
       writable:true,max:maximum,value:box.value,binding,platform_choices:correctBlank?[maximum]:['0',maximum],counts_toward_total:true};
     if(selection?.key===option.key){
+      const fail=stage=>selection.diagnose?{stage}:deny();
       const same=Object.entries(binding).every(([k,v])=>selection.binding[k]===v);
       if(!same || selection.before!==box.value || !option.platform_choices.includes(selection.value) ||
-         Number(selection.before)===Number(selection.value))throw deny();
+         Number(selection.before)===Number(selection.value))return fail("OBJECTIVE_STALE");
       const entry=correctBlank?{target:wrong[0].right,source:wrong[0].right.getAttribute('onclick')}:
         pairs.find(r=>r.option===(selection.value==='0'?'ZERO':'FULL'));
-      if(!entry?.target?.isConnected || entry.target.getAttribute('onclick')!==entry.source)throw deny();
+      if(!entry?.target?.isConnected || entry.target.getAttribute('onclick')!==entry.source)return fail("OBJECTIVE_NODE");
       const untouched=terms.filter(t=>t!==box).map(t=>[t,t.value]);
       const untouchedSlots=blankBindings.filter(w=>w!==wrong[0]).map(w=>[w.stateField,w.stateField.value,w.scoreField,w.scoreField.value]);
       entry.target.click();
       if(correctBlank && (wrong[0].stateField.value!=='right' || !wrong[0].stateField.isConnected ||
-         untouchedSlots.some(([node,old,field,score])=>!node.isConnected || !field.isConnected || node.value!==old || field.value!==score)))throw deny();
-      if(untouched.some(([el,v])=>!el.isConnected || el.value!==v))throw deny();
-      if(box.value.trim()==='' || Number(box.value)!==Number(selection.value) || !box.readOnly || !box.isConnected)throw deny();
+         untouchedSlots.some(([node,old,field,score])=>!node.isConnected || !field.isConnected || node.value!==old || field.value!==score)))return fail("BLANK_READBACK");
+      if(untouched.some(([el,v])=>!el.isConnected || el.value!==v))return fail("OBJECTIVE_NEIGHBOR");
+      if(box.value.trim()==='' || Number(box.value)!==Number(selection.value) || !box.readOnly || !box.isConnected)return fail("OBJECTIVE_VALUE");
       return true;
     }
     items.push(option);
   }
+  if(selection?.diagnose)return {stage:'OBJECTIVE_UNAVAILABLE'};
   if(selection)throw deny();
   return {items,diagnosis};
 }
@@ -5976,10 +5978,12 @@ async function browse(page, role, args, mode) {
     else await page.waitForLoadState('domcontentloaded');
   }
 }
-async function setFields(page, plan) {
+async function setFields(page, plan,trace={changed:0}) {
   const bindings = new Map(plan.expected.map(e=>[e.control_id,e.binding]));
   const changes=[...plan.changes].sort((a,b)=>Number(bindings.get(a.control_id)?.id === 'tmpscore')-Number(bindings.get(b.control_id)?.id === 'tmpscore'));
   for (const change of changes) {
+    trace.field=/^f\d{1,2}:[oec]\d{1,3}$/.test(change.control_id)?change.control_id:null;
+    trace.stage='CONTROL_BINDING';
     const binding=bindings.get(change.control_id);
     if(binding?.objective_menu){
       const expected=plan.expected.find(t=>t.control_id===change.control_id);
@@ -5992,13 +5996,18 @@ async function setFields(page, plan) {
       const freeze=route=>{blocked=true;return route.abort();};
       await page.route('**/*',freeze);
       try{
-        await page.mainFrame().evaluate(objectiveMenu,{index:0,selection:{key:change.control_id,binding,before:expected.before,value:change.value}});
+        trace.stage='OBJECTIVE_LOCAL';
+        const status=await page.mainFrame().evaluate(objectiveMenu,{index:0,selection:{key:change.control_id,binding,before:expected.before,value:change.value,diagnose:true}});
+        if(status!==true){trace.stage=status?.stage||'OBJECTIVE_REFUSED';throw Error('Native objective mode refused');}
+        trace.stage='OBJECTIVE_NETWORK';
         await page.waitForTimeout(180);
         if(blocked)throw Error('Native objective change attempted a network request');
       }finally{await page.unroute('**/*',freeze);}
 
+      trace.changed++;
       continue;
     }
+    trace.stage="SCORE_EVENT";
     const m = /^f(\d+):([ce])(\d+)$/.exec(change.control_id);
     const frame = page.frames()[Number(m[1])];
     await frame.evaluate(({n,type,value,binding}) => {
@@ -6037,42 +6046,86 @@ async function setFields(page, plan) {
       el.dispatchEvent(new Event('change',{bubbles:true}));
       el.dispatchEvent(new Event('blur',{bubbles:true}));
     }, {n:Number(m[3]),type:m[2],value:change.value,binding:bindings.get(change.control_id)});
+    trace.changed++;
   }
+}
+// Receipts belong to physical provider fields. A hidden readonly input
+// is not a visible browser control. Missing, ambiguous and nonnumeric slots
+// are explicit failed checks, never TypeErrors or empty successful reads.
+function reviewReceiptFields(current,plan){
+  const byKey=new Map(current.frames.flatMap(f=>f.controls).map(c=>[c.key,c]));
+  const same=(a,b)=>a && b && Object.keys(a).length===Object.keys(b).length && Object.keys(a).every(k=>a[k]===b[k]);
+  const numeric=(a,b)=>String(a??'').trim()!=='' && String(b??'').trim()!=='' &&
+    Number.isFinite(Number(a)) && Number.isFinite(Number(b)) && Number(a)===Number(b);
+  return plan.expected.map(change=>{
+    const frame=Number(/^f(\d+):/.exec(change.control_id)?.[1]);
+    const owner=current.frames.find(f=>f.index===frame),binding=change.binding;
+    const menu=!!binding?.objective_menu;
+    const controls=menu ? (owner?.review_limits?.total_terms||[]).filter(t=>
+      !!binding.id && !!binding.name && t.id===binding.id && t.name===binding.name) :
+      binding ? (owner?.controls||[]).filter(c=>same(c.binding,binding)) : [byKey.get(change.control_id)].filter(Boolean);
+    const field=controls.length===1?controls[0]:null;
+    const compare=(expected)=>!!field && (change.purpose==='score' && (menu || field.purpose==='score') ?
+      numeric(field.value,expected) : field.value===expected);
+    return {control_id:change.control_id,matched:compare(change.after),...(plan.native_scope ?
+      {initial:compare(change.before),slots:Math.min(2,controls.length),from:menu?'TOTAL_TERM':'CONTROL'}:{})};
+  });
 }
 async function verify(page, context, role, plan) {
   if(!plan.native_scope)return verifyPlatform(page,context,role,plan);
   const scope=plan.native_scope;
-  if(role!=='teacher' || !scope.document || scope.page_id!==await readers.pageId(page) ||
-     hash(plan.url)!==scope.destination || await session(context,page)!==scope.account) {
-    return {verified:false,reason:'The provider receipt did not match this page or account'};
-  }
-  // Read back in a fresh inert tab. Reinitializing the grading tab would
-  // drop the launch policy and could replay provider runtime requests.
-  const check=await context.newPage();
+  let phase='SESSION',inert=null;
+  const data={stage:phase,local:[],local_total:null,official_total:null,
+    acknowledged:plan.native_submit_acknowledged===true,readback_get:0};
+  const reject=()=>({verified:false,receipt_probe:{...data,stage:phase},
+    reason:'Original submission identity or response could not be confirmed; reconcile without another click'});
   try{
-    const watcher=await context.newCDPSession(check);
+    if(role!=='teacher' || !scope.document || scope.page_id!==await readers.pageId(page) ||
+       hash(plan.url)!==scope.destination || await session(context,page)!==scope.account)return reject();
+    phase='LIVE_READ';
+    // This is only local evidence of where a prior attempt stopped. Never
+    // infer a successful submission, or permission to retry, from it.
+    if(hash(page.url())===scope.destination && await nativeReviewStamp(page)===scope.document){
+      const local=await inspect(page,context,role);
+      if(local.session===scope.account && local.url===plan.url){
+        data.local=reviewReceiptFields(local,plan);
+        data.local_total=Number(local.frames[0]?.review_limits?.total_score)===Number(plan.review_policy?.final_score);
+      }
+    }
+    phase='READBACK_TAB';
+    inert=await context.newPage();
+    const watcher=await context.newCDPSession(inert);
     await watcher.send('Emulation.setScriptExecutionDisabled',{value:true});
     await watcher.send('Network.setBypassServiceWorker',{bypass:true});
     await watcher.send('Network.setCacheDisabled',{cacheDisabled:true});
     let admitted=false;
-    await check.route('**/*',route=>{
+    await inert.route('**/*',route=>{
       const req=route.request();
-      if(!admitted && req.isNavigationRequest() && req.frame()===check.mainFrame() && !req.redirectedFrom() &&
+      if(!admitted && req.isNavigationRequest() && req.frame()===inert.mainFrame() && !req.redirectedFrom() &&
         req.method()==='GET' && !req.postData() && req.url()===plan.url){
-        admitted=true;return route.fallback();
+        admitted=true;data.readback_get=1;return route.fallback();
       }
       return route.abort();
     });
-    const response=await check.goto(plan.url,{waitUntil:'domcontentloaded',timeout:12000});
-    if(!admitted || response?.status()!==200 || response.request().redirectedFrom() || response.url()!==plan.url || check.url()!==plan.url ||
-       !/^text\/html(?:\s*;|$)/i.test(response.headers()['content-type']||'') ||
-       await session(context,check)!==scope.account || await nativeReviewStamp(check)!==scope.document) {
-      return {verified:false,reason:'Fresh native review readback failed its account, document or answer checks'};
-    }
-    return await verifyPlatform(check,context,role,plan);
-  }finally{await check.close({runBeforeUnload:false}).catch(()=>{});}
+    phase='READBACK_RESPONSE';
+    const response=await inert.goto(plan.url,{waitUntil:'domcontentloaded',timeout:12000});
+    if(!admitted || response?.status()!==200 || response.request().redirectedFrom() || response.url()!==plan.url || inert.url()!==plan.url ||
+       !/^text\/html(?:\s*;|$)/i.test(response.headers()['content-type']||''))return reject();
+    phase='READBACK_ACCOUNT';
+    if(await session(context,inert)!==scope.account)return reject();
+    phase='READBACK_DOCUMENT';
+    if(await nativeReviewStamp(inert)!==scope.document)return reject();
+    phase='READBACK_FIELDS';
+    const result=await verifyPlatform(inert,context,role,plan,data);
+    phase=result.verified?'VERIFIED':!data.acknowledged?'ACK_MISSING':
+      data.official_total===false?'TOTAL_MISMATCH':'FIELD_MISMATCH';
+    return {...result,receipt_probe:{...data,stage:phase}};
+  }catch{return reject();}
+  finally{
+    if(inert)await inert.close({runBeforeUnload:false}).catch(()=>{});
+  }
 }
-async function verifyPlatform(page, context, role, plan) {
+async function verifyPlatform(page, context, role, plan,trace=null) {
   let identity;
   try { identity=await session(context,page); }
   catch(error) {
@@ -6099,17 +6152,11 @@ async function verifyPlatform(page, context, role, plan) {
       Object.entries(scope.source_context).every(([k,v])=>plan.context[k]===v);
   }
   if (!contextMatched) return {verified:false,reason:'Target identifiers did not match on the reloaded original page'};
-  const controls = new Map(current.frames.flatMap(f => f.controls).map(c => [c.key,c]));
-  const bindingEqual=(a,b)=>a&&b&&Object.keys(a).length===Object.keys(b).length&&Object.keys(a).every(k=>a[k]===b[k]);
-  const matched = plan.expected.map(e => {
-    const frameIndex=Number(/^f(\d+):/.exec(e.control_id)?.[1]);
-    const candidates=e.binding?current.frames.filter(f=>f.index===frameIndex).flatMap(f=>f.controls).filter(c=>
-      e.binding.objective_menu ? c.binding?.id===e.binding.id && c.binding?.name===e.binding.name && c.counts_toward_total && !c.binding.objective_menu :
-      bindingEqual(c.binding,e.binding)):[controls.get(e.control_id)].filter(Boolean);
-    const score=e.purpose==='score'&&(candidates[0]?.purpose==='score'||e.binding?.objective_menu);
-    const matches=score?String(candidates[0].value).trim()!==''&&Number.isFinite(Number(candidates[0].value))&&Number(candidates[0].value)===Number(e.after):candidates[0]?.value===e.after;
-    return {control_id:e.control_id,matched:candidates.length===1&&matches};
-  });
+  const matched=reviewReceiptFields(current,plan);
+  if(trace){
+    const persisted=current.frames[0]?.review_limits?.total_score;
+    trace.official_total=String(persisted??'').trim()!=='' && Number(persisted)===Number(plan.review_policy?.final_score);
+  }
   if(role==='teacher'&&plan.action.native?.handler==='markAction'){
     if(plan.native_submit_acknowledged!==true)return {verified:false,readback:matched,reason:'Native submit acknowledgement unavailable; persisted fields alone cannot prove grading submission'};
     const index=Number(/^f(\d+):/.exec(plan.action.key)?.[1]);
@@ -6148,19 +6195,36 @@ function providerReceipt(value,ok,scoped) {
   return {accepted:!savedOnly && ok&&(value.status===true||value.status===1),returned:value.backWork===true,savedOnly};
 }
 async function execute(page, context, role, plan) {
+  if(!plan.native_scope)return runBoundAction(page,context,role,plan,{});
+  const trace={stage:'BINDING',field:null,changed:0,grade_click:0,provider_posts:0,receipt:0};
+  // These fields contain fixed stage names and opaque plan control keys only.
+  // No browser exception message, URL, student text or answer identifier exits.
+  try{
+    const result=await runBoundAction(page,context,role,plan,trace);
+    return {...result,execution_trace:trace};
+  }catch{
+    return {verified:false,receipt_state:trace.receipt?'ACKNOWLEDGED_UNVERIFIED':'UNKNOWN',
+      native_submit_acknowledged:!!trace.receipt,execution_trace:trace,
+      reason:'Native grading stopped; read the original document and reconcile without resubmitting'};
+  }
+}
+async function runBoundAction(page, context, role, plan,trace) {
   if (await frozenTeacherPage(page)) throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','This isolated official read is not a grading tab');
   if(!plan.native_scope && role==='teacher' && await page.evaluate(()=>window.name==='teacher-live-native-grade'))
     throw new Error('Missing registered source receipt');
   if(plan.native_scope){
     if(role!=='teacher' || plan.kind!=='grade' || plan.action.native?.handler!=='markAction' || plan.action.native.mode!==1)
       throw new Error('Only the scoped native stay-on-answer action is eligible');
+    trace.stage='PENDING_NATIVE_ROW';
     await assertNativeReview(page,context,plan.native_scope);
   }
+  trace.stage="PREVIEW_FINGERPRINT";
   const current = await inspect(page, context, role);
   if (current.fingerprint !== plan.fingerprint || current.session !== plan.session || current.url !== plan.url) throw new Error('Stale page');
   if(plan.native_scope && (plan.page_id!==plan.native_scope.page_id || hash(page.url())!==plan.native_scope.destination ||
       await nativeReviewStamp(page)!==plan.native_scope.document))throw new Error('Native scope changed before filling');
-  await setFields(page, plan);
+  await setFields(page, plan,trace);
+  trace.stage="AFTER_FIELDS";
   const ready = await inspect(page,context,role);
   const actionNow = ready.frames.flatMap(f => f.actions).find(a => a.key === plan.action.key);
   const nativeEqual=(a,b)=>!a&&!b||a&&b&&Object.keys(a).length===Object.keys(b).length&&Object.keys(a).every(k=>a[k]===b[k]);
@@ -6169,19 +6233,23 @@ async function execute(page, context, role, plan) {
   const frame = page.frames()[Number(m[1])];
   const nativeReview=role==='teacher'&&plan.action.native?.handler==='markAction';
   if(nativeReview){
+    trace.stage="REQUIRED_SCORES";
     const limits=ready.frames.find(f=>f.index===Number(m[1]))?.review_limits,policy=plan.review_policy;
     if(!limits||!policy)throw Error('Native teacher review policy unavailable');
     if(limits.required_scores.some(s=>!String(s.value).trim()||!Number.isFinite(Number(s.value))))throw Error('Incomplete questions; complete grading first');
     if(plan.native_scope && plan.expected.some(e=>e.binding?.objective_menu)){
+      trace.stage="OBJECTIVE_SUMMARY";
       for(const change of plan.expected.filter(e=>e.binding?.objective_menu)){
         const matched=limits.total_terms.filter(el=>el.id===change.binding.id && el.name===change.binding.name);
         if(matched.length!==1 || !String(matched[0].value).trim() || Number(matched[0].value)!==Number(change.after))
           throw Error('Native objective readback changed before grading confirmation');
       }
     }
+    trace.stage="NATIVE_TOTAL";
     if(!String(limits.total_score).trim()||!Number.isFinite(Number(limits.total_score))||Number(limits.total_score)!==Number(policy.final_score)||Number(limits.passing_score)!==Number(policy.passing_score))throw Error('Native computed score or passing boundary changed');
     if(Number(limits.total_score)===0&&!policy.allow_zero||Number(limits.total_score)<Number(limits.passing_score)&&!policy.allow_return)throw Error('Native grading effect lacks explicit authorization');
   }
+  trace.stage="BEFORE_SUBMIT_BINDING";
   if(plan.native_scope)await assertNativeReview(page,context,plan.native_scope);
   if(plan.native_scope && (page.url()!==plan.url || ready.page_id!==plan.native_scope.page_id ||
       await nativeReviewStamp(page)!==plan.native_scope.document || await session(context,page)!==plan.native_scope.account))throw new Error('Native scope changed before submit');
@@ -6200,7 +6268,7 @@ async function execute(page, context, role, plan) {
     if(!plan.native_scope || req.method()!=='POST')return;
     try{if(req.frame()!==frame)return;}catch{return;}
     const endpoint=new URL(req.url());
-    if(endpoint.origin===plan.action.native.submit_origin && endpoint.pathname===plan.action.native.submit_path)submissionRequests++;
+    if(endpoint.origin===plan.action.native.submit_origin && endpoint.pathname===plan.action.native.submit_path){submissionRequests++;trace.provider_posts=submissionRequests;}
   };
   const responseHandler=async response=>{
     try{
@@ -6213,6 +6281,8 @@ async function execute(page, context, role, plan) {
   if(plan.native_scope)page.on('request',observeRequest);
   if(nativeReview)page.on('response',responseHandler);
   try {
+    trace.stage='SUBMIT_CONTROL';
+    trace.grade_click=1;
     await frame.evaluate(n => {
       const visible = el => !!el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
       const el = [...document.querySelectorAll('button,input[type="button"],input[type="submit"],a')].filter(visible)[n];
@@ -6220,6 +6290,7 @@ async function execute(page, context, role, plan) {
       el.click();
     }, Number(m[2]));
     if(nativeReview){
+      trace.stage="SUBMIT_RECEIPT";
       const deadline=Date.now()+18000,seen=[];
       while(Date.now()<deadline&&!acknowledgement){
         let modal={};try{modal=await teacherModal(frame,plan.review_policy,seen);}catch(error){if(!transientFrame(error))throw error;}
@@ -6233,6 +6304,7 @@ async function execute(page, context, role, plan) {
         return {verified:false,native_submit_acknowledged:true,unexpected_platform_return:true,receipt_state:'UNEXPECTED_RETURN',reason:'Application unexpectedly returned the submission'};
       if(!acknowledgement?.accepted)return {verified:false,reason:'Native grading submission was not acknowledged; never resubmit automatically',native_submit_acknowledged:false};
       if(acknowledgement.returned&&!plan.review_policy.allow_return)return {verified:false,reason:'Platform returned work beyond the authorized preview',native_submit_acknowledged:true,unexpected_platform_return:true};
+      trace.receipt=1;
       await page.waitForTimeout(1200);
     }else await page.waitForTimeout(1800);
   } finally {
@@ -6436,5 +6508,5 @@ function failure(error) {
   if (transientFrame(error)) return {ok:false,code:'PAGE_NOT_READY',error:'A frame navigated while being read; no automatic write retry'};
   return {ok:false,code:'UNSUPPORTED_PAGE',error:'The browser operation failed on the current page; inspect the template and role browser'};
 }
-module.exports = {providerReceipt,assertNativeReview,rosterRequests,reviewAssetResponse,reviewReplay,allowed,readURL,inspect,browse,setFields,verify,execute,failure,readViewReady,selectPage,navigationPage,accountDetails,inactivePage};
+module.exports = {reviewReceiptFields,providerReceipt,assertNativeReview,rosterRequests,reviewAssetResponse,reviewReplay,allowed,readURL,inspect,browse,setFields,verify,execute,failure,readViewReady,selectPage,navigationPage,accountDetails,inactivePage};
 if (require.main === module) main().catch(error => { process.stdout.write(JSON.stringify(failure(error)));process.exit(1); });

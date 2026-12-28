@@ -97,7 +97,19 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
     .replace(/right&quot;/g,'secretChoice&quot;').replace(/wrong&quot;/g,'cuo&quot;')
     .replace('<div class="mark_answer_score">','<dl><dt>学生答案：</dt>'+widget+widget+'</dl><div class="mark_answer_score">')
     .replace('function updateObjectiveScore(', 'function modifyBlank(el){window.touched++;}function updateObjectiveScore('));
-  const observed=(await bridge.inspect(extraPage,context,'teacher')).frames[0].objective_menus[0];
+  const collapsedView=(await bridge.inspect(extraPage,context,'teacher')).frames[0];
+  const observed=collapsedView.objective_menus[0];
+  const exactChoice={control_id:'f0:o7',binding:{objective_menu:true,id:'score9941',name:'score9941'},purpose:'score',before:'0',after:'6.7'};
+  const evidenceFor=(snapshot,slot)=>bridge.reviewReceiptFields({frames:[snapshot]},{native_scope:{},expected:[slot]})[0];
+  assert.equal(collapsedView.controls.some(c=>c.binding?.id==='score9941'),false);
+  assert.deepEqual(evidenceFor(collapsedView,exactChoice),{control_id:'f0:o7',matched:false,initial:true,slots:1,from:'TOTAL_TERM'});
+  const physical=collapsedView.review_limits.total_terms;
+  physical[0].value='6.70';
+  assert.equal(evidenceFor(collapsedView,exactChoice).matched,true);
+  physical.push({...physical[0]});
+  assert.equal(evidenceFor(collapsedView,exactChoice).matched,false);
+  physical.length=0;
+  assert.equal(evidenceFor(collapsedView,exactChoice).slots,0);
   assert.equal(observed.source_limits.receipt_visible,0);
   assert.equal(observed.menu[0].semantics.word,'UNCLASSIFIED');
   assert.equal(observed.menu[1].semantics.word,'PINYIN_WRONG');
