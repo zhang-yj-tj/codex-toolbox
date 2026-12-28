@@ -1039,6 +1039,68 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     assert.doesNotMatch(JSON.stringify(aggregate),/maskedStudent|privateRemark|Python|3000333|3000335|333333|https:|clazzid|opaqueField|javascript:|review-work|snapshot_id/);
     assert.equal(context.pages().length,tabState);
     assert.deepEqual(probes,Array(5+examples.length).fill(true));
+    // All provider traffic below is fulfilled locally. The untrusted test
+    // document must not be able to turn script initialization into a write.
+    const dynamicArgs={...menuArgs,assignment_list_id:evidenceList.list_id,
+      assignment_id:evidenceList.read_only_rows[0].assignment_id,view:'review_dynamic_readonly'};
+    const files=[],released=[];
+    const ownedResource=host+'/mooc2-ans/js/work/pager.js?v=2026';
+    const ownedStyle=host+'/mooc2-ans/css/work.css?t=21';
+    const redirectAsset=host+'/mooc2-ans/js/work/bad.js';
+    await context.route(ownedResource,route=>{
+      files.push('script');
+      return route.fulfill({contentType:'text/javascript',body:
+        'document.querySelector("h1").innerText="循环作业";'+
+        'fetch("/mooc2-ans/work/confidentialPath?secret=courseIdentifier").catch(()=>{});'+
+        'fetch("/mooc2-ans/work/save",{method:"POST"}).catch(()=>{});'+
+        'fetch("/mooc2-ans/js/work/fake.js").catch(()=>{});'+
+        'fetch("/mooc2-ans/work/submit",{method:"DELETE"}).catch(()=>{});'+
+        'setTimeout(()=>{localStorage.getItem("not-a-real-key")},1);'});});
+    await context.route(ownedStyle,route=>{files.push('style');return route.fulfill({contentType:'text/css',body:'h1{display:block}'});});
+    await context.route(redirectAsset,route=>{files.push('redirect');return route.fulfill({status:302,headers:{location:host+'/mooc2-ans/work/delete'}});});
+    await context.route('**/mooc2-ans/work/{confidentialPath,save,delete,submit,leak}*',route=>{
+      released.push(route.request().method());
+      return route.abort();
+    });
+    const startProbe=probes.length;
+    answer={contentType:'text/html; charset=utf-8',body:'<h1>等待</h1><p>批阅</p>'+
+      '<p>Python 1班</p><link rel="stylesheet" href="'+ownedStyle+'">'+
+      '<script src="'+ownedResource+'"></script><script src="'+redirectAsset+'"></script>'+
+      '<script src="https://other.invalid/mooc2-ans/js/external.js"></script>'+
+      '<form method="post" action="/mooc2-ans/work/submit"></form>'+
+      '<script>try{window.open("https://other.invalid/popup");document.forms[0].submit()}catch{}'+
+      'const script=document.createElement("script");script.src="/mooc2-ans/js/work/notDeclared.js";document.body.append(script);</script>'};
+    const isolatedProbe=await navigate(dynamicArgs);
+    assert.equal(isolatedProbe.verified,false);
+    assert.equal(isolatedProbe.tab_closed,true);
+    assert.equal(isolatedProbe.identity_evidence.title_heading,true);
+    assert.equal(isolatedProbe.table_summary.visible_rows,null);
+    const facts=isolatedProbe.dynamic_evidence;
+    assert.equal(facts.sandbox_opaque,1);
+    assert.equal(facts.received_script,1);
+    assert.equal(facts.received_stylesheet,1);
+    assert.equal(facts.redirect_blocked,1);
+    assert.ok(facts.denied_requests.some(group=>group.method==='POST'));
+    // Chromium can suppress an opaque-origin non-simple request before a
+    // Playwright route exists. Assert the network boundary independently.
+    assert.deepEqual(released,[]);
+    assert.ok(facts.denied_requests.some(group=>group.type==='fetch' && group.method==='GET'));
+    assert.ok(facts.security_error+facts.script_error>=1);
+    assert.equal(probes.length,startProbe+1);
+    assert.deepEqual(files.sort(),['redirect','script','style']);
+    assert.deepEqual(released,[]);
+    assert.deepEqual(escaped,[]);
+    assert.equal(context.pages().length,tabState);
+    assert.doesNotMatch(JSON.stringify(isolatedProbe),/confidentialPath|courseIdentifier|secret|3000333|opaqueField|notDeclared|https:|students|controls|actions|snapshot_id/);
+    for (answer of [{status:301,headers:{location:observedRead}},{status:302,headers:{location:'https://other.invalid'}}]) {
+      await assert.rejects(navigate(dynamicArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
+      assert.equal(context.pages().length,tabState);
+    }
+    assert.equal(probes.length,startProbe+3);
+    assert.deepEqual(captured,Array(6).fill(['GET',true]));
+    assert.deepEqual(released,[]);
+    assert.deepEqual(redirected,[]);
+    assert.deepEqual(escaped,[]);
     assert.deepEqual(redirected,[]);
     assert.deepEqual(escaped,[]);
     await page.goto('https://passport2.chaoxing.com/login');

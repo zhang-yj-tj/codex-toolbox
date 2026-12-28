@@ -226,7 +226,7 @@ async function inactivePage(browser,context,args) {
     throw new BridgeError('INACTIVE_BROWSER_WINDOW_PENDING','Inactive target outcome could not be verified; the original window request remains pending');
   } finally { await cdp.detach().catch(() => {}); }
 }
-const navigationLabels = {courses:'课程',taught_courses:'我教的课',chapters:'章节',assignments:'作业',classes:'班级',submissions:'批阅',assignment_page:'作业分页',review_readonly:'批阅只读核对'};
+const navigationLabels = {courses:'课程',taught_courses:'我教的课',chapters:'章节',assignments:'作业',classes:'班级',submissions:'批阅',assignment_page:'作业分页',review_readonly:'批阅只读核对',review_dynamic_readonly:'批阅隔离只读核对'};
 // The generic legacy reader also handles entire menu prefixes. New tabs accept
 // only this native course-list link and its observed, identity-bound landing page.
 function teacherPortal(raw,role) {
@@ -313,9 +313,9 @@ function redirectShape(raw,entry) {
     cpi:comparison(['cpi'],entry.searchParams.get('cpi')),fields,omitted:url.searchParams.size-fields.length};
 }
 function validateBrowse(role, args) {
-  if (args.view==='review_readonly' || Object.hasOwn(args,'course_name')) {
+  if (['review_readonly','review_dynamic_readonly'].includes(args.view) || Object.hasOwn(args,'course_name')) {
     const fields=['view','page_id','assignment_list_id','assignment_id','assignment_title','class_name','course_name'];
-    if (role!=='teacher' || args.view!=='review_readonly' || Object.keys(args).length!==fields.length ||
+    if (role!=='teacher' || !['review_readonly','review_dynamic_readonly'].includes(args.view) || Object.keys(args).length!==fields.length ||
         !fields.every(key=>typeof args[key]==='string' && args[key].trim()===args[key] && args[key] && args[key].length<=240)) {
       throw new BridgeError('ASSIGNMENT_SELECTION_REQUIRED','Use a bound teacher course, visible work and single class');
     }
@@ -1000,6 +1000,54 @@ async function turnAssignmentPage(page,list,number) {
   }
   throw new BridgeError('ASSIGNMENT_PAGE_INVALID','Page change could not be confirmed');
 }
+// The dynamic probe is a single, bounded observation. No live student API
+// template has been confirmed; not even a same-origin XHR is forwarded.
+function nativeAsset(raw,type,base) {
+  if (!['script','stylesheet'].includes(type) || !allowed(raw)) return false;
+  const url=new URL(raw);
+  return url.origin===base && !url.hash && /^\/mooc2-ans\/(?:(?:work|common)\/)?(?:js|css|scripts|styles|static|assets|res|resources|plugins|lib|libs|vendor)\//i.test(url.pathname) &&
+    pagerAssetPolicy(type,raw)==='permitted';
+}
+function reviewTraffic(base) {
+  const declared=new Map(),used=new Set();
+  const summary={sandbox_opaque:1,declared_script:0,declared_stylesheet:0,blocked_asset_template:0,
+    received_script:0,received_stylesheet:0,redirect_blocked:0,security_error:0,script_error:0,
+    denied_requests:[],omitted:0};
+  function discover(markup) {
+    if (markup.length>3000000) return;
+    const tags=markup.match(/<(?:script|link)\b[^<>]{1,1600}>/gi)||[];
+    for (const tag of tags.slice(0,160)) {
+      const type=/^<script\b/i.test(tag) ? 'script' : 'stylesheet';
+      if (type==='stylesheet' && !/\srel\s*=\s*["']stylesheet["']/i.test(tag)) continue;
+      const ref=(type==='script' ? /\ssrc\s*=\s*["']([^"'<>]+)["']/i : /\shref\s*=\s*["']([^"'<>]+)["']/i).exec(tag);
+      if (!ref || !URL.canParse(ref[1],base)) continue;
+      const href=new URL(ref[1].replace(/&amp;/g,'&'),base).href;
+      if (!nativeAsset(href,type,base)) { summary.blocked_asset_template++; continue; }
+      if (declared.size>=64 || declared.has(href)) continue;
+      declared.set(href,type);
+      summary['declared_'+type]++;
+    }
+  }
+  function blocked(request) {
+    const method=['GET','POST','PUT','DELETE','PATCH','OPTIONS','HEAD'].includes(request.method()) ? request.method() : 'other';
+    const type=['xhr','fetch','script','stylesheet','document','image','websocket','ping'].includes(request.resourceType()) ?
+      request.resourceType() : 'other';
+    const url=new URL(request.url());
+    // Segments can contain credentials and identifiers. Only emit a fixed
+    // dictionary and small character classes. Query names and values stay local.
+    const dictionary=['mooc2-ans','work','mark','list','library','review-work','js','css','common','static','assets'];
+    const shape=url.origin!==base ? 'off_origin' : url.pathname.split('/').slice(1,7).map(s=>{
+      if (dictionary.includes(s)) return s;
+      const form=/^\d+$/.test(s)?'n':/^[A-Za-z]+$/.test(s)?'a':'x';
+      return form+Math.min(s.length,64);
+    }).join('/');
+    const group=summary.denied_requests.find(item=>item.method===method && item.type===type && item.shape===shape);
+    if (group) group.count++;
+    else if (summary.denied_requests.length<24) summary.denied_requests.push({method,type,shape,count:1});
+    else summary.omitted++;
+  }
+  return {summary,declared,used,discover,blocked};
+}
 async function readNativeReview(page,list,args,mode) {
   const matches=list.candidates.filter(row=>row.assignment_id===args.assignment_id && row.title===args.assignment_title &&
     row.classes.length===1 && row.classes[0]===args.class_name);
@@ -1008,6 +1056,15 @@ async function readNativeReview(page,list,args,mode) {
   }
   if (mode!=='background') throw new BridgeError('ASSIGNMENT_BACKGROUND_REQUIRED','Use a background review tab');
   const row=matches[0],context=page.context();
+  const dynamic=args.view==='review_dynamic_readonly';
+  const origin=list.source.origin,traffic=reviewTraffic(origin);
+  if (dynamic && (row.key[1]!=='0' || !list.identity || list.frame.isDetached() ||
+      !/^[1-9]\d{0,19}$/.test(list.source.searchParams.get('clazzid')||'') ||
+      list.source.searchParams.getAll('clazzid').length!==1 ||
+      new URL(page.url()).searchParams.getAll('clazzid').length!==1 ||
+      new URL(page.url()).searchParams.get('clazzid')!==list.source.searchParams.get('clazzid'))) {
+    throw new BridgeError('ASSIGNMENT_SELECTION_REQUIRED','A single teacher class and matching native list scope are required');
+  }
   const bound=async()=>{
     const current=await checkedList(page,args);
     const native=current.candidates.filter(item=>item.assignment_id===args.assignment_id);
@@ -1027,7 +1084,16 @@ async function readNativeReview(page,list,args,mode) {
     await cdp.send('Network.enable');
     await cdp.send('Network.setBypassServiceWorker',{bypass:true});
     await cdp.send('Network.setCacheDisabled',{cacheDisabled:true});
-    await cdp.send('Emulation.setScriptExecutionDisabled',{value:true});
+    if (!dynamic) await cdp.send('Emulation.setScriptExecutionDisabled',{value:true});
+    else {
+      await tab.routeWebSocket('**/*',socket=>socket.close());
+      tab.on('pageerror',error=>{
+        if (error.name==='SecurityError') traffic.summary.security_error++;
+        else traffic.summary.script_error++;
+      });
+      tab.on('dialog',dialog=>dialog.dismiss().catch(()=>{}));
+      tab.on('popup',child=>{denied=true;child.close({runBeforeUnload:false}).catch(()=>{});});
+    }
     await tab.route('**/*',route=>{
       const r=route.request();
       if (!sent && r.method()==='GET' && r.url()===row.href && r.isNavigationRequest() &&
@@ -1035,28 +1101,62 @@ async function readNativeReview(page,list,args,mode) {
         sent=true;
         return route.fallback();
       }
+      if (dynamic && received && r.method()==='GET' && !r.isNavigationRequest() &&
+          r.frame()===tab.mainFrame() && !r.redirectedFrom() && !traffic.used.has(r.url()) &&
+          traffic.declared.get(r.url())===r.resourceType()) {
+        traffic.used.add(r.url());
+        return route.fallback();
+      }
+      if (dynamic) traffic.blocked(r);
       if (r.isNavigationRequest() && r.frame()===tab.mainFrame()) denied=true;
       return route.abort();
     });
-    cdp.on('Fetch.requestPaused',event=>{
+    cdp.on('Fetch.requestPaused',async event=>{
+      try {
       const {requestId,request,responseStatusCode,responseHeaders=[]}=event;
       const permit=!received && request.method==='GET' && request.url===row.href && responseStatusCode===200 &&
         responseHeaders.some(h=>/^content-type$/i.test(h.name) && /^text\/html(?:\s*;|$)/i.test(h.value)) &&
         !responseHeaders.some(h=>/^(?:refresh|location|content-disposition)$/i.test(h.name));
-      if (permit) received=true;
-      else if (event.resourceType==='Document') denied=true;
-      const operation=permit ? cdp.send('Fetch.continueResponse',{requestId,responseCode:200,responseHeaders:[
-        ...responseHeaders.filter(h=>!/^set-cookie$/i.test(h.name)),
-        {name:'Content-Security-Policy',value:"sandbox; default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'"},
+      const kind=event.resourceType==='Script' ? 'script' : event.resourceType==='Stylesheet' ? 'stylesheet' : null;
+      const asset=dynamic && !!kind && traffic.used.has(request.url) && traffic.declared.get(request.url)===kind &&
+        request.method==='GET' && responseStatusCode===200 && !responseHeaders.some(h=>/^(?:refresh|location|content-disposition)$/i.test(h.name)) &&
+        responseHeaders.some(h=>/^content-type$/i.test(h.name) && (kind==='script' ?
+          /^(?:text|application)\/(?:javascript|x-javascript|ecmascript)(?:\s*;|$)/i : /^text\/css(?:\s*;|$)/i).test(h.value));
+      if (permit) {
+        if (dynamic) {
+          const body=await cdp.send('Fetch.getResponseBody',{requestId});
+          traffic.discover(body.base64Encoded?Buffer.from(body.body,'base64').toString('utf8'):body.body);
+        }
+        received=true;
+      } else if (event.resourceType==='Document') denied=true;
+      if (asset) traffic.summary['received_'+kind]++;
+      if (dynamic && [301,302,303,307,308].includes(responseStatusCode)) traffic.summary.redirect_blocked++;
+      const policy=dynamic ? "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' "+origin+
+        "; style-src 'unsafe-inline' "+origin+"; connect-src "+origin+"; form-action 'none'; base-uri 'none'; frame-src 'none'; worker-src 'none'" :
+        "sandbox; default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'";
+      const operation=(permit||asset) ? cdp.send('Fetch.continueResponse',{requestId,responseCode:200,responseHeaders:[
+        ...responseHeaders.filter(h=>!/^set-cookie$/i.test(h.name) && (!dynamic || !/^(?:link|report-to|reporting-endpoints|nel)$/i.test(h.name))),
+        {name:'Content-Security-Policy',value:policy},
+        {name:'Referrer-Policy',value:'no-referrer'},
         {name:'Cache-Control',value:'no-store'}]}) :
         cdp.send('Fetch.failRequest',{requestId,errorReason:'BlockedByClient'});
       operation.catch(()=>{denied=true;});
+      } catch {
+        denied=true;
+        await cdp.send('Fetch.failRequest',{requestId:event.requestId,errorReason:'BlockedByClient'}).catch(()=>{});
+      }
     });
     await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Response'}]});
     await bound();
     const response=await tab.goto(row.href,{waitUntil:'domcontentloaded',timeout:12000,referer:list.source.href});
     if (!sent || !received || denied || !response || response.status()!==200 || tab.url()!==row.href ||
         await session(context,tab)!==list.identity) throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Native read could not be confirmed');
+    if (dynamic) {
+      await tab.waitForTimeout(1400);
+      if (denied || tab.url()!==row.href || await tab.evaluate(()=>window.origin)!=='null') {
+        throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Isolated script origin or review target changed');
+      }
+    }
     // Only compare the three observed scopes locally. Neither a matching
     // outer filter nor a matching label may substitute for a bound target ID.
     const scopeValue=(url,name)=>{
@@ -1247,6 +1347,7 @@ async function readNativeReview(page,list,args,mode) {
     // matching zero option. A row without an ID can only return match flags.
     if (row.key[1]==='0') {
       return {review_read_only:true,tab_closed:true,verified:false,session_confirmed:true,
+        ...(dynamic ? {dynamic_evidence:traffic.summary} : {}),
         identity_evidence:{...proof,class_id_bound:false,class_scope:false},
         class_structure:{source:sourceEvidence,destination:facts.structure,native_link:facts.link,static_scope:facts.scope},
         table_summary:{visible_rows:null,pending_status_rows:null,scope_verified:false}};
@@ -1264,7 +1365,7 @@ async function readNativeReview(page,list,args,mode) {
 }
 async function openAssignment(page,args,mode) {
   const list=await checkedList(page,args);
-  if (args.view==='review_readonly') return readNativeReview(page,list,args,mode);
+  if (['review_readonly','review_dynamic_readonly'].includes(args.view)) return readNativeReview(page,list,args,mode);
   if (args.view==='assignment_page') {
     const id=await turnAssignmentPage(page,list,args.page_number);
     const snapshot=await inspect(page,page.context(),'teacher');
