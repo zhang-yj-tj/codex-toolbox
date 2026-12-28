@@ -3874,7 +3874,15 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
         ![...q.querySelectorAll(sections)].some(inner=>inner.querySelector(stem)));
       const nativeItems=questions.filter(q=>q.matches('.mark_item,.mark_item1') &&
         q.querySelectorAll('.mark_name').length===1 && q.querySelectorAll('.mark_answer').length===1);
+      // Recheck the original destination, including case variants, without
+      // normalizing the identity itself or choosing between duplicate keys.
+      const answerFields=[...new URL(target).searchParams].filter(([key])=>/^(?:workanswerid|answerid)$/i.test(key));
       exam.paired=nativeItems.length;
+      exam.candidates=questions.length;
+      exam.native_shape=Number(native);
+      exam.answer_keys=Math.min(10,answerFields.length);
+      exam.answer_key_match=Number(answerFields.length===1 && !!answer && answerFields[0][1]===answer);
+      exam.paired_all=Number(questions.length>0 && nativeItems.length===questions.length && exam.mark_answer===questions.length);
       exam.answer_shape=nativeItems.slice(0,6).map(q=>{
         const area=q.querySelector('.mark_answer');
         const category=el=>[...el.classList].flatMap(v=>v.replace(/([a-z])([A-Z])/g,'$1_$2').toLowerCase().split(/[-_]/))
@@ -3889,9 +3897,8 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
       // Reject any contradictory identifiers before reading question content.
       const classic=exam.name && exam.answer && exam.user && !Object.values(exam.states).includes('CONFLICT') &&
         (exam.work || exam.assignment) && (exam.clazz || exam.label) && (exam.course || (exam.assignment && exam.label));
-      const direct=native && exam.course && exam.clazz && exam.user && questions.length>0 &&
-        nativeItems.length===questions.length && exam.mark_answer===questions.length &&
-        !Object.values(exam.states).includes('CONFLICT') && new URL(target).searchParams.get('workanswerid')===answer;
+      const direct=native && exam.course && exam.clazz && exam.user && exam.paired_all &&
+        !Object.values(exam.states).includes('CONFLICT') && exam.answer_key_match;
       exam.proof=classic?'DESTINATION':direct?'BOUND_NATIVE_ROW':'UNCONFIRMED';
       if (!classic && !direct) return {exam};
       if (questions.length>120) return {exam,reason:'LIMIT'};

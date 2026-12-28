@@ -1537,8 +1537,10 @@ async function checkResponseReplay(context) {
     await context.unroute(nativeDestination);
     // The native library template echoes course and class but has no
     // display fields, account query or answer inputs. Never follow frames.
+    const mixedCaseDestination=nativeDestination.replace('workanswerid=','workAnswerId=');
+    customRows=pairItem('测试甲',4111151,mixedCaseDestination);
     let conflictField='';
-    await context.route(nativeDestination,r=>r.fulfill({contentType:'text/html;charset=utf-8',body:
+    await context.route(mixedCaseDestination,r=>r.fulfill({contentType:'text/html;charset=utf-8',body:
       '<input type="hidden" name="courseid" value="121"><input type="hidden" name="clazzid" value="76543219">'+
       conflictField+'<iframe src="/work/update"></iframe><article role="article">'+
       Array.from({length:15},(_,i)=>'<div class="mark_item"><h3 class="mark_name">题目'+(i+1)+'</h3>'+
@@ -1546,6 +1548,9 @@ async function checkResponseReplay(context) {
         '<div class="mark_answer_score"><input type="text" value="wrong"></div><script>fetch("/work/delete")</script></div></div>').join('')+'</article>'}));
     const linked=await navigate(filteredArgs);
     assert.equal(linked.roster.answer_probe.binding.proof,'BOUND_NATIVE_ROW',JSON.stringify(linked.roster.answer_probe));
+    const observedBinding=linked.roster.answer_probe.binding;
+    assert.deepEqual([observedBinding.candidates,observedBinding.native_shape,observedBinding.answer_keys,
+      observedBinding.answer_key_match,observedBinding.paired_all],[15,1,1,1,1]);
     assert.equal(linked.answer_preview.questions.length,15);
     assert.equal(linked.answer_preview.questions[1].response,'print(1)');
     assert.equal(linked.answer_preview.questions[1].answer_source,'STUDENT_LABEL');
@@ -1558,7 +1563,7 @@ async function checkResponseReplay(context) {
       assert.equal(denied.answer_preview,undefined);
       assert.doesNotMatch(JSON.stringify(denied.roster.answer_probe),/print\(|测试甲|禁止混入|888888/);
     }
-    await context.unroute(nativeDestination);
+    await context.unroute(mixedCaseDestination);
     await context.unroute(boundAnswer);
     customRows='';
     await context.unroute(scriptURL);
