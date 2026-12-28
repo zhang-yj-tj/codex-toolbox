@@ -4016,7 +4016,7 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
         const points=info.match(/(?:[（(【\s,，]|满分[：:]?)\s*(\d{1,3}(?:\.\d{1,2})?)\s*分(?:[）)】\s,，]|$)/)?.[1];
         const max_score=points!==undefined?Number(points):null;
         const raw=section.cloneNode(true);
-        for(const child of [...raw.children])if(child.matches('div.Attach[data]'))child.remove();
+        for(const child of [...raw.children])if(child.matches('div[data]') && !child.matches(stem+',.mark_answer'))child.remove();
         for(const n of raw.querySelectorAll(stem+','+skip))n.remove();
         // A reference cell without a printed label must still terminate
         // student text. Preserve its contents solely in the reference field.
@@ -4085,7 +4085,8 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
         // A sibling of the score panel is scoped only to the question.
         // Do not import it into the student's assets or call a metadata
         // endpoint. Classify native declarations locally, without values.
-        const siblingFiles=[...section.querySelectorAll(':scope > div.Attach[data]')];
+        const siblingFiles=[...section.children].filter(x=>x.tagName==='DIV' && x.hasAttribute('data') &&
+          !x.matches(stem+',.mark_answer,.mark_answer_score,.teacher-comment,.correctAnswer') && !x.contains(header) && !x.contains(reply));
         const attachmentEvidence=siblingFiles.slice(0,4).map(host=>{
           const data=host.getAttribute('data')?.trim()||'';
           let payload=null;
@@ -4138,7 +4139,10 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
           const sameRow=scope=>scope && [...scope.querySelectorAll('input[type=hidden]')].some(el=>
             /^(?:answerfiles?|studentfiles?|submitfiles?|workanswerfiles?|stuattach(?:ment)?|answerattach(?:ment)?|studentattach(?:ment)?)(?:ids?)?$/i.test(el.name||el.id||'') &&
             Object.keys(el.dataset).length<8 && [...objects].some(id=>el.value.split(',').includes(id)));
-          return {scope:'QUESTION_SIBLING_UNCONFIRMED',shape,terms:Number(!!providerCell),unique:Number(siblingFiles.length===1),
+          return {scope:'QUESTION_SIBLING_UNCONFIRMED',shape,
+            class_shape:host.matches('.Attach')?'EXACT':host.matches('.attach')?'LOWER':
+              [...host.classList].some(v=>/(?:^|[-_])attach(?:[-_]|$)|[a-z]Attach/i.test(v))?'FAMILY':'OTHER',
+            terms:Number(!!providerCell),unique:Number(siblingFiles.length===1),
             follows_grading:Number(!!scoring?.querySelector('.mark_answer_score,.questionScore')),after_fields:Number(!!panel && !!(panel.compareDocumentPosition(host)&4)),
             nodes:nodes.length,roles:[...fields].sort(),object_count:Math.min(20,objects.size),student_match:Number(intersects(mine)),
             reference_match:Number(intersects(key)),teacher_match:Number(intersects(scoring)),submission_link:Number(!!sameRow(section)),...flags};

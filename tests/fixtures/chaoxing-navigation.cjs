@@ -1614,13 +1614,14 @@ async function checkResponseReplay(context) {
       '<div class="mark_item"><h3 class="mark_name">15（程序设计题，12分）源码</h3>'+
       '<div class="mark_answer"><dl hidden class="mark_color_mark_Pic_student_Ans"><dt><i>学生答案：</i></dt><dd class="stu Answer"><div class="Attach" data="obj_sample_15">'+
       '<img src="/images/icon.png"><span>源代码</span></div><button>题目批语</button></dd></dl>'+
-      '<dl><dt><i>参考答案：</i></dt><dd>参考示例</dd></dl><div class="mark_answer_score"><div class="Attach" data="ignore_12345">教师下载</div></div></div><div class="Attach" data="placeholder_123"><div>无法确认.py</div></div></div>'}));
+      '<dl><dt><i>参考答案：</i></dt><dd>参考示例</dd></dl><div class="mark_answer_score"><div class="Attach" data="ignore_12345">教师下载</div></div></div><div class="file-Attach" data="placeholder_123"><div>无法确认.py</div></div></div>'}));
     const scopedAssets=(await navigate(filteredArgs)).answer_preview;
     assert.deepEqual(scopedAssets.resources.map(a=>[a.kind,a.number,a.part]),[['image',1,'response'],['attachment',2,'response']]);
     assert.equal(scopedAssets.questions[0].answer_source,'STUDENT_MATERIAL');
     assert.equal(scopedAssets.questions[1].file_count,1);
     const adjacentFile=scopedAssets.questions[1].sibling_attachments[0];
     assert.equal(adjacentFile.scope,'QUESTION_SIBLING_UNCONFIRMED');
+    assert.equal(adjacentFile.class_shape,'FAMILY');
     assert.equal(adjacentFile.object_count,1);
     assert.equal(adjacentFile.student_match,0);
     assert.equal(adjacentFile.reference_match,0);
