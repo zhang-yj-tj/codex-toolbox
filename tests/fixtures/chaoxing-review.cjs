@@ -84,6 +84,29 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
   assert.deepEqual(menu.platform_choices,['0','6.7']);
   assert.equal(objectiveSnapshot.controls.find(c=>c.binding?.id==='score9941'&&!c.binding.objective_menu).writable,false);
   assert.equal(await passive.evaluate(()=>window.touched),0);
+  const menuFacts=objectiveSnapshot.objective_menus[0];
+  assert.deepEqual(menuFacts.menu.map(n=>n.semantics.word),['RIGHT','WRONG']);
+  assert.equal(menuFacts.source_limits.equal,1);
+  assert.deepEqual(menuFacts.source_limits.options,['DECLARED','DECLARED']);
+  assert.equal(menuFacts.menu[0].semantics.word_in_provider,1);
+  const extraPage=await context.newPage();await extraPage.goto(original);
+  const widget='<dd><div data-score="1.3"><span>第一个局部控件</span><div><ul><li data-type="dui" onclick="modifyBlank(this)"></li>'+
+    '<li data-type="cuo" onclick="modifyBlank(this)"></li></ul></div><input type="hidden" name="markStateX" value="dui">'+
+    '<input name="scoreF" type="hidden" value="opaqueSecretMarker"></div></dd>';
+  await extraPage.setContent(conditions.replace('type="text" readonly value="0"', 'type="text" hidden readonly value="0"')
+    .replace(/right&quot;/g,'secretChoice&quot;').replace(/wrong&quot;/g,'cuo&quot;')
+    .replace('<div class="mark_answer_score">','<dl><dt>学生答案：</dt>'+widget+widget+'</dl><div class="mark_answer_score">')
+    .replace('function updateObjectiveScore(', 'function modifyBlank(el){window.touched++;}function updateObjectiveScore('));
+  const observed=(await bridge.inspect(extraPage,context,'teacher')).frames[0].objective_menus[0];
+  assert.equal(observed.source_limits.receipt_visible,0);
+  assert.equal(observed.menu[0].semantics.word,'UNCLASSIFIED');
+  assert.equal(observed.menu[1].semantics.word,'PINYIN_WRONG');
+  assert.equal(observed.blanks.length,2);
+  assert.deepEqual(observed.blanks[0].linkage[0],[1,0]);
+  assert.equal(observed.blanks[1].options[1].semantics.data[0].code,'PINYIN_WRONG');
+  assert.equal(await extraPage.evaluate(()=>window.touched),0);
+  assert.doesNotMatch(JSON.stringify(observed),/secretChoice|opaqueSecretMarker|9941|三个|1\.3|modifyBlank/);
+  await extraPage.close();
   const scorePlan={native_scope:{},kind:'grade',expected:[{control_id:menu.key,binding:menu.binding,before:'0'}],
     changes:[{control_id:menu.key,value:'6.7'}]};
   await assert.rejects(bridge.setFields(passive,{...scorePlan,native_scope:undefined}));

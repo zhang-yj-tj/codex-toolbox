@@ -5298,6 +5298,53 @@ function objectiveMenu({index,selection=null}) {
     return modes.size===1?[...modes][0]:modes.size?'CONFLICT':'UNKNOWN';
   };
   const valueTag=v=>/^\d{1,3}(?:\.\d{1,3})?$/.test(v)?'NUMBER':!v?'EMPTY':/^[A-Za-z]{1,25}$/.test(v)?'WORD':'OTHER';
+  // Passive provider facts. Never include an opaque token, field value,
+  // handler source, student text, URL, class name or record identifier.
+  function safeRole(raw){
+    const v=String(raw||'').trim().replace(/([a-z])([A-Z])/g,'$1_$2').toLowerCase();
+    const dictionary={dui:'PINYIN_RIGHT',cuo:'PINYIN_WRONG',zhengque:'PINYIN_CORRECT',cuowu:'PINYIN_ERROR',
+      yes:'YES',no:'NO',btnright:'RIGHT_BUTTON',btnwrong:'WRONG_BUTTON',right:'RIGHT',wrong:'WRONG',absolute:'ABSOLUTE',
+      error:'ERROR',correct:'CORRECT',incorrect:'INCORRECT',mistake:'MISTAKE',false:'FALSE',true:'TRUE',ok:'OK',
+      half:'HALF',middle:'MIDDLE',full:'FULL',all:'ALL',zero:'ZERO',normal:'NORMAL',pass:'PASS',fail:'FAIL',
+      max:'MAX',min:'MIN',success:'SUCCESS',failure:'FAILURE',empty:'EMPTY',falseanswer:'FALSE_ANSWER',
+      judge:'JUDGE',trueanswer:'TRUE_ANSWER',check:'CHECK',cross:'CROSS',reset:'RESET',clear:'CLEAR',positive:'POSITIVE',
+      negative:'NEGATIVE',add:'ADD',reduce:'REDUCE',subtract:'SUBTRACT',score:'SCORE',point:'POINT',
+      fill:'FILL',blank:'BLANK',change:'CHANGE',set:'SET',choice:'CHOICE',selected:'SELECTED',active:'ACTIVE',
+      mark:'MARK',flag:'FLAG',modify:'MODIFY',work:'WORK',answer:'ANSWER',status:'STATUS',objective:'OBJECTIVE',item:'ITEM',
+      input:'INPUT',edit:'EDIT',result:'RESULT',modify:'MODIFY',type:'TYPE',up:'UP',down:'DOWN',red:'RED',green:'GREEN',
+      a:'A',b:'B',t:'T',f:'F',y:'Y',n:'N',r:'R',w:'W',x:'X',v:'V',s:'S',z:'Z',on:'ON',off:'OFF',
+      this:'SELF',li:'LI',single:'SINGLE',multiple:'MULTIPLE',allright:'ALL_RIGHT',allwrong:'ALL_WRONG'};
+    const tokens=v.split(/[^a-z]+/).filter(Boolean);
+    return tokens.length>0 && tokens.length<=4 && tokens.every(t=>Object.hasOwn(dictionary,t))?
+      tokens.map(t=>dictionary[t]).join('_'):lexeme(v)||(!v?'EMPTY':'UNCLASSIFIED');
+  }
+  const codeTag=raw=>{
+    const v=String(raw||'').trim();
+    if(!v || v.length>120)return !v?'EMPTY':'OTHER';
+    if(v==='0'||v==='1')return v==='0'?'ZERO':'ONE';
+    if(v==='-1')return 'NEGATIVE_ONE';
+    if(v==='2')return 'TWO';
+    return safeRole(v);
+  };
+  const semantic=n=>[...new Set([n,...n.querySelectorAll(':scope > span,:scope > i')].flatMap(e=>
+    [e.title,e.getAttribute('aria-label'),...[...e.classList].flatMap(c=>[c,...c.split(/[-_]/)])])
+    .map(safeRole).filter(k=>!['UNCLASSIFIED','EMPTY'].includes(k)))].slice(0,8);
+  const readSemantics=(node,command,fn,field)=>{
+    const raw=node.getAttribute('onclick')||'';
+    const values=[...node.attributes].filter(a=>a.name.startsWith('data-')||a.name==='data').slice(0,8);
+    const candidate=command[2]||'';
+    const providerWords=fn.match(/(?:'[^'\r\n]{1,32}'|"[^"\r\n]{1,32}")/g)?.slice(0,150)||[];
+    const tagged=providerWords.map(v=>v.slice(1,-1));
+    return {word:codeTag(candidate),attributes:semantic(node),third_quoted:Number(/,\s*['"][a-zA-Z_-]{1,26}['"]\s*,/.test(raw)),
+      typed_length:candidate.length<=26?candidate.length:27,word_in_provider:Number(!!candidate && tagged.includes(candidate)),
+      roles:[...new Set(tagged.map(codeTag).filter(x=>!['EMPTY','UNCLASSIFIED','OTHER'].includes(x)))].slice(0,12),
+      grading_path:Number(/\b(?:markScoreItem|calculateScore|updateTotalScore|countTotalScore|calculateTotal|totalScore|tmpscore|scoreValue|changeScore)\b/i.test(fn)),
+      mutation:Number(/\b(?:\.val|\.value|setAttribute|classList|\.html|removeClass|addClass|\.text)\b/.test(fn)),
+      current_choice:Number(node.matches('[aria-selected=true],.active,.selected,.checked,.current')),
+      data:values.map(a=>({family:/score|point|fraction/i.test(a.name)?'SCORE':/state|status|right|error|correct|type|select|judge|mark|result/i.test(a.name)?'MODE':'OTHER',
+        code:codeTag(a.value),type:valueTag(a.value),same_score:Number(a.value===field.value),same_word:Number(!!candidate && a.value===candidate),
+        in_provider:Number(!!a.value && tagged.includes(a.value))}))};
+  };
   const signatures=(n,field)=>{
     const raw=n.getAttribute('onclick')||'';
     const match=/^\s*(?:return\s+)?(updateObjectiveScore|update_objective_score)\s*\(\s*(['"]?)([1-9]\d{0,19})\2\s*,\s*(['"]?)(\d{1,3}(?:\.\d{1,3})?)\4\s*,\s*(['"]?)([a-zA-Z_-]{1,26})\6\s*,\s*(['"]?)0\8\s*,\s*(['"]?)0\9\s*\)\s*;?\s*$/.exec(raw);
@@ -5314,6 +5361,7 @@ function objectiveMenu({index,selection=null}) {
     const implementation=typeof marker?.value==='function'?Function.prototype.toString.call(marker.value):'';
     const activity=implementation && (!/\b(?:fetch|ajax|submit|submitForm|requestSubmit|post|saveScore|markAction|open|XMLHttpRequest|location|sendBeacon|window\.open|eval|callApi|\.send)\b/.test(implementation));
     const info={callback:short||'OTHER',option:mode,role,third:arg||valueTag(command[2]||''),
+      semantics:readSemantics(n,command,implementation,field),
       third_form:command[2]==='this'?'THIS':/^\$\(this\)$/.test(command[2]||'')?'JQUERY':/^(?:true|false)$/.test(command[2]||'')?'BOOLEAN':valueTag(command[2]||''),
       side:Number(n.hasAttribute('onmousedown')||n.hasAttribute('onmouseup')||n.hasAttribute('href')),
       direct_action:Number(!!implementation&&!activity),field_equal:Number(!!target&&command[0]===target),native_shape:Number(!!match),native_function:Number(typeof script==='function'),
@@ -5343,11 +5391,21 @@ function objectiveMenu({index,selection=null}) {
       const widgetsHere=[...widgets[0].querySelectorAll(':scope > div > ul > li[onclick]')];
       const privateFields=[...widgets[0].querySelectorAll(':scope > input[type=hidden]')];
       return {widgets:1,options:widgetsHere.map(m=>signatures(m,box).info),
+        item_data:[...widgets[0].attributes].filter(a=>a.name.startsWith('data-')||a.name==='data').slice(0,6)
+          .map(a=>({grade:Number(/score|point|full|fraction/i.test(a.name)),shape:valueTag(a.value),word:codeTag(a.value)})),
+        linkage:privateFields.map(h=>widgetsHere.map(w=>[...w.attributes].some(a=>
+          a.name.startsWith('data-') && a.value && h.value===a.value)?1:0)),
+
         hidden:privateFields.map(m=>({name:/score/i.test(m.name||m.id)?'SCORE':/status|right|correct/i.test(m.name||m.id)?'STATE':'OTHER',
-           shape:valueTag(m.value||''),state:m.value==='0'?'ZERO':m.value==='1'?'ONE':'OTHER'}))};
+           shape:valueTag(m.value||''),state:m.value==='0'?'ZERO':m.value==='1'?'ONE':'OTHER',word:codeTag(m.value)}))};
     });
     const caps=section.querySelector('.mark_name').textContent.trim().slice(0,110).match(/(?:[（(【\s,，]|满分[：:]?)\s*(\d{1,3}(?:\.\d{1,2})?)\s*分(?:[）)】\s,，]|$)/);
     const maximum=caps?.[1];
+    const literalMax=operations.map(el=>el.getAttribute('onclick')?.match(/^\s*(?:return\s+)?(?:updateObjectiveScore|update_objective_score)\s*\(\s*['"]?[1-9]\d{0,19}['"]?\s*,\s*['"]?(\d{1,3}(?:\.\d{1,3})?)['"]?\s*,/)?.[1]);
+    const headers=section.querySelector('.mark_name')?.textContent.trim().slice(0,120).match(/\d{1,3}(?:\.\d{1,3})?\s*分/g)||[];
+    const declarations=headers.map(v=>Number(v.replace(/\s*分$/,'')));
+    const compareScore=v=>!v?'ABSENT':Number(v)===0?'ZERO':Number(v)===Number(maximum)?'DECLARED':declarations.includes(Number(v))?'HEADING':'OTHER';
+
     const hasUniqueId=!!box.id && document.querySelectorAll('[id]').length>0 &&
       [...document.querySelectorAll('[id]')].filter(el=>el.id===box.id).length===1;
     const distinctBinding=hasUniqueId && box.form===document.getElementById('form1') && box.name &&
@@ -5358,6 +5416,13 @@ function objectiveMenu({index,selection=null}) {
       /^\d{1,3}(?:\.\d{1,3})?$/.test(box.value) && Number(maximum)>0 && Number(box.value)<=Number(maximum) &&
       ['FULL','ZERO'].every(k=>pairs.filter(r=>r.option===k && Number(r.max)===Number(maximum)).length===1);
     diagnosis.push({question:i+1,menu:pairs.map(r=>r.info),enabled:Number(valid),blanks:blankFacts,
+      source_limits:{header_points:headers.length,declared:maximum||null,options:literalMax.map(compareScore),
+        equal:Number(literalMax.length===2 && !!literalMax[0] && literalMax[0]===literalMax[1]),
+        same_as_header:literalMax.map(v=>Number(!!v && declarations.includes(Number(v)))),
+        full_score_seen:Number(Number(box.value)===Number(maximum)),zero_seen:Number(Number(box.value)===0),
+        physical:Number(visible(owner)),physical_root:Number(visible(section)),receipt_visible:Number(visible(box)),
+        native_bound:Number(box.form===document.getElementById('form1')),named:Number(!!box.name),readonly:Number(box.readOnly)},
+
       checks:{grade:Number(trusted),visible:Number(visible(box)),bound_id:Number(hasUniqueId),named:Number(!!box.name),
         unique:Number(!!distinctBinding),cap:Number(!!maximum),pair:Number(operations.length===2),
         cap_matches:Number(pairs.length===2 && pairs.every(op=>Number(op.max)===Number(maximum)))}});
