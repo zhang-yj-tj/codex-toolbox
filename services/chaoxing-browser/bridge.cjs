@@ -226,7 +226,7 @@ async function inactivePage(browser,context,args) {
     throw new BridgeError('INACTIVE_BROWSER_WINDOW_PENDING','Inactive target outcome could not be verified; the original window request remains pending');
   } finally { await cdp.detach().catch(() => {}); }
 }
-const navigationLabels = {courses:'课程',taught_courses:'我教的课',chapters:'章节',assignments:'作业',classes:'班级',submissions:'批阅',assignment_page:'作业分页',assignment_class_filter:'作业班级筛选',review_readonly:'批阅只读核对',review_dynamic_readonly:'批阅隔离只读核对',review_class_readonly:'班级入口只读核对',review_class_option_readonly:'班级选项离线核对',review_roster_readonly:'绑定班级只读名单'};
+const navigationLabels = {courses:'课程',taught_courses:'我教的课',chapters:'章节',assignments:'作业',classes:'班级',submissions:'批阅',assignment_page:'作业分页',assignment_class_filter:'作业班级筛选',review_readonly:'批阅只读核对',review_dynamic_readonly:'批阅隔离只读核对',review_class_readonly:'班级入口只读核对',review_class_option_readonly:'班级选项离线核对',review_roster_readonly:'绑定班级只读名单',review_native_answer:'原生教师答卷'};
 // The generic legacy reader also handles entire menu prefixes. New tabs accept
 // only this native course-list link and its observed, identity-bound landing page.
 function teacherPortal(raw,role) {
@@ -313,16 +313,19 @@ function redirectShape(raw,entry) {
     cpi:comparison(['cpi'],entry.searchParams.get('cpi')),fields,omitted:url.searchParams.size-fields.length};
 }
 function validateBrowse(role, args) {
-  if (['assignment_class_filter','review_readonly','review_dynamic_readonly','review_class_readonly','review_class_option_readonly','review_roster_readonly'].includes(args.view) || Object.hasOwn(args,'course_name')) {
+  if (['assignment_class_filter','review_readonly','review_dynamic_readonly','review_class_readonly','review_class_option_readonly','review_roster_readonly','review_native_answer'].includes(args.view) || Object.hasOwn(args,'course_name')) {
     const fields=['view','page_id','assignment_list_id','assignment_id','assignment_title','class_name','course_name'];
-    if (args.view==='review_roster_readonly' && Object.hasOwn(args,'read_only_row')) {
+    if (args.view==='review_native_answer' && !Object.hasOwn(args,'read_only_row')) {
+      throw new BridgeError('ASSIGNMENT_SELECTION_REQUIRED','Select one exact pending roster row');
+    }
+    if (['review_roster_readonly','review_native_answer'].includes(args.view) && Object.hasOwn(args,'read_only_row')) {
       if (!/^[a-f0-9]{64}$/.test(args.read_only_row)) throw new BridgeError('ASSIGNMENT_SELECTION_REQUIRED','Use the exact pending row from this scoped roster');
       fields.push('read_only_row');
     }
-    const paged=args.view==='review_roster_readonly' && Object.hasOwn(args,'roster_page');
+    const paged=['review_roster_readonly','review_native_answer'].includes(args.view) && Object.hasOwn(args,'roster_page');
     if (paged && (!Number.isInteger(args.roster_page) || args.roster_page<1 || args.roster_page>1000))
       throw new BridgeError('ASSIGNMENT_SELECTION_REQUIRED','Use a declared positive native roster page');
-    if (role!=='teacher' || !['assignment_class_filter','review_readonly','review_dynamic_readonly','review_class_readonly','review_class_option_readonly','review_roster_readonly'].includes(args.view) || Object.keys(args).length!==fields.length+Number(paged) ||
+    if (role!=='teacher' || !['assignment_class_filter','review_readonly','review_dynamic_readonly','review_class_readonly','review_class_option_readonly','review_roster_readonly','review_native_answer'].includes(args.view) || Object.keys(args).length!==fields.length+Number(paged) ||
         !fields.every(key=>typeof args[key]==='string' && args[key].trim()===args[key] && args[key] && args[key].length<=240)) {
       throw new BridgeError('ASSIGNMENT_SELECTION_REQUIRED','Use a bound teacher course, visible work and single class');
     }
@@ -3842,11 +3845,11 @@ async function observeNativeAnswer(cdp,tab,scope,receipt,assets,guard) {
 }
 // Return plain question and response text only after both the native
 // request and response agree with this unique pending teacher control.
-async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured,guard) {
+async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured,guard,verifiedDocument=null) {
   const {check,target,name,identity:answer,person}=captured;
   if (!target || check.stage!=='BOUND') return {check};
   const receipt={read_get:0,closed:0};
-  const markup=await receiveRoster(context,target,scope,identity,guard,receipt);
+  const markup=verifiedDocument || await receiveRoster(context,target,scope,identity,guard,receipt);
   check.read_get=receipt.read_get;
   check.closed=receipt.closed;
   check.result=receipt.gate;
@@ -3860,6 +3863,14 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
       const tpl=document.createElement('template');
       tpl.innerHTML=body;
       const root=tpl.content,params=new URL(expected).searchParams;
+      const official=[];
+      if(!root.querySelector('base,meta[http-equiv=refresh i],input[type=password]')){
+        for(const el of root.querySelectorAll('script[src],link[rel=stylesheet][href]')){
+          if(el.closest('.mark_item,.mark_item1,.stu_Answer,.student-answer,.mark_answer,dd,[contenteditable],.edui-editor,.mark_name'))continue;
+          const raw=el.getAttribute(el.tagName==='SCRIPT'?'src':'href');
+          if(URL.canParse(raw,target))official.push([new URL(raw,target).href,el.tagName==='SCRIPT'?'script':'stylesheet']);
+        }
+      }
       const count=selector=>Math.min(500,root.querySelectorAll(selector).length);
       const sections='.questionLi,.TiMu,.singleQuesId,.question-item,.mark_item,.mark_item1,[role=article]';
       const stem='.mark_name,.question-title,.questionTitle,.Zy_TItle,.Cy_TItle,.qtContent,.stem,[role=heading]';
@@ -3897,6 +3908,14 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
       exam.paired=nativeItems.length;
       exam.candidates=questions.length;
       exam.native_shape=Number(native);
+      const nativeForm=root.getElementById('form1');
+      exam.teacher_layout={forms:count('form'),exact_form:count('form#form1'),inline_submit:count('[onclick*="markAction"]'),
+        submit_stay:[...root.querySelectorAll('[onclick]')].filter(e=>/^\s*(?:return\s+)?markAction\s*\(\s*1\s*\)\s*;?\s*$/.test(e.getAttribute('onclick'))).length,
+        native_scores:count('.mark_answer_score .questionScore'),native_total:count('#tmpscore'),native_submit_status:count('#status'),
+        score_readonly:count('.questionScore[readonly]'),score_disabled:count('.questionScore[disabled]'),
+        full:count('#fullScore'),passing:count('#passingStandard'),objective:count('.totalScore input[type=text]'),
+        form_action:Number(!!nativeForm?.getAttribute('action')),comments:count('textarea'),
+        handler_declared:Number(/function\s+markAction\s*\(/.test(body))};
       exam.answer_keys=Math.min(10,answerFields.length);
       exam.answer_key_match=Number(answerFields.length===1 && !!answer && answerFields[0][1]===answer);
       exam.paired_all=Number(questions.length>0 && nativeItems.length===questions.length && exam.mark_answer===questions.length);
@@ -4163,7 +4182,7 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
           image_count:studentResources.filter(r=>r.kind==='image').length,
           file_count:studentResources.filter(r=>r.kind!=='image').length,unbound_assets:Math.min(100,outside)});
       }
-      return {exam,questions:list,resources,missing,patterns};
+      return {exam,questions:list,resources,missing,patterns,official:official.slice(0,120)};
     })
   });
   await guard();
@@ -4181,11 +4200,156 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
   const preview={review_read_only:true,display_name:name,scope_confirmed:true,questions,snapshot_id:snapshot,
     binding_source:exam.proof,write_enabled:false,question_layouts:patterns,
     source:'NATIVE_REVIEW_RESPONSE',materials_incomplete:!!(missing || resources.length || exam.blocked || !questions.length)};
+  if (args.view==='review_native_answer'){
+    const fingerprint=hash([identity,args.assignment_id,args.class_name,answer,name,questions,resources.map(
+      r=>[r.kind,r.number,r.part,r.object_id||new URL(r.source).pathname])]);
+    return {check,preview,native:{target,fingerprint,scope,exam,official:result.value.official}};
+  }
   if (resources.length) {
     const saved=await readers.answerSnapshot(context,target,identity,snapshot,resources);
     if (saved) Object.assign(preview,saved);
   }
   return {check,preview};
+}
+// The teacher can open this view only through the scoped pending-row
+// control. The browser service retains the receipt, never a caller URL.
+function teacherRowProof(identity,args,capture,receipt) {
+  const unique=receipt.roster.native_rows.filter(r=>r.read_only_row===args.read_only_row);
+  if (!identity || !capture.identity || !capture.check.native_shape || capture.check.stage!=='BOUND' ||
+      !capture.target || receipt.roster.selected_row!==args.read_only_row || unique.length!==1 ||
+      unique[0].display_name!==capture.name || !receipt.boundControl ||
+      !/^(?:待批|待批阅|待批改|未批阅|未批改|待评阅)$/.test(unique[0].status)) {
+    throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','The unique native submission is no longer pending');
+  }
+  const q=new URL(capture.target).searchParams;
+  return {account:identity,selection:args,destination:hash(capture.target),
+    source_context:{course:args.course_name,assignment:args.assignment_title,student:capture.name},
+    native_evidence:hash([identity,args.page_id,args.assignment_list_id,args.assignment_id,args.assignment_title,
+      args.class_name,args.course_name,args.roster_page||1,args.read_only_row,capture.identity,capture.person,capture.name,
+      q.get('courseid'),q.get('clazzid'),q.get('workid'),unique[0].status])};
+}
+
+async function nativeReviewStamp(tab) {
+  // Read the native grading form and the real submission slots, independently
+  // of the score inputs that setFields will legitimately change.
+  const value=await tab.evaluate(()=>{
+    const qs=new URL(location.href).searchParams;
+    const answers=[...qs].filter(([k])=>/^(?:workanswerid|answerid)$/i.test(k));
+    if (answers.length!==1 || !/^[1-9]\d{0,19}$/.test(answers[0][1]) || document.querySelector('input[type=password]'))return null;
+    const fields=[...document.querySelectorAll('input[type=hidden]')].filter(n=>!n.closest('.mark_item,.mark_item1,.mark_answer,pre,code,[contenteditable]'));
+    const equal=(keys,id,required=true)=>{
+      const slots=fields.filter(n=>keys.includes(n.name)||keys.includes(n.id));
+      return (!required || slots.length>0) && slots.every(n=>n.value===id);
+    };
+    if (!equal(['courseId','courseid'],qs.get('courseid')) || !equal(['clazzid','clazzId','classId','selectClassid'],qs.get('clazzid')) ||
+        !equal(['workId','workid'],qs.get('workid'),false) ||
+        !equal(['workanswerid','workAnswerId','workAnswerid','answerId','answerid'],answers[0][1],false))return null;
+    const items=[...document.querySelectorAll('.mark_item,.mark_item1')].filter(n=>n.querySelector('.mark_name') &&
+      n.querySelectorAll('.mark_answer').length===1);
+    if(!items.length || items.length>120 || document.querySelectorAll('#form1').length!==1)return null;
+    const form=document.getElementById('form1');
+    if (form.tagName!=='FORM'||!form.getAttribute('action') || new URL(form.action,location.href).origin!==location.origin)return null;
+    return items.map(item=>[item.querySelector('.mark_name').textContent.trim(),
+      [...item.querySelectorAll('dd.stu_Answer,dd.stu-Answer,.student-answer,.studentAnswer,.stuAnswer,.myAnswer')].map(r=>[
+        r.textContent.trim(),[...r.querySelectorAll('img,.Attach[data]')].map(n=>n.getAttribute('src')||n.getAttribute('data'))])]);
+  });
+  return value&&hash(value);
+}
+
+async function openNativeAnswer(context,bound,identity,args,guard) {
+  const {target,scope,proof,verifyDocument}=bound;
+  const mismatch=()=>new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Native teacher controls or answer binding unavailable');
+  if (!proof || !target || !verifyDocument)throw mismatch();
+  // Inspect the sole original top-level navigation while the platform's
+  // real response is paused. Continue this response only after inert
+  // verification. Neither HTML replay nor a synthetic grading form qualifies.
+  const tab=await context.newPage();
+  let kept=false,served=false,navigationFailure=false;
+  try {
+    await guard();
+    const base=new URL(target).origin,assets=new Set();
+    const cdp=await context.newCDPSession(tab);
+    await cdp.send('Network.enable');
+    await cdp.send('Network.setBypassServiceWorker',{bypass:true});
+    await cdp.send('Network.setCacheDisabled',{cacheDisabled:true});
+    let evidenceReady=null,approvedDoc=false,seenResponse=0;
+    // This first-stage view discovers the site's own controls. It is not a
+    // submit-capable page. Safety travels with the document after disconnect.
+    const makeRules=()=>"sandbox allow-same-origin; default-src 'none'; base-uri 'none'; object-src 'none'; frame-src 'none'; "+
+      "script-src 'none'; style-src 'self' 'unsafe-inline'; connect-src 'none'; form-action 'none'; frame-ancestors 'none'";
+    cdp.on('Fetch.requestPaused',async event=>{
+      const {requestId,responseHeaders:headers=[],responseStatusCode:code}=event;
+      const deny=async()=>{
+        navigationFailure=true;
+        await cdp.send('Fetch.failRequest',{requestId,errorReason:'BlockedByClient'}).catch(()=>{});
+      };
+      try {
+        const ct=headers.filter(h=>h.name.toLowerCase()==='content-type');
+        if (++seenResponse!==1 || !served || code!==200 || event.request.url!==target ||
+          event.request.method!=='GET' || event.resourceType!=='Document' || ct.length!==1 ||
+          !/^text\/html(?:\s*;|$)/i.test(ct[0].value) || headers.some(h=>/^(?:refresh|location|content-disposition)$/i.test(h.name) ||
+          /^content-length$/i.test(h.name) && (!/^\d{1,8}$/.test(h.value) || Number(h.value)>2500000)))return await deny();
+        const result=await cdp.send('Fetch.getResponseBody',{requestId});
+        const markup=result.base64Encoded?Buffer.from(result.body,'base64').toString('utf8'):result.body;
+        if(!markup || markup.length>2500000 || /\uFFFD/.test(markup) || !/^\s*</.test(markup))return await deny();
+        const verified=await verifyDocument(markup);
+        if(!verified?.exam?.course || !verified.exam.clazz || !verified.exam.answer_key_match || !verified.exam.paired_all ||
+           !verified.fingerprint || verified.target!==target) return await deny();
+        const approved=verified.official;
+        if(!approved) return await deny();
+        for(const [href,kind] of approved)if(kind==='stylesheet' && reviewAssetPolicy(href,kind,base)==='permitted')assets.add(href);
+        evidenceReady=verified;
+        await guard();
+        const extra=[{name:'Content-Security-Policy',value:makeRules()},{name:'Cache-Control',value:'no-store'},
+          {name:'Referrer-Policy',value:'no-referrer'}];
+        // Preserve provider bytes, origin, page controls and existing CSP.
+        // The only header change adds stricter launch restrictions.
+        approvedDoc=true;
+        await cdp.send('Fetch.continueResponse',{requestId,responseCode:code,
+          responsePhrase:event.responseStatusText || 'OK',responseHeaders:headers.concat(extra)});
+      }catch{await deny();}
+    });
+    await cdp.send('Fetch.enable',{patterns:[{urlPattern:target.split('?')[0]+'*',resourceType:'Document',requestStage:'Response'}]});
+    const admit=async route=>{
+      const req=route.request();
+      if(!served && req.frame()===tab.mainFrame() && req.method()==='GET' && !req.postData() &&
+         req.url()===target && !req.redirectedFrom() && req.isNavigationRequest()){
+        served=true;
+        return route.fallback();
+      }
+      if(approvedDoc && req.method()==='GET' && !req.postData() && !req.redirectedFrom() &&
+        req.frame()===tab.mainFrame() && !req.isNavigationRequest() && assets.has(req.url()) &&
+        reviewAssetPolicy(req.url(),req.resourceType(),base)==='permitted')return route.fallback();
+      if(req.isNavigationRequest() || req.method()!=='GET')navigationFailure=true;
+      return route.abort();
+    };
+    await tab.route('**/*',admit);
+    const response=await tab.goto(target,{referer:scope,waitUntil:'domcontentloaded',timeout:8500});
+    if(!served || !approvedDoc || !evidenceReady || !response?.ok() || navigationFailure || tab.url()!==target ||
+        !response.headers()['content-security-policy']?.includes("script-src 'none'") ||
+        await session(context,tab)!==identity)throw mismatch();
+    await guard();
+    const stamp=await nativeReviewStamp(tab);
+    const evidence=await inspect(tab,context,'teacher');
+    const doc=evidence.frames[0];
+    const submit=doc?.actions.filter(el=>el.native?.handler==='markAction' && el.native.mode===1 && el.kind==='grade');
+    if (evidence.session!==identity || evidence.url!==target || !doc?.review_limits)throw mismatch();
+    const controls=doc.controls.filter(c=>c.purpose==='score');
+    await guard();
+    if (navigationFailure || tab.url()!==target || await session(context,tab)!==identity)throw mismatch();
+    const page_id=evidence.page_id;
+    await cdp.send('Fetch.disable');
+    await cdp.detach();
+    await tab.evaluate(()=>{window.name='teacher-static-native-read';});
+    kept=true;
+    return {page_id,review_read_only:true,write_enabled:false,prepared:false,submitted:false,
+      scope_confirmed:true,session_confirmed:true,read_get:1,tab_closed:false,material_digest:evidenceReady.fingerprint,
+      control_count:doc.controls.length,score_fields:controls.length,score_maxima:controls.filter(c=>c.max).length,
+      native_form_bound:Number(!!stamp),official_action_count:submit.length,
+      shape:{...evidenceReady.exam.teacher_layout},source:'ORIGINAL_NATIVE_GET'};
+  } finally {
+    if(!kept)await tab.close({runBeforeUnload:false}).catch(()=>{});
+  }
 }
 function reviewSelectionRefusal(step) {
   const error=new BridgeError('ASSIGNMENT_SELECTION_REQUIRED','Verify the native assignment list selection');
@@ -4200,7 +4364,8 @@ async function readNativeReview(page,list,args,mode,landing=null) {
   if (!list.summary.current_page) throw reviewSelectionRefusal('PAGER');
   if (mode!=='background') throw new BridgeError('ASSIGNMENT_BACKGROUND_REQUIRED','Use a background review tab');
   const nativeSource=matches[0],context=page.context();
-  const roster=args.view==='review_roster_readonly';
+  const nativeTab=args.view==='review_native_answer';
+  const roster=nativeTab || args.view==='review_roster_readonly';
   const rosterPage=args.roster_page||1;
   // The selected list row may already carry a positive class. Use only
   // its own declared link when the uniquely active list filter agrees.
@@ -4701,7 +4866,7 @@ async function readNativeReview(page,list,args,mode,landing=null) {
           ...(optionOnly ? {option_blocked:optionRequests} : {}),network_closed:true}};
     }
     if (landing) {
-      let answerEvidence,answerPage;
+      let answerEvidence,answerPage,capturedPage,keepGuard;
       stage='ROSTER_FREEZE';
       frozen=true;
       await cdp.send('Network.setBlockedURLs',{urls:['*']});
@@ -4755,9 +4920,18 @@ async function readNativeReview(page,list,args,mode,landing=null) {
             }
             if (!receipt.failure && receipt.boundControl) {
               const observedAnswer=await observeNativeAnswer(cdp,tab,row.href,receipt,candidateScripts,guard);
-              const answer=await boundAnswerPreview(cdp,reviewWorld,context,row.href,list.identity,args,observedAnswer,guard);
-              answerEvidence=answer.check;
-              if (answer.preview) answerPage=answer.preview;
+              if(nativeTab){
+                const proof=teacherRowProof(list.identity,args,observedAnswer,receipt);
+                capturedPage={proof,target:observedAnswer.target,scope:row.href,verifyDocument:async markup=>{
+                  const answer=await boundAnswerPreview(cdp,reviewWorld,context,row.href,list.identity,args,observedAnswer,guard,markup);
+                  return answer.check.stage==='READ_ONLY_ANSWER'?answer.native:null;
+                }};
+                keepGuard=guard;
+              } else {
+                const answer=await boundAnswerPreview(cdp,reviewWorld,context,row.href,list.identity,args,observedAnswer,guard);
+                answerEvidence=answer.check;
+                if (answer.preview) answerPage=answer.preview;
+              }
             }
           }
         }
@@ -4778,6 +4952,10 @@ async function readNativeReview(page,list,args,mode,landing=null) {
         stage=receipt.failure;
         if (receipt.evidence) probe.roster=receipt.evidence;
         throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Native roster identity did not match');
+      }
+      if (nativeTab){
+        if(!capturedPage)throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','The selected pending answer could not be verified');
+        return await openNativeAnswer(context,capturedPage,list.identity,args,keepGuard);
       }
       const trafficEvidence={...traffic.summary,shape:shellEvidence?.shape,frames:shellEvidence?.frames,
         bootstrap:bootstrap.result,policy_seen:probe.policy_seen};
@@ -4843,7 +5021,7 @@ async function readNativeReview(page,list,args,mode,landing=null) {
 async function openAssignment(page,args,mode) {
   const list=await checkedList(page,args);
   if (args.view==='assignment_class_filter') return filterAssignmentClass(page,list,args,mode);
-  if (['review_readonly','review_dynamic_readonly','review_class_readonly','review_class_option_readonly','review_roster_readonly'].includes(args.view)) return readNativeReview(page,list,args,mode);
+  if (['review_readonly','review_dynamic_readonly','review_class_readonly','review_class_option_readonly','review_roster_readonly','review_native_answer'].includes(args.view)) return readNativeReview(page,list,args,mode);
   if (args.view==='assignment_page') {
     const id=await turnAssignmentPage(page,list,args.page_number);
     const snapshot=await inspect(page,page.context(),'teacher');
@@ -4893,6 +5071,12 @@ async function openAssignment(page,args,mode) {
     if (tab.url()==='about:blank') await tab.close().catch(()=>{});
     throw error;
   }
+}
+async function frozenTeacherPage(page) {
+  if(!URL.canParse(page.url()) || new URL(page.url()).pathname!=='/mooc2-ans/work/library/review-work')return false;
+  // The retained inert native document has no execution context for
+  // provider JS. Even the inspect/prepare path must not offer actions.
+  return await page.evaluate(()=>window.name==='teacher-static-native-read');
 }
 async function inspectOnce(page, context, role) {
   if (loginPage(page)) throw new BridgeError('LOGIN_REQUIRED', 'The role browser is on a login page; complete login there');
@@ -5020,6 +5204,11 @@ async function inspectOnce(page, context, role) {
   if (originalFrames.some(frame => frame.isDetached()) ||
       JSON.stringify(originalURLs) !== JSON.stringify(page.frames().map(frame => frame.url()))) {
     throw new BridgeError('PAGE_NOT_READY', 'Frames changed while reading; no write was attempted');
+  }
+  if(role==='teacher' && await frozenTeacherPage(page))for(const frame of frames){
+    frame.actions=[];
+    for(const field of frame.controls)field.writable=false;
+    frame.inert_native_review=true;
   }
   const identity = await session(context,page);
   const result = {url: page.url(), page_id:await readers.pageId(page), role, session: identity, frames,
@@ -5394,6 +5583,7 @@ async function teacherModal(frame, policy, seen) {
   },{policy,seen});
 }
 async function execute(page, context, role, plan) {
+  if (await frozenTeacherPage(page)) throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','This isolated official read is not a grading tab');
   const current = await inspect(page, context, role);
   if (current.fingerprint !== plan.fingerprint || current.session !== plan.session || current.url !== plan.url) throw new Error('Stale page');
   await setFields(page, plan);

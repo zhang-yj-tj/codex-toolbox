@@ -1734,6 +1734,40 @@ async function checkResponseReplay(context) {
     assert.equal(selectedAgain.roster.selected_row,rowTwo);
     assert.deepEqual(pagerReadLog.slice(3),Array(3).fill(['GET:FIRST','GET:SECOND']).flat());
     await context.unroute(otherDestination);
+    await context.unroute('**/mooc2-ans/work/mark-list*');
+    await context.unroute(scriptURL);
+    await context.route('**/mooc2-ans/work/mark-list*',r=>r.fulfill({contentType:'text/html;charset=utf-8',body:customRows}));
+    await context.route(scriptURL,r=>r.fulfill({contentType:'application/javascript',body:
+      'function toMarkWork(obj){window.open(obj.getAttribute("data"))}'+
+      'function initialRoster(){var xhr=new XMLHttpRequest();xhr.open("GET","'+actual+'");xhr.send()}initialRoster();'}));
+    const activeCalls=[];
+    await context.route(nativeDestination,r=>{
+      activeCalls.push(r.request().method());
+      return r.fulfill({contentType:'text/html; charset=utf-8',body:
+        '<input type="hidden" name="courseid" value="121"><input type="hidden" name="clazzid" value="76543219">'+
+        '<form id="form1" action="/fixture/review-write"><input type="hidden" id="fullScore" value="20">'+
+        '<input type="hidden" id="passingStandard" value="12"><input id="tmpscore" type="text" value="12">'+
+        '<div class="mark_item"><div class="mark_name">程序题</div><div class="mark_answer"><div class="student-answer">safe answer'+
+        '<script>fetch("/danger",{method:"POST"})</script><img src="/work/delete" onerror="document.body.innerHTML=123"></div></div>'+
+        '<div class="mark_answer_score"><label>题目评分<input id="testScore" name="score" type="text" class="questionScore" max="8" value="0"></label></div></div>'+
+        '<a onclick="markAction(1)">提交</a></form>'});
+    });
+    customRows=pairItem('测试甲',4111151,nativeDestination);
+    const openingArgs={...filteredArgs,view:'review_native_answer',read_only_row:dual.roster.selected_row};
+    const nativePage=await navigate(openingArgs);
+    assert.equal(nativePage.prepared,false);
+    assert.equal(nativePage.submitted,false);
+    assert.equal(nativePage.official_action_count,1);
+    assert.equal(nativePage.native_form_bound,1);
+    assert.equal(nativePage.write_enabled,false);
+    const gradePage=await readers.selectById(context.pages(),nativePage.page_id);
+    const snapshot=await bridge.inspect(gradePage,context,'teacher');
+    assert.equal(snapshot.frames[0].controls.some(c=>c.writable),false);
+    assert.deepEqual(snapshot.frames[0].actions,[]);
+    assert.doesNotMatch(await gradePage.locator('body').innerText(),/测试甲|循环作业|研究课程/);
+    assert.deepEqual(activeCalls,['GET']);
+    await gradePage.close();
+    await context.unroute(nativeDestination);
     await context.unroute(boundAnswer);
     customRows='';
     await context.unroute(scriptURL);
@@ -1792,7 +1826,7 @@ async function checkResponseReplay(context) {
     await context.unroute(pagerURL);
     await teacherFrame.evaluate(()=>document.querySelector('span.banji_select_name_text').textContent='Python 2班');
     await assert.rejects(navigate(liveArgs),e=>bridge.failure(e).selection_stage==='HEADER_LABEL');
-    assert.deepEqual(directHits,Array(61).fill('GET'));
+    assert.deepEqual(directHits,Array(62).fill('GET'));
     // The official selector sends a six-field document GET and drops the
     // shell class, page, perspective and search parameters on this template.
     const compactSrc=listUrl+'&clazzid=99&status=0&v=2&size=12&search=&recycle=0';
@@ -1832,7 +1866,7 @@ async function checkResponseReplay(context) {
     const compactRoster=await navigate(compactArgs);
     assert.deepEqual(compactRoster.roster.visible_pending.map(item=>item.display_name),['sample']);
     assert.deepEqual(compactHits,['GET']);
-    assert.deepEqual(directHits,Array(62).fill('GET'));
+    assert.deepEqual(directHits,Array(63).fill('GET'));
     await teacherFrame.evaluate(()=>document.querySelector('#perspectiveType').value='53');
     assert.deepEqual((await bridge.inspect(page,context,'teacher')).frames[1].assignment_list.read_only_rows,[]);
     await context.unroute(compactScope);

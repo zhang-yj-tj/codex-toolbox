@@ -64,3 +64,5 @@ execute_plan 的 completed 表示重新访问原页面后的读回验证通过�
 这是一份实验版适配：当前已验证特定学生账号的只读导航，不能外推全部学校或教师写回。真实验证流程与输入格式见 [工作流](references/workflow.md)。
 
 `review_roster_readonly` 可传已声明范围内的 `roster_page` 翻名单，并传同页返回的 `read_only_row` 只读选择学生；页码、学生和原生绑定不符时停止。结果不是评分句柄。
+
+`review_native_answer` 仅以当前名单指定行只读检查原站评分控件，脚本和提交受禁；不能用其页面评分或提交。
