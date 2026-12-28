@@ -95,6 +95,28 @@ class PreinputTests(unittest.TestCase):
   self.assertEqual(prepare(self.engine,'83')['operation_id'],self.first)
   self.assertTrue(self.engine.execute('teacher',{'operation_id':second})['replayed'])
   self.assertEqual(self.browser.writes,2)
+ def test_restart_rechecks_original_recorded_tab_and_pending_source(self):
+  self.engine=core.Engine(self.engine.path.parent,self.browser)
+  self.browser.pending=False
+  with self.assertRaisesRegex(ValueError,'not pending'):prepare(self.engine,'83')
+  self.assertEqual(self.engine._review_tabs,{})
+  self.browser.pending=True
+  self.browser.snapshot['fingerprint']='changed'
+  with self.assertRaisesRegex(ValueError,'Reopen the grade page'):prepare(self.engine,'83')
+  self.assertEqual(self.engine._review_tabs,{})
+  self.browser.snapshot['fingerprint']='fixture-state'
+  fresh=prepare(self.engine,'83')
+  self.assertEqual(fresh['preview']['preinput_parent'],self.first)
+  self.assertEqual(self.browser.writes,1)
+  self.assertEqual(self.engine.execute('teacher',{'operation_id':fresh['operation_id']})['state'],'completed')
+  self.assertEqual(self.browser.writes,2)
+ def test_legacy_unknown_cannot_restore_a_review_tab(self):
+  with self.engine.db() as db:
+   db.execute('UPDATE operations SET result=? WHERE id=?',(core.encode({'verified':False,'receipt_state':'UNKNOWN'}),self.first))
+  self.engine=core.Engine(self.engine.path.parent,self.browser)
+  with self.assertRaisesRegex(ValueError,'Reopen the grade page'):prepare(self.engine,'83')
+  self.assertEqual(self.engine._review_tabs,{})
+  self.assertEqual(self.browser.writes,1)
  def test_only_exact_original_preinput_trace_is_eligible(self):
   self.assertTrue(core.stopped_before_input(self.fail))
   for k,v in [('stage','CONTROL_BINDING'),('field','f0:c0'),('changed',1),('grade_click',1),('receipt',1),

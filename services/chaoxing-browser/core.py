@@ -9,7 +9,7 @@ import threading
 import time
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
-VERSION = "0.4.107"
+VERSION = "0.4.108"
 KINDS = {"teacher": {"grade", "return"}, "student": {"draft", "submit"}}
 
 
@@ -140,12 +140,38 @@ class Engine:
     def checked_native_review(self, role, evidence):
         if role != 'teacher' or self._review_tabs.get(evidence.get('page_id')) != evidence or not evidence.get('account'):
             raise ValueError("Native review tab is no longer registered")
+        return self.inspect_bound_native(role,evidence)
+
+    def inspect_bound_native(self, role, evidence):
         if evidence.get('account_generation') != self.browser.account_generation():
             raise ValueError("Account changed after the roster selection")
         current = self.browser.call(role,"inspect",{"page_id":evidence["page_id"],"native_scope":evidence})
         if current.get("account_generation") != evidence["account_generation"] or current.get("session") != evidence["account"] or current.get("page_id") != evidence["page_id"] or digest(current["url"]) != evidence["destination"]:
             raise ValueError("Native review evidence changed on readback")
         return current
+
+    def recover_preinput_tab(self, role, body):
+        # Process restarts erase the in-memory registration. Rebind only the
+        # same browser-issued page to the journal's original pending-row proof.
+        if role!='teacher' or not body.get('native_receipt_required') or not body.get('page_id'):
+            return None
+        with self.db() as db:
+            rows=db.execute('''SELECT o.plan FROM operations o JOIN native_review_claims c
+                ON o.id=c.operation_id WHERE o.role='teacher' AND o.state='unknown'
+                AND json_extract(o.plan,'$.page_id')=? LIMIT 2''',(body['page_id'],)).fetchall()
+            if len(rows)!=1:
+                return None
+            plan=json.loads(rows[0][0])
+            proof=plan.get('native_scope')
+            if not proof or not preinput_owner(db,plan):
+                return None
+        if any(plan.get(k)!=body.get(k) for k in ('account_generation','session','url','page_id','fingerprint')):
+            return None
+        live=self.inspect_bound_native(role,proof)
+        if live.get('fingerprint')!=plan['fingerprint'] or not live.get('native_receipt_required'):
+            return None
+        self._review_tabs[live['page_id']]=proof
+        return live
 
     def snapshot(self, role, args=None):
         if set(args or {}) - {"page_id"}:
@@ -158,6 +184,11 @@ class Engine:
             proof = self._review_tabs.get(body.get("page_id"))
             if proof:
                 body = self.checked_native_review(role,proof)
+        if body.get("native_receipt_required") and not proof:
+            recovered=self.recover_preinput_tab(role,body)
+            if recovered:
+                body=recovered
+                proof=self._review_tabs[body['page_id']]
         if body.get("native_receipt_required") and not proof:
             raise ValueError("Reopen the grade page through the current pending roster row")
         if proof:
