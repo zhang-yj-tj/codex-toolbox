@@ -12,7 +12,9 @@
 
 宿主启动插件时可能过滤 `CODEX_HOME`。按原生市场布局安装的插件只核验自身包所属的主目录，检查名称、版本、路径和该聊天精确的活动记录。显式主目录与原生目录冲突时停止。不会搜索其他用户或聊天的数据。
 
-如果缺少 `connect`，请在承载原聊天的客户端用 `mcpServerStatus/list` 同时指定 `threadId` 和 `serverName=lhomedesk-debug`。全局清单或仅指定聊天时可能显示九项工具，原聊天仍未加载。已接入工具库管理器的客户端可在明确修复时刷新已核验的同一版本。其他客户端可在保存工作后正常退出，再重开并恢复原聊天。下一轮检查工具清单和实际 `health` 结果。工具可用、设备在线和本人批准连接需要分别验证。
+如果缺少 `connect`，请在承载原聊天的客户端用 `mcpServerStatus/list` 同时指定 `threadId` 和 `serverName=lhomedesk-debug`。全局清单或仅指定聊天时可能返回其他连接的工具。已接入工具库管理器的客户端可在明确修复时刷新已核验的同一版本。其他客户端可在保存工作后正常退出，再重开并恢复原聊天。下一轮检查工具清单和实际 `health` 结果。工具可用、设备在线和本人批准连接需要分别验证。
+
+在原聊天的 Codex PowerShell 运行 `python -B <已登记插件根>/main.py --local-check`，可单独检查本机 SSH 入口。命令不接收设备参数，不登录、不列设备、不连接。输出中的 `local_connect_declared` 只反映本机代码是否声明了工具。`local_session_check=verified` 表明当前进程通过官方签名宿主、聊天身份和活动源核验。若显示 `NO_THREAD_ID`、`LOCAL_HOST_UNVERIFIED` 或 `NO_ACTIVITY_SOURCE`，请在本人原聊天核查身份、宿主签名或活动源。`chat_mcp_visibility=unverified` 表示仍需从原聊天工具清单和实际调用确认 MCP 加载。此检查不授予任何设备权限。
 
 - Windows、Python 3.11+、Node 20+，已有 Chrome 或 Edge。
 - 已运行并与激活服务匹配的 LHomeDesk 完整版。本地控制台协议为 v2，目标代理需支持相应的 SSH 或观看能力；Lite 不能作为主控。适配以 2.4.62 的实际协议为基础。

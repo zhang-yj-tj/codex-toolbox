@@ -491,11 +491,30 @@ class Stdio:
             self.engine.close()
 
 
+def local_check():
+    """Check the signed local fallback without opening a device or inferring MCP exposure."""
+    from remotedebug.activity import ActivityError
+    from remotedebug.local_session import verify_host
+    result = {'plugin': 'lhomedesk-debug', 'version': VERSION,
+              'local_connect_declared': any(item['name'] == 'connect' for item in tools()),
+              'chat_mcp_visibility': 'unverified'}
+    try:
+        verify_host()
+    except ActivityError:
+        result['local_session_check'] = 'NO_ACTIVITY_SOURCE'
+    except Exception as error:
+        result['local_session_check'] = error_code(error)
+    else:
+        result['local_session_check'] = 'verified'
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--home', type=Path, default=default_home())
     parser.add_argument('--stdio', action='store_true')
     parser.add_argument('--health', action='store_true')
+    parser.add_argument('--local-check', action='store_true', help='Check only the signed Codex shell and chat activity source')
     parser.add_argument('--login', action='store_true', help='User-initiated visible SSO login; never invoked by MCP')
     parser.add_argument('--activation-url', help='Single-run public HTTPS activation address for manual login')
     parser.add_argument('--lan-url', help='LAN HTTPS activation address for manual login with an explicit pair')
@@ -504,6 +523,14 @@ def main():
     parser.add_argument('--request-id', help='Stable request identity for --local-session')
     parser.add_argument('--upload-file', type=Path, help='Transfer one selected file to the Windows SSH inbox')
     args = parser.parse_args()
+    if args.local_check:
+        if (args.stdio or args.health or args.login or args.home != default_home()
+                or any(v is not None for v in (args.local_session, args.request_id, args.upload_file,
+                                               args.activation_url, args.lan_url, args.public_url))):
+            raise DebugError('INVALID_ARGUMENTS')
+        from remotedebug.local_session import emit
+        emit(local_check())
+        return
     if args.local_session is not None or args.request_id is not None or args.upload_file is not None:
         if (not args.local_session or not re.fullmatch('[A-Za-z0-9_-]{1,128}', args.request_id or '')
                 or args.stdio or args.health or args.login or args.home != default_home()

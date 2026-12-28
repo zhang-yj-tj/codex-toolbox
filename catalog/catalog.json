@@ -6,11 +6,11 @@
   "plugins": [
     {
       "id": "colab-compute",
-      "version": "0.1.4",
+      "version": "0.1.5",
       "title": "Colab 算力助手",
       "description": "使用官方 Google 授权运行 Colab 任务，下载结果并核对专用实例关闭状态。",
       "path": "plugins/colab-compute",
-      "sha256": "7ec87a5041ff3fd4ac0ec3bebb9de5f86bb08ba6306fc3f7e5b933807f9fd798",
+      "sha256": "cbf5f6d64c2ab003ef5c7de03e65e2d3609d8f070b4d9e9035c9cff678c27619",
       "platforms": [
         "windows"
       ],
@@ -18,11 +18,11 @@
     },
     {
       "id": "lhomedesk-debug",
-      "version": "0.1.13",
+      "version": "0.1.14",
       "title": "LHomeDesk 远程调试（实验版）",
       "description": "双激活入口内网优先；按当前聊天授权通过 SSH 调试、截图和点击或只读观看；三小时无真实消息自动断开。",
       "path": "plugins/lhomedesk-debug",
-      "sha256": "0194d42a031bb3ac6040d08a5a4e5b60d36727e0e0d85504359f51686008d81e",
+      "sha256": "c8d10dc09b3843c17fe97746be1c588a25b7d930fa3891105ad05637d78fe660",
       "platforms": [
         "windows"
       ],

@@ -1,3 +1,13 @@
+## 0.1.5 普通文件任务断线回收与创建核对
+
+复核 plugin.json、允许自动调用的 Skill、mcp.json、main.py 的请求去重和后台入口、colab.py 的创建与清理路径、transfer.py 的原子清单和下载。保留 COLAB-AUTH-01、COLAB-AUTH-02 的官方登录与自选重新授权，COLAB-RUN-01 的独占运行时下载和清理，COLAB-RECOVERY-01 的未知写入保护。共保留四项，无新增、删除或待决审批。沿用所有者对必要文件传递、原请求核对、保存和清理的授权。补齐 MCP 清单的 schema，原 stdio 入口、依赖和登录程序沿用原包。
+
+声明输出且省略 recover_on_disconnect 时，在同一次 Python 执行的末尾自动生成仅含任务 ID 和远端文件信息的原子清单。原始任务指纹沿用 0.1.4，显式 true 继续使用任务自写清单，显式 false 原样执行。代码异常、缺失清单或校验失败不能据此报告全部文件已验证。参考 [Google execute_code](https://developers.google.com/colab/api/reference/mcp/tools_list/execute_code)，HTTP 502 后只读核验，保留执行结果未知。根据 [Google get_runtime](https://developers.google.com/colab/api/reference/mcp/tools_list/get_runtime) 按原名称补查，查不到仍保留历史创建记录，防止重发或误报关闭。已关闭实例的遗失文件无法靠新清单追溯。
+
+另核对 [Google operations.list](https://developers.google.com/colab/api/reference/rest/v1beta/operations/list) 与 [runtimes.create](https://developers.google.com/colab/api/reference/rest/v1beta/runtimes/create)。只读 GET 复用现有账号和项目，完整分页后要求唯一的 CreateRuntimeMetadata、原实例名精确匹配、done 为真、无 response，且 error.code 为整数 9 或 8。新证据仅在本机 SQLite 事务内将原 creating 更新为 not_created 并记入操作名和标准类别，保留原加密回执。列表缺失、精确查询失败、冲突和分页中断都不能单独写终态。此路径沿用 COLAB-RECOVERY-01。
+
+隔离测试覆盖默认、手写和关闭回收、原请求去重、实际运行合成 Python 尾部、模拟 HTTP 502 后只读核验下载，以及旧创建记录精确核对。按 mcp.json 实际参数验证 UTF-8 工具发现。真实 Windows 用户环境首轮 57 项全通过，含 DPAPI。真实 CPU 合成任务 330 秒，省略断线选项，HTTP 502 后校验保存 36 字节，SHA-256 为 `06f137ab6c3fbd1aefb15628df07758f13f75beffbd5b4ec3e7066744563855b`，output_recovery=verified，cleanup=closed。真实只读检查完整分页 25 条 Google 操作，两个历史未知创建各有唯一匹配且均为 FAILED_PRECONDITION。根 AGENTS.md 已覆盖 MCP 启动、未知写入保护和发布复核，docs/templates/AGENTS.md 已覆盖 Colab 文件授权、关闭和待处理读回，无需修改。
+
 ## 0.1.4 失联后只读回收指定输出
 
 核对 plugin.json、允许自动调用的 Skill、mcp.json、main.py 的 run 和任务回执、colab.py 的执行与回收、transfer.py 的下载校验。沿用 COLAB-AUTH-01 和 COLAB-AUTH-02 的官方首次登录与用户自选重新授权，保留 COLAB-RUN-01 的独占实例清理与 COLAB-RECOVERY-01 的未知写入保护。四项保留，无新增、删除和待决审批。沿用所有者对必要材料传输、原请求核验和下载后清理的授权。选填 recover_on_disconnect 仅用于显式提供完成清单的新任务，旧请求摘要、登录、安装入口、权限和依赖沿用原包。

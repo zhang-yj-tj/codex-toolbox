@@ -21,7 +21,9 @@ description: Debug a user-selected LHomeDesk device via SSH or read-only screen 
 
 ### 当前聊天没有 MCP 工具时
 
-从当前聊天的 Codex PowerShell 直接运行已登记版本的 `python -B -u <插件根>/main.py --local-session <精确设备名或九位编号> --request-id <唯一请求号>`，保持同一标准输入通道。不要覆盖任何宿主环境变量。此入口仅支持 SSH，核验签名宿主、聊天事件和设备目录，使用与 MCP 相同的聊天授权。无需打开窗口或安装桌面组件。
+排查工具缺失时，可在当前聊天用已登记版本的 `python -B <插件根>/main.py --local-check` 检查本机入口。`local_session_check=verified` 表示本机宿主及活动源核验通过。`local_connect_declared` 只表示本机声明，原聊天暴露情况仍须实际核验。诊断不访问设备。宿主或活动源检查失败时停止，禁止覆盖环境变量或借用其他聊天。
+
+在当前聊天的 Codex PowerShell 直接运行已登记版本的 `python -B -u <插件根>/main.py --local-session <精确设备名或九位编号> --request-id <唯一请求号>`，保持同一标准输入通道。此入口仅支持 SSH，重新核验签名宿主、聊天事件和设备目录，使用与 MCP 相同的聊天授权。无需打开窗口或安装桌面组件。
 
 收到 `connection` 且状态为 `connected` 后，使用同一进程的逐行 UTF-8 JSON。例 `{"name":"read_ssh","offset":0,"limit":4096}`、`{"name":"send_ssh","text":"hostname\r","request_id":"unique-01"}`、`{"name":"connection_status"}` 和 `{"name":"disconnect"}`。不传 session、聊天标识、授权值、凭据。终端输出按 next_offset 读取。先确认回执再操作，不重新发起结果未知的写入。结束读回 closed。意外退出时先核对是否已有活动连接，再从同一聊天用新请求号重连。不要接管旧会话或重放回执未知的写入。
 

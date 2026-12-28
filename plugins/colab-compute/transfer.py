@@ -56,6 +56,37 @@ def marker_path(nonce):
     return '/content/codex-done-' + nonce + '.json'
 
 
+# Runs at the end of the same Python cell, in a separate namespace. Never
+# submit a second execution after a lost response or include local paths.
+_PUBLISH_OUTPUTS = """
+import hashlib, json, os, tempfile
+from pathlib import Path
+
+files = []
+for remote in paths:
+    path = Path(remote)
+    if not path.is_file() or path.stat().st_size > limit:
+        break
+    digest = hashlib.sha256()
+    with path.open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(block)
+        files.append(dict(remote=remote, bytes=stream.tell(), sha256=digest.hexdigest()))
+else:
+    with tempfile.NamedTemporaryFile(dir='/content', delete=False) as temp:
+        temp.write(json.dumps(dict(id=nonce, files=files)).encode('utf-8'))
+    os.replace(temp.name, marker)
+"""
+
+
+def append_completion(code, nonce, outputs):
+    if not isinstance(code, str) or not code:
+        raise ValueError('INVALID_CODE')
+    params = {'nonce': nonce, 'paths': [item['remote'] for item in outputs],
+              'marker': marker_path(nonce), 'limit': MAX_DOWNLOAD}
+    return code + f'\n\nexec({_PUBLISH_OUTPUTS!r}, {params!r})\n'
+
+
 def validate_completion(nonce, inputs, outputs):
     if not isinstance(nonce, str) or len(nonce) != 32 or any(c not in '0123456789abcdef' for c in nonce):
         raise ValueError('INVALID_COMPLETION_ID')

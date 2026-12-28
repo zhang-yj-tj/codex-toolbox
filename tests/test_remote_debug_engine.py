@@ -616,6 +616,26 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(len(self.prompts), 1)
 
 
+class LocalCheckTests(unittest.TestCase):
+    def test_local_check_never_opens_engine_or_claims_chat_tools(self):
+        for problem, expected in [(None, 'verified'), (RuntimeError('NO_THREAD_ID'), 'NO_THREAD_ID'),
+                                  (ActivityError('private path'), 'NO_ACTIVITY_SOURCE')]:
+            with self.subTest(expected=expected), patch.object(sys, 'argv', ['main.py', '--local-check']), \
+                    patch('remotedebug.local_session.verify_host', return_value=(THREAD, 123), side_effect=problem), \
+                    patch('remotedebug.local_session.emit') as emit, patch.object(entry, 'Engine') as engine:
+                entry.main()
+                engine.assert_not_called()
+                emit.assert_called_once_with({'plugin': 'lhomedesk-debug', 'version': entry.VERSION,
+                                              'local_connect_declared': True, 'chat_mcp_visibility': 'unverified',
+                                              'local_session_check': expected})
+
+    def test_local_check_rejects_device_and_login_flags(self):
+        for args in (['--local-session', TARGET, '--request-id', 'one'], ['--login'], ['--stdio']):
+            with patch.object(sys, 'argv', ['main.py', '--local-check', *args]), \
+                    self.assertRaisesRegex(entry.DebugError, 'INVALID_ARGUMENTS'):
+                entry.main()
+
+
 class LoginCliTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='debug-login-cli-')

@@ -27,6 +27,9 @@ SPEC = {'variant': 'VARIANT_CPU', 'accelerator': 'NONE', 'shape': 'SHAPE_STANDAR
 
 
 class FakeClient:
+    def creation_rejection(self, runtime):
+        return None
+
     def __init__(self, fail=None):
         self.fail = fail
         self.active = set()
@@ -119,6 +122,74 @@ class LifecycleTests(unittest.TestCase):
         self.assertNotIn('unsaved_outputs', result)
         self.assertEqual(target.read_bytes(), data)
         self.assertEqual(self.journal.get(result['id'])['outputs'], [])
+
+    def test_default_worker_code_publishes_only_after_success_and_recovers_without_replay(self):
+        root = Path(self.temp.name)
+        (root / 'account.dpapi').write_bytes(b'synthetic')
+        remote = '/content/结果.txt'
+        target = root / 'local.txt'
+        nonce = 'd' * 32
+        code = "from pathlib import Path\nPath('/content/结果.txt').write_bytes(b'finished')"
+        outputs = [{'remote': remote, 'local': str(target)}]
+        with patch.object(main, 'HOME', root), patch.object(auth, 'save') as save, patch.object(main, 'spawn'):
+            main.start_job(nonce, SPEC, code, outputs=outputs)
+        payload = save.call_args.args[1]
+        self.assertNotIn(str(target), payload['code'])
+        marker = root / Path(transfer.marker_path(nonce)).name
+        def locally(script):
+            # Map the kernel's /content directory to an isolated local fixture.
+            replace = os.replace
+            temp_file = tempfile.NamedTemporaryFile
+            with patch('pathlib.Path', side_effect=lambda value: root / value.split('/')[-1]), \
+                 patch.object(tempfile, 'NamedTemporaryFile', side_effect=lambda **kw: temp_file(dir=root, delete=False)), \
+                 patch.object(os, 'replace', side_effect=lambda src, dst: replace(src, root / Path(dst).name)):
+                exec(script, {})
+
+        with self.assertRaises(RuntimeError):
+            locally(transfer.append_completion(code + '\nraise RuntimeError()', nonce, outputs))
+        self.assertFalse(marker.exists())
+        locally(transfer.append_completion('pass', nonce, outputs + [{'remote': '/content/missing'}]))
+        self.assertFalse(marker.exists())
+
+        class Service(FakeClient):
+            def call(self, name, args, timeout=30):
+                if name == 'execute_code':
+                    self.calls.append(name)
+                    locally(args['code'])
+                    raise colab.RemoteError('HTTP_502')
+                return super().call(name, args, timeout)
+
+        class Body(io.BytesIO):
+            status = 200
+
+        def read(req, timeout):
+            self.assertEqual(req.get_method(), 'GET')
+            if req.full_url.endswith(marker.name):
+                return Body(marker.read_bytes())
+            self.assertTrue(req.full_url.endswith(transfer.remote_name(remote)))
+            return Body((root / '结果.txt').read_bytes())
+
+        client = Service()
+        with patch.object(transfer, 'connection', return_value=('https://example.invalid', 'dummy')), \
+             patch.object(transfer.request, 'build_opener') as opener:
+            opener.return_value.open.side_effect = read
+            result = colab.execute_once(client, self.journal, **payload)
+        self.assertEqual(client.calls.count('execute_code'), 1)
+        self.assertEqual((result['state'], result['output_recovery'], result['cleanup']), ('outcome_unknown', 'verified', 'closed'))
+        self.assertEqual(target.read_bytes(), b'finished')
+
+    def test_read_only_recovery_survives_a_transient_lookup_and_isolates_bad_outputs(self):
+        outputs = [{'remote': '/content/' + name, 'local': str(Path(self.temp.name) / name)}
+                   for name in ('a', 'b')]
+        job = self.journal.create(outputs)
+        result = {}
+        with patch.object(transfer, 'read_manifest', side_effect=[colab.RemoteError('HTTP_502'), [{}, {}]]), \
+             patch.object(transfer, 'download', side_effect=[ValueError('bad'), {'bytes': 5}]), \
+             patch.object(colab.time, 'sleep') as sleep:
+            colab.recover_disconnected(FakeClient(), self.journal, job, 'a' * 32, outputs, result)
+        sleep.assert_called_once()
+        self.assertEqual(result, {'output_recovery': 'unverified', 'files': [{'bytes': 5}]})
+        self.assertEqual(self.journal.get(job['id'])['outputs'], outputs[:1])
 
     def test_invalid_or_incomplete_marker_never_selects_another_path(self):
         item = {'remote': '/content/result.bin', 'bytes': 3, 'sha256': 'a'*64}
@@ -258,7 +329,8 @@ class LifecycleTests(unittest.TestCase):
 
         with patch.object(auth, 'load', return_value={'project': 'example'}):
             client = colab.Client('unused')
-        with patch.object(client, 'open'), patch.object(client, 'rpc', side_effect=rpc):
+        with patch.object(client, 'open'), patch.object(client, 'rpc', side_effect=rpc), \
+             patch.object(client, 'creation_rejection', return_value=None):
             result = colab.execute_once(client, self.journal, SPEC, 'print(1)', outputs=outputs)
         return result, requests, service
 
@@ -345,7 +417,8 @@ class LifecycleTests(unittest.TestCase):
             self.assertEqual(len(creates), 2)
             self.assertEqual(creates[0], creates[1])
             self.assertEqual((result['state'], result['cleanup']), ('outcome_unknown', 'creation_unresolved'))
-            self.assertEqual(service.calls, ['list_runtime_specs', 'list_runtimes'])
+            self.assertEqual(service.calls, ['list_runtime_specs', 'list_runtimes', 'get_runtime'])
+            self.assertIn(result['creation_wait_error'], ('DEADLINE_EXCEEDED', 'TRANSPORT_ERROR', 'RESOURCE_EXHAUSTED'))
             self.assertEqual(self.journal.get(result['id'])['state'], 'creating')
 
     def test_ambiguous_create_is_never_replayed_or_inferred_from_empty_list(self):
@@ -355,8 +428,70 @@ class LifecycleTests(unittest.TestCase):
             result, creates, service = self.run_with_tool_responses([reply])
             self.assertEqual((result['state'], result['cleanup']), ('outcome_unknown', 'creation_unresolved'))
             self.assertEqual(len(creates), 1)
-            self.assertEqual(service.calls, ['list_runtime_specs', 'list_runtimes'])
+            self.assertEqual(service.calls, ['list_runtime_specs', 'list_runtimes', 'get_runtime'])
+            self.assertIn(result['creation_error'], ('TRANSPORT_ERROR', 'REMOTE_TOOL_ERROR'))
+            self.assertNotIn('network', json.dumps(result))
             self.assertEqual(self.journal.get(result['id'])['state'], 'creating')
+
+    def test_old_create_direct_lookup_is_evidence_only_for_the_owned_name(self):
+        job = self.journal.create()
+        client = FakeClient()
+        for reply in (colab.RemoteError('NOT_FOUND'), {'name': 'runtimes/other'}, {'name': job['runtime']}):
+            with patch.object(client, 'call', side_effect=[{'runtimes': []}, reply, {}, {'runtimes': []}]) as call:
+                result = colab.close_owned(client, self.journal, job['id'])
+                self.assertEqual(call.call_args_list[1].args, ('get_runtime', {'name': job['runtime']}))
+                if isinstance(reply, Exception):
+                    self.assertEqual(result['runtime_observation'], 'not_found_now')
+                if isinstance(reply, dict) and reply['name'] == job['runtime']:
+                    self.assertEqual(result['state'], 'closed')
+                    self.assertEqual(call.call_args_list[2].args, ('delete_runtime', {'name': job['runtime'], 'allowMissing': True}))
+                else:
+                    self.assertEqual(result['state'], 'creation_unresolved')
+                    self.assertEqual(call.call_count, 2)
+                    self.assertEqual(self.journal.get(job['id'])['state'], 'creating')
+
+    def test_historical_operation_refines_only_the_matching_receipt_and_keeps_original(self):
+        job = self.journal.create([{'remote': '/content/a', 'local': 'sample'}])
+        client = FakeClient('get_runtime')
+        proof = {'operation': 'operations/example', 'creation_error': 'FAILED_PRECONDITION'}
+        with patch.object(client, 'creation_rejection', return_value=proof) as lookup:
+            result = colab.close_owned(client, self.journal, job['id'])
+            lookup.assert_called_once_with(job['runtime'])
+            self.assertEqual(colab.close_owned(client, self.journal, job['id']), result)
+        self.assertEqual(result, {'id': job['id'], 'state': 'not_created', **proof})
+        self.assertEqual(client.calls, ['list_runtimes', 'get_runtime'])
+        self.assertEqual(self.journal.get(job['id'])['outputs'], [])
+        self.assertFalse(self.journal.pending())
+        home = Path(self.temp.name)
+        (home / 'requests').mkdir()
+        request_id = 'f' * 32
+        receipt = home / 'requests' / (request_id + '.result')
+        receipt.write_bytes(b'original')
+        original = {'state': 'outcome_unknown', 'id': job['id'], 'cleanup': 'creation_unresolved'}
+        with patch.object(main, 'HOME', home), patch.object(auth, 'load', return_value=original):
+            current = main.job_status(request_id)
+            self.assertEqual((current['state'], current['cleanup']), ('creation_failed', 'not_created'))
+            self.assertEqual(current['creation_error'], proof['creation_error'])
+            self.assertEqual(receipt.read_bytes(), b'original')
+            self.assertEqual(original['state'], 'outcome_unknown')
+            original['id'] = '0' * 32
+            self.assertEqual(main.job_status(request_id)['state'], 'outcome_unknown')
+
+    def test_evidence_unavailable_leaves_creation_pending_with_no_write(self):
+        job = self.journal.create()
+        client = FakeClient('get_runtime')
+        with patch.object(client, 'creation_rejection', side_effect=colab.RemoteError('HTTP_503')):
+            result = colab.close_owned(client, self.journal, job['id'])
+        self.assertEqual(result['operation_lookup_error'], 'HTTP_503')
+        self.assertEqual(self.journal.get(job['id'])['state'], 'creating')
+        self.assertEqual(client.calls, ['list_runtimes', 'get_runtime'])
+
+    def test_invalid_list_is_not_cleanup_evidence(self):
+        for reply in ({'error': 'unknown'}, {'runtimes': [{}]}, {'runtimes': None}):
+            job = self.journal.create()
+            self.journal.update(job['id'], 'running')
+            with patch.object(FakeClient, 'call', side_effect=[{}, reply]):
+                self.assertEqual(colab.close_owned(FakeClient(), self.journal, job['id'])['state'], 'cleanup_pending')
 
     def test_failed_delete_is_pending(self):
         client = FakeClient('delete_runtime')
@@ -588,7 +723,12 @@ class EntryTests(unittest.TestCase):
             launch.assert_called_once()
 
     def test_stdio_utf8_tool_discovery(self):
-        command = [sys.executable, '-B', str(Path(main.__file__))]
+        root = Path(main.__file__).parent
+        config = json.loads((root / 'mcp.json').read_text('utf-8'))
+        self.assertEqual(config['$schema'], 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json')
+        server = config['mcpServers']['colab-compute']
+        self.assertEqual((server['type'], server['command']), ('stdio', 'python'))
+        command = [sys.executable, *(arg.replace('${PLUGIN_ROOT}', str(root)) for arg in server['args'])]
         data = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list', 'params': {}}, ensure_ascii=False).encode('utf-8') + b'\n'
         with tempfile.TemporaryDirectory() as home:
             env = dict(os.environ, PYTHONIOENCODING='cp1252', COLAB_COMPUTE_HOME=home)
@@ -615,10 +755,16 @@ class EntryTests(unittest.TestCase):
                 main.start_job(request_id, SPEC, code, outputs=outputs)
             other = 'c' * 32
             main.start_job(other, SPEC, code, outputs=outputs)
-            self.assertNotIn('completion_id', save.call_args.args[1])
+            self.assertEqual(save.call_args.args[1]['completion_id'], other)
+            self.assertTrue(save.call_args.args[1]['code'].startswith(code + '\n'))
             main.start_job(other, SPEC, code, outputs=outputs, recover_on_disconnect=False)
-            self.assertEqual(spawn.call_count, 2)
-            self.assertEqual(save.call_count, 2)
+            plain = 'd' * 32
+            main.start_job(plain, SPEC, code, outputs=outputs, recover_on_disconnect=False)
+            self.assertNotIn('completion_id', save.call_args.args[1])
+            self.assertEqual(save.call_args.args[1]['code'], code)
+            main.start_job(plain, SPEC, code, outputs=outputs)
+            self.assertEqual(spawn.call_count, 3)
+            self.assertEqual(save.call_count, 3)
 
     def test_duplicate_request_is_not_replayed(self):
         with tempfile.TemporaryDirectory() as home, patch.object(main, 'HOME', Path(home)), patch.object(auth, 'save'), patch.object(main, 'spawn') as spawn:
@@ -680,6 +826,46 @@ class EntryTests(unittest.TestCase):
 
 
 class TransportTests(unittest.TestCase):
+    def lookup_operations(self, pages):
+        class Body(io.BytesIO):
+            status = 200
+
+        def read(req, timeout):
+            self.assertEqual(req.get_method(), 'GET')
+            self.assertEqual(req.full_url.partition('?')[0], colab.OPERATIONS)
+            self.assertEqual(req.get_header('Authorization'), 'Bearer dummy')
+            self.assertEqual(req.get_header('X-goog-user-project'), 'sample')
+            return Body(json.dumps(pages.pop(0)).encode())
+
+        with patch.object(auth, 'load', return_value={'project': 'sample'}), \
+             patch.object(auth, 'access_token', return_value='dummy'), \
+             patch.object(colab.request, 'build_opener') as opener:
+            opener.return_value.open.side_effect = read
+            proof = colab.Client('unused').creation_rejection('runtimes/codex-' + 'b' * 32)
+            return proof, opener.return_value.open.call_args_list
+
+    def test_creation_operations_require_complete_pages_and_one_exact_final_rejection(self):
+        runtime = 'runtimes/codex-' + 'b' * 32
+        meta = {'@type': colab.CREATE_METADATA, 'runtime': runtime}
+        item = {'name': 'operations/example', 'metadata': meta, 'done': True,
+                'error': {'code': 9, 'message': 'private'}}
+        for code, status in ((9, 'FAILED_PRECONDITION'), (8, 'RESOURCE_EXHAUSTED')):
+            proof, calls = self.lookup_operations([
+                {'operations': [dict(item, metadata=dict(meta, runtime=runtime + '-other'))], 'nextPageToken': 'a+b='},
+                {'operations': [dict(item, error={'code': code, 'message': 'private'})]}])
+            self.assertEqual(proof, {'operation': item['name'], 'creation_error': status})
+            self.assertIn('pageToken=a%2Bb%3D', calls[1].args[0].full_url)
+        for other in [dict(item, done=False), dict(item, done=1), dict(item, response={}),
+                      dict(item, metadata={'@type': 'Other', 'runtime': runtime}),
+                      dict(item, metadata=dict(meta, runtime=runtime + 'a')),
+                      dict(item, error={'code': '9'}), dict(item, error={'code': 6}),
+                      dict(item, error={'code': 9.0}), dict(item, name='invalid')]:
+            self.assertIsNone(self.lookup_operations([{'operations': [other]}])[0])
+        for later in [{'operations': [item]}, {'operations': [dict(item, response={})]},
+                      {'operations': [dict(item, done=False)]}, {'nextPageToken': 'again'}, {'operations': None}]:
+            proof, _ = self.lookup_operations([{'operations': [item], 'nextPageToken': 'again'}, later])
+            self.assertIsNone(proof)
+
     def test_mcp_initialize_notification_and_sse_result(self):
         requests = []
         class Response:
