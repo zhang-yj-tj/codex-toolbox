@@ -2659,11 +2659,14 @@ function frozenReviewNavigation(source) {
 // against the same teacher account, source row, assignment and native link.
 // Observe native roster bootstrap without replaying transport or copying a
 // session. Keep no free-form path, body, query name, script or identifier.
-function rosterRequests(href,traffic) {
+function rosterRequests(href,traffic,mainFrameId) {
   const doc=new URL(href),scope=doc.searchParams,groups=[];
   const result={groups,omitted:0,gate:'UNOBSERVED',attempts:0,read_get:0,closed:0};
   const scripts=new Map();
-  let budget=4000000,approved=null,intercepted=null;
+  let budget=4000000,approved=null,intercepted=null,consumed=false;
+  result.route_seen=0;
+  result.route_first=0;
+  result.route_aborted=0;
   function declare(url,body) {
     if (scripts.size>=40 || !body?.body || body.body.length>2000000) return;
     const js=body.base64Encoded?Buffer.from(body.body,'base64').toString('utf8'):body.body;
@@ -2764,7 +2767,7 @@ function rosterRequests(href,traffic) {
     approved=req.url;
   }
   function observe(event) {
-    if (event.documentURL!==href || !['Fetch','XHR','Preflight','Document'].includes(event.type) ||
+    if (consumed || !mainFrameId || event.frameId!==mainFrameId || event.documentURL!==href || !['Fetch','XHR','Preflight','Document'].includes(event.type) ||
         !URL.canParse(event.request.url)) return;
     const req=event.request,url=new URL(req.url),params=url.searchParams;
     const same=url.origin===doc.origin;
@@ -2792,15 +2795,37 @@ function rosterRequests(href,traffic) {
     else if (groups.length<12) groups.push({shape,count:1});
     else result.omitted=Math.min(200,result.omitted+1);
   }
+  // CDP and Playwright use separate sessions. A route can arrive first.
+  // Keep only one eligible top-frame XHR until both observers have finished.
+  // The caller still aborts it. Never match by path, query subset or order.
   function interceptedRequest(r) {
-    if (r.method()==='GET' && !r.postData() && !r.isNavigationRequest() && r.resourceType()==='xhr' &&
-        !r.redirectedFrom() && r.url()===approved) intercepted=r.url();
+    if (consumed || r.method()!=='GET' || r.postData()!==null || r.isNavigationRequest() ||
+        r.resourceType()!=='xhr' || r.redirectedFrom() || !URL.canParse(r.url())) return;
+    const raw=r.url(),url=new URL(raw);
+    if (url.origin!==doc.origin || url.protocol!=='https:' || url.username || url.password || url.hash ||
+        !url.pathname.startsWith('/mooc2-ans/work/') || !url.searchParams.has('pages') || !url.searchParams.has('size')) return;
+    result.route_seen=Math.min(9,result.route_seen+1);
+    if (result.route_seen!==1) {intercepted=null;return;}
+    result.route_first=Number(!result.attempts);
+    intercepted=raw;
+    return ()=>{
+      if (!consumed && result.route_seen===1) result.route_aborted=1;
+    };
   }
   function take() {
-    const target=intercepted===approved ? approved : null;
-    if (approved && !target) result.gate='ROUTE_MISSING';
+    if (consumed) return null;
+    consumed=true;
+    let target=null;
+    if (approved) {
+      if (!result.route_seen) result.gate='ROUTE_MISSING';
+      else if (result.route_seen!==1) result.gate='ROUTE_AMBIGUOUS';
+      else if (approved!==intercepted) result.gate='ROUTE_MISMATCH';
+      else if (!result.route_aborted) result.gate='ROUTE_UNCONFIRMED';
+      else target=approved;
+    }
     approved=null;
     intercepted=null;
+    scripts.clear();
     return target;
   }
   return {result,observe,declare,interceptedRequest,take};
@@ -3196,7 +3221,7 @@ async function readNativeReview(page,list,args,mode,landing=null) {
   const classOnly=optionOnly || args.view==='review_class_readonly';
   const dynamic=classOnly || roster || args.view==='review_dynamic_readonly';
   const origin=list.source.origin,traffic=reviewTraffic(row.href);
-  const bootstrap=roster && landing ? rosterRequests(row.href,traffic) : null;
+  let bootstrap=null;
   const shellScope=new URL(page.url()).searchParams;
   const compactSelected=selectedSource && compactClassList(list.source.searchParams);
   if (dynamic) {
@@ -3241,6 +3266,10 @@ async function readNativeReview(page,list,args,mode,landing=null) {
     // Ignore service workers and cache. Only the exact native top-level GET
     // can leave this tab. Never replay the link or follow a redirect.
     const cdp=await context.newCDPSession(tab);
+    if (roster && landing) {
+      const {frameTree}=await cdp.send('Page.getFrameTree');
+      bootstrap=rosterRequests(row.href,traffic,frameTree.frame.id);
+    }
     // A declared URL alone cannot authorize a script-created element, a
     // preload or a URL hidden in a comment. Only the native HTML parser
     // may initiate one matching script/stylesheet request per declaration.
@@ -3286,10 +3315,11 @@ async function readNativeReview(page,list,args,mode,landing=null) {
         traffic.used.add(r.url());
         return route.fallback();
       }
-      if (bootstrap && !frozen && received && r.frame()===tab.mainFrame()) bootstrap.interceptedRequest(r);
+      const confirmAbort=bootstrap && !frozen && received && r.frame()===tab.mainFrame() ?
+        bootstrap.interceptedRequest(r) : null;
       if (dynamic) traffic.blocked(r);
       if (r.isNavigationRequest() && r.frame()===tab.mainFrame()) block('NAVIGATION');
-      return route.abort();
+      return route.abort().then(()=>confirmAbort?.());
     });
     cdp.on('Fetch.requestPaused',async event=>{
       try {
@@ -4546,5 +4576,5 @@ function failure(error) {
   if (transientFrame(error)) return {ok:false,code:'PAGE_NOT_READY',error:'A frame navigated while being read; no automatic write retry'};
   return {ok:false,code:'UNSUPPORTED_PAGE',error:'The browser operation failed on the current page; inspect the template and role browser'};
 }
-module.exports = {reviewAssetResponse,reviewReplay,allowed,readURL,inspect,browse,setFields,verify,execute,failure,readViewReady,selectPage,navigationPage,accountDetails,inactivePage};
+module.exports = {rosterRequests,reviewAssetResponse,reviewReplay,allowed,readURL,inspect,browse,setFields,verify,execute,failure,readViewReady,selectPage,navigationPage,accountDetails,inactivePage};
 if (require.main === module) main().catch(error => { process.stdout.write(JSON.stringify(failure(error)));process.exit(1); });

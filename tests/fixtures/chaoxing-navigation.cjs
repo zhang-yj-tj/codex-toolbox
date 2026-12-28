@@ -1138,6 +1138,48 @@ async function checkResponseReplay(context) {
     const beforeDynamic=context.pages().length;
     const requestsOut=[],scriptURL=host+'/mooc2-ans/work/js/work-table.js';
     const actual=host+'/mooc2-ans/work/mark-list?courseid=121&clazzid=76543219&workid=3000333&submit=1&status=0&onlyMine=0&cpi=322&evaluation=0&sort=&order=&flag=1&search=&filter=0&topicid=77&pages=1&size=20';
+    // CDP and Playwright can deliver either order. Both must describe a
+    // single top-level declared XHR, aborted before resolution, byte for byte.
+    const probeRoster=()=>{
+      const gate=bridge.rosterRequests(directURL,{loaded:new Set([scriptURL])},'main');
+      gate.declare(scriptURL,{body:'xhr.open("GET","'+actual+'")'});
+      const observe=(url=actual,changes={})=>gate.observe({documentURL:directURL,type:'XHR',frameId:'main',
+        request:{url,method:'GET'},initiator:{type:'script',stack:{callFrames:[{url:scriptURL}]}},...changes});
+      const capture=(url=actual,props={})=>gate.interceptedRequest({url:()=>url,method:()=>'GET',postData:()=>null,
+        isNavigationRequest:()=>false,resourceType:()=>'xhr',redirectedFrom:()=>null,...props});
+      return {gate,observe,capture};
+    };
+    for (const routeFirst of [true,false]) {
+      const {gate,observe,capture}=probeRoster();
+      if (!routeFirst) observe();
+      const done=capture();
+      if (routeFirst) observe();
+      done();
+      assert.equal(gate.result.route_first,Number(routeFirst));
+      assert.equal(gate.take(),actual);
+      assert.equal(gate.take(),null);
+      assert.doesNotMatch(JSON.stringify(gate.result),/https:|onlyMine|76543219|3000333/);
+    }
+    for (const [arrange,reason] of [
+      [x=>{x.capture()?.();x.capture()?.();x.observe();},'ROUTE_AMBIGUOUS'],
+      [x=>{x.observe();x.capture()?.();x.observe();},'AMBIGUOUS'],
+      [x=>{x.capture(actual.replace('workid=3000333','workid=3000334'))?.();x.observe();},'ROUTE_MISMATCH'],
+      [x=>{x.observe();x.capture(actual.replace('sort=&order=','order=&sort='))?.();},'ROUTE_MISMATCH'],
+      [x=>{x.capture();x.observe();},'ROUTE_UNCONFIRMED'],
+      [x=>{x.capture(actual,{method:()=>'POST'})?.();x.observe();},'ROUTE_MISSING'],
+      [x=>{x.observe();x.capture(actual,{postData:()=>'bad'})?.();},'ROUTE_MISSING'],
+      [x=>{x.observe();x.capture(actual,{redirectedFrom:()=>({})})?.();},'ROUTE_MISSING'],
+      [x=>{x.observe();x.capture(actual,{resourceType:()=>'fetch'})?.();},'ROUTE_MISSING'],
+      [x=>{x.capture()?.();x.observe(actual,{frameId:'nested'});},'UNOBSERVED'],
+      [x=>{x.observe(actual,{documentURL:host+'/other'});x.capture()?.();},'UNOBSERVED'],
+      [x=>{x.capture()?.();x.observe(actual,{initiator:{stack:{callFrames:[]}}});},'DECLARATION']
+    ]) {
+      const check=probeRoster();
+      arrange(check);
+      assert.equal(check.gate.take(),null);
+      assert.equal(check.gate.result.gate,reason);
+      assert.doesNotMatch(JSON.stringify(check.gate.result),/https:|onlyMine|76543219|3000333/);
+    }
     let listEvent=actual,listResponse,method='GET',repeatRequest=false,redirectList=false,wrongClass=false;
     await context.route(scriptURL,r=>r.fulfill({contentType:'application/javascript',body:
       'function observeOther(){const extra=new XMLHttpRequest();extra.open("GET","/mooc2-ans/work/getCount?courseid=121&clazzid=76543219&workId=3000333&cpi=322");extra.send()}observeOther();'+
@@ -1162,6 +1204,9 @@ async function checkResponseReplay(context) {
     assert.deepEqual(loaded.roster.visible_pending.map(row=>row.display_name),['sample']);
     assert.deepEqual(requestsOut,['GET']);
     assert.equal(loaded.dynamic_evidence.bootstrap.closed,1);
+    assert.equal(loaded.dynamic_evidence.bootstrap.route_seen,1);
+    assert.equal(loaded.dynamic_evidence.bootstrap.route_aborted,1);
+    assert.ok([0,1].includes(loaded.dynamic_evidence.bootstrap.route_first));
     assert.equal(loaded.dynamic_evidence.bootstrap.list_handler,'mark-list');
     assert.equal(loaded.dynamic_evidence.bootstrap.work_field,'LOWER');
     assert.equal(loaded.dynamic_evidence.bootstrap.first_page,1);
