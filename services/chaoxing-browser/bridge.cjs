@@ -1177,6 +1177,114 @@ function reviewReplay(requestId,headers,body,policy) {
     body:body.base64Encoded ? body.body : Buffer.from(body.body,'utf8').toString('base64')};
 }
 
+// Inspect only this already-sandboxed top document. No nested document,
+// event body, student cell, source string or identifier is returned.
+async function reviewShell(cdp,executionContextId,className,initial) {
+  const objectGroup='native-review-shell';
+  const evidence={available:0};
+  try {
+    const {result,exceptionDetails}=await cdp.send('Runtime.callFunctionOn',{
+      executionContextId,objectGroup,arguments:[{value:className}],timeout:1200,
+      functionDeclaration:String(function(label) {
+        const parent=new URL(location.href);
+        const visible=el=>el.getClientRects().length>0 && getComputedStyle(el).visibility==='visible' &&
+          !el.closest('[hidden],[aria-hidden="true"]');
+        const frames={total:0,visible:0,inert:0,inline:0,other:0,external:0,same_origin:0,known_work:0,
+          work_equal:0,course_equal:0,account_equal:0,class_positive:0,bound_visible:0};
+        for (const el of [...document.querySelectorAll('iframe,frame')].slice(0,48)) {
+          frames.total++;
+          const shown=visible(el);
+          if (shown) frames.visible++;
+          const raw=el.getAttribute('src')?.trim()||'';
+          if (el.hasAttribute('srcdoc')) { frames.inline++; continue; }
+          if (!raw || /^(?:#|about:blank)/i.test(raw)) { frames.inert++; continue; }
+          if (!URL.canParse(raw,document.baseURI)) { frames.other++; continue; }
+          const url=new URL(raw,document.baseURI);
+          if (!/^https?:$/.test(url.protocol) || url.username || url.password) { frames.other++; continue; }
+          if (url.origin!==parent.origin || url.protocol!=='https:') { frames.external++; continue; }
+          frames.same_origin++;
+          if (!url.pathname.startsWith('/mooc2-ans/work/')) continue;
+          frames.known_work++;
+          const single=names=>{
+            const values=names.flatMap(name=>url.searchParams.getAll(name));
+            return values.length===1 && /^[1-9]\d{0,19}$/.test(values[0]) ? values[0] : null;
+          };
+          const equal=(names,key)=>parent.searchParams.getAll(key).length===1 && single(names)===parent.searchParams.get(key) &&
+            parent.searchParams.has(key);
+          const work=equal(['id','workId','workid'],'id'),course=equal(['courseid','courseId'],'courseid');
+          const account=equal(['cpi'],'cpi'),positive=!!single(['clazzid','clazzId','classId']);
+          if (work) frames.work_equal++;
+          if (course) frames.course_equal++;
+          if (account) frames.account_equal++;
+          if (positive) frames.class_positive++;
+          if (shown && work && course && account && positive) frames.bound_visible++;
+        }
+        const tables=[...document.querySelectorAll('table,[role="table"],[role="grid"]')].slice(0,24);
+        const visibleTables=tables.filter(visible);
+        const shape={tables:tables.length,visible_tables:visibleTables.length,
+          header:Number(visibleTables.some(t=>t.querySelector('thead,th,[role="columnheader"]'))),
+          body:Number(visibleTables.some(t=>t.querySelector('tbody,[role="rowgroup"]'))),
+          has_cells:Number(visibleTables.some(t=>t.querySelector('tbody td,[role="gridcell"],[role="cell"]'))),
+          busy:0,empty:0,host:0,host_empty:0,host_visible:0,ready:Number(document.readyState==='complete')};
+        for (const node of [...document.querySelectorAll('section,main,div,ul,ol,tbody,[role="status"],[aria-busy]')].slice(0,2000)) {
+          const hint=(node.id+' '+node.className).slice(0,220);
+          if (visible(node)) {
+            if (node.getAttribute('aria-busy')==='true' || /loading|spinner|skeleton/i.test(hint)) shape.busy=1;
+            if (/empty|nodata|no-data|no_result/i.test(hint)) shape.empty=1;
+          }
+          if (/(student|stu|review|mark|work|answer|submit)[-_]?(list|container|table|data|body|panel|box)/i.test(hint)) {
+            shape.host=1;
+            if (!node.childElementCount) shape.host_empty=1;
+            if (visible(node)) shape.host_visible=1;
+          }
+        }
+        const links=[...document.querySelectorAll('a[href]')].slice(0,600).filter(a=>visible(a) &&
+          !a.closest('table,form,textarea,[role="grid"],[contenteditable]') &&
+          a.innerText.trim()===label && /^(?:#|javascript:|$)/i.test(a.getAttribute('href').trim()));
+        const anchor=links.length===1 ? links[0] : null;
+        return {frames,shape,anchor};
+      })
+    });
+    if (exceptionDetails || !result.objectId) return evidence;
+    const read=(objectId,body,returnByValue=false)=>cdp.send('Runtime.callFunctionOn',{
+      objectId,functionDeclaration:body,returnByValue,objectGroup,timeout:700
+    });
+    const snapshot=await read(result.objectId,'function(){return {frames:this.frames,shape:this.shape}}',true);
+    if (snapshot.exceptionDetails || !snapshot.result.value) return evidence;
+    const {frames,shape}=snapshot.result.value;
+    shape.frames_changed=Number(frames.total!==initial.frames);
+    shape.tables_changed=Number(shape.tables!==initial.tables);
+    const events={checked:0,direct:0,ancestors:0,document:0,window:0,keyboard:0,change:0,ready:0};
+    let node=(await read(result.objectId,'function(){return this.anchor}')).result;
+    if (node.objectId) {
+      for (let depth=0;depth<16 && node.objectId;depth++) {
+        const scope=node.subtype==='node' ? depth===0 ? 'direct' : 'ancestors' : 'window';
+        // DOMDebugger reports registrations in the object's own world.
+        // Resolve the identical DOM node in the default world, without
+        // evaluating any application code or calling any event handler.
+        const target=scope==='window' ? (await cdp.send('Runtime.evaluate',{
+          expression:'this',objectGroup,timeout:500
+        })).result : (await cdp.send('DOM.resolveNode',{
+          backendNodeId:(await cdp.send('DOM.describeNode',{objectId:node.objectId,depth:0})).node.backendNodeId,
+          objectGroup
+        })).object;
+        const {listeners}=await cdp.send('DOMDebugger.getEventListeners',{objectId:target.objectId,depth:1,pierce:false});
+        const documentNode=(await read(node.objectId,'function(){return this===document}',true)).result.value;
+        for (const {type} of listeners.slice(0,128)) {
+          if (/^(?:click|pointerup|mouseup|touchend)$/.test(type)) events[documentNode?'document':scope]++;
+          if (/^(?:keydown|keyup)$/.test(type)) events.keyboard++;
+          if (type==='change') events.change++;
+          if (type==='DOMContentLoaded' || type==='load') events.ready++;
+        }
+        if (scope==='window') break;
+        node=(await read(node.objectId,'function(){return this===document ? window : this.parentNode}')).result;
+      }
+      events.checked=1;
+    }
+    return {available:1,frames,shape,events};
+  } catch { return evidence; }
+  finally { await cdp.send('Runtime.releaseObjectGroup',{objectGroup}).catch(()=>{}); }
+}
 async function readNativeReview(page,list,args,mode) {
   const matches=list.candidates.filter(row=>row.assignment_id===args.assignment_id && row.title===args.assignment_title &&
     row.classes.length===1 && row.classes[0]===args.class_name);
@@ -1205,7 +1313,7 @@ async function readNativeReview(page,list,args,mode) {
   };
   await bound();
   const tab=await context.newPage();
-  let sent=false,denied=false,received=false;
+  let sent=false,denied=false,received=false,shellEvidence;
   let stage='SETUP',blockedStage=null,failed=null;
   const probe={get_allowed:0,document:0,http_class:0,html:0,closed:0,cookie_header:0,policy_seen:0};
   const sandboxPolicy="sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' "+origin+
@@ -1338,6 +1446,8 @@ async function readNativeReview(page,list,args,mode) {
       }
       probe.policy_seen=1;
       stage='ORIGIN_CHECK';
+      const initial={frames:await tab.locator('iframe,frame').count(),
+        tables:await tab.locator('table,[role="table"],[role="grid"]').count()};
       await tab.waitForTimeout(1400);
       const checkDestination=()=>{
         if (denied || tab.url()!==row.href) {
@@ -1361,6 +1471,8 @@ async function readNativeReview(page,list,args,mode) {
         stage='ORIGIN';
         throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Isolated script origin changed');
       }
+      shellEvidence=await reviewShell(cdp,executionContextId,args.class_name,initial);
+      checkDestination();
     }
     // Only compare the three observed scopes locally. Neither a matching
     // outer filter nor a matching label may substitute for a bound target ID.
@@ -1556,7 +1668,7 @@ async function readNativeReview(page,list,args,mode) {
     // matching zero option. A row without an ID can only return match flags.
     if (row.key[1]==='0') {
       return {review_read_only:true,tab_closed:true,verified:false,session_confirmed:true,
-        ...(dynamic ? {dynamic_evidence:{...traffic.summary,cookie_header:probe.cookie_header,policy_seen:probe.policy_seen}} : {}),
+        ...(dynamic ? {dynamic_evidence:{...traffic.summary,shell:shellEvidence,cookie_header:probe.cookie_header,policy_seen:probe.policy_seen}} : {}),
         identity_evidence:{...proof,class_id_bound:false,class_scope:false},
         class_structure:{source:sourceEvidence,destination:facts.structure,native_link:facts.link,static_scope:facts.scope},
         table_summary:{visible_rows:null,pending_status_rows:null,scope_verified:false}};

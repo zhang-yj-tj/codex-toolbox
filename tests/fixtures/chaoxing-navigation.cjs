@@ -1190,7 +1190,13 @@ async function checkResponseReplay(context) {
     });
     const startProbe=probes.length;
     answer={contentType:'text/html; charset=utf-8',body:'<h1>等待</h1><p>批阅</p>'+
-      '<p>Python 1班</p><link rel="stylesheet" href="'+ownedStyle+'">'+
+      '<div><a href="#">Python 1班</a></div><link rel="stylesheet" href="'+ownedStyle+'">'+
+      '<iframe src="/mooc2-ans/work/list?workId=3000333&amp;secret=privateValue"></iframe>'+
+      '<iframe hidden src="https://example.invalid/secret"></iframe><iframe></iframe>'+
+      '<div id="studentList" aria-busy="true"></div><table hidden></table>'+
+      '<script>const anchor=document.querySelector("a");'+
+      'for(const item of [anchor,anchor.parentElement,document,window])item.addEventListener("click",()=>fetch("/mooc2-ans/work/save",{method:"POST"}));'+
+      'setTimeout(()=>{document.querySelector("table").remove();},500);</script>'+
       '<script src="'+ownedResource+'"></script><script src="'+redirectAsset+'"></script>'+
       '<script src="'+nestedScript+'"></script><link rel="stylesheet" href="'+nestedStyle+'">'+
       deniedAssets.map(url=>'<script src="/mooc2-ans/'+url+'"></script>').join('')+
@@ -1218,6 +1224,17 @@ async function checkResponseReplay(context) {
     assert.equal(isolatedProbe.table_summary.visible_rows,null);
     const facts=isolatedProbe.dynamic_evidence;
     assert.equal(facts.sandbox_opaque,1);
+    assert.equal(facts.shell.available,1);
+    assert.equal(facts.shell.frames.total,3);
+    assert.equal(facts.shell.frames.external,1);
+    assert.equal(facts.shell.frames.inert,1);
+    assert.equal(facts.shell.frames.same_origin,1);
+    assert.equal(facts.shell.shape.host_empty,1);
+    assert.equal(facts.shell.shape.tables_changed,1);
+    for (const scope of ['direct','ancestors','document','window']) {
+      assert.ok(facts.shell.events[scope]>=1,scope);
+    }
+    assert.doesNotMatch(JSON.stringify(facts.shell),/secret|privateValue|3000333|studentList|https?:|fetch|Python/);
     assert.equal(facts.policy_seen,1);
     assert.deepEqual(accepted.sort(),[...vendors,wrongMime].sort());
     assert.equal(facts.declared_script,7);
