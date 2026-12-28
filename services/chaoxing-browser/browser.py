@@ -28,7 +28,8 @@ def review_probe_summary(probe, *, option=False):
     """Only fixed failure phases and aggregate counts cross the service boundary."""
     phases = ("SETUP","SOURCE","GET_GATE","RESPONSE","BODY_READ","CONTINUE","RESPONSE_GATE",
               "HTTP_STATUS","REDIRECT","HTML_POLICY","DOCUMENT","SESSION","CSP_HEADER","ORIGIN_CHECK","URL_CHANGED","ORIGIN","NAVIGATION",
-              "POPUP","EVALUATE","AUTH","MARKERS","SESSION_RECHECK","CLOSE")
+              "POPUP","EVALUATE","AUTH","MARKERS","SESSION_RECHECK","CLOSE","ROSTER_FREEZE","ROSTER_EVALUATE","ROSTER_BODY",
+              "ROSTER_SOURCE","ROSTER_SESSION","ROSTER_ORIGIN","ROSTER_BASE","ROSTER_BINDING","ROSTER_LIMIT","ROSTER_DUPLICATE")
     if not isinstance(probe,dict) or probe.get("stage") not in phases:
         return ""
     fields = {"get_allowed":1,"document":1,"http_class":5,"html":1,"closed":1,"cookie_header":1,"policy_seen":1,
@@ -36,6 +37,21 @@ def review_probe_summary(probe, *, option=False):
     if any(type(probe.get(k)) is not int or not 0 <= probe[k] <= limit for k,limit in fields.items()):
         return ""
     receipt = "stage=" + probe["stage"] + " " + " ".join(f"{k}={probe[k]}" for k in fields)
+    scope = probe.get("roster")
+    if option and probe["stage"].startswith("ROSTER_") and isinstance(scope,dict):
+        flags = ("title","label","title_leaf","class_leaf","selected")
+        bindings = ("work","group","id","work_id","clazz","filter","course","cpi")
+        shapes = ("absent","zero","other","mixed","different","match","repeat")
+        for key in ("raw","live"):
+            info = scope.get(key)
+            if (isinstance(info,dict) and all(type(info.get(k)) is int and 0<=info[k]<=2 for k in flags)
+                    and all(info.get(k) in shapes for k in bindings)):
+                receipt += " " + key + "=" + "".join(str(info[k]) for k in flags) + "/" + ",".join(info[k] for k in bindings)
+        grid = scope.get("grid")
+        keys = ("raw","live","frames","head","name","group","status","action","link","base","raw_base")
+        if isinstance(grid,dict) and all(type(grid.get(k)) is int and 0<=grid[k]<=9 for k in keys):
+            receipt += " grid=" + "".join(str(grid[k]) for k in keys)
+        return receipt
     nav = probe.get("navigation")
     if option and isinstance(nav,dict):
         limits = {"opt_get":200,"opt_other":200,"opt_nav":200,"nav_get":1,"nav_https":1,"nav_origin":1,

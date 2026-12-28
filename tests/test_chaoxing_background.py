@@ -50,6 +50,17 @@ class BackgroundTests(unittest.TestCase):
                        {"http_class":6},{"errors":-1},{"blocked":"private"}):
             self.assertNotIn("stage=",run({**probe,**change}))
 
+        evidence=dict(title=1,label=1,title_leaf=0,class_leaf=1,selected=0,work="match",group="mixed",id="absent",
+                      work_id="match",clazz="different",filter="match",course="zero",cpi="absent",text="private")
+        grid=dict(raw=1,live=1,frames=0,head=4,name=1,group=1,status=1,action=1,link=1,base=0,raw_base=0)
+        fail={**probe,"stage":"ROSTER_BINDING","roster":{"raw":evidence,"live":evidence,"grid":grid}}
+        detail=run(fail,"review_roster_readonly")
+        self.assertIn("raw=11010/match,mixed,absent,match,different,match,zero,absent",detail)
+        self.assertIn("grid=11041111100",detail)
+        self.assertLess(len(detail),500)
+        self.assertNotIn("raw=",run({**fail,"roster":{"raw":{**evidence,"work":"private"}}},"review_roster_readonly"))
+        self.assertNotIn("grid=",run({**fail,"roster":{"grid":{**grid,"head":True}}},"review_roster_readonly"))
+
         nav=dict(opt_get=1,opt_other=0,opt_nav=1,nav_get=1,nav_https=1,nav_origin=1,nav_mark=1,nav_list=0,
                  nav_course=1,nav_cpi=1,nav_work=1,nav_class=1,nav_unique=1,nav_only_class=1,raw="private")
         self.assertIn("nav_only_class=1",run({**probe,"stage":"NAVIGATION","navigation":nav},"review_class_option_readonly"))

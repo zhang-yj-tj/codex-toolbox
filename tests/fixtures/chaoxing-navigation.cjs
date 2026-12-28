@@ -1050,14 +1050,15 @@ async function checkResponseReplay(context) {
     assert.equal(page.url(),shellUrl);
     const directURL=observedRead.replace('clazzid=444555','clazzid=76543219');
     const directHits=[];
+    let changeRoster=body=>body;
     await context.route(directURL,r=>{
       directHits.push(r.request().method());
-      return r.fulfill({contentType:'text/html; charset=utf-8',body:
+      return r.fulfill({contentType:'text/html; charset=utf-8',body:changeRoster(
         '<h1>循环作业</h1><a href="#">Python 1班</a><p>待批阅</p>'+
         '<input type="hidden" name="clazzid" value="76543219"><input type="hidden" name="workId" value="3000333">'+
         '<table><thead><tr><th>学生姓名</th><th>班级</th><th>状态</th><th>操作</th></tr></thead><tbody>'+
         '<tr><td>sample</td><td>Python 1班</td><td>待批阅</td><td><a href="/mooc2-ans/work/library/review-work?courseid=121&amp;cpi=322&amp;workId=3000333&amp;clazzid=76543219&amp;answerId=222222">批阅</a></td></tr>'+
-        '</tbody></table><script>fetch("/mooc2-ans/work/save",{method:"POST"}).catch(()=>{})</script>'});
+        '</tbody></table><script>fetch("/mooc2-ans/work/save",{method:"POST"}).catch(()=>{})</script>')});
     });
     const filteredSummary=activated.frames[1].assignment_list;
     const filteredArgs={...selectRead,view:'review_roster_readonly',assignment_list_id:filteredSummary.list_id,
@@ -1067,9 +1068,42 @@ async function checkResponseReplay(context) {
     assert.deepEqual(directHits,['GET']);
     assert.equal(scopedRoster.review_read_only,true);
     assert.equal(scopedRoster.verified,false);
+    assert.equal(scopedRoster.roster.binding.live.group,'match');
+    assert.equal(scopedRoster.roster.binding.raw.work,'match');
+    // A repeated native field may corroborate the same scope. Conflicting
+    // IDs must fail before any student row is projected, even with valid text.
+    changeRoster=body=>body+'<input type="hidden" id="selectClassid" value="76543219">';
+    assert.equal((await navigate(filteredArgs)).roster.binding.live.group,'repeat');
+    changeRoster=body=>body.replaceAll('3000333','3000334');
+    const alternate=await navigate(filteredArgs);
+    assert.equal(alternate.roster.binding.raw.work_id,'different');
+    assert.deepEqual(alternate.roster.visible_pending.map(row=>row.display_name),['sample']);
+    changeRoster=body=>body.replace(/<input type="hidden"[^>]*>/g,'');
+    assert.deepEqual((await navigate(filteredArgs)).roster.visible_pending.map(row=>row.display_name),['sample']);
+    for (const [change,key,kind] of [
+      [body=>body+'<input type="hidden" name="clazzId" value="12345678">','group','mixed'],
+      [body=>body.replace('value="3000333"','value="3000334"'),'work','different'],
+      [body=>body+'<input type="hidden" name="cpi" value="987654">','cpi','different'],
+      [body=>body.replace('<h1>','<span>').replace('</h1>','</span>'),'title',0],
+      [body=>body.replace('<a href="#">Python 1班</a>','<span>Python 1班</span>'),'label',0]
+    ]) {
+      changeRoster=change;
+      await assert.rejects(navigate(filteredArgs),error=>{
+        const receipt=bridge.failure(error).review_probe;
+        assert.equal(receipt.stage,'ROSTER_BINDING');
+        assert.equal(receipt.closed,1);
+        assert.equal(receipt.roster.raw[key],kind);
+        assert.equal(receipt.roster.live[key],kind);
+        assert.equal(receipt.roster.grid.name,1);
+        assert.equal(receipt.roster.grid.status,1);
+        assert.doesNotMatch(JSON.stringify(receipt),/sample|https:|3000333|76543219|12345678|987654|222222/);
+        return true;
+      });
+    }
+    changeRoster=body=>body;
     await teacherFrame.evaluate(()=>document.querySelector('span.banji_select_name_text').textContent='Python 2班');
     await assert.rejects(navigate(filteredArgs),e=>e.code==='ASSIGNMENT_SELECTION_REQUIRED');
-    assert.deepEqual(directHits,['GET']);
+    assert.deepEqual(directHits,Array(9).fill('GET'));
     // The official selector sends a six-field document GET and drops the
     // shell class, page, perspective and search parameters on this template.
     const compactSrc=listUrl+'&clazzid=99&status=0&v=2&size=12&search=&recycle=0';
@@ -1109,7 +1143,7 @@ async function checkResponseReplay(context) {
     const compactRoster=await navigate(compactArgs);
     assert.deepEqual(compactRoster.roster.visible_pending.map(item=>item.display_name),['sample']);
     assert.deepEqual(compactHits,['GET']);
-    assert.deepEqual(directHits,['GET','GET']);
+    assert.deepEqual(directHits,Array(10).fill('GET'));
     await teacherFrame.evaluate(()=>document.querySelector('#perspectiveType').value='53');
     assert.deepEqual((await bridge.inspect(page,context,'teacher')).frames[1].assignment_list.read_only_rows,[]);
     await context.unroute(compactScope);

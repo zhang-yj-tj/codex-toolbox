@@ -2647,42 +2647,105 @@ function frozenReviewNavigation(source) {
 // The service exposes no URL argument, privileged answer URL, student ID,
 // page ID or grading handle here. A later row read must resolve afresh
 // against the same teacher account, source row, assignment and native link.
-async function readBoundRoster(cdp,world,markup,doc,args,sourceKey) {
+async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSource) {
   if (!markup || markup.length>3000000) throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Roster document unavailable');
   const {result,exceptionDetails}=await cdp.send('Runtime.callFunctionOn',{
     executionContextId:world,returnByValue:true,timeout:1400,
-    arguments:[{value:markup},{value:doc},{value:args.assignment_title},{value:args.class_name}],
-    functionDeclaration:String(function(body,expected,title,label) {
-      if (location.href!==expected || window.origin!=='null' || document.querySelector('input[type=password],base[href]')) return null;
+    arguments:[{value:markup},{value:doc},{value:args.assignment_title},{value:args.class_name},{value:selectedSource}],
+    functionDeclaration:String(function(body,expected,title,label,direct) {
+      if (location.href!==expected || window.origin!=='null') return {failure:'ROSTER_ORIGIN'};
+      if (document.querySelector('input[type=password]')) return {failure:'AUTH'};
       const url=new URL(expected),qs=url.searchParams;
       const inert=document.createElement('template');
       inert.innerHTML=body;
       const shown=node=>node.getClientRects().length>0 && getComputedStyle(node).visibility==='visible' &&
         !node.closest('[hidden],[aria-hidden="true"],[contenteditable],[inert]') &&
         (!node.checkVisibility || node.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}));
-      const exact=(root,keys,id)=>{
-        const hits=[...root.querySelectorAll('input[type=hidden]')].filter(el=>
-          !el.closest('table,[role=grid],[contenteditable]') && [el.name,el.id].some(k=>keys.includes(k)) &&
-          el.value!=='' && el.value!=='0');
-        return hits.length===1 && hits[0].value===id;
+      // Compute fixed identity/structure evidence before looking at a
+      // student cell. Inert response and isolated live DOM must both agree.
+      const grid='table,[role=table],[role=grid]';
+      const evidence={},nativeWork=[];
+      const inspect=(root,live)=>{
+        const outside=el=>!el.closest('table,[role=grid],[role=table],[contenteditable],textarea');
+        const visible=el=>outside(el) && (!live || shown(el));
+        const matching=selector=>[...root.querySelectorAll(selector)].filter(visible);
+        const headings=matching('h1,h2,h3,h4,[role=heading]').filter(el=>
+          !el.closest('form') && el.textContent.trim()===title);
+        const labels=matching('a,li,[role=option],[role=menuitem]').filter(el=>
+          !el.closest('form') && el.textContent.trim()===label);
+        const selected=matching('select').flatMap(el=>[...el.options].filter(o=>
+          live ? o.selected : o.hasAttribute('selected')));
+        const selectedLabel=selected.filter(o=>o.text.trim()===label);
+        const hidden=[...root.querySelectorAll('input[type=hidden]')].filter(outside);
+        const shape=(keys,expectedId)=>{
+          const values=hidden.filter(el=>[el.name,el.id].some(k=>keys.includes(k))).map(el=>el.value);
+          if (!values.length) return 'absent';
+          const positive=values.filter(v=>v!=='' && v!=='0');
+          if (!positive.length) return 'zero';
+          if (positive.some(v=>!/^[1-9]\d{0,19}$/.test(v))) return 'other';
+          if (new Set(positive).size!==1) return 'mixed';
+          if (positive[0]!==expectedId) return 'different';
+          return positive.length===1 ? 'match' : 'repeat';
+        };
+        const work=shape(['id','workId','workid'],qs.get('id'));
+        const group=shape(['clazzid','clazzId','selectClassid'],qs.get('clazzid'));
+        const same=value=>value==='match' || value==='repeat';
+        const named=selectedLabel.length===1 && selectedLabel[0].value===qs.get('clazzid');
+        const summary={title:Math.min(headings.length,2),label:Number(labels.length>0),
+          title_leaf:Number(matching('span,a,div,p,strong').some(el=>!el.children.length && el.textContent.trim()===title)),
+          class_leaf:Number(matching('span,a,div,p,strong').some(el=>!el.children.length && el.textContent.trim()===label)),
+          selected:Number(named),work,group,id:shape(['id'],qs.get('id')),
+          work_id:shape(['workId','workid'],qs.get('id')),clazz:shape(['clazzid','clazzId'],qs.get('clazzid')),
+          filter:shape(['selectClassid'],qs.get('clazzid')),course:shape(['courseid','courseId'],qs.get('courseid')),
+          cpi:shape(['cpi'],qs.get('cpi'))};
+        evidence[live?'live':'raw']=summary;
+        // The teacher list's exact, positive-class native GET can use a
+        // distribution id. Its workId is a separate platform key. Only bind
+        // an alias that also occurs in a native, fully scoped review link.
+        const workIds=hidden.filter(el=>[el.name,el.id].some(k=>['workId','workid'].includes(k)))
+          .map(el=>el.value).filter(v=>/^[1-9]\d{0,19}$/.test(v));
+        const declared=workIds[0];
+        if (direct && summary.work_id==='different' && (summary.id==='absent' || same(summary.id)) &&
+            [...root.querySelectorAll('table a[href],[role=grid] a[href],[role=table] a[href]')].some(a=>{
+              const href=a.getAttribute('href');
+              if (!href || !URL.canParse(href,expected)) return false;
+              const dest=new URL(href,expected),q=dest.searchParams;
+              const equals=(keys,v)=>{const values=keys.flatMap(k=>q.getAll(k));return values.length===1 && values[0]===v;};
+              return dest.origin===url.origin && dest.pathname==='/mooc2-ans/work/library/review-work' &&
+                !dest.username && !dest.password && !dest.hash && equals(['workId','workid'],declared) &&
+                equals(['courseid','courseId'],qs.get('courseid')) && equals(['cpi'],qs.get('cpi')) &&
+                equals(['clazzid','clazzId','classId'],qs.get('clazzid'));
+            })) nativeWork.push(declared);
+        const consistent=value=>!['different','mixed','other'].includes(value);
+        const projected=direct && (same(work) || work==='absent' || work==='zero' || nativeWork.length===(live?2:1)) &&
+          (same(group) || group==='absent' || group==='zero');
+        return headings.length===1 && (labels.length>0 || named) && (projected || (same(work) && same(group))) &&
+          consistent(summary.course) && consistent(summary.cpi) && selectedLabel.every(o=>o.value===qs.get('clazzid'));
       };
-      for (const root of [inert.content,document]) {
-        const headings=[...root.querySelectorAll('h1,h2,h3,[role=heading]')].filter(el=>
-          !el.closest('table,form,[role=grid]') && el.textContent.trim()===title && (root!==document||shown(el)));
-        const labels=[...root.querySelectorAll('a,li,[role=option],[role=menuitem]')].filter(el=>
-          !el.closest('table,form,[role=grid]') && el.textContent.trim()===label && (root!==document||shown(el)));
-        if (headings.length!==1 || !labels.length || !exact(root,['id','workId','workid'],qs.get('id')) ||
-            !exact(root,['clazzid','clazzId','selectClassid'],qs.get('clazzid'))) return null;
+      const rawOK=inspect(inert.content,false),liveOK=inspect(document,true);
+      const tables=[...document.querySelectorAll(grid)].filter(shown);
+      const count=(selector,pattern)=>Math.min(9,[...document.querySelectorAll(selector)].slice(0,120)
+        .filter(n=>shown(n) && (!pattern || pattern.test(n.innerText.trim()))).length);
+      const headers='table th,[role=columnheader],table thead td';
+      const layout=evidence.grid={raw:Math.min(9,inert.content.querySelectorAll(grid).length),live:Math.min(9,tables.length),
+        frames:count('iframe'),head:count(headers),name:count(headers,/姓名|学生名称/),group:count(headers,/班级/),
+        status:count(headers,/状态|批阅情况|批改情况/),action:count(headers,/操作|批阅|批改/),
+        link:count('table a[href],[role=grid] a[href]',/^(?:批阅|批改|查看作业|查看作答)$/),
+        base:Number(!!document.querySelector('base[href]')),raw_base:Number(!!inert.content.querySelector('base[href]'))};
+      if (layout.base || layout.raw_base) return {failure:'ROSTER_BASE',evidence};
+      if (!rawOK || !liveOK || (direct && (evidence.raw.work!==evidence.live.work ||
+          evidence.raw.group!==evidence.live.group)) ||
+          (nativeWork.length && (nativeWork.length!==2 || nativeWork[0]!==nativeWork[1]))) {
+        return {failure:'ROSTER_BINDING',evidence};
       }
+      const rosterWork=nativeWork[0] || qs.get('id');
       const roster=[];
       const group=qs.get('clazzid');
       // The provider may render a native table or an ARIA grid. Counts
       // are scope-bound and contain no raw student text, IDs or URLs.
       const structure={headers:0,names:0,classes:0,statuses:0,actions:0,pending:0,native:0,
         placeholders:0,other_path:0,scope_mismatch:0,frames:Math.min(32,document.querySelectorAll('iframe').length)};
-      const grid='table,[role=table],[role=grid]';
-      const tables=[...document.querySelectorAll(grid)].filter(shown);
-      if (tables.length>12) return null;
+      if (tables.length>12) return {failure:'ROSTER_LIMIT',evidence};
       for (const table of tables) {
         const tagged=table.tagName==='TABLE';
         const headers=[...table.querySelectorAll(tagged?'thead tr,tr:has(> th)':'[role=row]:has(> [role=columnheader])')]
@@ -2710,7 +2773,7 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey) {
         if (name<0 || status<0 || action<0 || (clazz<0 && columns.some(c=>/班级|所属班|行政班|教学班/.test(c.innerText)))) continue;
         const rows=[...table.querySelectorAll(tagged?'tbody>tr':'[role=row]')]
           .filter(tr=>tr!==headers[0] && shown(tr) && tr.closest(grid)===table);
-        if (rows.length>200) return null;
+        if (rows.length>200) return {failure:'ROSTER_LIMIT',evidence};
         for (const row of rows) {
           const cells=[...(tagged ? row.cells : row.children)];
           if (cells.length!==columns.length || cells.some(el=>!simple(el)||(!tagged&&!el.matches('[role=cell],[role=gridcell]')) ||
@@ -2736,17 +2799,18 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey) {
           if (to.pathname!=='/mooc2-ans/work/library/review-work') { structure.other_path++; continue; }
           structure.native++;
           if (one(['clazzid','clazzId','classId'])!==group || one(['courseid','courseId'])!==qs.get('courseid') ||
-              one(['cpi'])!==qs.get('cpi') || one(['workId','workid'])!==qs.get('id')) { structure.scope_mismatch++; continue; }
+              one(['cpi'])!==qs.get('cpi') || one(['workId','workid'])!==rosterWork) { structure.scope_mismatch++; continue; }
           roster.push({name:student,href:to.href});
         }
       }
-      if (new Set(roster.map(row=>row.href)).size!==roster.length) return null;
-      return {roster,table_seen:Number(tables.length>0),structure};
+      if (new Set(roster.map(row=>row.href)).size!==roster.length) return {failure:'ROSTER_DUPLICATE',evidence};
+      return {roster,table_seen:Number(tables.length>0),structure,evidence};
     })
   });
-  if (exceptionDetails || !result.value) throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Native roster identity did not match');
+  if (exceptionDetails || !result?.value) throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Native roster evaluation failed');
+  if (result.value.failure) return {failure:result.value.failure,evidence:result.value.evidence};
   return {review_read_only:true,verified:false,session_confirmed:true,tab_closed:true,
-    roster:{scope_confirmed:true,table_seen:result.value.table_seen,structure:result.value.structure,visible_pending:result.value.roster.map((row,index)=>({
+    roster:{scope_confirmed:true,binding:result.value.evidence,table_seen:result.value.table_seen,structure:result.value.structure,visible_pending:result.value.roster.map((row,index)=>({
       position:index+1,display_name:row.name,read_only_row:hash([sourceKey,doc,row.href,row.name])})),limit:200}};
 }
 
@@ -3232,12 +3296,21 @@ async function readNativeReview(page,list,args,mode,landing=null) {
           ...(optionOnly ? {option_blocked:optionRequests} : {}),network_closed:true}};
     }
     if (landing) {
+      stage='ROSTER_FREEZE';
       frozen=true;
       await cdp.send('Network.setBlockedURLs',{urls:['*']});
-      const receipt=await readBoundRoster(cdp,reviewWorld,sourceBody,row.href,args,list.identity);
+      stage=sourceBody ? 'ROSTER_EVALUATE' : 'ROSTER_BODY';
+      const receipt=await readBoundRoster(cdp,reviewWorld,sourceBody,row.href,args,list.identity,selectedSource);
+      stage='ROSTER_SOURCE';
       await bound();
+      stage='ROSTER_SESSION';
       if (denied || tab.url()!==row.href || await session(context,tab)!==list.identity) {
         throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Roster scope changed on readback');
+      }
+      if (receipt.failure) {
+        stage=receipt.failure;
+        if (receipt.evidence) probe.roster=receipt.evidence;
+        throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Native roster identity did not match');
       }
       return receipt;
     }
