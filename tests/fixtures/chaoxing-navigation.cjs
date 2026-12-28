@@ -1015,9 +1015,25 @@ async function checkResponseReplay(context) {
     const refusedFilter=await navigate(await drawer(optionHTML(),'post'));
     assert.equal(refusedFilter.class_filter.list_get,0);
     assert.ok(refusedFilter.class_filter.denied>0);
+    assert.equal(refusedFilter.class_filter.refused.method,'POST');
+    assert.equal(refusedFilter.class_filter.refused.path,'OTHER');
+    assert.ok(refusedFilter.class_filter.refused.rejected.includes('method'));
     const wrongFilter=await navigate(await drawer(optionHTML().replace('data-clazzid="76543219"','data-clazzid="76543218"')));
     assert.equal(wrongFilter.class_filter.list_get,0);
     assert.ok(wrongFilter.class_filter.denied>0);
+    assert.deepEqual(wrongFilter.class_filter.refused.rejected,['option']);
+    const rejected=await navigate(await drawer(optionHTML().replace('data-clazzid=','data-opaque=')
+      .replace('chooseClass(this)',"chooseClass(this,'76543219')").replace('&pages=1','&pages=3&opaqueQuery=private-data&search=&courseid=777777')));
+    assert.equal(rejected.class_filter.list_get,0);
+    const filterReceipt=rejected.class_filter.refused;
+    assert.equal(filterReceipt.path,'LIST');
+    assert.equal(filterReceipt.method,'GET');
+    assert.deepEqual(filterReceipt.rejected,['page','query']);
+    assert.deepEqual(filterReceipt.fields.find(x=>x.field==='selectClassid').match,['OPTION','ARGUMENT']);
+    assert.ok(filterReceipt.fields.some(x=>x.field==='OTHER' && x.delta==='ADDED'));
+    assert.ok(filterReceipt.fields.some(x=>x.field==='courseid' && x.shape==='DUPLICATE'));
+    assert.ok(filterReceipt.fields.some(x=>x.field==='topicid' && x.match.includes('HIDDEN')));
+    assert.doesNotMatch(JSON.stringify(rejected),/76543219|chooseClass|https:|opaqueQuery|private-data|777777|data-opaque/);
     assert.equal(teacherFrame.url(),listUrl+'&clazzid=99');
     const scopedHTML=header(classLabel)+'<input type="hidden" name="topicid" value="77">'+
       '<input type="hidden" id="perspectiveType" value="51"><ul>'+nativeRow(80,observedRead.replace('clazzid=444555','clazzid=76543219'),classLabel)+'</ul>'+

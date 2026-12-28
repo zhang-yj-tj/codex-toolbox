@@ -1007,9 +1007,61 @@ function assignmentClassMenu({group,phase}) {
     if (ids.size>1) { report.reason='CONFLICT';continue; }
     report.reason='READY';
     report.scope=[...ids][0]||null;
+    // Compare in memory only. An unrecognised attribute can explain the
+    // native filter event, but never authorises a request on its own.
+    report.facts={
+      numeric:[...el.attributes].filter(a=>/^[1-9]\d{0,19}$/.test(a.value)).slice(0,10).map(a=>a.value),
+      args:(arg?.[1]||'').split(',').map(v=>v.trim().replace(/^['"]|['"]$/g,'')).filter(v=>/^[1-9]\d{0,19}$/.test(v)),
+      fields:[...document.querySelectorAll('input[type=hidden]')].slice(0,100)
+        .filter(n=>!n.closest('li,table') && n.value.length<=140)
+        .map(n=>[n.name,n.id,n.value])
+    };
     if (phase==='select') HTMLElement.prototype.click.call(el);
   }
   return report;
+}
+
+// Fixed read-only evidence for a rejected native event. Never return
+// request strings, arbitrary parameter names, IDs, or DOM field values.
+function classFilterReceipt(r,url,source,shell,frame,menu,requested,requestOpen,approved) {
+  const q=url.searchParams,src=source.searchParams,outer=new URL(shell).searchParams;
+  const known=new Set(['courseid','cpi','clazzid','selectClassid','pages','topicid','perspectiveType',
+    'status','search','size','recycle','courseId','classId','clazzId','ut','userId','enc','enc2','v','t','openc']);
+  const same=(params,k,v)=>params.getAll(k).length===1 && params.get(k)===v;
+  const facts=menu?.facts;
+  const fields=[];
+  for (const key of new Set([...q.keys(),...src.keys()])) {
+    if (fields.length===28) break;
+    const vals=q.getAll(key),v=vals[0];
+    const shape=!vals.length?'OMITTED':vals.length!==1?'DUPLICATE':v===''?'EMPTY':v==='0'?'ZERO':
+      v==='1'?'ONE':/^[1-9]\d{0,19}$/.test(v)?'NUMBER':'OTHER';
+    const match=[];
+    if (vals.length===1) {
+      if (same(src,key,v)) match.push('LIST');
+      if (same(outer,key,v)) match.push('SHELL');
+      if (facts?.fields.some(([n,id,value])=>value===v && (n===key || id===key))) match.push('HIDDEN');
+      if (v && facts?.numeric.includes(v)) match.push('OPTION');
+      if (v && facts?.args.includes(v)) match.push('ARGUMENT');
+    }
+    fields.push({field:known.has(key)?key:'OTHER',shape,match,delta:!vals.length?'REMOVED':
+      !src.has(key)?'ADDED':same(src,key,v)?'SAME':'CHANGED'});
+  }
+  const sameOrigin=url.origin===source.origin;
+  const path=!sameOrigin?'EXTERNAL':url.pathname===source.pathname?'LIST':
+    /^\/mooc2-ans\/work\/list\/?$/.test(url.pathname)?'LIST_SLASH':'OTHER';
+  const gates={
+    event:requestOpen && !approved,method:r.method()==='GET',frame:r.frame()===frame,
+    transport:!r.redirectedFrom() && allowed(r.url()) && !r.postData() && !url.hash && !url.username && !url.password && sameOrigin,
+    path:path==='LIST',resource:['document','xhr','fetch'].includes(r.resourceType()),
+    selection:q.getAll('selectClassid').length===1 && /^[1-9]\d{0,19}$/.test(q.get('selectClassid')),
+    option:!requested || requested===q.get('selectClassid'),page:!q.has('pages') || q.get('pages')==='1',
+    scope:['courseid','cpi','clazzid'].every(k=>src.getAll(k).length===1 && q.get(k)===src.get(k)),
+    filters:['status','search','size'].every(k=>!src.has(k) || q.get(k)===src.get(k)),
+    query:[...q].every(([k,v])=>q.getAll(k).length===1 && (['selectClassid','pages'].includes(k) || same(src,k,v)))
+  };
+  return {method:['GET','POST','HEAD'].includes(r.method())?r.method():'OTHER',
+    resource:['document','xhr','fetch','script','stylesheet','image'].includes(r.resourceType())?r.resourceType():'other',
+    path,rejected:Object.keys(gates).filter(k=>!gates[k]),fields};
 }
 async function filterAssignmentClass(page,list,args,mode) {
   const {frame,source,summary}=list;
@@ -1026,10 +1078,10 @@ async function filterAssignmentClass(page,list,args,mode) {
   }
   const context=page.context(),shell=page.url(),cdp=await context.newCDPSession(page);
   const observe=phase=>frame.evaluate(assignmentClassMenu,{group:args.class_name,phase});
-  let requestOpen=false,approved=null,requested=null,interrupted=false;
+  let requestOpen=false,approved=null,requested=null,interrupted=false,selectedMenu;
   const audit={status:'NO_MENU',certified:false,activated:false,list_get:0,denied:0};
   const finish=(status,menu)=>{
-    if (menu) { const {scope,...safe}=menu;audit.menu=safe; }
+    if (menu) { const {scope,facts,...safe}=menu;audit.menu=safe; }
     return {page_id:list.page_id,class_filter:{...audit,status}};
   };
   const guard=route=>{
@@ -1052,6 +1104,9 @@ async function filterAssignmentClass(page,list,args,mode) {
           approved=q.get('selectClassid');audit.list_get=1;return route.fallback();
         }
         if (approved && pagerAssetPolicy(r.resourceType(),r.url())==='permitted') return route.fallback();
+      }
+      if (requestOpen && !approved && !audit.refused) {
+        audit.refused=classFilterReceipt(r,url,source,shell,frame,selectedMenu,requested,requestOpen,approved);
       }
       audit.denied=Math.min(300,audit.denied+1);
       return refusal();
@@ -1078,7 +1133,7 @@ async function filterAssignmentClass(page,list,args,mode) {
     if (repeat.identity!==list.identity || repeat.frame!==frame || page.url()!==shell || !await course()) {
       throw new BridgeError('ASSIGNMENT_LIST_CHANGED','Class filter source changed');
     }
-    requested=menu.scope;
+    requested=menu.scope;selectedMenu=menu;
     requestOpen=true;
     const active=await observe('select').catch(error=>{if (!transientFrame(error)) throw error;});
     if (active && active.reason!=='READY') return finish('OPTION_CHANGED',active);
