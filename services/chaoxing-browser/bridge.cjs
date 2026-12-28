@@ -1084,6 +1084,51 @@ async function readNativeReview(page,list,args,mode) {
       const labelsOnly=[...document.querySelectorAll('a,li,span,div,button,label,em,strong,p,[role="option"]')]
         .slice(0,3000).filter(el=>local(el) && !el.children.length && shown(el) && el.innerText?.trim()===className);
       const positive=o=>/^[1-9]\d{0,19}$/.test(o.value);
+      // Compare the existing anchor to this already-bound document in memory.
+      // Never click it, run a handler, copy a URL, or promote this evidence
+      // into a verified class. Unknown paths and aliases confer no authority.
+      const anchors=[...new Set(labelsOnly.map(el=>el.closest('a[href]')).filter(Boolean))];
+      const link={matched:anchors.length,unique:0,placeholder:0,handler:0,plain:0,same_origin:0,
+        mark_path:0,list_path:0,other_path:0,course_equal:0,account_equal:0,work_equal:0,
+        class_positive:0,class_duplicate:0,outer_equal:0,frame_equal:0,filter_equal:0,
+        only_class_changed:0,strict_shape:0};
+      if (anchors.length===1) {
+        link.unique=1;
+        const a=anchors[0],raw=a.getAttribute('href')?.trim()||'';
+        const inert=!raw || /^[#]|^(?:javascript|data|blob):/i.test(raw);
+        link.placeholder=Number(inert);
+        link.handler=Number([...a.attributes].some(attr=>/^on/i.test(attr.name)));
+        link.plain=Number(!inert && !link.handler && shown(a) && a.innerText.trim()===className &&
+          !a.matches('[download],[ping],[aria-disabled="true"],[disabled]') &&
+          !a.closest('form,[contenteditable="true"],[onclick]') && !a.querySelector('[onclick],button,input,form'));
+        const dest=inert ? null : URL.canParse(raw,location.href) ? new URL(raw,location.href) : null;
+        const here=new URL(location.href);
+        if (dest && dest.protocol==='https:' && dest.origin===here.origin && !dest.username && !dest.password &&
+            !dest.hash && !/[#\\\s]/.test(raw) && !document.querySelector('base[href]')) {
+          link.same_origin=1;
+          link.mark_path=Number(dest.pathname==='/mooc2-ans/work/mark');
+          link.list_path=Number(dest.pathname==='/mooc2-ans/work/list');
+          link.other_path=Number(!link.mark_path && !link.list_path);
+          const p=dest.searchParams,original=here.searchParams;
+          const same=key=>p.getAll(key).length===1 && original.getAll(key).length===1 &&
+            !!original.get(key) && p.get(key)===original.get(key);
+          link.course_equal=Number(same('courseid'));
+          link.account_equal=Number(same('cpi'));
+          link.work_equal=Number(same('id'));
+          link.class_duplicate=Number(p.getAll('clazzid').length>1);
+          const cl=p.getAll('clazzid').length===1 ? p.get('clazzid') : null;
+          if (/^[1-9]\d{0,19}$/.test(cl||'')) {
+            link.class_positive=1;
+            link.outer_equal=Number(outerClass===cl);
+            link.frame_equal=Number(frameClass===cl);
+            link.filter_equal=Number(filterClass===cl);
+            link.only_class_changed=Number(original.get('clazzid')==='0' && p.size===original.size &&
+              [...original].every(([key,value])=>p.getAll(key).length===1 && (key==='clazzid' || p.get(key)===value)));
+          }
+          link.strict_shape=Number(labelsOnly.length===1 && link.plain && link.mark_path && link.course_equal &&
+            link.account_equal && link.work_equal && link.outer_equal && link.frame_equal && link.only_class_changed);
+        }
+      }
       const structure={selects:selects.length,visible_selects:selects.filter(shown).length,
         matching_options:alternatives.length,matching_positive_options:alternatives.filter(positive).length,
         matching_selected_options:alternatives.filter(o=>o.selected).length,
@@ -1105,7 +1150,7 @@ async function readNativeReview(page,list,args,mode) {
       const matches={course:lines.includes(course),title:lines.includes(title),title_heading:headings.includes(title),
         class:lines.some(s=>s.split(/[,，、]/).some(c=>c.trim()===className)),
         selected_class:selected.length===1,class_scope:clazzid!=='0' && selected.length===1 && selected[0].value===clazzid};
-      return {matches,labels,structure,auth:!!document.querySelector('input[type=password]') || /重新登录|请登录|无权访问|暂无权限|验证码/.test(text),
+      return {matches,labels,structure,link,auth:!!document.querySelector('input[type=password]') || /重新登录|请登录|无权访问|暂无权限|验证码/.test(text),
         table_rows:rows.length,pending_rows:rows.filter(row=>/(?:^|\s)待批(?:改|阅)?(?:\s|$)/.test(row.innerText)).length};
     },{title:row.title,course:args.course_name,className:args.class_name,clazzid:row.key[1],outerClass,frameClass,filterClass});
     if (facts.auth || denied || tab.url()!==row.href || !facts.labels.length) {
@@ -1123,7 +1168,7 @@ async function readNativeReview(page,list,args,mode) {
     if (row.key[1]==='0') {
       return {review_read_only:true,tab_closed:true,verified:false,session_confirmed:true,
         identity_evidence:{...proof,class_id_bound:false,class_scope:false},
-        class_structure:{source:sourceEvidence,destination:facts.structure},
+        class_structure:{source:sourceEvidence,destination:facts.structure,native_link:facts.link},
         table_summary:{visible_rows:null,pending_status_rows:null,scope_verified:false}};
     }
     const verified=proof.course && proof.title && proof.title_heading && proof.selected_class && proof.class && proof.class_scope;

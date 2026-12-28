@@ -952,6 +952,40 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     answer={status:302,headers:{location:observedRead}};
     await assert.rejects(navigate(unboundArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
     assert.deepEqual(probes,[true,true,true,true]);
+    // An exact visible native anchor may supply class evidence. Never follow
+    // its href or elevate an unbound request, even in the strongest case.
+    await teacherFrame.evaluate(()=>history.replaceState(null,'',location.href+'&clazzid=99'));
+    const menuList=await showNative(unboundHref);
+    const menuArgs={...unboundArgs,assignment_list_id:menuList.list_id,assignment_id:menuList.read_only_rows[0].assignment_id};
+    const exactHref=unboundHref.replace('clazzid=0','clazzid=99');
+    const anchor=(href,attrs='')=>'<a href="'+href+'" '+attrs+'><span>Python 1班</span></a>';
+    const examples=[
+      [anchor(exactHref),{matched:1,same_origin:1,plain:1,mark_path:1,course_equal:1,account_equal:1,work_equal:1,
+        outer_equal:1,frame_equal:1,class_positive:1,only_class_changed:1,strict_shape:1}],
+      [anchor('javascript:void(0)','onclick="window.bad=true"'),{matched:1,handler:1,placeholder:1,plain:0,strict_shape:0}],
+      [anchor(exactHref.replace('3000333','3000335')),{work_equal:0,course_equal:1,strict_shape:0}],
+      [anchor(exactHref+'&clazzid=99'),{class_duplicate:1,class_positive:0,strict_shape:0}],
+      [anchor(exactHref+'&providerSignature=privateSecret'),{only_class_changed:0,strict_shape:0}],
+      [anchor(exactHref.replace('/mark?','/save?')),{other_path:1,mark_path:0,strict_shape:0}],
+      [anchor(exactHref.replace(host,'https://other.invalid')),{same_origin:0,strict_shape:0}],
+      [anchor(exactHref)+anchor(exactHref),{matched:2,unique:0,strict_shape:0}]];
+    for (const [body,expected] of examples) {
+      answer={contentType:'text/html; charset=utf-8',body:'<h1>循环作业</h1><div>作业批阅</div>'+body};
+      const before=probes.length;
+      const proof=await navigate(menuArgs);
+      assert.equal(probes.length,before+1);
+      assert.equal(probes.at(-1),true);
+      assert.equal(proof.verified,false);
+      assert.equal(proof.identity_evidence.class_scope,false);
+      assert.equal(proof.table_summary.visible_rows,null);
+      assert.equal(proof.class_structure.source.outer_frame_equal,1);
+      const link=proof.class_structure.native_link;
+      assert.ok(Object.values(link).every(Number.isSafeInteger));
+      for (const [key,count] of Object.entries(expected)) assert.equal(link[key],count,key);
+      assert.doesNotMatch(JSON.stringify(proof),/Python|循环作业|3000333|3000335|providerSignature|privateSecret|https:|clazzid|opaqueField|onclick|javascript:/);
+      assert.equal(context.pages().length,tabState);
+    }
+    await teacherFrame.evaluate(()=>history.replaceState(null,'',location.href.replace('&clazzid=99','')));
     assert.equal(context.pages().length,tabState);
     for (const invalid of ['00','-1','','0.0','%30','0&clazzid=444555','0&action=save']) {
       const reject=await showNative(unboundHref.replace('clazzid=0','clazzid='+invalid));
@@ -965,7 +999,7 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     assert.deepEqual(exactZero.rows,[]);
     assert.deepEqual(exactZero.read_only_rows,[]);
     assert.equal(captured.length,6);
-    assert.equal(probes.length,4);
+    assert.equal(probes.length,4+examples.length);
     assert.deepEqual(redirected,[]);
     assert.deepEqual(escaped,[]);
     await page.goto('https://passport2.chaoxing.com/login');
