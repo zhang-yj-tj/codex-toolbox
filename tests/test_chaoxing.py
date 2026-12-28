@@ -180,7 +180,7 @@ class ChaoxingCoreTests(unittest.TestCase):
             self.skipTest(str(exc))
         process = subprocess.run([node,str(ROOT / "tests/fixtures/chaoxing-navigation.cjs"),str(browser.package()),
                                   exe,str(Path(self.temp.name) / "navigation-profile")],
-                                 capture_output=True,encoding="utf-8",timeout=60,
+                                 capture_output=True,encoding="utf-8",timeout=180,
                                  creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
         self.assertEqual(process.returncode,0,process.stderr)
         result = json.loads(process.stdout)

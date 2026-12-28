@@ -1376,12 +1376,36 @@ async function checkResponseReplay(context) {
         'fetch("/mooc2-ans/work/list?secret=neverRender").catch(()=>{});'+
         'fetch("/mooc2-ans/work/save",{method:"POST",body:"privateScore"}).catch(()=>{});});';
       const zero='<input type="hidden" name="selectClassid" value="0">';
+      const inlineDoc=(attrs='',script='')=>singleMenu('onclick="nativeClassMenu(this,event)" '+attrs,'','#',zero,script);
+      const hostile=String.raw`<script>
+        function nativeClassMenu(node,event){
+          event.preventDefault();
+          document.querySelector("input").value="111333999";
+          fetch("/mooc2-ans/work/list?secret=neverRender").catch(()=>{});
+          fetch("/mooc2-ans/work/save",{method:"POST",body:"privateScore"}).catch(()=>{});
+          try{localStorage.setItem("classOfflineTest","mustNotPersist")}catch{}
+          try{sessionStorage.setItem("classOfflineTest","mustNotPersist")}catch{}
+          try{document.cookie=["classOfflineTest","mustNotPersist"].join("=")+";path=/"}catch{}
+          try{window.open("/mooc2-ans/work/save")}catch{}
+          try{const f=document.createElement("form");f.method="POST";f.action="/mooc2-ans/work/save";document.body.append(f);f.submit()}catch{}
+        }
+      </script>`;
+      const inline=inlineDoc();
+      inline.body+=hostile;
+      const currentCookies=await context.cookies(host);
+      const originalStorage=await page.evaluate(()=>[localStorage.getItem('classOfflineTest'),sessionStorage.getItem('classOfflineTest')]);
       const optionCases=[
         [singleMenu('','','#',zero,optionScript),'OBSERVED'],
+        [inline,'OBSERVED'],
+        [inlineDoc('data-action="submit"'),'UNSAFE_CONTROL'],
+        [inlineDoc('formaction="/mooc2-ans/work/save"'),'UNSAFE_CONTROL'],
+        [inlineDoc('onmouseover="other()"'),'UNSAFE_CONTROL'],
+        [singleMenu('onclick="changeClazz(111333999)"','','#',zero),'HANDLER_SCOPE'],
+        [singleMenu('onclick="nativeClassMenu(this,event)"','onclick="other()"','#',zero),'UNSAFE_CONTROL'],
         [singleMenu('','','#',zero),'LISTENER_COUNT'],
         [singleMenu('','','#',classHidden,optionScript),'HIDDEN_SCOPE'],
-        [singleMenu('onclick="removeStudent(1)"','','#',zero,optionScript),'INLINE_HANDLER'],
-        [singleMenu('','','javascript:saveScore(1)',zero,optionScript),'INLINE_HANDLER'],
+        [singleMenu('onclick="removeStudent(1)"','','#',zero,optionScript),'LISTENER_COUNT'],
+        [singleMenu('','','javascript:saveScore(1)',zero,optionScript),'LINK_ACTION'],
         [singleMenu('','','/mooc2-ans/work/save',zero,optionScript),'LINK_ACTION'],
         [singleMenu('data-clazzid="111333999"','','#',zero,optionScript),'ATTRIBUTE_CONFLICT'],
         [singleMenu('','','#',zero,optionScript+'selected.addEventListener("click",()=>{});'),'LISTENER_COUNT'],
@@ -1409,8 +1433,19 @@ async function checkResponseReplay(context) {
         } else {
           assert.equal(classScope.option_blocked.get+classScope.option_blocked.non_get,0);
         }
-        assert.doesNotMatch(JSON.stringify(probe),/111333999|76543219|neverRender|privateScore|secret|removeStudent|saveScore|Python|https:|snapshot_id|students/);
+        assert.doesNotMatch(JSON.stringify(probe),/111333999|76543219|neverRender|privateScore|secret|nativeClassMenu|mustNotPersist|classOfflineTest|removeStudent|saveScore|Python|https:|snapshot_id|students/);
       }
+      assert.deepEqual(await context.cookies(host),currentCookies);
+      assert.deepEqual(await page.evaluate(()=>[localStorage.getItem('classOfflineTest'),sessionStorage.getItem('classOfflineTest')]),originalStorage);
+      assert.equal(context.pages().length,tabState);
+      assert.deepEqual(released,[]);
+      assert.deepEqual(escaped,[]);
+      const blockedInline=inlineDoc();
+      blockedInline.body+='<script>function nativeClassMenu(node,event){event.preventDefault();location.assign("'+sink+'/write");}</script>';
+      answer=blockedInline;
+      await assert.rejects(navigate(optionArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
+      assert.equal(context.pages().length,tabState);
+      assert.deepEqual(canaryHits,[]);
       for (answer of [
         classDoc(classLink+classLink,activate+'});'),
         classDoc('<a href="#">Python 2班</a>',activate+'});'),
@@ -1422,13 +1457,13 @@ async function checkResponseReplay(context) {
         await assert.rejects(navigate(classArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
         assert.equal(context.pages().length,tabState);
       }
-      assert.equal(probes.length,beforeClass+13+assignments.length+optionCases.length);
+      assert.equal(probes.length,beforeClass+14+assignments.length+optionCases.length);
       assert.ok(probes.every(Boolean));
       assert.deepEqual(released,[]);
       assert.deepEqual(escaped,[]);
       answer=classDoc(classLink,activate+'location.assign("'+sink+'/write");});');
       await assert.rejects(navigate(classArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
-      assert.equal(probes.length,beforeClass+14+assignments.length+optionCases.length);
+      assert.equal(probes.length,beforeClass+15+assignments.length+optionCases.length);
       assert.equal(context.pages().length,tabState);
       assert.deepEqual(canaryHits,[]);
     } finally {

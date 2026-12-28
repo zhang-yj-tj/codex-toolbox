@@ -1330,7 +1330,7 @@ async function probeClassAnchor(cdp,contextId,title,label,target,optionGate) {
         const initialClass=readHidden();
         const unchanged=(a,b)=>a.fields.length===b.fields.length &&
           a.fields.every((node,i)=>node===b.fields[i] && a.values[i]===b.values[i]);
-        let candidate=null,activated=false;
+        let candidate=null,activated=false,lockedHandler=null;
         // Only compare literal native statements. Never evaluate a handler or
         // return the URL, argument, attribute, hidden value or class label.
         const bind=(entry,menu,marked)=>{
@@ -1338,7 +1338,7 @@ async function probeClassAnchor(cdp,contextId,title,label,target,optionGate) {
           const stable=!!current.field && unchanged(initialClass,current);
           const signal={hidden_stable:Number(stable),selected_singleton:Number(marked),
             hidden_scope:current.fixed,hidden_changed:Number(!unchanged(initialClass,current)),
-            attr_conflict:0,handler_conflict:0,href_conflict:0,handler_present:0,placeholder:0,
+            attr_conflict:0,handler_conflict:0,handler_mismatch:0,href_conflict:0,handler_present:0,placeholder:0,
             own_equal:0,parent_equal:0,handler_equal:0,native_work_equal:0,conflict:0,
             selector_bound:0,native_mark_ready:0,offline_candidate:0};
           const keys=['data-clazzid','data-clazz-id','data-classid','data-class-id','clazzid','classid'];
@@ -1377,7 +1377,10 @@ async function probeClassAnchor(cdp,contextId,title,label,target,optionGate) {
           if (handlers.length>1) signal.conflict=signal.handler_conflict=1;
           if (handlers.length===1) {
             const match=/^(?:return[ \t]+)?(?:selectClass|selectClazz|changeClass|changeClazz|switchClass|switchClazz)\s*\(\s*(['"]?)([1-9]\d{0,19})\1\s*\)\s*;?$/.exec(handlers[0]);
-            if (match) same(match[2],'handler_equal');
+            if (match) {
+              same(match[2],'handler_equal');
+              signal.handler_mismatch=signal.handler_conflict;
+            }
             else signal.conflict=signal.handler_conflict=1;
           }
           const selector=marked && stable && !signal.conflict &&
@@ -1460,23 +1463,31 @@ async function probeClassAnchor(cdp,contextId,title,label,target,optionGate) {
           if (proof.hidden_changed) return 'HIDDEN_CHANGED';
           if (!proof.hidden_stable) return 'HIDDEN_SCOPE';
           if (proof.attr_conflict) return 'ATTRIBUTE_CONFLICT';
-          if (proof.handler_conflict || proof.handler_present) return 'INLINE_HANDLER';
           if (proof.href_conflict || !proof.placeholder) return 'LINK_ACTION';
-          const unsafe=node=>node.matches('[download],[target],[ping],[formaction],[disabled],[aria-disabled="true"],[contenteditable]') ||
-            [...node.attributes].some(attr=>/^on/i.test(attr.name)) ||
+          if (proof.handler_mismatch) return 'HANDLER_SCOPE';
+          // Unknown inline syntax never establishes identity. Only the exact
+          // inert target's own registered click is eligible in the frozen tab.
+          if (proof.handler_present && !candidate.hasAttribute('onclick')) return 'INLINE_HANDLER';
+          const unsafe=node=>node.matches('[download],[target],[ping],[formaction],[formmethod],[formtarget],[form],[disabled],[aria-disabled="true"],[contenteditable],[data-url],[data-href],[data-submit]') ||
+            [...node.attributes].some(attr=>/^on/i.test(attr.name) && (node!==candidate || attr.name!=='onclick')) ||
             /(?:save|submit|delete|update|publish|grade|score|returnwork|commit|批改|提交|打回|保存|删除)/i.test(
               [node.id,node.className,node.title,node.getAttribute('data-action')].join(' '));
-          if (!candidate || !proof.offline_candidate || !candidate.matches('a,li,[role="option"],[role="menuitem"]') ||
+          if (!candidate || !candidate.matches('a,li,[role="option"],[role="menuitem"]') ||
               candidate.closest('form,table,[role="grid"],[contenteditable]') || unsafe(candidate) ||
               (candidate.parentElement && unsafe(candidate.parentElement)) ||
               [...candidate.querySelectorAll('*')].some(child=>!child.matches('span,em,strong,i') || unsafe(child))) return 'UNSAFE_CONTROL';
           return 'READY';
         };
-        return {anchor,shape,get option(){return candidate},status(){return refusal(shape())},
+        return {anchor,shape,get option(){return candidate},status(){
+            const code=refusal(shape());
+            if (code==='READY') lockedHandler=candidate.getAttribute('onclick');
+            return code;
+          },
           choose(locked) {
             if (activated || !anchor.isConnected || !locked || !locked.isConnected) return false;
             const state=shape();
-            if (candidate!==locked || refusal(state)!=='READY') return false;
+            if (candidate!==locked || refusal(state)!=='READY' ||
+                locked.getAttribute('onclick')!==lockedHandler) return false;
             activated=true;
             // Dispatch once offline. No handler source is evaluated here.
             HTMLElement.prototype.click.call(locked);
@@ -1531,10 +1542,11 @@ async function probeClassAnchor(cdp,contextId,title,label,target,optionGate) {
         if (option.reason==='READY' && option.direct!==1) option.reason='LISTENER_COUNT';
         if (option.reason==='READY') {
           await optionGate();
-          const clicked=await cdp.send('Runtime.callFunctionOn',{objectId:result.objectId,
+          const clicked=await clickCount(current.objectId)!==1 ? null :
+            await cdp.send('Runtime.callFunctionOn',{objectId:result.objectId,
             functionDeclaration:'function(locked){return this.choose(locked)}',
             arguments:[{objectId:current.objectId}],returnByValue:true,objectGroup,timeout:900});
-          if (clicked.exceptionDetails || clicked.result.value!==true) option.reason='DOM_CHANGED';
+          if (!clicked || clicked.exceptionDetails || clicked.result.value!==true) option.reason='DOM_CHANGED';
           else {
             option.activated=1;
             option.reason='OBSERVED';
