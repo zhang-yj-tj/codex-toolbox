@@ -3701,6 +3701,69 @@ async function observeNativeAnswer(cdp,tab,scope,receipt,assets,guard) {
     check.unique=Number(q.size===new Set([...q.keys()].map(k=>k.toLowerCase())).size);
     const same=(names,value)=>{const all=names.flatMap(k=>q.getAll(k));return Number(!!value && all.length===1 && all[0]===value);};
     check.row_data=Number(!!row.rawTarget && row.rawTarget===target.href);
+    // The inert provider control can contribute one trailing presentation
+    // flag. Never reconstruct a URL or move a field between two controls.
+    const anchor=row.rawTarget && URL.canParse(row.rawTarget) ? new URL(row.rawTarget) : null;
+    const src=anchor?[...anchor.searchParams]:[],sent=[...q];
+    const delta=check.difference={origin:Number(anchor?.origin===target.origin),path:Number(anchor?.pathname===target.pathname),
+      source_count:Math.min(32,src.length),target_count:Math.min(32,sent.length),equal:0,changed:0,renamed:0,
+      removed:0,added:0,ordered:0,prefix:0,same_bytes:0,duplicates:0,positions:[],shape:'UNKNOWN',role:'OTHER',
+      literal:0,form:0,hidden:0,selected:0,handler:0,argument:0,blank:0,forbidden:0};
+    const rawKeys=src.map(([k])=>k.toLowerCase());
+    delta.duplicates=Number(rawKeys.length!==new Set(rawKeys).size);
+    delta.same_bytes=check.row_data;
+    delta.prefix=Number(!!anchor && target.href.startsWith(anchor.href+'&'));
+    delta.ordered=Number(src.length>0 && src.every(([k,v],i)=>sent[i]?.[0]===k && sent[i]?.[1]===v));
+    for (const [i,[k,v]] of src.entries()) {
+      if (!q.has(k)) delta.removed++;
+      if (q.getAll(k).length===1 && q.get(k)===v) delta.equal++;
+      else delta.changed++;
+      if (sent[i]?.[0]!==k) delta.renamed++;
+      if ((sent[i]?.[0]!==k || sent[i]?.[1]!==v) && delta.positions.length<16) delta.positions.push(i+1);
+    }
+    const added=sent.filter(([k])=>!anchor?.searchParams.has(k));
+    delta.added=Math.min(20,added.length);
+    const kind=v=>v===''?'EMPTY':/^[01]$/.test(v)?'BIT':/^-?\d{1,4}$/.test(v)?'SMALL':
+      /^(?:true|false)$/i.test(v)?'BOOLEAN':/^\d{1,20}$/.test(v)?'NUMBER':/^[A-Fa-f0-9]{16,128}$/.test(v)?'DIGEST':
+      /^[A-Za-z_-]{1,24}$/.test(v)?'WORD':'OTHER';
+    const uiKeys=['perspectiveType','perspective','status','showType','markType','reviewType','reviewMode','viewType','displayType',
+      'showName','isShowName','showScore','isShowScore','isPreview','isStudent','isMulti','isFirst','isMark','markMode','isNew',
+      'isShow','isShowAnswer','onlyMine','filter','isSubmit','isOnline','isFromMooc','isFromPage','isFromWork','workType',
+      'isWork','isBatch','isTeacher','showQuestion','showDetail','isShowQuestion','isRecheck','isShowDetail','isReview',
+      'type','from','online','search','sort','order','status','pages','size','topicid','readonly','isReadOnly','isPopup'];
+    const role=k=>uiKeys.find(n=>n.toLowerCase()===k.toLowerCase())||'OTHER';
+    const reserved=/write|save|submit|send|dispatch|delete|logout|reset|modify|edit|change|update|create|publish|upload|action|score|grade|callback|post|return|redirect|method|url|href|login|password|credential|token|session|cookie|authorize|teacherid|operator|account|course|clazz|classid|workid|answerid|cpi|studentid|userid|target|insert|remove|destroy|grade|modify|upload|commit|returnwork|release/i;
+    const forms=async (key,value)=>{
+      if (!/^[a-zA-Z_][a-zA-Z0-9_]{0,35}$/.test(key)) return;
+      const literal=new RegExp('[?&]'+key+'=');
+      delta.literal=Number(literal.test(source));
+      delta.handler=Number(source.includes(key));
+      delta.argument=Number(source.includes('&'+key+'='+value) && !!value);
+      const selectors=[...new Set([...source.matchAll(/(?:\$|jQuery)\s*\(\s*['"]#([a-zA-Z_][a-zA-Z0-9_-]{0,55})['"]\s*\)\s*\.val\s*\(\s*\)/g)]
+        .map(hit=>hit[1]))].slice(0,12);
+      const {result}=await cdp.send('Runtime.callFunctionOn',{objectId:code.result.objectId,returnByValue:true,timeout:450,
+        arguments:[{value:key},{value:value},{value:selectors}],
+        functionDeclaration:String(function(key,expected,ids){
+          const nodes=[...document.querySelectorAll('input[type=hidden],select, input[type=radio]:checked, input[type=checkbox]:checked')].slice(0,650)
+            .filter(n=>!n.closest('ul,li,table,[role=row],textarea,form[method=post],[contenteditable]'));
+          const equal=nodes.filter(n=>n.value===expected);
+          return {form:Number(equal.some(n=>n.id===key || n.name===key)),
+            hidden:Number(equal.some(n=>n.type==='hidden' && ids.includes(n.id))),
+            selected:Number(equal.some(n=>n.tagName==='SELECT' && ids.includes(n.id))),
+            references:Math.min(10,ids.length)};
+        })});
+      for (const prop of ['form','hidden','selected','references']) delta[prop]=Number(result.value?.[prop]||0);
+    };
+    if (added.length===1) {
+      const [key,value]=added[0];
+      delta.role=role(key);
+      delta.shape=kind(value);
+      delta.length=Math.min(42,key.length);
+      delta.identifier=Number(/^[A-Za-z_][A-Za-z0-9_]{0,28}$/.test(key));
+      delta.blank=Number(!value);
+      delta.forbidden=Number(reserved.test(key));
+      await forms(key,value);
+    }
     check.group=same(['clazzid','clazzId','classId'],p.get('clazzid'));
     check.work=same(['workid','workId'],p.get('id'));
     check.course=same(['courseid','courseId'],p.get('courseid'));
@@ -3710,8 +3773,14 @@ async function observeNativeAnswer(cdp,tab,scope,receipt,assets,guard) {
     const aliases=['workanswerid','answerid','userid','uid','stuid','studentid','courseid','clazzid','classid','cpi','workid'];
     const keys=[...q.keys()].map(k=>k.toLowerCase());
     const nativeFields=['courseid','clazzid','workid','workanswerid',null,'from','sort','order','status','pages','size','topicid'];
-    const nativeShape=keys.length===nativeFields.length && nativeFields.every((k,i)=>k===null || keys[i]===k) &&
-      check.row_data && !q.has('cpi') && !keys.includes('cpi') && row.identity &&
+    const sourceShape=src.length===nativeFields.length && nativeFields.every((k,i)=>k===null || rawKeys[i]===k);
+    check.source_shape=Number(sourceShape);
+    const providerExtra=Number(!!(delta.prefix && delta.ordered && delta.equal===12 && delta.added===1 &&
+      delta.target_count===13 && delta.origin && delta.path && !delta.duplicates && check.unique &&
+      delta.identifier && !delta.forbidden && delta.literal && ['BIT','SMALL','BOOLEAN','EMPTY'].includes(delta.shape) &&
+      (delta.hidden || delta.selected || delta.form || delta.argument)));
+    check.provider_extension=providerExtra;
+    const nativeShape=sourceShape && (check.row_data || providerExtra) && !q.has('cpi') && !keys.includes('cpi') && row.identity &&
       row.sourceId && check.answer && check.group && check.work && check.course;
     check.fields=keys.slice(0,22).map(k=>aliases.includes(k) || nativeFields.includes(k)?k:'other');
     check.cpi_omitted=Number(!keys.includes('cpi'));
@@ -3721,8 +3790,13 @@ async function observeNativeAnswer(cdp,tab,scope,receipt,assets,guard) {
       // blank or numeric extension is not an answer identity or authority.
       const [[extension,extra]]=[...q].slice(4,5);
       const protectedName=/write|action|save|reset|modify|update|delete|upload|submit|score|grade|callback|return|redirect|logout|publish|token|method|url|link|password|user|student|teacher|send|dispatch|post|login|change|remove|insert|session|create|export|download|account|course|clazz|classid|work|cpi|answer|target|share|auth|dispatch|page|size/i;
+      check.source_extra={role:role(extension),length:Math.min(42,extension.length),shape:kind(extra),
+        action:Number(protectedName.test(extension)),same:Number(anchor.searchParams.get(extension)===extra)};
       check.extension=Number(/^[A-Za-z_][A-Za-z0-9_]{0,28}$/.test(extension) && !protectedName.test(extension) &&
         !aliases.includes(extension.toLowerCase()) && /^(?:-?\d{1,20}|true|false)?$/i.test(extra));
+      check.filter_match={topic:Number(q.get('topicid')===p.get('topicid')),first:Number(/^[1-9]\d{0,3}$/.test(q.get('pages')||'')),
+        size:Number(/^[1-9]\d{0,2}$/.test(q.get('size')||'') && Number(q.get('size'))<=200),
+        filters:['from','sort','order','status'].map(k=>Number(/^[A-Za-z0-9_.-]{0,36}$/.test(q.get(k)) && !protectedName.test(q.get(k))))};
       check.parameters=Number(q.get('topicid')===p.get('topicid') && /^[1-9]\d{0,3}$/.test(q.get('pages')||'') &&
         /^[1-9]\d{0,2}$/.test(q.get('size')||'') && Number(q.get('size'))<=200 &&
         ['from','sort','order','status'].every(k=>/^[A-Za-z0-9_.-]{0,36}$/.test(q.get(k)) && !protectedName.test(q.get(k))));
