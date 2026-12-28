@@ -1100,10 +1100,45 @@ async function checkResponseReplay(context) {
         return true;
       });
     }
+    const outgoing=[];
+    await context.route('**/work/getWorkStudentList*',r=>{outgoing.push(r.request().method());return r.abort();});
+    const pendingURL='/mooc2-ans/work/getWorkStudentList?courseid=121&cpi=322&clazzid=76543219&workId=3000333&opaqueInfo=private-material';
+    changeRoster=body=>body.replace(/<table>[\s\S]*?<\/table>/,'<div id="studentList"></div>'+
+      '<script>fetch("'+pendingURL+'").catch(()=>{});'+
+      'fetch("'+pendingURL+'&workId=334455",{method:"POST",body:"private-material"}).catch(()=>{})</script>');
+    const unloaded=await navigate(filteredArgs),requests=unloaded.dynamic_evidence.bootstrap.groups;
+    assert.equal(unloaded.roster.load_state,'NO_VISIBLE_TABLE');
+    assert.equal(unloaded.roster.complete,false);
+    assert.deepEqual(unloaded.roster.visible_pending,[]);
+    assert.equal(unloaded.dynamic_evidence.shape.host_empty,1);
+    const listGET=requests.find(g=>g.shape.verb==='GET').shape;
+    assert.equal(listGET.type,'Fetch');
+    assert.equal(listGET.script,'document');
+    assert.equal(listGET.group,'match');
+    assert.equal(listGET.course,'match');
+    assert.equal(listGET.account,'match');
+    assert.equal(listGET.work,'match');
+    assert.equal(listGET.keys.at(-1),'other');
+    assert.ok(requests.some(g=>g.shape.verb==='POST' && g.shape.work==='duplicate' && g.shape.body===1));
+    assert.doesNotMatch(JSON.stringify(unloaded),/sample|opaqueInfo|private-material|https:|76543219|3000333|334455/);
+    assert.deepEqual(outgoing,[]);
+    await context.unroute('**/work/getWorkStudentList*');
+    changeRoster=body=>body.replace(/<table>[\s\S]*?<\/table>/,table=>{
+      const answer=table.match(/<a href="[^"]+">批阅<\/a>/)[0];
+      return '<ul><li><span>姓名：sample</span><p>班级：Python 1班</p><em>待批阅</em>'+answer+'</li>'+
+        '<li><span>姓名：other</span><p>班级：Python 2班</p><em>待批阅</em>'+answer+'</li>'+
+        '<li><span>姓名：mismatch</span><em>待批阅</em>'+answer.replace('clazzid=76543219','clazzid=1234')+'</li></ul>';
+    });
+    const cards=await navigate(filteredArgs);
+    assert.equal(cards.roster.load_state,'BOUND_ROWS');
+    assert.deepEqual(cards.roster.visible_pending.map(item=>item.display_name),['sample']);
+    assert.equal(cards.roster.binding.actions.other_class,1);
+    assert.equal(cards.roster.structure.scope_mismatch,1);
+    assert.equal(cards.roster.complete,false);
     changeRoster=body=>body;
     await teacherFrame.evaluate(()=>document.querySelector('span.banji_select_name_text').textContent='Python 2班');
     await assert.rejects(navigate(filteredArgs),e=>e.code==='ASSIGNMENT_SELECTION_REQUIRED');
-    assert.deepEqual(directHits,Array(9).fill('GET'));
+    assert.deepEqual(directHits,Array(11).fill('GET'));
     // The official selector sends a six-field document GET and drops the
     // shell class, page, perspective and search parameters on this template.
     const compactSrc=listUrl+'&clazzid=99&status=0&v=2&size=12&search=&recycle=0';
@@ -1143,7 +1178,7 @@ async function checkResponseReplay(context) {
     const compactRoster=await navigate(compactArgs);
     assert.deepEqual(compactRoster.roster.visible_pending.map(item=>item.display_name),['sample']);
     assert.deepEqual(compactHits,['GET']);
-    assert.deepEqual(directHits,Array(10).fill('GET'));
+    assert.deepEqual(directHits,Array(12).fill('GET'));
     await teacherFrame.evaluate(()=>document.querySelector('#perspectiveType').value='53');
     assert.deepEqual((await bridge.inspect(page,context,'teacher')).frames[1].assignment_list.read_only_rows,[]);
     await context.unroute(compactScope);
