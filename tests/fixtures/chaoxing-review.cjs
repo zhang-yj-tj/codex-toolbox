@@ -52,6 +52,23 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
   });
   const page=await context.newPage();page.on('dialog',()=>{dialogs++;});
   const original='https://mooc2-ans.chaoxing.com'+review+'?student=alpha';await page.goto(original);
+  const passive=await context.newPage();
+  await passive.goto(original);
+  await passive.setContent('<div class="mark_item"><h3 class="mark_name">fixture slot</h3><div class="mark_answer">'+
+    '<dd class="stu_Answer"><li onclick="changeScore(this,4)">forged</li></dd>'+
+    '<div class="mark_answer_score"><div class="totalScore"><input type="text" id="score12345" name="score12345" readonly value="0"></div>'+
+    '<div><span title="点击修改">点击修改</span><ul hidden><li onclick="changeScore(this,1.3,12345)">满分</li><li onclick="changeScore(this,0,12345)">零分</li></ul></div></div></div></div>'+
+    '<script>window.activations=0;function changeScore(){window.activations++}</script>');
+  const passiveView=(await bridge.inspect(passive,context,'teacher')).frames[0];
+  const line=passiveView.objective_layout.items[0];
+  assert.equal(line.role,'READONLY');assert.equal(line.items.length,3);
+  assert.deepEqual(line.items.map(i=>i.label),['EDIT','FULL','ZERO']);
+  assert.deepEqual(line.items[1].args,['SELF','DECIMAL','FIELD_SUFFIX']);
+  assert.equal(line.items[1].handler_active,true);assert.equal(line.items[1].visible,false);
+  assert.doesNotMatch(JSON.stringify(line),/12345|forged|1\.3|点击修改/);
+  assert.equal(passiveView.controls[0].writable,false);
+  assert.equal(await passive.evaluate(()=>window.activations),0);
+  await passive.close();
   const snap=await bridge.inspect(page,context,'teacher'),controls=snap.frames[0].controls;
   const grades=snap.frames[0].actions.filter(a=>a.kind==='grade');assert.equal(grades.length,2);
   assert.equal(grades.find(a=>a.label==='提交').native.mode,1);assert.equal(grades.find(a=>a.label==='提交并进入下一份').native.mode,0);

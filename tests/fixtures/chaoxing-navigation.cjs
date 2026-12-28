@@ -1614,9 +1614,27 @@ async function checkResponseReplay(context) {
       '<div class="mark_item"><h3 class="mark_name">15（程序设计题，12分）源码</h3>'+
       '<div class="mark_answer"><dl hidden class="mark_color_mark_Pic_student_Ans"><dt><i>学生答案：</i></dt><dd class="stu Answer"><div class="Attach" data="obj_sample_15">'+
       '<img src="/images/icon.png"><span>源代码</span></div><button>题目批语</button></dd></dl>'+
-      '<dl><dt><i>参考答案：</i></dt><dd>参考示例</dd></dl><div class="mark_answer_score"><div class="Attach" data="ignore_12345">教师下载</div></div></div><div class="file-Attach" data="placeholder_123"><div>无法确认.py</div></div></div>'}));
+      '<dl><dt><i>参考答案：</i></dt><dd>参考示例</dd></dl><div class="mark_answer_score"><div class="Attach" data="ignore_12345">教师下载</div></div></div><div class="file-Attach" data="placeholder_123"><div>无法确认.py</div></div></div>'+
+      '<div class="mark_item"><h3 class="mark_name">3（论述题，5分）界面截图</h3><div class="mark_answer">'+
+      '<dl class="mark_color_mark_Pic_student_Ans"><dt><i>学生答案：</i></dt><dd class="stu_Answer"><p><img class="ans_img" src="/images/no-rule.png"></p></dd></dl>'+
+      '<dl class="mark_color_hidden_Answer_Text_Wrap"><dt></dt></dl>'+
+      '<div class="mark_answer_score"><img src="/images/rubric.png">评分</div></div></div>'+
+      '<div class="mark_item"><h3 class="mark_name">4（论述题，5分）冲突</h3><div class="mark_answer">'+
+      '<dl class="mark_color_mark_Pic_student_Ans"><dt><i>学生答案：</i></dt><dd class="stu_Answer"><img class="ans_img" src="/images/duplicate.png"></dd></dl>'+
+      '<dl><dt><i>学生答案：</i></dt><dd class="stu_Answer"><img class="ans_img" src="/images/other.png"></dd></dl></div></div>'+
+      '<div class="mark_item"><h3 class="mark_name">5（论述题，5分）空答</h3><div class="mark_answer">'+
+      '<dl class="mark_color_mark_Pic_student_Ans"><dt><i>学生答案：</i></dt><dd class="stu_Answer"></dd></dl>'+
+      '<dl class="mark_color_hidden_Answer_Text_Wrap"><dt></dt></dl></div></div>'}));
     const scopedAssets=(await navigate(filteredArgs)).answer_preview;
-    assert.deepEqual(scopedAssets.resources.map(a=>[a.kind,a.number,a.part]),[['image',1,'response'],['attachment',2,'response']]);
+    assert.deepEqual(scopedAssets.resources.map(a=>[a.kind,a.number,a.part]),[['image',1,'response'],['attachment',2,'response'],['image',3,'response']]);
+    assert.equal(scopedAssets.questions[2].answer_source,'STUDENT_MATERIAL');
+    assert.equal(scopedAssets.questions[2].reference_answer,'');
+    assert.equal(scopedAssets.questions[2].material_binding.exact,1);
+    assert.equal(scopedAssets.questions[3].material_binding.exact,0);
+    assert.equal(scopedAssets.questions[3].image_count,0);
+    assert.equal(scopedAssets.questions[4].answer_source,'STUDENT_FIELD');
+    assert.equal(scopedAssets.questions[4].image_count,0);
+    assert.equal(scopedAssets.materials_incomplete,true);
     assert.equal(scopedAssets.questions[0].answer_source,'STUDENT_MATERIAL');
     assert.equal(scopedAssets.questions[1].file_count,1);
     const adjacentFile=scopedAssets.questions[1].sibling_attachments[0];
@@ -1794,7 +1812,7 @@ async function checkResponseReplay(context) {
     assert.deepEqual(activeCalls,['GET','GET']);
     await assert.rejects(bridge.assertNativeReview(officialTab,context,{...submission.source_binding,account:'wrong'}));
     customRows=pairItem('测试乙',4111151,nativeDestination);
-    await assert.rejects(bridge.assertNativeReview(officialTab,context,submission.source_binding));
+    await assert.rejects(bridge.assertNativeReview(officialTab,context,sortedReceipt));
     customRows=pairItem('测试甲',4111151,nativeDestination);
     const reading=await bridge.inspect(officialTab,context,'teacher');
     const gradeAction=reading.frames[0].actions.find(a=>a.native?.mode===1);

@@ -4104,18 +4104,30 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
         const key=referenceSlots.length===1?referenceSlots[0].dd:null;
         const nativeReplies=[...section.querySelectorAll('dd')].filter(el=>
           [...el.classList].join('').replace(/[-_\s]+/g,'').toLowerCase()==='stuanswer' || el.matches('dd.stu_Answer'));
-        const providerCell=mine && nativeItem && key && mine.parentElement.parentElement===key.parentElement.parentElement &&
+        // An unkeyed essay can have a reference DL with only an empty
+        // term. Bind the student's unique, labelled DT/DD independently.
+        // A second DD, if present, must be a distinct native reference.
+        const pairedReference=key && key!==mine && key.parentElement!==mine?.parentElement &&
+          key.parentElement.parentElement===mine?.parentElement.parentElement && !key.matches(student) && !key.querySelector(student);
+        const referenceFree=referenceSlots.length===0 && nativeReplies.length===1 && nativeReplies[0]===mine &&
+          mine.parentElement.parentElement.matches('.mark_answer') &&
+          [...mine.parentElement.parentElement.children].filter(n=>n.matches('dl')).every(n=>n===mine.parentElement ||
+            (n.children.length===1 && n.firstElementChild?.tagName==='DT' &&
+             (!text(n.firstElementChild) || standardTag.test(text(n.firstElementChild))) &&
+             !n.querySelector('img,a,input,textarea,iframe,object,.Attach[data]')));
+        const providerCell=mine && nativeItem && nativeReplies.length<=1 && (!nativeReplies.length || nativeReplies[0]===mine) &&
+          (pairedReference || referenceFree) && !mine.querySelector('dd,dt,dl') &&
           !mine.matches(standard) && !mine.querySelector(standard) && !standardTag.test(text(mine)) &&
           !mine.closest('.mark_answer_score,.teacher-comment,.mark_answer_comment,.answer-analysis,.analysis') &&
           !teacher.test(text(mine));
-        const explicit=nativeReplies.length===1?nativeReplies[0]:nativeReplies.length?null:unique(section,student);
-        const reference=key && key!==mine && !key.matches(student)?key:unique(section,standard);
+        const explicit=nativeItem && mine && nativeReplies.length?null:nativeReplies.length===1?nativeReplies[0]:nativeReplies.length?null:unique(section,student);
+        const reference=pairedReference?key:referenceFree?null:unique(section,standard);
         const reply=providerCell?mine:explicit && !explicit.closest(standard+','+omitted) && !explicit.querySelector(standard) &&
           !standardTag.test(text(explicit)) && !teacher.test(text(explicit))?explicit:null;
         const cleaned=reply?.cloneNode(true);
         if(cleaned)for(const node of cleaned.querySelectorAll(omitted+',a[onclick],.Attach[data],.attach[data]'))node.remove();
         const response=reply?text(cleaned).replace(/^(?:我的答案|学生答案|学生作答|考生答案|我的作答)\s*[：:]\s*/,''):extract(studentTag);
-        const correct=reference&&!teacher.test(text(reference))?text(reference).replace(/^(?:正确答案|标准答案|参考答案)\s*[：:]\s*/,''):extract(standardTag);
+        const correct=referenceFree?'':reference&&!teacher.test(text(reference))?text(reference).replace(/^(?:正确答案|标准答案|参考答案)\s*[：:]\s*/,''):extract(standardTag);
         let bodyKind=reply?'STUDENT_FIELD':response?'STUDENT_LABEL':'UNRESOLVED';
         exam.answer_labels+=Number(studentTag.test(transcript));
         let options=[...section.querySelectorAll(optionSelector)].filter(el=>!el.closest(skip+','+student+','+standard) && !el.closest('.mark_answer'));
@@ -5248,6 +5260,71 @@ async function inspectOnce(page, context, role) {
       const visible = el => !!el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
       const teacherReview = role === 'teacher' && /^\/mooc2-ans\/work\/library\/review-work\/?$/.test(location.pathname);
       const numeric = value => /^(?:\d+(?:\.\d+)?|\.\d+)$/.test(String(value || '').trim()) ? String(value).trim() : null;
+      // The objective grade menu belongs to the score panel, never the
+      // submitted answer or a generic "edit" link. Inspect literal attributes
+      // only. Do not activate handlers, reveal IDs or manufacture input fields.
+      function objectiveReviewLayout(){
+        const valueKind=raw=>/^\d{1,20}$/.test(raw)?'INTEGER':/^\d{1,3}\.\d{1,4}$/.test(raw)?'DECIMAL':!raw?'EMPTY':'OTHER';
+        const keyRole=raw=>(raw||'').replace(/\d+/g,'').replace(/[^a-z]/gi,'').toLowerCase();
+        const known=['score','workscore','workanswerscore','questionscore','scores','inputscore','objscore','objective','questionid','answerid','workanswerid','itemid','questiontype','markscore','status','workid'];
+        const family=raw=>known.includes(keyRole(raw))?keyRole(raw):raw?'OTHER':'NONE';
+        const category=n=>{
+          const txt=text(n.innerText||n.textContent||n.title||'').replace(/[\s：:]/g,'');
+          if(/^(?:点击)?(?:修改|更改|更改得分|修改得分|修改分值|改分)$/.test(txt))return 'EDIT';
+          if(/^(?:全对|正确|满分|对|判对|给满分)$/.test(txt))return 'FULL';
+          if(/^(?:全错|错误|零分|错|判错|给零分)$/.test(txt))return 'ZERO';
+          if(/^(?:半对|半分|部分正确|部分得分)$/.test(txt))return 'PART';
+          if(/^[0-9]{1,3}(?:\.\d{1,3})?分?$/.test(txt))return 'POINTS';
+          return txt?'OTHER':'NONE';
+        };
+        const terms=[...document.querySelectorAll('.totalScore input[type="text"]')];
+        const sections=[...document.querySelectorAll('.mark_item,.mark_item1')].filter(el=>
+          el.querySelectorAll('.mark_name').length===1 && el.querySelectorAll('.mark_answer').length===1);
+        const items=sections.slice(0,120).map((section,index)=>{
+          const fields=terms.filter(t=>section.contains(t));
+          if(fields.length!==1)return {question:index+1,count:fields.length,role:'UNPAIRED'};
+          const box=fields[0],area=box.closest('.totalScore'),panel=box.closest('.mark_answer_score');
+          const owner=panel || area?.parentElement;
+          if(!owner || !section.contains(owner) || owner.closest('.stu_Answer,.student-answer,.mark_name,dd,pre,code,[contenteditable]'))
+            return {question:index+1,count:1,role:'OUTSIDE'};
+          const hidden=[...section.querySelectorAll(':scope > input[type=hidden]')];
+          const shape=(token)=>{
+            const tokenValue=token.trim().replace(/^(['"])([\w.-]+)\1$/,'$2');
+            if(tokenValue==='this')return 'SELF';
+            if(tokenValue==='event')return 'EVENT';
+            if(tokenValue==='true'||tokenValue==='false')return 'BOOL';
+            if(tokenValue==='0'||tokenValue==='1')return tokenValue==='0'?'ZERO':'ONE';
+            if(tokenValue && tokenValue===box.id)return 'FIELD';
+            if(tokenValue && tokenValue===section.id)return 'SECTION';
+            if(/^\d{1,20}$/.test(tokenValue) && (box.id||'').match(/\d+/g)?.includes(tokenValue))return 'FIELD_SUFFIX';
+            if(tokenValue && hidden.some(el=>el.value===tokenValue))return 'LOCAL_HIDDEN';
+            return valueKind(tokenValue);
+          };
+          const describe=el=>{
+            const source=el.getAttribute('onclick')||'';
+            const call=/^\s*(?:return\s+)?([\w$]{1,40})\s*\(([^()]*)\)\s*;?\s*$/.exec(source);
+            const fn=call?.[1]||'';
+            const parts=fn.replace(/([a-z])([A-Z])/g,'$1_$2').toLowerCase().split(/[_$]/)
+              .filter(s=>['mark','work','score','set','edit','update','show','answer','correct','item','change','type','question','modify','judge','answer','right','wrong','full','select','choose','add','save','submit','detail','objective','question','obj','total','check','point','reset','redo','status','edit','result','change','state','option'].includes(s));
+            const knownName=/^(?:markScoreItem|changeScore|changeScoreItem|updateScore|modifyScore|modifyQuestionScore|setScore|editScore|scoreChange|markScore|correctScore|updateQuestionScore|showScore|showScoreBox|changeMark|showMark|changeQuestionScore|giveScore|judgeScore|rightOrWrong)$/;
+            return {tag:el.localName,visible:visible(el),label:category(el),inline:!!source,scope:el.closest('.totalScore')?'TOTAL':'PANEL',
+              callback:knownName.test(fn)?fn:parts.join('_')||(!source?'NO_INLINE':!call?'COMPLEX':'OTHER'),
+              args:call && call[2].trim()?call[2].split(',').slice(0,10).map(shape):[],
+              event:!!(el.getAttribute('onmousedown')||el.getAttribute('onmouseup')),
+              handler_active:!!call && typeof Object.getOwnPropertyDescriptor(window,fn)?.value==='function',
+              href:!el.hasAttribute('href')?'NONE':/^(?:#|javascript:\s*(?:;|void\s*\(\s*0\s*\)\s*;?)?)?$/i.test(el.getAttribute('href').trim())?'INERT':'ROUTE'};
+          };
+          return {question:index+1,count:1,role:box.matches('.questionScore')?'SUBJECTIVE':box.readOnly?'READONLY':'OTHER',
+            field:{id:family(box.id),name:family(box.name),disabled:box.disabled,visible:visible(box),focus_handler:!!box.getAttribute('onfocus'),
+              blur_handler:!!box.getAttribute('onblur'),score_handler:/^\s*markScoreItem\(\s*this\s*,\s*\d+(?:\.\d+)?\s*\)\s*;?\s*$/.test(box.getAttribute('onblur')||''),
+              score_state:!box.value?'EMPTY':Number(box.value)===0?'ZERO':Number(box.value)>0?'POSITIVE':'OTHER',max_attribute:!!numeric(box.max)},
+            panel:!!panel,panel_in_answer:!!owner.closest('.mark_answer'),direct_hidden:hidden.map(n=>family(n.name||n.id)).slice(0,5),
+            label:area?.parentElement?.querySelector('span')?category(area.parentElement.querySelector('span')):'NONE',
+            items:[...owner.querySelectorAll('a,[onclick],button,[role=button],li,span[title]')].filter(n=>
+              !n.closest('dd,pre,code,.mark_name,.stu_Answer,.student-answer,[contenteditable]')).slice(0,10).map(describe)};
+        });
+        return {terms:terms.length,sections:sections.length,items};
+      }
       const fields = [...document.querySelectorAll('input,textarea,[contenteditable="true"]')]
         .filter(el => visible(el) && !/^(password|hidden|file|button|submit|reset)$/i.test(el.type || ''));
       const controls = fields.map((el, n) => {
@@ -5335,7 +5412,7 @@ async function inspectOnce(page, context, role) {
         }
       }
       return JSON.stringify({index, title: document.title, text: text(document.body?.innerText).slice(0,120000), code_blocks, controls, actions, links, images, rows,
-        ...(teacherReview ? {review_limits:{full_score:numeric(document.getElementById('fullScore')?.value),passing_score:numeric(document.getElementById('passingStandard')?.value),total_score:document.getElementById('tmpscore')?.value,
+        ...(teacherReview ? {objective_layout:objectiveReviewLayout(),review_limits:{full_score:numeric(document.getElementById('fullScore')?.value),passing_score:numeric(document.getElementById('passingStandard')?.value),total_score:document.getElementById('tmpscore')?.value,
           total_terms:[...document.querySelectorAll('.totalScore input[type="text"]')].map(el=>({id:el.id,name:el.name,value:el.value})),
           required_scores:[...document.querySelectorAll('.mark_answer_score .questionScore')].map(el=>({id:el.id,name:el.name,value:el.value}))},review_status:document.getElementById('status')?.value || null} : {})});
     }, {index, role}), value=>value.index===index && ['links','images','rows','controls','actions'].every(k=>Array.isArray(value[k])));
