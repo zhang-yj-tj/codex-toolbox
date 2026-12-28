@@ -1742,9 +1742,25 @@ async function checkResponseReplay(context) {
       assert.equal(eventBound.roster.visible_pending.length,1);
       assert.deepEqual(carryHits,['GET','GET','GET']);
       await context.unroute(expectedRead);
+      // An empty, scope-neutral roster field must not disqualify
+      // the submission-state indicator in the same class event.
+      const blankFields=passive.map(pair=>pair.slice());
+      blankFields[5]=['teacherId',''];
+      const blankTarget=expectedRead.replace('&word=','&teacherId=');
+      await context.route(blankTarget,r=>{carryHits.push(r.request().method());return r.fulfill(destinationReply);});
+      answer=switchTo(blankFields);
+      const blankRoster=await navigate(rosterArgs);
+      assert.equal(blankRoster.roster.visible_pending.length,1);
+      assert.deepEqual(carryHits,Array(4).fill('GET'));
+      await context.unroute(blankTarget);
       const disabled=switchTo(passive);
       disabled.body=disabled.body.replace('id="chapterId" name="chapterId"','id="chapterId" name="chapterId" disabled="disabled"');
       for (const entry of [disabled,
+          switchTo([...blankFields.slice(0,5),['teacherId','3'],blankFields[6]]),
+          switchTo([...blankFields.slice(0,5),['userId',''],blankFields[6]]),
+          switchTo([...blankFields.slice(0,5),['sessionId',''],blankFields[6]]),
+          switchTo([...blankFields.slice(0,5),['switchTeacherId',''],blankFields[6]]),
+          switchTo(blankFields,'val5="3";'),
           switchTo([['doCommit','true'],...carried.slice(1)]),
           switchTo([['submitGrade','false'],...carried.slice(1)]),
           switchTo([['commit','false'],...carried.slice(1)]),
@@ -1769,7 +1785,7 @@ async function checkResponseReplay(context) {
           assert.doesNotMatch(JSON.stringify(form),/isSubmitted|nativeClassMenu|3000334|76543219|https:|workId|cohortId|sessionKey/);
           return true;
         });
-        assert.deepEqual(carryHits,['GET','GET','GET']);
+        assert.deepEqual(carryHits,Array(4).fill('GET'));
       }
       await context.unroute(frozen);
       const refusalCases=[
@@ -1811,7 +1827,7 @@ async function checkResponseReplay(context) {
         assert.deepEqual(canaryHits,[]);
       }
       assert.deepEqual(reads,Array(6).fill('GET'));
-      assert.equal(probes.length,beforeRoster+36+gateCases.length+refusalCases.length);
+      assert.equal(probes.length,beforeRoster+42+gateCases.length+refusalCases.length);
       await context.unroute(actualTarget);
       for (answer of [
         classDoc(classLink+classLink,activate+'});'),
@@ -1824,13 +1840,13 @@ async function checkResponseReplay(context) {
         await assert.rejects(navigate(classArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
         assert.equal(context.pages().length,tabState);
       }
-      assert.equal(probes.length,beforeClass+49+refusalCases.length+gateCases.length+assignments.length+optionCases.length+blockedDestinations.length);
+      assert.equal(probes.length,beforeClass+55+refusalCases.length+gateCases.length+assignments.length+optionCases.length+blockedDestinations.length);
       assert.ok(probes.every(Boolean));
       assert.deepEqual(released,[]);
       assert.deepEqual(escaped,[]);
       answer=classDoc(classLink,activate+'location.assign("'+sink+'/write");});');
       await assert.rejects(navigate(classArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
-      assert.equal(probes.length,beforeClass+50+refusalCases.length+gateCases.length+assignments.length+optionCases.length+blockedDestinations.length);
+      assert.equal(probes.length,beforeClass+56+refusalCases.length+gateCases.length+assignments.length+optionCases.length+blockedDestinations.length);
       assert.equal(context.pages().length,tabState);
       assert.deepEqual(canaryHits,[]);
     } finally {

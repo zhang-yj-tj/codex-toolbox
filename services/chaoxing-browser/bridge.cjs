@@ -2069,16 +2069,26 @@ function frozenReviewNavigation(source) {
           const boundControl=k=>roles.get(k)==='control' && observed.field(k,p.get(k))==='bound';
           const echoed=k=>['query','forward'].includes(uses.get(k));
           const scalar=k=>/^(?:|[0-9]{1,20}|-1|true|false)$/.test(p.get(k));
-          const classState=menuShape && unknown.some(echoed) && unknown.every(k=>boundControl(k) && scalar(k) && !sensitive.test(k));
-          // Do not infer a write from a word fragment in an unchanged flag
-          // carried by a native class switch. Imperative operations, mixed
-          // commands, identity changes and credential transport remain denied.
-          const command=/^(?:submit|commit|save|post|send|publish|edit|grade|mark|approve|revoke|delete|update|insert|modify|write|upload|autoSubmit|doSubmit|doCommit|batchSubmit|submitAll|submitNow|commitNow|submitScore|submitGrade|commitScore|commitGrade)$/i;
-          const menuState=k=>classState && echoed(k) && /^(?:true|false)$/.test(p.get(k)) &&
-            /(?:submit|commit)/i.test(k) && !command.test(k) &&
+          // A blank roster selector carries no alternate identity. Only the
+          // original, unchanged empty control in the same observed native
+          // request qualifies. A user ID, account switch, credential or return
+          // target is still forbidden even when its transmitted value is empty.
+          const blankSelector=k=>menuShape && boundControl(k) && echoed(k) && p.get(k)==='' &&
+            purpose(k)==='other' && /^[A-Za-z][A-Za-z0-9]{0,36}id$/i.test(k) &&
+            /(?:teacher|staff|owner|operator|member)id$/i.test(k) &&
+            !/(?:switch|change|assign|impersonat|login|session|account|credential|ticket|token|redirect|callback|logout|url|^enc)/i.test(k);
+          const protectedField=k=>sensitive.test(k) && !blankSelector(k);
+          const classState=menuShape && unknown.some(echoed) &&
+            unknown.every(k=>boundControl(k) && scalar(k) && !protectedField(k));
+          // Check actual operations, not a shared substring of a stable
+          // boolean. The state test is per-control; a separate missing or
+          // unsafe filter cannot turn an inert switch into a write command.
+          const command=/^(?:submit|commit|post|send|save|doSubmit|doCommit|autoSubmit|autoCommit|batchSubmit|batchCommit|submitAll|commitAll|submitNow|commitNow|submitNext|commitNext)$/i;
+          const menuState=k=>menuShape && echoed(k) && boundControl(k) && !protectedField(k) &&
+            /^(?:true|false)$/.test(p.get(k)) && /(?:submit|commit)/i.test(k) && !command.test(k) &&
             !/^(?:submit|commit)(?:work|answer|result|paper|task|record|assignment|homework|form|data|review|request|change|comment|batch|all|now|next|grade|score)$/i.test(k) &&
             !action.test(k.replace(/(?:submit(?:ted|ed)?|commit(?:ted)?)/i,'')) &&
-            !/(?:^do|^post|^send|^save|^set|^apply|^auto|^execute|^force|^run|^go|^invoke|^batch|^trigger|^confirm|^dispatch|^perform|^replay|^re(?:submit|commit)|now$|all$|next$|immediate|trigger|auto|execute|force|batch|score|grade|publish|finalize|confirm|mutate)/i.test(k);
+            !/^(?:do|post|send|save|set|apply|auto|execute|force|run|go|invoke|batch|trigger|confirm|dispatch|perform|replay|re)(?:submit|commit)|(?:submit|commit)(?:now|all|next|immediate|batch|score|grade|publish|finalize|confirm|mutate)$/i.test(k);
           const fromLabel=k=>roles.get(k)==='control' && observed.linked(k)===purpose(k) && uses.get(k)==='forward';
           const nativeFilter=k=>menuState(k) || (roles.get(k)===purpose(k) || fromLabel(k)) &&
             ['submission','marking','sorting'].includes(purpose(k));
@@ -2119,7 +2129,7 @@ function frozenReviewNavigation(source) {
               /^(?:is|has|show|hide|can|allow|need|enable|disable|open|use)[A-Z]/.test(k)?'switch':
               /^(?:.*)(?:Type|Kind|Mode|Style|Flag|Level)$/.test(k)?'display':
               /(?:status|state|order|sort|page|filter|search|find|query|time|date|range|max|min|begin|end)/i.test(k)?'search_term':'unclassified';
-            const steps=[boundControl(k),echoed(k),scalar(k),!sensitive.test(k),!blockedKey(k)];
+            const steps=[boundControl(k),echoed(k),scalar(k),!protectedField(k),!blockedKey(k)];
             summary.parts.push({name,shape,where,semantic,role,kind,usage,disposition,attached,checks:steps.map(Number).join('')});
             const labeled=where==='bound' && nativeFilter(k) && /^(?:|[0-9]|-1|true|false)$/.test(v);
             const typed=where==='bound' && ((role==='get' && observed.exactForm) ||
