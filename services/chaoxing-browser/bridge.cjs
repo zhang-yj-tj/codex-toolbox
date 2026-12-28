@@ -315,7 +315,14 @@ function redirectShape(raw,entry) {
 function validateBrowse(role, args) {
   if (['assignment_class_filter','review_readonly','review_dynamic_readonly','review_class_readonly','review_class_option_readonly','review_roster_readonly'].includes(args.view) || Object.hasOwn(args,'course_name')) {
     const fields=['view','page_id','assignment_list_id','assignment_id','assignment_title','class_name','course_name'];
-    if (role!=='teacher' || !['assignment_class_filter','review_readonly','review_dynamic_readonly','review_class_readonly','review_class_option_readonly','review_roster_readonly'].includes(args.view) || Object.keys(args).length!==fields.length ||
+    if (args.view==='review_roster_readonly' && Object.hasOwn(args,'read_only_row')) {
+      if (!/^[a-f0-9]{64}$/.test(args.read_only_row)) throw new BridgeError('ASSIGNMENT_SELECTION_REQUIRED','Use the exact pending row from this scoped roster');
+      fields.push('read_only_row');
+    }
+    const paged=args.view==='review_roster_readonly' && Object.hasOwn(args,'roster_page');
+    if (paged && (!Number.isInteger(args.roster_page) || args.roster_page<1 || args.roster_page>1000))
+      throw new BridgeError('ASSIGNMENT_SELECTION_REQUIRED','Use a declared positive native roster page');
+    if (role!=='teacher' || !['assignment_class_filter','review_readonly','review_dynamic_readonly','review_class_readonly','review_class_option_readonly','review_roster_readonly'].includes(args.view) || Object.keys(args).length!==fields.length+Number(paged) ||
         !fields.every(key=>typeof args[key]==='string' && args[key].trim()===args[key] && args[key] && args[key].length<=240)) {
       throw new BridgeError('ASSIGNMENT_SELECTION_REQUIRED','Use a bound teacher course, visible work and single class');
     }
@@ -2932,12 +2939,12 @@ async function receiveRoster(context,nativeURL,referrer,identity,guard,probe) {
   }
 }
 
-async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSource,fragment=null,assets=[]) {
+async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSource,fragment=null,assets=[],requestedPage=1) {
   if (!markup || markup.length>3000000) throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Roster document unavailable');
   const {result,exceptionDetails}=await cdp.send('Runtime.callFunctionOn',{
     executionContextId:world,returnByValue:true,timeout:1400,
-    arguments:[{value:markup},{value:doc},{value:args.assignment_title},{value:args.class_name},{value:selectedSource},{value:fragment},{value:assets}],
-    functionDeclaration:String(function(body,expected,title,label,direct,fragment,assets) {
+    arguments:[{value:markup},{value:doc},{value:args.assignment_title},{value:args.class_name},{value:selectedSource},{value:fragment},{value:assets},{value:requestedPage}],
+    functionDeclaration:String(function(body,expected,title,label,direct,fragment,assets,requestedPage) {
       if (location.href!==expected || window.origin!=='null') return {failure:'ROSTER_ORIGIN'};
       if (document.querySelector('input[type=password]')) return {failure:'AUTH'};
       const url=new URL(expected),qs=url.searchParams;
@@ -3573,7 +3580,7 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
         pagination.initialized=Number([...root.querySelectorAll('script:not([src])')].some(el=>
           /pageDiv|xlPaging|pagination|paging/i.test(el.textContent)));
       }
-      if (fragment && pagination.current!==null && pagination.current!==1) return {failure:'ROSTER_BINDING',evidence};
+      if (fragment && pagination.current!==null && pagination.current!==requestedPage) return {failure:'ROSTER_BINDING',evidence};
       const entry={declared:0,href:0,delegated:0,placeholder:0,library:0,other:0,answer:0,class:0,course:0,work:0,cpi:0};
       for (const a of controls) {
         entry.declared++;
@@ -3598,14 +3605,24 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
   });
   if (exceptionDetails || !result?.value) throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Native roster evaluation failed');
   if (result.value.failure) return {failure:result.value.failure,evidence:result.value.evidence};
+  const pageKey=requestedPage===1?sourceKey:hash([sourceKey,requestedPage]);
   const nativeRows=(result.value.records||[]).map((item,i)=>({position:i+1,display_name:item.name,
     status:item.status,entry_kind:item.answer_entry?'DECLARED_REVIEW':item.control?'NATIVE_MARK_CONTROL':'NATIVE_ROW',
-    read_only_row:hash([sourceKey,doc,args.assignment_id,args.class_name,item.binding,item.name,item.status])}));
+    read_only_row:hash([pageKey,doc,args.assignment_id,args.class_name,item.binding,item.name,item.status])}));
   const receipt={review_read_only:true,verified:false,session_confirmed:true,tab_closed:true,
     roster:{scope_confirmed:true,binding:result.value.evidence,native_rows:nativeRows,pagination:result.value.pagination,entry:result.value.entry,table_seen:result.value.table_seen,structure:result.value.structure,visible_pending:result.value.roster.length ? result.value.roster.map((row,index)=>({
-      position:index+1,display_name:row.name,read_only_row:hash([sourceKey,doc,row.href,row.name])})) : nativeRows.filter(item=>/^(?:待批|待批阅|待批改|未批阅|未批改|待评阅)$/.test(item.status||'')),limit:200}};
-  const first=result.value.records?.findIndex(item=>item.mirror);
-  if (first>=0) Object.defineProperty(receipt,'boundControl',{value:result.value.records[first]});
+      position:index+1,display_name:row.name,read_only_row:hash([pageKey,doc,row.href,row.name])})) : nativeRows.filter(item=>/^(?:待批|待批阅|待批改|未批阅|未批改|待评阅)$/.test(item.status||'')),limit:200}};
+  // A stale or completed row is never replaced by the first pending student.
+  // A digest belongs to this account, native work, class and observed identity.
+  const eligible=nativeRows.filter((item,i)=>result.value.records[i].mirror &&
+    (!args.read_only_row || item.read_only_row===args.read_only_row));
+  if (args.read_only_row && fragment && requestedPage===(args.roster_page||1) && eligible.length!==1) return {failure:'ROSTER_ROW_CHANGED',evidence:result.value.evidence};
+  if(fragment) Object.defineProperty(receipt,'members',{value:new Set((result.value.records||[]).map(r=>r.identity||r.sourceId||r.checkbox).filter(Boolean))});
+  if (eligible.length && requestedPage===(args.roster_page||1)) {
+    const item=eligible[0];
+    receipt.roster.selected_row=item.read_only_row;
+    Object.defineProperty(receipt,'boundControl',{value:result.value.records[item.position-1]});
+  }
   return receipt;
 }
 
@@ -4015,20 +4032,26 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
         // live under one .mark_answer. Bind each definition by its own term.
         // Some platform wrappers hide the panel until CSS/JS initialization.
         // Only a labelled, unique inert DD can cross that outer boundary.
-        const termSlot=label=>{
-          const found=[];
-          for(const term of section.querySelectorAll('.mark_answer dl > dt')){
-            if (term.parentElement.querySelectorAll(':scope > dt').length!==1)continue;
-            const labels=[...term.querySelectorAll('i,span,b,em,strong')].filter(x=>!x.children.length && label.test(x.textContent.trim()));
-            const dd=term.nextElementSibling;
-            if (labels.length===1 && dd?.tagName==='DD' && term.parentElement.querySelectorAll(':scope > dd').length===1)found.push(dd);
-          }
-          return found.length===1?found[0]:null;
-        };
-        const mine=termSlot(studentTag),key=termSlot(standardTag);
-        const nativeReplies=[...section.querySelectorAll('dd.stu_Answer')];
-        const providerCell=mine && nativeReplies.length===1 && nativeReplies[0]===mine && !mine.closest(standard) &&
-          !mine.matches(omitted) && !mine.querySelector(standard) && !standardTag.test(text(mine)) && !teacher.test(text(mine));
+        // Layout evidence normalizes class boundaries. Use the provider's
+        // actual adjacent DT/DD relationship and label, not its spelling.
+        const slots=[];
+        for(const dl of section.querySelectorAll('dl')){
+          const direct=[...dl.children],terms=direct.filter(x=>x.tagName==='DT'),answers=direct.filter(x=>x.tagName==='DD');
+          if(terms.length!==1 || answers.length!==1 || terms[0].nextElementSibling!==answers[0])continue;
+          const tags=[...terms[0].querySelectorAll('i,span,b,em,strong')].filter(x=>!x.children.length);
+          const hasStudent=tags.some(x=>studentTag.test(x.textContent.trim()));
+          const hasReference=tags.some(x=>standardTag.test(x.textContent.trim()));
+          if(hasStudent!==hasReference && !dl.closest(stem))slots.push({dl,dd:answers[0],student:hasStudent});
+        }
+        const studentSlots=slots.filter(r=>r.student),referenceSlots=slots.filter(r=>!r.student);
+        const mine=studentSlots.length===1?studentSlots[0].dd:null;
+        const key=referenceSlots.length===1?referenceSlots[0].dd:null;
+        const nativeReplies=[...section.querySelectorAll('dd')].filter(el=>
+          [...el.classList].join('').replace(/[-_\s]+/g,'').toLowerCase()==='stuanswer' || el.matches('dd.stu_Answer'));
+        const providerCell=mine && nativeItem && key && mine.parentElement.parentElement===key.parentElement.parentElement &&
+          !mine.matches(standard) && !mine.querySelector(standard) && !standardTag.test(text(mine)) &&
+          !mine.closest('.mark_answer_score,.teacher-comment,.mark_answer_comment,.answer-analysis,.analysis') &&
+          !teacher.test(text(mine));
         const explicit=nativeReplies.length===1?nativeReplies[0]:nativeReplies.length?null:unique(section,student);
         const reference=key && key!==mine && !key.matches(student)?key:unique(section,standard);
         const reply=providerCell?mine:explicit && !explicit.closest(standard+','+omitted) && !explicit.querySelector(standard) &&
@@ -4067,7 +4090,7 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
         if (bodyKind==='UNRESOLVED' || response.length===12000 || prompt.length===12000 || !correct) missing++;
         list.push({number,prompt:safePrompt,response,answer_source:bodyKind,question_type,max_score,options:choices,
           reference_answer:correct,structure:shapes.get(sig)||null,unclassified_visible:residual,
-          ...(nativeReplies.length?{material_binding:{replies:nativeReplies.length,student_term:Number(!!mine),reference_term:Number(!!key),
+          ...((nativeReplies.length || index>=13 || section.querySelector('dl dd img'))?{material_binding:{replies:nativeReplies.length,student_term:studentSlots.length,reference_term:referenceSlots.length,
             exact:Number(!!providerCell),bound:Number(!!reply),source_images:Math.min(99,mine?.querySelectorAll('img.ans_img').length||0),
             attachment_nodes:Math.min(99,mine?.querySelectorAll(files).length||0)}}:{}),
           image_count:studentResources.filter(r=>r.kind==='image').length,
@@ -4111,6 +4134,7 @@ async function readNativeReview(page,list,args,mode,landing=null) {
   if (mode!=='background') throw new BridgeError('ASSIGNMENT_BACKGROUND_REQUIRED','Use a background review tab');
   const nativeSource=matches[0],context=page.context();
   const roster=args.view==='review_roster_readonly';
+  const rosterPage=args.roster_page||1;
   // The selected list row may already carry a positive class. Use only
   // its own declared link when the uniquely active list filter agrees.
   // Never pass through a blocked class-switch request on that page.
@@ -4634,6 +4658,34 @@ async function readNativeReview(page,list,args,mode,landing=null) {
           if (fragment) {
             stage='ROSTER_EVALUATE';
             receipt=await readBoundRoster(cdp,reviewWorld,sourceBody,row.href,args,list.identity,selectedSource,fragment,candidateScripts);
+            // Only the observed, script-declared, initially captured GET is
+            // a paging template. Preserve the signed spelling of every other
+            // field byte for byte. Never execute student fragment scripts.
+            if (rosterPage>1 && !receipt.failure) {
+              const first=receipt.roster.pagination,declared=first.declared;
+              const missingPage=()=>new BridgeError('ASSIGNMENT_TARGET_MISMATCH','The requested provider list page could not be confirmed');
+              if (declared?.page!==1 || declared.size!==bootstrap.result.page_limit || declared.pages<rosterPage ||
+                  !first.native_scripts || !first.initialized || !/^https:/.test(observed) ||
+                  !/&pages=1&size=[1-9]\d{0,2}$/.test(observed)) throw missingPage();
+              const actual=observed.replace(/&pages=1&size=/,'&pages='+rosterPage+'&size=');
+              const proof=bootstrap.result.requested_page={number:rosterPage,read_get:0,closed:0,verified:0};
+              stage='ROSTER_PAGE_GET';
+              const part=await receiveRoster(context,actual,row.href,list.identity,guard,proof);
+              if (!part) throw missingPage();
+              stage='ROSTER_PAGE_SCOPE';
+              const selected=await readBoundRoster(cdp,reviewWorld,sourceBody,row.href,args,list.identity,selectedSource,
+                part,candidateScripts,rosterPage);
+              if (selected.failure) throw missingPage();
+              const other=selected.roster.pagination,decl=other.declared;
+              if (decl?.page!==rosterPage || decl.size!==declared.size || decl.pages!==declared.pages ||
+                  decl.total!==declared.total || !other.initialized || !other.native_scripts) throw missingPage();
+              const firstBindings=receipt.members;
+              const returned=selected.roster.native_rows;
+              const overlap=!firstBindings?.size || !selected.members?.size || [...selected.members].some(k=>firstBindings.has(k));
+              if (overlap || !returned.length || returned.length>declared.size) throw missingPage();
+              proof.verified=1;
+              receipt=selected;
+            }
             if (!receipt.failure && receipt.boundControl) {
               const observedAnswer=await observeNativeAnswer(cdp,tab,row.href,receipt,candidateScripts,guard);
               const answer=await boundAnswerPreview(cdp,reviewWorld,context,row.href,list.identity,args,observedAnswer,guard);
@@ -4642,6 +4694,12 @@ async function readNativeReview(page,list,args,mode,landing=null) {
             }
           }
         }
+      }
+      if (rosterPage>1 && !bootstrap.result.requested_page?.verified) {
+        throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','The native roster page is unavailable');
+      }
+      if (args.read_only_row && !receipt.failure && !receipt.boundControl) {
+        throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','The selected answer is no longer on the native list');
       }
       stage='ROSTER_SOURCE';
       await bound();

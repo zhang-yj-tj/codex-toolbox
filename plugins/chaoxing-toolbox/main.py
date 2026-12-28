@@ -7,7 +7,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VERSION = "0.4.86"
+VERSION = "0.4.87"
 VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 
 
@@ -130,6 +130,8 @@ def tools(role):
               **({"assignment_list_id":{"type":"string","description":"Use assignment_list.list_id and page_id from the same teacher list read. Omit url."},
                   "page_number":{"type":"integer","minimum":1,"maximum":10000,"description":"assignment_page only. Choose a number in available_pages."},
                   "assignment_id":{"type":"string","description":"For submissions select from rows. For assignment_class_filter, review_readonly, review_dynamic_readonly, review_class_readonly, review_class_option_readonly or review_roster_readonly use only read_only_rows, with exact assignment_title, class_name and course_name; returns no grading snapshot."},
+                  "roster_page":{"type":"integer","minimum":1,"maximum":1000,"description":"review_roster_readonly only. Select within pagination.declared.pages, default 1. Recheck the native page declaration and returned rows."},
+                  "read_only_row":{"type":"string","pattern":"^[a-f0-9]{64}$","description":"review_roster_readonly only. Select the exact visible_pending read_only_row observed on this same assignment, class and account. Stale, unavailable and completed rows are refused."},
                   "course_name":STRING,"assignment_title":STRING,"class_name":STRING} if role == "teacher" else {})}),
         tool("inspect_page","Read a selected/current role page with text, media/resource IDs and a bound snapshot_id. Use page_id from list_pages when multiple tabs exist.",{"page_id":STRING},readonly=True),
         tool("screenshot","Capture selected/current page without waiting indefinitely for fonts. Returns rendering diagnostics with the image.",{"page_id":STRING},readonly=True),

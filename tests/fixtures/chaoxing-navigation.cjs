@@ -1604,14 +1604,14 @@ async function checkResponseReplay(context) {
     await context.route(mixedCaseDestination,r=>r.fulfill({contentType:'text/html;charset=utf-8',body:
       '<input type="hidden" name="courseid" value="121"><input type="hidden" name="clazzid" value="76543219">'+
       '<div class="mark_item"><h3 class="mark_name">14（编程题，10分）截图</h3>'+
-      '<div class="mark_answer"><dl hidden class="mark_color_mark_Pic_student_Ans"><dt><i>学生答案：</i></dt><dd class="stu_Answer"><p><img class="ans_img" src="/images/submission.png"></p>'+
+      '<div class="mark_answer"><dl hidden class="mark_color_mark_Pic_student_Ans"><dt><i>学生答案：</i></dt><dd class="stu-Answer"><p><img class="ans_img" src="/images/submission.png"></p>'+
       '<a onclick="change()"><img src="/images/edit.png">修改</a></dd></dl>'+
       '<div class="mark_answer_score"><img src="/images/thumb.png">快速打分</div>'+
       '<dl class="mark_color_hidden_Answer_Text_Wrap"><dt><i>正确答案：</i></dt><dd><img class="icon" src="/images/ok.png">参考输出</dd></dl></div></div>'+
       '<div class="mark_item"><h3 class="mark_name">15（程序设计题，12分）源码</h3>'+
-      '<div class="mark_answer"><dl hidden class="mark_color_mark_Pic_student_Ans"><dt><i>学生答案：</i></dt><dd class="stu_Answer"><div class="Attach" data="obj_sample_15">'+
+      '<div class="mark_answer"><dl hidden class="mark_color_mark_Pic_student_Ans"><dt><i>学生答案：</i></dt><dd class="stu Answer"><div class="Attach" data="obj_sample_15">'+
       '<img src="/images/icon.png"><span>源代码</span></div><button>题目批语</button></dd></dl>'+
-      '<div class="mark_answer_score"><div class="Attach" data="ignore_12345">教师下载</div></div></div></div>'}));
+      '<dl><dt><i>参考答案：</i></dt><dd>参考示例</dd></dl><div class="mark_answer_score"><div class="Attach" data="ignore_12345">教师下载</div></div></div></div>'}));
     const scopedAssets=(await navigate(filteredArgs)).answer_preview;
     assert.deepEqual(scopedAssets.resources.map(a=>[a.kind,a.number,a.part]),[['image',1,'response'],['attachment',2,'response']]);
     assert.equal(scopedAssets.questions[0].answer_source,'STUDENT_MATERIAL');
@@ -1635,6 +1635,69 @@ async function checkResponseReplay(context) {
     await context.unroute('**/images/submission.png');
     await context.unroute('**/ananas/status/obj_sample_15');
     await context.unroute(mixedCaseDestination);
+    const otherDestination=nativeDestination.replace('4111151','4111152');
+    customRows=pairItem('测试甲',4111151,nativeDestination)+pairItem('测试乙',4111152,otherDestination)
+      .replace('id="912333"','id="912334"');
+    const scopedNames=await navigate(filteredArgs);
+    const secondKey=scopedNames.roster.visible_pending[1].read_only_row;
+    assert.equal(scopedNames.roster.selected_row,scopedNames.roster.visible_pending[0].read_only_row);
+    const selectedMethods=[];
+    await context.route(otherDestination,r=>{
+      selectedMethods.push(r.request().method());
+      return r.fulfill({contentType:'text/html;charset=utf-8',body:
+        '<span>测试乙</span><h3>循环作业</h3><span>Python 1班</span>'+
+        '<input type="hidden" name="courseid" value="121"><input type="hidden" name="clazzid" value="76543219">'+
+        '<input type="hidden" name="workanswerid" value="4111152"><div class="mark_item"><h3 class="mark_name">变量</h3>'+
+        '<div class="student-answer">isolated reply</div></div>'});
+    });
+    const secondStudent=await navigate({...filteredArgs,read_only_row:secondKey});
+    assert.equal(secondStudent.roster.selected_row,secondKey);
+    assert.equal(secondStudent.answer_preview.display_name,'测试乙');
+    assert.equal(secondStudent.answer_preview.questions[0].response,'isolated reply');
+    customRows=customRows.replace('测试乙','测试丙');
+    await assert.rejects(navigate({...filteredArgs,read_only_row:secondKey}),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
+    await assert.rejects(navigate({...filteredArgs,read_only_row:'123'}),e=>e.code==='ASSIGNMENT_SELECTION_REQUIRED');
+    assert.deepEqual(selectedMethods,['GET']);
+    await context.unroute(otherDestination);
+    const pagerReadLog=[];
+    let currentEcho=2,copyFirst=false;
+    customRows=pairItem('测试甲',4111151,nativeDestination);
+    const declaredRoster=(n,rows)=>rows+'<input type="hidden" name="pages" value="'+n+'">'+
+      '<input type="hidden" name="size" value="20"><input type="hidden" name="totalPages" value="4">'+
+      '<script>pageDiv.pagination();fetch("/unsafe",{method:"POST"})</script>';
+    await context.route('**/mooc2-ans/work/mark-list*',r=>{
+      const uri=r.request().url();
+      pagerReadLog.push(r.request().method()+':'+(uri===actual?'FIRST':uri===actual.replace('&pages=1&size=','&pages=2&size=')?'SECOND':'UNKNOWN'));
+      const isFirst=uri===actual;
+      return r.fulfill({contentType:'text/html; charset=utf-8',body:declaredRoster(isFirst?1:currentEcho,
+        isFirst || copyFirst?customRows:pairItem('测试乙',4111152,otherDestination).replace('id="912333"','id="912334"'))});
+    });
+    await context.route(scriptURL,r=>r.fulfill({contentType:'application/javascript',body:
+      'function pageDiv(pages,size){return pages+size;}'+
+      'function toMarkWork(obj){window.open(obj.getAttribute("data"))}'+
+      'function loadRoster(){var xhr=new XMLHttpRequest();xhr.open("GET","'+actual+'");xhr.send()}loadRoster();'}));
+    await context.route(otherDestination,r=>r.fulfill({contentType:'text/html;charset=utf-8',body:
+      '<input type="hidden" name="courseid" value="121"><input type="hidden" name="clazzid" value="76543219">'+
+      '<div class="mark_item"><div class="mark_name">变量</div><div class="mark_answer">我的答案：B</div></div>'}));
+    const pageTwoReceipt=await navigate({...filteredArgs,roster_page:2});
+    assert.equal(pageTwoReceipt.roster.pagination.declared.page,2);
+    assert.equal(pageTwoReceipt.answer_preview.display_name,'测试乙');
+    assert.equal(pageTwoReceipt.dynamic_evidence.bootstrap.requested_page.verified,1);
+    assert.equal(pageTwoReceipt.roster.native_rows.length,1);
+    const rowTwo=pageTwoReceipt.roster.visible_pending[0].read_only_row;
+    assert.deepEqual(pagerReadLog,['GET:FIRST','GET:SECOND']);
+    await assert.rejects(navigate({...filteredArgs,roster_page:5}),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
+    assert.deepEqual(pagerReadLog,['GET:FIRST','GET:SECOND','GET:FIRST']);
+    currentEcho=1;
+    await assert.rejects(navigate({...filteredArgs,roster_page:2}),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
+    currentEcho=2;
+    copyFirst=true;
+    await assert.rejects(navigate({...filteredArgs,roster_page:2}),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
+    copyFirst=false;
+    const selectedAgain=await navigate({...filteredArgs,roster_page:2,read_only_row:rowTwo});
+    assert.equal(selectedAgain.roster.selected_row,rowTwo);
+    assert.deepEqual(pagerReadLog.slice(3),Array(3).fill(['GET:FIRST','GET:SECOND']).flat());
+    await context.unroute(otherDestination);
     await context.unroute(boundAnswer);
     customRows='';
     await context.unroute(scriptURL);
@@ -1693,7 +1756,7 @@ async function checkResponseReplay(context) {
     await context.unroute(pagerURL);
     await teacherFrame.evaluate(()=>document.querySelector('span.banji_select_name_text').textContent='Python 2班');
     await assert.rejects(navigate(liveArgs),e=>bridge.failure(e).selection_stage==='HEADER_LABEL');
-    assert.deepEqual(directHits,Array(53).fill('GET'));
+    assert.deepEqual(directHits,Array(61).fill('GET'));
     // The official selector sends a six-field document GET and drops the
     // shell class, page, perspective and search parameters on this template.
     const compactSrc=listUrl+'&clazzid=99&status=0&v=2&size=12&search=&recycle=0';
@@ -1733,7 +1796,7 @@ async function checkResponseReplay(context) {
     const compactRoster=await navigate(compactArgs);
     assert.deepEqual(compactRoster.roster.visible_pending.map(item=>item.display_name),['sample']);
     assert.deepEqual(compactHits,['GET']);
-    assert.deepEqual(directHits,Array(54).fill('GET'));
+    assert.deepEqual(directHits,Array(62).fill('GET'));
     await teacherFrame.evaluate(()=>document.querySelector('#perspectiveType').value='53');
     assert.deepEqual((await bridge.inspect(page,context,'teacher')).frames[1].assignment_list.read_only_rows,[]);
     await context.unroute(compactScope);
