@@ -181,6 +181,16 @@ class BackgroundTests(unittest.TestCase):
                             "extra":"private-provider-query","url":"https://private.invalid/?courseId=123456789"})
                 self.assertIn(f"teacher_template={template} course_key={key}",public)
                 self.assertNotRegex(public,r"https:|123456789|[?&]courseId=")
+        proof={**extended,"teacherTemplate":"EXACT","courseKey":"ABSENT","moocCourseMatch":True,
+               "directHop":True,"optionsAligned":True,"sameOrigin":True}
+        self.assertIn("course_candidate=match entry_redirect=direct entry_options=match entry_origin=same",run(proof))
+        self.assertIn("course_candidate=unconfirmed entry_redirect=unconfirmed entry_options=unconfirmed entry_origin=different",
+                      run({**proof,"moocCourseMatch":False,"directHop":False,"optionsAligned":False,"sameOrigin":False}))
+        for key in ("moocCourseMatch","directHop","optionsAligned","sameOrigin"):
+            for bad in (None,1,"private",["private"]):
+                self.assertNotIn("fields=",run({**proof,key:bad}))
+            self.assertNotIn("fields=",run({k:v for k,v in proof.items() if k!=key}))
+        self.assertNotIn("course_candidate=",run(extended))
         for invalid in [{"teacherTemplate":"EXACT"},{"courseKey":"CAMEL"},
                         {"teacherTemplate":"EXACT","courseKey":"courseId"},
                         {"teacherTemplate":"EXACT","courseKey":["CAMEL"]},

@@ -262,6 +262,14 @@ def redirect_summary(shape):
                 type(course_key) is not str or course_key not in ("CAMEL","LOWER","OTHER_CASE","ABSENT","DUPLICATE")):
             return ""
         prefix+=f" teacher_template={template} course_key={course_key}"
+    evidence=("moocCourseMatch","directHop","optionsAligned","sameOrigin")
+    if any(key in shape for key in evidence):
+        if any(type(shape.get(key)) is not bool for key in evidence):
+            return ""
+        prefix+=" course_candidate="+("match" if shape["moocCourseMatch"] else "unconfirmed")
+        prefix+=" entry_redirect="+("direct" if shape["directHop"] else "unconfirmed")
+        prefix+=" entry_options="+("match" if shape["optionsAligned"] else "unconfirmed")
+        prefix+=" entry_origin="+("same" if shape["sameOrigin"] else "different")
     return prefix+" fields="+",".join(labels)+f" omitted={omitted}"
 
 

@@ -333,6 +333,40 @@ async function checkResponseReplay(context) {
         });
         await blocked.close();
       }
+      // A recognized diagnostic still never authorizes the landing GET.
+      const pattern='/mooc-ans/mycourse/teachercourse';
+      const candidate=new URL(course).origin+pattern+'?moocId=100&edit=true&v=2&cpi=345&pageHeader=-1';
+      let landed=0;
+      await context.route('**/mooc-ans/mycourse/teachercourse?*',route=>{landed++;return route.abort();});
+      const redirect=route=>route.fulfill({status:302,headers:{location:destination}});
+      for(const [target,courseMatch,aligned,sameOrigin,serverHop] of [
+        [candidate,true,true,true,true],
+        [candidate,true,true,true,false],
+        [candidate.replace('moocId','sameId'),false,true,true,true],
+        [candidate.replace('moocId','MOOCID'),false,true,true,true],
+        [candidate.replace('100','101'),false,true,true,true],
+        [candidate+'&%6doocId=101',false,true,true,true],
+        [candidate+'&courseId=101',false,true,true,true],
+        [candidate+'&alias=100',false,true,true,true],
+        [candidate.replace('edit=true','edit=no'),true,false,true,true],
+        [candidate+'&pageHeader=-1',true,false,true,true],
+        [candidate.replace('mooc1.','mooc2.'),true,true,false,true]]){
+        destination=target;
+        if(serverHop)await context.route(course,redirect,{times:1});
+        const blocked=await open(fresh);
+        await assert.rejects(bridge.browse(blocked,'teacher',fresh,'background'),e=>{
+          const report=bridge.failure(e),shape=report.redirect_shape;
+          assert.equal(report.code,'COURSE_REDIRECT_REFUSED');
+          assert.equal(shape.moocCourseMatch,courseMatch);
+          assert.equal(shape.directHop,serverHop);
+          assert.equal(shape.sameOrigin,sameOrigin);
+          assert.equal(shape.optionsAligned,aligned);
+          assert.doesNotMatch(JSON.stringify(report),/sameId|moocId|https:|\b100\b|\b345\b/i);
+          return true;
+        });
+        await blocked.close();
+        assert.equal(landed,0);
+      }
       // Only literal template tokens, parameter shapes and equality flags can
       // reach the caller. Provider-controlled text must never become an error.
       for (destination of ['https://mooc1.xuexitong.com/course/privatePath/?privateKey=100&id=7&cpi=345',

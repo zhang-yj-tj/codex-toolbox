@@ -266,7 +266,7 @@ function courseDestination(raw,entry,role) {
 }
 // Do not copy request URLs, arbitrary query names, fragments or provider text
 // into an error. Unknown tokens can themselves contain a signature or identity.
-function redirectShape(raw,entry) {
+function redirectShape(raw,entry,directHop=false) {
   if (!allowed(raw)) return null;
   const url=new URL(raw),family=familyOf(raw);
   const hosts=['mooc1','mooc2-ans','mooc1-ans','mooc2','i','passport2','passport','sso'];
@@ -298,6 +298,19 @@ function redirectShape(raw,entry) {
   const courseKeys=[...url.searchParams.keys()].filter(key=>/^courseid$/i.test(key));
   const courseKey=courseKeys.length===0?'ABSENT':courseKeys.length!==1?'DUPLICATE':
     courseKeys[0]==='courseId'?'CAMEL':courseKeys[0]==='courseid'?'LOWER':'OTHER_CASE';
+  // These comparisons describe a refused request only. Exact spelling,
+  // uniqueness (including case/percent aliases), and value equality are
+  // independent of the coarse parameter shapes reported below.
+  const query=url.searchParams,first=query.keys().next().value;
+  const single=name=>query.getAll(name).length===1 &&
+    [...query.keys()].filter(k=>k.toLowerCase()===name.toLowerCase()).length===1;
+  const expected=entry.searchParams.get('courseId');
+  const matched=teacherTemplate==='EXACT' && entry.pathname==='/course/isNewCourse' &&
+    courseEntry(entry.href,'teacher') && first==='moocId' && single('moocId') && courseKey==='ABSENT' &&
+    /^[1-9]\d{0,19}$/.test(expected||'') && query.get(first)===expected &&
+    [...query.values()].filter(v=>v===expected).length===1;
+  const optionsAligned=['edit','v','pageHeader'].every(key=>entry.searchParams.getAll(key).length===1 &&
+    single(key) && query.get(key)===entry.searchParams.get(key));
   const parts=path==='other' ? url.pathname.slice(1).split('/',7) : [];
   const segments=parts.slice(0,6).map(part=>[tokens.has(part)?part:form(part),part.length]);
   const fields=[],unknownKeys=[],sameCourseAt=[];
@@ -315,6 +328,7 @@ function redirectShape(raw,entry) {
   }
   return {family,host:hosts.find(h=>url.hostname===h+'.'+family)||'other',
     path,teacherTemplate,courseKey,segments,moreSegments:parts.length>6,unknownKeys,sameCourseAt,
+    moocCourseMatch:matched,directHop,optionsAligned,sameOrigin:url.origin===entry.origin,
     courseId:comparison(['courseId','courseid'],course),
     cpi:comparison(['cpi'],entry.searchParams.get('cpi')),fields,omitted:url.searchParams.size-fields.length};
 }
@@ -6727,7 +6741,7 @@ async function readNewCourse(page,role,args,mode) {
   if (!identity.session) throw new BridgeError(identity.conflict?'SESSION_UID_CONFLICT':'LOGIN_REQUIRED','The requested account could not be confirmed');
   // Tab-scoped interception only. Chrome pauses every HTTP redirect hop, too.
   const cdp=await context.newCDPSession(page);
-  let refusal=null,shape=null;
+  let refusal=null,shape=null,entryRequest=null;
   function blocked() {
     const error=new BridgeError(refusal,'Course navigation refused');
     if (refusal==='COURSE_REDIRECT_REFUSED' && shape) error.redirect_shape=shape;
@@ -6741,12 +6755,16 @@ async function readNewCourse(page,role,args,mode) {
       const {request,requestId,frameId,resourceType}=event;
       const top=resourceType==='Document' && frameId===frameTree.frame.id;
       const permit=request.method==='GET' && (!top || courseDestination(request.url,entry,role));
+      if (top && permit && request.url===entry.href) entryRequest=entryRequest===null?requestId:false;
       if (top && !permit) refusal=authenticationURL(request.url,/login|auth|verify|captcha/i) &&
         familyOf(request.url)===familyOf(entry.href) ? 'LOGIN_REQUIRED' : 'COURSE_REDIRECT_REFUSED';
       const result=permit ? cdp.send('Fetch.continueRequest',{requestId}) :
         cdp.send('Fetch.failRequest',{requestId,errorReason:'BlockedByClient'});
       result.catch(()=>{refusal ||= 'COURSE_REQUEST_UNCONFIRMED';});
-      if (!portal && top && refusal==='COURSE_REDIRECT_REFUSED' && !shape) shape=redirectShape(request.url,entry);
+      if (!portal && top && refusal==='COURSE_REDIRECT_REFUSED' && !shape) {
+        const direct=request.method==='GET' && !!entryRequest && event.redirectedRequestId===entryRequest;
+        shape=redirectShape(request.url,entry,direct);
+      }
     });
     await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*',resourceType:'Document',requestStage:'Request'}]});
     try { await gotoReadPage(page,entry.href); }
