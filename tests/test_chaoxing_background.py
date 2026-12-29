@@ -190,6 +190,13 @@ class BackgroundTests(unittest.TestCase):
             for bad in (None,1,"private",["private"]):
                 self.assertNotIn("fields=",run({**proof,key:bad}))
             self.assertNotIn("fields=",run({k:v for k,v in proof.items() if k!=key}))
+        record=dict(frame="UNIQUE",card=True,archive=False,selected=True,panel=False,script=True,
+                    slots=[["HIDDEN","TEXT","READ"],["WRITE_NEAR"],[]])
+        self.assertIn("portal_frame=UNIQUE card=1 archive=0 selected=1 panel=0 script=1 slot7=HIDDEN+TEXT+READ slot8=WRITE_NEAR slot9=NONE",
+                      run({**proof,"sourceProof":record}))
+        for change in (dict(frame="private"), dict(card=1),dict(slots=[["private"],[],[]]),
+                       dict(slots=[[],[]]),dict(provider="private"),dict(slots=[["TEXT","TEXT"],[],[]])):
+            self.assertNotIn("portal_frame=",run({**proof,"sourceProof":{**record,**change}}))
         self.assertNotIn("course_candidate=",run(extended))
         for invalid in [{"teacherTemplate":"EXACT"},{"courseKey":"CAMEL"},
                         {"teacherTemplate":"EXACT","courseKey":"courseId"},
