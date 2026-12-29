@@ -1808,8 +1808,10 @@ async function checkResponseReplay(context) {
       'function openReview(workAnswerId,studentId){window.open("/mooc2-ans/work/library/review-work?workAnswerId="+workAnswerId)}'+
       filterJS+'function loadRoster(){const xhr=new XMLHttpRequest();xhr.open("'+method+'","'+listEvent+'");xhr.send()}loadRoster();'+
       (repeatRequest?'loadRoster();':'')}));
+    let wireFailure=false;
     await context.route('**/mooc2-ans/work/mark-list*',r=>{
       requestsOut.push(r.request().method());
+      if(wireFailure)return r.abort('connectionreset');
       if (redirectList) return r.fulfill({status:302,headers:{location:host+'/mooc2-ans/work/delete-list'}});
       if(filteredBody && r.request().url()===filteredBody.url)return r.fulfill({contentType:'text/html;charset=utf-8',body:filteredBody.body});
       return r.fulfill(wrongClass?{...listResponse,body:listResponse.body.replaceAll('76543219','76543211')}:listResponse);
@@ -1823,6 +1825,19 @@ async function checkResponseReplay(context) {
         '<input type="hidden" name="selectClassid" value="76543219"><div id="studentList"></div>'+
         '<script src="'+scriptURL+'"></script>');
     };
+    wireFailure=true;
+    const failedRead=await navigate(filteredArgs);
+    const failureProof=failedRead.dynamic_evidence.bootstrap;
+    assert.equal(failureProof.gate,'READ_FAILED');
+    assert.equal(failureProof.read_get,1);
+    assert.equal(failureProof.closed,1);
+    assert.equal(failureProof.transport_stage,'WAIT_HEADERS');
+    assert.equal(failureProof.network_failure,'CONNECTION');
+    assert.deepEqual(requestsOut,['GET']);
+    assert.deepEqual(failedRead.roster.visible_pending,[]);
+    assert.doesNotMatch(JSON.stringify(failureProof),/https:|sample|76543219|3000333|work-table/);
+    requestsOut.length=0;
+    wireFailure=false;
     const loaded=await navigate(filteredArgs);
     assert.equal(loaded.dynamic_evidence.bootstrap.gate,'BODY_READ',JSON.stringify(loaded.dynamic_evidence.bootstrap));
     assert.deepEqual(loaded.roster.visible_pending.map(row=>row.display_name),['sample']);

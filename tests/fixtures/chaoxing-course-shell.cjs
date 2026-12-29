@@ -146,7 +146,7 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
           'document.querySelector(".pageDiv").innerHTML="<ul><li '+(number===1?'class=xl-active':'')+'>1</li><li '+(number===2?'class=xl-active':'')+'>2</li></ul>";'+
           'document.querySelector(".pageDiv").onclick=e=>location.href="/mooc2-ans/work/list?courseid=100&clazzid=0&cpi=345&recycle=0&pid=0&status=-1&pages="+e.target.innerText+"&size=12&selectClassid=123456789&search=&v=2&topicid=51&perspectiveType=2";'+
           '</script><input type=hidden id=clazzid value=0><input type=hidden id=recycle value=0><input type=hidden id=pid value=0>'+
-          '<input type=hidden id=size name=pageLength value=12><input type=search id=search value="">':
+          (number===1?'':'<input type=hidden id=size name=pageLength value=12><input type=search id=search value="">'):
           '<script>fetch("/blocked-action",{method:"POST"})</script><img src="/blocked-image">';
         const scope=selected?'123456789':'0';
         const payload='<input type=hidden id=topicid value="'+topic+'"><input type=hidden id=perspectiveType value="2">'+
@@ -812,6 +812,22 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
             assert.equal(selected.class_filter.matched_work,1);
             const filtered=await read();
             assert.equal(filtered.read_only_rows.length,1);
+            // No initial size/search input: provider pager emits both itself.
+            // A conflicting DOM control or an action query never reaches the
+            // authenticated server, even when a unique native event exists.
+            const change={view:'assignment_page',page_id:report.page_id,assignment_list_id:filtered.list_id,page_number:2};
+            const child=nativePage.frames().find(f=>f.parentFrame()===nativePage.mainFrame());
+            for(const [name,value,refusal] of [['pageSize','30','CONTROL_SIZE'],['size','bad','CONTROL_SIZE'],['search','7','CONTROL_SEARCH']]){
+              const extra=await child.evaluateHandle(({name,value})=>{
+                const el=document.createElement('input');el.type='hidden';el.id=name;el.value=value;
+                document.body.appendChild(el);return el;
+              },{name,value});
+              const updated=await read();
+              await assert.rejects(freshBridge().browse(nativePage,'teacher',{...change,
+                assignment_list_id:updated.list_id},'background'),e=>e.control_stage===refusal);
+              assert.equal(hits.filter(n=>n==='LIST').length,2);
+              await extra.evaluate(el=>el.remove());
+            }
             const next=await freshBridge().browse(nativePage,'teacher',{view:'assignment_page',page_id:report.page_id,
               assignment_list_id:filtered.list_id,page_number:2},'background');
             assert.equal(next.frames.find(f=>f.assignment_list).assignment_list.current_page,2);

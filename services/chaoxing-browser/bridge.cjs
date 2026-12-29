@@ -1348,12 +1348,16 @@ async function teacherListControl(page,frame,source,action={}){
       if(!native.pages.includes(action.number)){report.stage='PAGE';return result;}
       result.facts=await frame.evaluate(()=>{
         const keys=['courseid','clazzid','cpi','recycle','pid','status','size','selectClassid','search','v','topicid','perspectiveType'];
-        const controls=[...document.querySelectorAll('input[type=hidden],input[type=text],input[type=search]')]
+        const inputs=[...document.querySelectorAll('input[type=hidden],input[type=text],input[type=search]')]
           .filter(el=>!el.closest('li,table'));
-        if(controls.length>240)return [];
-        return keys.flatMap(k=>controls.filter(el=>(el.name===k||el.id===k) &&
-          (el.type==='hidden'||k==='search') && /^-?\d{0,20}$/.test(el.value)).map(el=>[k,el.value]));
+        if(inputs.length>240)return null;
+        // An invalid or duplicate named field is a conflict, never absence.
+        // Match aliases in the original inert response, not in replayed JS.
+        return keys.flatMap(k=>inputs.filter(n=>(n.name===k||n.id===k ||
+          k==='size' && [n.name,n.id].some(a=>/^(?:pageSize|pageLength)$/i.test(a))) &&
+          (n.type==='hidden'||k==='search')).map(n=>[k,/^-?\d{0,20}$/.test(n.value)?n.value:null]));
       });
+      result.rowCount=original.rows.length;
       live=true;
       const clicked=await tab.evaluate(number=>{
         const shown=n=>n.getClientRects().length>0 && getComputedStyle(n).visibility==='visible' &&
@@ -1403,7 +1407,16 @@ function pagerControlRefusal(observation,list,action){
       if(from.searchParams.getAll(k).length!==1 || from.searchParams.get(k)!==q.get(k))return 'DRIFT';
       continue;
     }
-    const facts=observation.facts?.filter(([n])=>n===k)||[];
+    if(!Array.isArray(observation.facts))return 'TEMPLATE';
+    const facts=observation.facts.filter(([n])=>n===k);
+    // Provider pagers may own the page length internally. Accept only the
+    // original once-observed GET, an intact 13-key template, and a bounded
+    // size covering this first page. Later requests must preserve it exactly.
+    // A present control, including a duplicate or malformed one, always wins.
+    if(!facts.length && k==='size' && Number.isSafeInteger(observation.rowCount) &&
+       observation.rowCount>0 && observation.rowCount<=Number(q.get(k)))continue;
+    if(!facts.length && k==='search' && q.get(k)==='')continue;
+    if(!facts.length && ['recycle','pid'].includes(k) && q.get(k)==='0')continue;
     if(facts.length!==1 || facts[0][1]!==q.get(k))return 'CONTROL_'+k.toUpperCase();
   }
   return null;
@@ -3792,6 +3805,17 @@ function rosterRequests(href,traffic,mainFrameId,initial=null) {
 async function receiveRoster(context,nativeURL,referrer,identity,guard,probe) {
   const tab=await context.newPage();
   let allowed=false,body='',blocked=false;
+  let transportStage='OPEN',failure='NONE';
+  // Preserve a single outbound attempt. Keep only fixed transport classes,
+  // never the browser's raw message, referrer, URL or request identifiers.
+  tab.on('requestfailed',r=>{
+    if(r.url()!==nativeURL || !r.isNavigationRequest() || r.redirectedFrom())return;
+    const cause=String(r.failure()?.errorText||'');
+    failure=/ERR_(?:TIMED_OUT|CONNECTION_TIMED_OUT)/.test(cause)?'TIMEOUT':
+      /ERR_(?:CONNECTION_[A-Z_]+|NETWORK_CHANGED|INTERNET_DISCONNECTED)/.test(cause)?'CONNECTION':
+      /ERR_(?:SSL_|CERT_)/.test(cause)?'TLS':/ERR_NAME_NOT_RESOLVED/.test(cause)?'DNS':
+      /ERR_BLOCKED_BY/.test(cause)?'BLOCKED':/ERR_ABORTED/.test(cause)?'ABORTED':'OTHER';
+  });
   try {
     const cdp=await context.newCDPSession(tab);
     await cdp.send('Network.enable');
@@ -3804,6 +3828,7 @@ async function receiveRoster(context,nativeURL,referrer,identity,guard,probe) {
           req.frame()===tab.mainFrame() && req.isNavigationRequest() && !req.redirectedFrom()) {
         allowed=true;
         probe.read_get=1;
+        transportStage='WAIT_HEADERS';
         return route.fallback();
       }
       blocked=true;
@@ -3812,6 +3837,19 @@ async function receiveRoster(context,nativeURL,referrer,identity,guard,probe) {
     cdp.on('Fetch.requestPaused',async e=>{
       const {requestId,responseStatusCode:status,responseHeaders:headers=[]}=e;
       try {
+        if(e.responseErrorReason){
+          probe.gate='READ_FAILED';
+          probe.transport_stage=transportStage;
+          const category=e.responseErrorReason;
+          probe.network_failure=['ConnectionReset','ConnectionAborted','ConnectionClosed','ConnectionFailed',
+            'ConnectionRefused','InternetDisconnected'].includes(category)?'CONNECTION':
+            category==='TimedOut'?'TIMEOUT':category==='NameNotResolved'?'DNS':
+            ['BlockedByClient','BlockedByResponse','AccessDenied'].includes(category)?'BLOCKED':
+            category==='Aborted'?'ABORTED':'OTHER';
+          blocked=true;
+          return await cdp.send('Fetch.failRequest',{requestId,errorReason:'BlockedByClient'});
+        }
+        transportStage='HEADERS';
         const mime=headers.filter(h=>h.name.toLowerCase()==='content-type');
         const type=mime[0]?.value?.split(';')[0].trim().toLowerCase();
         probe.http_class=Math.min(5,Math.floor((status||0)/100));
@@ -3823,8 +3861,10 @@ async function receiveRoster(context,nativeURL,referrer,identity,guard,probe) {
           blocked=true; probe.gate='RESPONSE_REJECTED';
           return await cdp.send('Fetch.failRequest',{requestId,errorReason:'BlockedByClient'});
         }
+        transportStage='WAIT_BODY';
         const raw=await cdp.send('Fetch.getResponseBody',{requestId});
         body=raw.base64Encoded?Buffer.from(raw.body,'base64').toString('utf8'):raw.body;
+        transportStage='INERT_REPLY';
         await cdp.send('Fetch.fulfillRequest',{requestId,responseCode:200,
           responseHeaders:[{name:'Content-Type',value:'text/html; charset=utf-8'},
             {name:'Content-Security-Policy',value:"sandbox; default-src 'none'; form-action 'none'; base-uri 'none'"},
@@ -3838,7 +3878,7 @@ async function receiveRoster(context,nativeURL,referrer,identity,guard,probe) {
     await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Response'}]});
     await guard();
     probe.gate='REQUEST';
-    const response=await tab.goto(nativeURL,{referer:referrer,waitUntil:'domcontentloaded',timeout:7500});
+    const response=await tab.goto(nativeURL,{referer:referrer,waitUntil:'domcontentloaded',timeout:15000});
     if (blocked || !response || response.status()!==200 || tab.url()!==nativeURL ||
         await session(context,tab)!==identity) throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Roster read lost its account or destination');
     await guard();
@@ -3857,7 +3897,11 @@ async function receiveRoster(context,nativeURL,referrer,identity,guard,probe) {
     return body;
   } catch (error) {
     if (error instanceof BridgeError) throw error;
-    if (probe.gate==='REQUEST') probe.gate='READ_FAILED';
+    if (probe.gate==='REQUEST') {
+      probe.gate='READ_FAILED';
+      probe.transport_stage=transportStage;
+      probe.network_failure=error?.name==='TimeoutError'?'TIMEOUT':failure;
+    }
     return null;
   } finally {
     await tab.close({runBeforeUnload:false}).catch(()=>{});
