@@ -217,6 +217,34 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
     await assert.rejects(bridge.setFields(extraPage,pending));
     assert.equal(await extraPage.evaluate(()=>window.touched),clicks);
   }
+  // Local failure diagnostics contain fixed categories, never hidden values.
+  // A transient failure remains a rejection even when the subsequent read
+  // sees a restored field. No new native click follows the failed guard.
+  const afterState='node.getAttribute("data");';
+  const slots='document.querySelectorAll("dd input")';
+  const sentinel='fixtureOnlyPrivateMarker';
+  for(const [mutation,phase,first,settled,clicks] of [
+    ['node.closest("dd").querySelector("input").value="wrong";','AFTER',['TARGET_STATE_VALUE'],['TARGET_STATE_VALUE'],1],
+    [slots+'[1].value="'+sentinel+'";','AFTER',['TARGET_SCORE_VALUE'],['TARGET_SCORE_VALUE'],1],
+    [slots+'[2].value="wrong";','AFTER',['UNCHANGED_STATE_VALUE'],['UNCHANGED_STATE_VALUE'],1],
+    [slots+'[8].disabled=true;','AFTER',['LATER_STATE_DISABLED'],['LATER_STATE_DISABLED'],1],
+    ['if(window.touched===2)'+slots+'[1].value="changed";','AFTER',['EARLIER_SCORE_VALUE'],['EARLIER_SCORE_VALUE'],2],
+    [slots+'[1].replaceWith('+slots+'[1].cloneNode(true));','AFTER',['TARGET_SCORE_PARENT','TARGET_SCORE_FORM'],['TARGET_SCORE_PARENT','TARGET_SCORE_FORM'],1],
+    ['const row=node.closest("dd");row.replaceWith(row.cloneNode(true));','AFTER',
+      ['TARGET_DETACHED','TARGET_ORDER','TARGET_STATE_FORM','TARGET_SCORE_FORM'],
+      ['TARGET_DETACHED','TARGET_ORDER','TARGET_STATE_FORM','TARGET_SCORE_FORM'],1],
+    [slots+'[1].value="changed";setTimeout(()=>'+slots+'[1].value="false",30);','AFTER',['TARGET_SCORE_VALUE'],[],1],
+    ['setTimeout(()=>'+slots+'[2].value="wrong",30);','SETTLED',[],['UNCHANGED_STATE_VALUE'],2],
+    ['setTimeout(()=>'+slots+'[1].value="changed",30);','SETTLED',[],['EARLIER_SCORE_VALUE'],2],
+    ['setTimeout(()=>'+slots+'[9].replaceWith('+slots+'[9].cloneNode(true)),30);','SETTLED',[],['TARGET_SCORE_PARENT','TARGET_SCORE_FORM'],2]]){
+    const trace={changed:2,grade_click:0,provider_posts:0,receipt:0};
+    await extraPage.setContent(twoWrong.replace(afterState,afterState+mutation));
+    await assert.rejects(bridge.setFields(extraPage,pending,trace));
+    assert.deepEqual(trace,{stage:'BLANK_READBACK',field:multiple.key,changed:2,grade_click:0,
+      provider_posts:0,receipt:0,blank:{when:phase,first,settled}});
+    assert.equal(await extraPage.evaluate(()=>window.touched),clicks);
+    assert.ok(!JSON.stringify(trace).includes(sentinel));
+  }
   await extraPage.close();
   const scorePlan={native_scope:{},kind:'grade',expected:[{control_id:menu.key,binding:menu.binding,before:'0'}],
     changes:[{control_id:menu.key,value:'6.7'}]};

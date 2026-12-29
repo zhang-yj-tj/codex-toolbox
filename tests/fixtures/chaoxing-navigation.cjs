@@ -310,6 +310,29 @@ async function checkResponseReplay(context) {
       const redirected=await open(different);
       await assert.rejects(bridge.browse(redirected,'teacher',different,'background'),e=>e.code==='COURSE_REDIRECT_REFUSED');
       await redirected.close();
+      // Diagnostic-only comparison: even the exact template remains
+      // blocked. Unknown path and parameter spellings stay private.
+      for(const [suffix,expectedPath,expectedKey] of [
+        ['/mooc-ans/mycourse/teachercourse?courseId=100&cpi=345','EXACT','CAMEL'],
+        ['/mooc-ans/mycourse/teachercourse?courseid=100&cpi=345','EXACT','LOWER'],
+        ['/mooc-ans/mycourse/teachercourse?courseID=100&cpi=345','EXACT','OTHER_CASE'],
+        ['/mooc-ans/mycourse/teachercourse?courseId=100&courseid=100','EXACT','DUPLICATE'],
+        ['/mooc-ans/mycourse/teachercourse?courseId=100&%63ourseId=100','EXACT','DUPLICATE'],
+        ['/mooc-ans/mycourse/teachercourse?privateKey=100&cpi=345','EXACT','ABSENT'],
+        ['/abcdefgh/mycourse/teachercourse?courseId=100','OTHER','CAMEL'],
+        ['/mooc-ans/mycourse/teachercourse/action?courseId=100','OTHER','CAMEL']]){
+        destination=new URL(course).origin+suffix;
+        const blocked=await open(fresh);
+        await assert.rejects(bridge.browse(blocked,'teacher',fresh,'background'),e=>{
+          const report=bridge.failure(e);
+          assert.equal(report.code,'COURSE_REDIRECT_REFUSED');
+          assert.equal(report.redirect_shape.teacherTemplate,expectedPath);
+          assert.equal(report.redirect_shape.courseKey,expectedKey);
+          assert.doesNotMatch(JSON.stringify(report),/privateKey|abcdefgh|courseid=|https:|\b100\b|\b345\b/i);
+          return true;
+        });
+        await blocked.close();
+      }
       // Only literal template tokens, parameter shapes and equality flags can
       // reach the caller. Provider-controlled text must never become an error.
       for (destination of ['https://mooc1.xuexitong.com/course/privatePath/?privateKey=100&id=7&cpi=345',

@@ -292,6 +292,12 @@ function redirectShape(raw,entry) {
     return 'other';
   }
   const path=paths.includes(url.pathname)?url.pathname:'other';
+  // Compare the complete fixed path and decoded key spelling only.
+  // No provider text or parameter bytes leave this local comparison.
+  const teacherTemplate=url.pathname==='/mooc-ans/mycourse/teachercourse'?'EXACT':'OTHER';
+  const courseKeys=[...url.searchParams.keys()].filter(key=>/^courseid$/i.test(key));
+  const courseKey=courseKeys.length===0?'ABSENT':courseKeys.length!==1?'DUPLICATE':
+    courseKeys[0]==='courseId'?'CAMEL':courseKeys[0]==='courseid'?'LOWER':'OTHER_CASE';
   const parts=path==='other' ? url.pathname.slice(1).split('/',7) : [];
   const segments=parts.slice(0,6).map(part=>[tokens.has(part)?part:form(part),part.length]);
   const fields=[],unknownKeys=[],sameCourseAt=[];
@@ -308,7 +314,7 @@ function redirectShape(raw,entry) {
     fields.push([keys.has(name) ? name : '?',type,value.length]);
   }
   return {family,host:hosts.find(h=>url.hostname===h+'.'+family)||'other',
-    path,segments,moreSegments:parts.length>6,unknownKeys,sameCourseAt,
+    path,teacherTemplate,courseKey,segments,moreSegments:parts.length>6,unknownKeys,sameCourseAt,
     courseId:comparison(['courseId','courseid'],course),
     cpi:comparison(['cpi'],entry.searchParams.get('cpi')),fields,omitted:url.searchParams.size-fields.length};
 }
@@ -6294,6 +6300,7 @@ function objectiveMenu({index,selection=null}) {
       const same=Object.keys(selection.binding).length===Object.keys(binding).length && Object.entries(binding).every(([k,v])=>selection.binding[k]===v);
       if(!same || selection.before!==box.value || !option.platform_choices.includes(selection.value) ||
          Number(selection.before)===Number(selection.value))return fail("OBJECTIVE_STALE");
+      let recheck;
       const untouched=terms.filter(t=>t!==box).map(t=>[t,t.value]);
       if(correctBlank){
         // The receipt and private fields are readback only. Each approved
@@ -6302,25 +6309,50 @@ function objectiveMenu({index,selection=null}) {
         const provider=wrong.map(w=>[w.right.outerHTML,w.right.onclick]);
         let previous=Number(box.value);
         const group=blanks[0].parentElement;
-        const intact=()=>{
-          const slots=group.querySelectorAll(':scope > dd');
-          return slots.length===blanks.length && blankBindings.every((w,j)=>w.dd.isConnected &&
-          slots[j]===w.dd && w.widget.parentElement===w.dd &&
-          w.stateField.parentElement===w.widget && w.scoreField.parentElement===w.widget &&
-          w.stateField.form===box.form && w.scoreField.form===box.form &&
-          !w.stateField.disabled && !w.scoreField.disabled && w.stateField.value===initial[j] && w.scoreField.value===w.score);
+        // Never serialize the watched nodes or their values. The same DOM
+        // references stay in this evaluation world until the route freeze ends.
+        const failures=(target)=>{
+          const slots=group.querySelectorAll(':scope > dd'),codes=new Set();
+          if(slots.length!==blanks.length)codes.add('COUNT');
+          for(const [j,slot] of blankBindings.entries()){
+            const side=slot===target?'TARGET':slot.state==='right'?'UNCHANGED':
+              slot.index<target.index?'EARLIER':'LATER';
+            const bad=part=>codes.add(side+'_'+part);
+            if(!slot.dd.isConnected)bad('DETACHED');
+            if(slots[j]!==slot.dd)bad('ORDER');
+            if(slot.widget.parentElement!==slot.dd)bad('WIDGET');
+            for(const [key,node,value] of [['STATE',slot.stateField,initial[j]],['SCORE',slot.scoreField,slot.score]]){
+              if(node.parentElement!==slot.widget)bad(key+'_PARENT');
+              if(node.form!==box.form)bad(key+'_FORM');
+              if(node.disabled)bad(key+'_DISABLED');
+              if(node.value!==value)bad(key+'_VALUE');
+            }
+          }
+          for(const [node,value] of untouched){
+            if(!node.isConnected)codes.add('NEIGHBOR_DETACHED');
+            if(node.value!==value)codes.add('NEIGHBOR_VALUE');
+          }
+          return [...codes];
+        };
+        const report=(target,when,first)=>()=>{
+          const settled=failures(target);
+          return {when:first.length?when:'SETTLED',first,settled};
         };
         for(const [step,w] of wrong.entries()){
-          if(!intact() || !w.right.isConnected || !w.widget.contains(w.right) ||
+          const before=failures(w);
+          if(before.length && selection.watch)return report(w,'BEFORE',before);
+          if(before.length || !w.right.isConnected || !w.widget.contains(w.right) ||
              w.right.outerHTML!==provider[step][0] || w.right.onclick!==provider[step][1])return fail("BLANK_NODE");
           w.right.click();
           initial[w.index-1]='right';
-          if(!intact() || untouched.some(([el,v])=>!el.isConnected || el.value!==v))return fail("BLANK_READBACK");
+          const after=failures(w);
+          if(after.length)return selection.watch?report(w,'AFTER',after):fail("BLANK_READBACK");
           const current=Number(box.value);
           if(!box.isConnected || !box.readOnly || box.disabled || !/^\d{1,3}(?:\.\d{1,3})?$/.test(box.value) ||
              current<=previous || (step+1===wrong.length ? current!==Number(maximum) : current>=Number(maximum)))
             return fail("BLANK_SCORE");
           previous=current;
+          if(selection.watch)recheck=report(w,'SETTLED',[]);
         }
       }else{
         const entry=pairs.find(r=>r.option===(selection.value==='0'?'ZERO':'FULL'));
@@ -6329,7 +6361,7 @@ function objectiveMenu({index,selection=null}) {
       }
       if(untouched.some(([el,v])=>!el.isConnected || el.value!==v))return fail("OBJECTIVE_NEIGHBOR");
       if(box.value.trim()==='' || Number(box.value)!==Number(selection.value) || !box.readOnly || !box.isConnected)return fail("OBJECTIVE_VALUE");
-      return true;
+      return recheck||true;
     }
     items.push(option);
   }
@@ -6832,16 +6864,39 @@ async function setFields(page, plan,trace={changed:0}) {
       let blocked=false;
       const freeze=route=>{blocked=true;return route.abort();};
       await page.route('**/*',freeze);
+      let watch;
       try{
         trace.stage='OBJECTIVE_LOCAL';
-        const status=await page.mainFrame().evaluate(objectiveMenu,{index:0,selection:{key:change.control_id,binding,before:expected.before,value:change.value,diagnose:true}});
+        const selection={key:change.control_id,binding,before:expected.before,value:change.value,diagnose:true};
+        const frame=page.mainFrame();
+        if(binding.blank_positions)watch=await frame.evaluateHandle(objectiveMenu,{index:0,selection:{...selection,watch:true}});
+        const status=watch?await watch.evaluate(reply=>typeof reply==='function'?true:reply):
+          await frame.evaluate(objectiveMenu,{index:0,selection});
         if(status!==true){trace.stage=status?.stage||'OBJECTIVE_REFUSED';throw Error('Native objective mode refused');}
         trace.stage='OBJECTIVE_NETWORK';
         await page.waitForTimeout(180);
-        if(binding.blank_positions && !blankReceiptMatches({objective_menus:(await page.mainFrame().evaluate(objectiveMenu,{index:0})).diagnosis},binding))
-          throw Error('Native blank state changed after scoring');
+        if(watch){
+          trace.stage='BLANK_READBACK';
+          const report=await watch.evaluate(check=>check());
+          // A late recovery never authorizes a second click or submission.
+          const codes=list=>[...new Set(list.filter(code=>typeof code==='string' &&
+            /^(?:COUNT|NEIGHBOR_(?:DETACHED|VALUE)|(?:TARGET|UNCHANGED|EARLIER|LATER)_(?:DETACHED|ORDER|WIDGET|(?:STATE|SCORE)_(?:PARENT|FORM|DISABLED|VALUE)))$/.test(code)))];
+          if(!Array.isArray(report?.first) || !Array.isArray(report?.settled) ||
+             !['BEFORE','AFTER','SETTLED'].includes(report.when) || report.first.length || report.settled.length){
+            if(Array.isArray(report?.first) && Array.isArray(report?.settled))
+              trace.blank={when:['BEFORE','AFTER','SETTLED'].includes(report.when)?report.when:'UNKNOWN',
+                first:codes(report.first),settled:codes(report.settled)};
+            throw Error('Native blank evidence changed');
+          }
+          if(!blankReceiptMatches({objective_menus:(await frame.evaluate(objectiveMenu,{index:0})).diagnosis},binding))
+            throw Error('Native blank state changed after scoring');
+          trace.stage='OBJECTIVE_NETWORK';
+        }
         if(blocked)throw Error('Native objective change attempted a network request');
-      }finally{await page.unroute('**/*',freeze);}
+      }finally{
+        await watch?.dispose().catch(()=>{});
+        await page.unroute('**/*',freeze);
+      }
 
       trace.changed++;
       continue;
