@@ -327,7 +327,7 @@ def _independent_logins(root, value):
     records, requests = value["records"], value["requests"]
     result = {}
     for ident, row in records.items():
-        if row["state"] != "unknown" or row["error_code"] != "WORKER_OUTCOME_UNKNOWN":
+        if row["state"] != "unknown" or row["error_code"] not in {"WORKER_OUTCOME_UNKNOWN", "WINDOW_OBSERVATION_UNKNOWN"}:
             continue
         path = root / (ident + ".independent.json")
         if not path.exists():
@@ -340,13 +340,17 @@ def _independent_logins(root, value):
         successor = records.get(audit["successor"])
         if successor is None and audit["request_hash"] not in requests:
             continue  # Crash before registry save. The old guard stays in force.
-        if (not successor or successor is row or successor["scope"] != row["scope"]
+        receipt = _ui_result(root, ident)
+        terminal = row["error_code"] == "WINDOW_OBSERVATION_UNKNOWN"
+        if (not receipt or receipt["state"] != ("completed" if terminal else "shown")
+                or receipt.get("configured") is not terminal or "error_code" in receipt
+                or not successor or successor is row or successor["scope"] != row["scope"]
                 or successor["created"] <= row["updated"] or row["phase"] != "finished" or row["window_opened"]
                 or set(audit) != {"successor", "request_hash", "window_exited", "provider_outcome",
                                   "store_observation", "interaction_id", "record_digest", "receipt_digest"}
                 or requests.get(audit["request_hash"]) != audit["successor"]
                 or audit["interaction_id"] != ident or audit["record_digest"] != _receipt_digest(row)
-                or audit["receipt_digest"] != _receipt_digest(_ui_result(root, ident))
+                or audit["receipt_digest"] != _receipt_digest(receipt)
                 or audit["window_exited"] is not True or audit["provider_outcome"] != "unknown"
                 or audit["store_observation"] not in {"mtime_before_start", "mtime_since_start"}):
             raise InteractionError("INTERACTION_STATE_INVALID")
@@ -828,12 +832,32 @@ def _receipt_state(result):
     return ("unknown" if code == "COMMIT_OUTCOME_UNKNOWN" else state), code
 
 
+def _wait_for_exit(root, ident, pid, started, *, verified, code):
+    """Hold the original lease until exit. Never infer an account from the UI."""
+    while True:
+        status = _process(pid, started)[0]
+        if status != "alive":
+            break
+        time.sleep(2)
+    if status == "gone" and verified and code != "COMMIT_OUTCOME_UNKNOWN":
+        try:
+            # Re-read only the durable, validated receipt for this exact
+            # interaction. A previously shown form or a cached result is insufficient.
+            result = _ui_result(root, ident)
+            if result and result["state"] in {"completed", "cancelled", "failed"}:
+                return _receipt_state(result)
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass  # Unreadable or invalid terminal evidence remains unknown.
+    return "unknown", code
+
+
 def _monitor(root, ident, engine, cap, pid, started):
     """Read the native window and UI receipt. Never control or close the GUI."""
     lease = None
     identity = None
     checked = renewed = 0.0
     mapped = False
+    claiming = False
     user_foreground = _plugin() == "git-publisher"
     deadline = time.monotonic() + UI_TIMEOUT
     previous = None
@@ -857,6 +881,7 @@ def _monitor(root, ident, engine, cap, pid, started):
                     if identity and window["identity"] != identity:
                         raise InteractionError("WINDOW_IDENTITY_CHANGED")
                     if not lease or now - renewed > 300:
+                        claiming = True
                         claimed = engine.claim_window(**cap, window_ref=window["window_ref"])
                         candidate = claimed.get("window_lease")
                         if isinstance(candidate, str) and candidate:
@@ -864,6 +889,7 @@ def _monitor(root, ident, engine, cap, pid, started):
                         if claimed.get("window", {}).get("identity") != window["identity"] or not isinstance(candidate, str) or not candidate:
                             raise InteractionError("WINDOW_LEASE_UNVERIFIED")
                         renewed = now
+                        claiming = False
                     if user_foreground and not mapped:
                         # launch_app has finished lowering this window and the
                         # controller has verified and leased the exact identity.
@@ -884,18 +910,24 @@ def _monitor(root, ident, engine, cap, pid, started):
                     previous = observation
             elif now >= deadline:
                 _replace_row(root, ident, phase="monitoring", state="unknown", window_opened=mapped, error_code="WINDOW_OR_RECEIPT_UNVERIFIED")
-                # This launch may have created a window. Keep its capability alive
-                # while the process is present, but never attempt another launch.
-                while _process(pid, started)[0] == "alive":
-                    time.sleep(2)
-                return "unknown", "WINDOW_OR_RECEIPT_UNVERIFIED"
+                return _wait_for_exit(root, ident, pid, started, verified=mapped,
+                                      code="WINDOW_OR_RECEIPT_UNVERIFIED")
             time.sleep(.4 if not mapped else 2)
-    except Exception:
+    except Exception as error:
         code = "COMMIT_OUTCOME_UNKNOWN" if _commit_outcome_unknown(root, ident) else "WINDOW_OBSERVATION_UNKNOWN"
-        _replace_row(root, ident, phase="monitoring", state="unknown", window_opened=False, error_code=code)
-        while _process(pid, started)[0] == "alive":
-            time.sleep(2)
-        return "unknown", code
+        # Never promote rejected identity, interference, desktop, lease, or
+        # receipt evidence. A transient read failure can be reconciled only
+        # for a previously verified and leased native window after UI exit.
+        verified = bool(mapped and identity and lease and not claiming and
+                        (isinstance(error, OSError) or
+                         (isinstance(error, InteractionError) and str(error) == "INTERACTION_STATE_BUSY")))
+        try:
+            _replace_row(root, ident, phase="monitoring", state="unknown", window_opened=False, error_code=code)
+        except (OSError, InteractionError):
+            # A busy status writer must not strand a still-running form by
+            # releasing the lease early. Finalization rechecks the original row.
+            pass
+        return _wait_for_exit(root, ident, pid, started, verified=verified, code=code)
     finally:
         if lease:
             try:

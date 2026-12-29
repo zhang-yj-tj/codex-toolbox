@@ -42,11 +42,11 @@
     },
     {
       "id": "git-publisher",
-      "version": "0.3.11",
+      "version": "0.3.12",
       "title": "我的 Git 发布器",
       "description": "独立GitHub/Gogs发布与仓库查重，Issue、PR、分支与Release；维护项目默认关闭独立CI自动触发，保留手动校验。",
       "path": "plugins/git-publisher",
-      "sha256": "5979f4b2c307e883958ed3a1226f44dab5f2b266b314a9364b3359e35fb9d068",
+      "sha256": "ddfea212a966b3e03004b9c5c3f212ec024069d5778ba3b14213de8438844942",
       "platforms": [
         "windows"
       ],
@@ -54,11 +54,11 @@
     },
     {
       "id": "antigravity-bridge",
-      "version": "0.1.17",
+      "version": "0.1.18",
       "title": "反重力协作中枢",
       "description": "官方反重力CLI登录、消息与共享文件、插件管理、额度和防卡死；复用用户全信任交接授权，不重复审批；保留真实无头权限限制，使用范围由用户决定。",
       "path": "plugins/antigravity-bridge",
-      "sha256": "66983c1397cdbdc218cdb031963ad9c7b74fbae40d90d4fb82d0b5957a5d0753",
+      "sha256": "3f8359a1a1477682aaa0746a1ebdfebd3bc703cccba05befc45bb8f38ab4cefa",
       "platforms": [
         "windows"
       ],
@@ -80,11 +80,11 @@
     },
     {
       "id": "plugin-importer",
-      "version": "0.3.12",
+      "version": "0.3.13",
       "title": "插件导入与改造",
       "description": "审查导入及修复插件，每次检查并同步仓库AGENTS.md；复用Git发布器维护详细Issue，原场景验证后关闭。",
       "path": "plugins/plugin-importer",
-      "sha256": "bab60d3e0c224cb38667ccf7c599a205ad0e5d84729284916612c6e8bfcb1656",
+      "sha256": "b4b8b2beaa5e3efa66630c4ce52da24b27fc01315834809196ebf3b26a3a1db0",
       "platforms": [
         "windows",
         "linux",
@@ -240,11 +240,11 @@
     },
     {
       "id": "owner-ops",
-      "version": "0.1.12",
+      "version": "0.1.13",
       "title": "我的运维工具箱（实验版）",
       "description": "个人设备与服务盘点、共享加密凭据、SSH 运维、原生分流监控/转发、双入口代理、SSO 及 iframe 维护。",
       "path": "plugins/owner-ops",
-      "sha256": "2dec47d8b07c86d406857c75263f93bf994083ec9089de2f4b2333c5217c71d4",
+      "sha256": "11d49e17313c500cf870eb0df830b28cd804d7c50158f6a011a58a1dfd0100f8",
       "platforms": [
         "windows"
       ],

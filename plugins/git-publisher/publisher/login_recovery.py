@@ -133,13 +133,14 @@ def _window_evidence(launcher, controller, ident):
         rows = db.execute(
             'SELECT s.state,s.mode,s.label,o.state,o.payload,l.payload,l.expires,'
             '(SELECT COUNT(*) FROM operations WHERE session=s.id),'
-            '(SELECT COUNT(*) FROM browser_owners WHERE session=s.id) '
+            '(SELECT COUNT(*) FROM browser_owners WHERE session=s.id),'
+            '(SELECT COUNT(*) FROM leases WHERE session=s.id) '
             'FROM sessions s LEFT JOIN operations o ON o.session=s.id AND o.request=? '
             'LEFT JOIN leases l ON l.session=s.id WHERE s.request=? LIMIT 2',
             (ident + '-launch', ident + '-session')).fetchall()
     if len(rows) != 1:
         return None
-    status, mode, label, operation, payload, window, expires, operations, owners = rows[0]
+    status, mode, label, operation, payload, window, expires, operations, owners, leases = rows[0]
     if ((mode, label, operation, operations, owners) != ('shared', 'git-publisher login', 'completed', 1, 0)
             or status not in ('open', 'closed')):
         return None
@@ -148,14 +149,14 @@ def _window_evidence(launcher, controller, ident):
     if detail.get('started') is not True or not _gone(launcher, pid, start):
         return None
     if status == 'open':
-        if (type(expires) not in (float, int) or not math.isfinite(expires)
+        if (leases != 1 or type(expires) not in (float, int) or not math.isfinite(expires)
                 or not 0 < expires < time.time()):
             return None
         observed = state.unseal(window)
         if (observed.get('pid') != pid or observed.get('process_start') != start
                 or not re.fullmatch(r'CoWorkTkHost_[0-9]+', observed.get('class', ''))):
             return None
-    elif window is not None or expires is not None:
+    elif leases or window is not None or expires is not None:
         return None
     return status, pid, start, expires, hashlib.sha256(payload).digest()
 
@@ -206,10 +207,20 @@ class IndependentLogin:
         try:
             receipt = launcher._ui_result(root, ident)
             if (row['target'] != str(target) or row['state'] != 'unknown' or row['phase'] != 'finished'
-                    or row['error_code'] != 'WORKER_OUTCOME_UNKNOWN' or row['window_opened']
-                    or not _gone(launcher, row['worker_pid'], row['worker_start'])
-                    or not receipt or receipt['state'] != 'shown' or receipt.get('configured') is not False
-                    or receipt.get('error_code') or not row['created'] <= row['updated'] < time.time() - 300):
+                    or row['window_opened'] or not _gone(launcher, row['worker_pid'], row['worker_start'])
+                    or not receipt or 'error_code' in receipt
+                    or not row['created'] <= row['updated'] < time.time()):
+                raise ValueError
+            if row['error_code'] == 'WORKER_OUTCOME_UNKNOWN':
+                if (receipt['state'] != 'shown' or receipt.get('configured') is not False
+                        or row['updated'] >= time.time() - 300):
+                    raise ValueError
+            elif row['error_code'] == 'WINDOW_OBSERVATION_UNKNOWN':
+                # A durable success is evidence only of the local UI's terminal
+                # report. Keep the original monitor and provider outcomes unknown.
+                if receipt['state'] != 'completed' or receipt.get('configured') is not True:
+                    raise ValueError
+            else:
                 raise ValueError
             store = _store_snapshot(launcher, target)
             if not store:
@@ -222,6 +233,8 @@ class IndependentLogin:
                 raise ValueError
             evidence = _window_evidence(launcher, controller, ident)
             if evidence != self.evidence or (row['worker_pid'], row['worker_start']) == evidence[1:3]:
+                raise ValueError
+            if row['error_code'] == 'WINDOW_OBSERVATION_UNKNOWN' and evidence[0] != 'closed':
                 raise ValueError
             return 'mtime_since_start' if store[2] >= int(row['created'] * 1_000_000_000) else 'mtime_before_start'
         except Exception:

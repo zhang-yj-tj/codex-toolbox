@@ -508,6 +508,65 @@ print(json.dumps(value))
         (self.control / "close").touch()
         self.wait_state("receipt-concurrency", "completed", window=False, launcher=launcher)
 
+    def observed_exit(self, *, final, fault=None, status="gone", initial=False):
+        """The fake host loses observation before the UI writes its final receipt."""
+        launcher = LAUNCHERS["git-publisher"]
+        root = self.toolbox / "monitor"
+        root.mkdir(exist_ok=True)
+        ident = "b" * 32
+        path = root / (ident + ".json")
+        self.write_json(path, {"interaction_id": ident, "state": "shown", "configured": False,
+                               "foreground_verified": True})
+        engine = Mock()
+        cap = {"session_id": "fixture", "session_key": "synthetic"}
+        window = {"identity": "verified", "window_ref": "local"}
+        engine.claim_window.return_value = {"window_lease": "own", "window": window}
+        receipt = {"interaction_id": ident, "state": "completed", "configured": True}
+        receipt.update(final)
+        def wait(_):
+            # Publish only after unknown has been observed, while the claimant
+            # is still responsible for its own window. Nothing may relaunch it.
+            engine.release_window.assert_not_called()
+            if update.call_args.kwargs.get("state") == "unknown":
+                self.write_json(path, receipt)
+        error = fault or PermissionError("temporary observation read failure")
+        states = [("alive", 20)] * (2 if initial else 3) + [(status, 0)]
+        with patch.object(launcher, "_window", side_effect=[error] if initial else [window, error]), \
+                patch.object(launcher, "_replace_row") as update, \
+                patch.object(launcher, "_process", side_effect=states) as check, \
+                patch.object(launcher.time, "monotonic", side_effect=[0, 1, 18]), \
+                patch.object(launcher.time, "sleep", side_effect=wait):
+            answer = launcher._monitor(root, ident, engine, cap, 10, 20)
+            self.assertTrue(all(call.args == (10, 20) for call in check.call_args_list))
+            self.assertEqual(update.call_args.kwargs["state"], "unknown")
+            self.assertFalse(update.call_args.kwargs["window_opened"])
+            if initial:
+                engine.release_window.assert_not_called()
+            else:
+                engine.release_window.assert_called_once_with(**cap, window_lease="own")
+            engine.launch_app.assert_not_called()
+            return answer
+
+    def test_observation_error_reconciles_only_durable_terminal_receipt_after_verified_exit(self):
+        self.assertEqual(self.observed_exit(final={}), ("completed", ""))
+        for state in ("failed", "cancelled"):
+            self.assertEqual(self.observed_exit(final={"state":state,"configured":False}), (state, ""))
+        unknown = self.observed_exit(final={"state":"failed","configured":False,"error_code":"COMMIT_OUTCOME_UNKNOWN"})
+        self.assertEqual(unknown, ("unknown","COMMIT_OUTCOME_UNKNOWN"))
+
+    def test_monitor_exit_keeps_ambiguous_identity_lease_and_receipt_unknown(self):
+        launcher = LAUNCHERS["git-publisher"]
+        for reason in ("WINDOW_OBSERVATION_UNKNOWN", "WINDOW_IDENTITY_CHANGED", "WINDOW_IDENTITY_AMBIGUOUS",
+                       "WINDOW_PRESENTATION_UNVERIFIED", "WINDOW_LEASE_UNVERIFIED", "UI_RECEIPT_INVALID"):
+            with self.subTest(reason=reason):
+                self.assertEqual(self.observed_exit(final={},fault=launcher.InteractionError(reason))[0],"unknown")
+        for bad in ({"interaction_id":"c"*32},{"configured":False},{"state":"shown","configured":False},
+                    {"untrusted":"extra"}):
+            with self.subTest(receipt=bad):
+                self.assertEqual(self.observed_exit(final=bad)[0],"unknown")
+        self.assertEqual(self.observed_exit(final={},status="unknown")[0],"unknown")
+        self.assertEqual(self.observed_exit(final={},initial=True)[0],"unknown")
+
     def test_invalid_topmost_observation_does_not_report_success(self):
         self.mode("topmost")
         result = self.launcher.launch(request_id="topmost", wait_seconds=8)

@@ -195,6 +195,101 @@ class GitLoginTests(unittest.TestCase):
         self.addCleanup(codec.stop)
         return launcher, root, ident, broker
 
+    def observed_successor(self):
+        launcher, root, old, broker = self.orphan()
+        with patch.object(launcher.subprocess,'Popen',side_effect=OSError('synthetic')):
+            first = login_recovery.independent_login(launcher,self.home,'fresh',old)
+        ident = first['interaction_id']
+        registry = launcher._registry(root)
+        registry['records'][ident].update(worker_pid=55,worker_start=66,state='unknown',phase='finished',
+                                         error_code='WINDOW_OBSERVATION_UNKNOWN',window_opened=False,
+                                         created=time.time()-1200,updated=time.time()-1100)
+        launcher._save(root,registry)
+        receipt = {'interaction_id':ident,'state':'completed','configured':True,'foreground_verified':True}
+        launcher._atomic(launcher._result_path(root,ident),receipt)
+        payload = json.dumps({'started':True,'pid':77,'process_start':88}).encode()
+        with closing(sqlite3.connect(broker)) as db, db:
+            db.execute("INSERT INTO sessions VALUES(2,?,'closed','shared','git-publisher login')",(ident+'-session',))
+            db.execute("INSERT INTO operations VALUES(2,?,'completed',?)",(ident+'-launch',payload))
+        return launcher,root,old,ident,broker
+
+    def test_explicit_terminal_successor_preserves_both_historical_unknowns(self):
+        launcher,root,old,ident,broker = self.observed_successor()
+        original = launcher._registry(root)
+        prior_audit = (root/(old+'.independent.json')).read_bytes()
+        old_db = broker.read_bytes()
+        vault = (self.home/'accounts.dpapi').read_bytes()
+        def recover(previous, key):
+            return ui.open_login(self.home,key,recover_interaction_id=previous)
+        with patch.object(ui,'load_launcher',return_value=launcher), \
+                patch.object(launcher.subprocess,'Popen',side_effect=OSError('synthetic')) as start, \
+                patch.object(ui,'github_browser_login') as oauth, patch.object(ui,'save_login') as save:
+            self.assertFalse(recover(ident,'old')['window_requested'])
+            self.assertFalse(recover(ident,'fresh')['window_requested'])
+            self.assertFalse(recover(old,'third')['window_requested'])
+            result = recover(ident,'third')
+            new = result['interaction_id']
+            self.assertNotIn(new,[old,ident])
+            self.assertEqual(result['previous_provider_outcome'],'unknown')
+            self.assertEqual(recover(ident,'third')['interaction_id'],new)
+            self.assertEqual(recover(old,'fresh')['interaction_id'],ident)
+            self.assertEqual(start.call_count,1)
+            oauth.assert_not_called()
+            save.assert_not_called()
+            for key, expected in [('old',old),('fresh',ident)]:
+                receipt = ui.open_login(self.home,key)
+                self.assertEqual((receipt['state'],receipt['interaction_id']),('unknown',expected))
+            self.assertEqual(ui.open_login(self.home,'third')['interaction_id'],new)
+        stored = launcher._registry(root)
+        self.assertEqual(stored['records'][old],original['records'][old])
+        self.assertEqual(stored['records'][ident],original['records'][ident])
+        audit = launcher._independent_logins(root,stored)
+        self.assertEqual(audit[old]['successor'],ident)
+        self.assertEqual(audit[ident]['successor'],new)
+        self.assertEqual(audit[ident]['provider_outcome'],'unknown')
+        self.assertEqual((root/(old+'.independent.json')).read_bytes(),prior_audit)
+        self.assertEqual(broker.read_bytes(),old_db)
+        self.assertEqual((self.home/'accounts.dpapi').read_bytes(),vault)
+
+    def test_terminal_follow_up_requires_exact_receipt_closed_session_and_no_lease(self):
+        launcher,root,old,ident,broker = self.observed_successor()
+        path = launcher._result_path(root,ident)
+        receipt = launcher._read(path)
+        original = launcher._registry(root)
+        def reject():
+            result=login_recovery.independent_login(launcher,self.home,'third',ident)
+            self.assertFalse(result['window_requested'])
+            self.assertEqual(launcher._registry(root),original)
+        with patch.object(launcher.subprocess,'Popen') as start:
+            for mutation in ({'configured':False},{'interaction_id':old},{'error_code':'COMMIT_OUTCOME_UNKNOWN'},
+                             {'state':'shown','configured':False},{'state':'cancelled','configured':False}):
+                with self.subTest(mutation=mutation):
+                    launcher._atomic(path,{**receipt,**mutation})
+                    reject()
+            launcher._atomic(path,receipt)
+            for pid in (55,77):
+                launcher._process.side_effect=lambda p,identity:('alive' if p==pid else 'gone',identity)
+                reject()
+            launcher._process.side_effect=None
+            for code in ('COMMIT_OUTCOME_UNKNOWN','WINDOW_LAUNCH_OUTCOME_UNKNOWN','WINDOW_OR_RECEIPT_UNVERIFIED'):
+                altered=launcher._registry(root)
+                altered['records'][ident]['error_code']=code
+                launcher._save(root,altered)
+                self.assertFalse(login_recovery.independent_login(launcher,self.home,'third',ident)['window_requested'])
+                launcher._save(root,original)
+            baseline=broker.read_bytes()
+            for sql in ("UPDATE sessions SET state='open' WHERE id=2",
+                        "INSERT INTO leases VALUES(2,NULL,NULL)",
+                        "INSERT INTO leases SELECT 2,payload,expires FROM leases WHERE session=1",
+                        "INSERT INTO operations VALUES(2,'other','running',NULL)",
+                        "INSERT INTO browser_owners VALUES(2)"):
+                with self.subTest(change=sql):
+                    broker.write_bytes(baseline)
+                    with closing(sqlite3.connect(broker)) as db, db:
+                        db.execute(sql)
+                    reject()
+            start.assert_not_called()
+
     def test_explicit_independent_login_is_atomic_and_preserves_unknown(self):
         launcher, root, ident, broker = self.orphan()
         old = launcher._registry(root)
