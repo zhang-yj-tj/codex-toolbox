@@ -38,6 +38,11 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
       assert.equal(req.method,'GET');assert.equal(req.headers.cookie,undefined);assert.equal(req.headers.authorization,undefined);
       if(scenario==='STRUCTURE_PROBE_REDIRECT'){res.writeHead(302,{location:'/blocked-redirect'});return res.end();}
       res.setHeader('Content-Type',scenario==='STRUCTURE_PROBE_BAD'?'text/html':'application/javascript');
+      if(scenario==='STRUCTURE_PROBE_EXCEPTION')
+        return res.end("document.querySelector('a').addEventListener('click',()=>{const p=document.querySelector('a').getAttribute('data-url');"+
+          "const iframe=document.querySelector('#missing-control');iframe.src=p;});"+
+          "window.addEventListener('load',()=>{document['coo'+'kie']=['fixture','value'].join('=');});"+
+          "sensitivePrivateFn();");
       if(scenario.startsWith('STRUCTURE_PROBE_REPLAY_')){
         const site=scenario.endsWith('_SITE')?'other.invalid':new URL(shell).host;
         const tail=scenario.endsWith('_WRONG')?'?courseid=888&cpi=345':scenario.endsWith('_DUPLICATE')?
@@ -64,7 +69,7 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
           '<script src="https://bad.invalid/evil.js"></script><script>fetch("/blocked-script")</script>';
         const cases=['WRONG','UNKNOWN','SITE','DUPLICATE'];
         const replayCases=Object.fromEntries(cases.map(key=>['STRUCTURE_PROBE_REPLAY_'+key,probeDoc]));
-        const layouts={...replayCases,STRUCTURE_PROBE:probeDoc,STRUCTURE_PROBE_REDIRECT:probeDoc,STRUCTURE_PROBE_BAD:probeDoc,
+        const layouts={...replayCases,STRUCTURE_PROBE_EXCEPTION:probeDoc,STRUCTURE_PROBE:probeDoc,STRUCTURE_PROBE_REDIRECT:probeDoc,STRUCTURE_PROBE_BAD:probeDoc,
           STRUCTURE_PROBE_DUP:probeDoc+probeDoc,STRUCTURE_PROBE_MISMATCH:probeDoc.replace('work/list','work/delete'),
           STRUCTURE_PROBE_INERT:probeDoc.replace('javascript:void(0)','javascript:;'),
           STRUCTURE_PROBE_HIDDEN:probeDoc.replace('<nav>','<nav aria-hidden=true>'),
@@ -499,6 +504,20 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
       assert.equal(other,0);
       assert.deepEqual(hits,['ENTRY','LANDED','TEACHER','ASSET']);
       assert.doesNotMatch(JSON.stringify(replay.menu_probe),/sensitive-marker|https?:|fixture-only|345|enc=/i);
+      scenario='STRUCTURE_PROBE_EXCEPTION';
+      const denied=(await run()).menu_probe.observation;
+      assert.equal(denied.clicked,1);
+      assert.equal(denied.frames,0);
+      assert.equal(denied.exception_types.LOAD_UNDECLARED,1,JSON.stringify(denied));
+      assert.equal(denied.exception_types.LOAD_COOKIE,1,JSON.stringify(denied));
+      assert.equal(denied.exception_types.CLICK_MISSING_NODE,1,JSON.stringify(denied));
+      assert.equal(denied.handlers.anchor,1,JSON.stringify(denied));
+      assert.equal(denied.prerequisites.course,true);
+      assert.equal(denied.prerequisites.cpi,true);
+      assert.equal(denied.prerequisites.frames,1);
+      assert.equal(other,0);
+      assert.doesNotMatch(JSON.stringify(denied),/sensitive|https?:|fixture-only|345|PrivateFn/i);
+      assert.deepEqual(hits,['ENTRY','LANDED','TEACHER','ASSET']);
       for(const [mode,field] of [['WRONG','conflict'],['UNKNOWN','unsupported'],['SITE','other'],['DUPLICATE','conflict']]){
         scenario='STRUCTURE_PROBE_REPLAY_'+mode;
         const rejected=(await run()).menu_probe.observation;

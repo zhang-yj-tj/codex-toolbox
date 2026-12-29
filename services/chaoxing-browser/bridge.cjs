@@ -7809,11 +7809,42 @@ function courseMenuPlan(html,scope) {
     if(count<=2500 && fresh.querySelectorAll('a[data-url]').length===1 && fresh.body.innerHTML.length<=160000)
       replica=fresh.body.innerHTML;
   }
-  return {scripts,gates,handler,label_binding,replica};
+  // Classify discarded declarations without evaluating inline code.
+  const inline=[...doc.scripts].filter(n=>!n.hasAttribute('src')).slice(0,24).map(n=>n.textContent.slice(0,65536));
+  const signals={inline_ready:0,inline_click:0,inline_join:0,unavailable_library:0};
+  for(const text of inline){
+    if(/\.ready\s*\(|DOMContentLoaded|\$\s*\(\s*function/i.test(text))signals.inline_ready++;
+    if(/\.click\s*\(|(?:\.on|addEventListener)\s*\(\s*['"]click/i.test(text))signals.inline_click++;
+    if(/[?&](?:courseid|moocid|cpi)=/i.test(text))signals.inline_join++;
+  }
+  for(const raw of scripts){
+    try{
+      const u=new URL(raw,scope.origin);
+      if(u.origin!==scope.origin && /(?:^|[./_-])jquery(?:[./_-]|$)/i.test(u.pathname))signals.unavailable_library++;
+    }catch{}
+  }
+  return {scripts,gates,handler,label_binding,replica,signals};
 }
 async function offlineCourseMenu(browser,plan,bodies,origin,scope,current){
   const outcome={stage:'SETUP',clicked:0,opaque:false,offline:false,closed:false,
     frames:0,other:0,course:0,cpi:0,group:0,conflict:0,unsupported:0,errors:0,eligible:false};
+  outcome.dependencies=plan.signals;
+  outcome.exception_types={};
+  outcome.handlers={anchor:0,ancestors:0,document:0,window:0};
+  outcome.prerequisites={};
+  const classify=(error,phase)=>{
+    if(outcome.errors>=20)return;
+    outcome.errors++;
+    const text=String(error?.message||'').slice(0,512);
+    const kind=/\b(?:jQuery|\$) is not (?:defined|a function)|\$ is not (?:defined|a function)/i.test(text)?'LIBRARY':
+      /(?:localStorage|sessionStorage)/i.test(text)?'STORAGE':/access.*cookie|cookie.*(?:access|denied|sandbox)/i.test(text)?'COOKIE':
+      /(?:SecurityError|sandbox|origin .*blocked|permission denied|cross-origin)/i.test(error?.name+' '+text)?'ORIGIN':
+      /Cannot (?:read|set) propert(?:y|ies) of (?:null|undefined)/i.test(text)?'MISSING_NODE':
+      error?.name==='ReferenceError'?'UNDECLARED':error?.name==='SyntaxError'?'SYNTAX':
+      error?.name==='TypeError'?'TYPE':'OTHER';
+    const code=phase+'_'+kind;
+    outcome.exception_types[code]=(outcome.exception_types[code]||0)+1;
+  };
   if(!plan.replica){outcome.stage='NO_TEMPLATE';return outcome;}
   const isolated=await browser.newContext({serviceWorkers:'block',acceptDownloads:false,offline:true});
   // Use a fresh opaque top-level sandbox; no srcdoc child with site privileges.
@@ -7837,7 +7868,7 @@ async function offlineCourseMenu(browser,plan,bodies,origin,scope,current){
       outcome.other++;await route.abort().catch(()=>{});
     });
     // No script receives the original URL, signatures or authenticated page.
-    tab.on('pageerror',()=>{outcome.errors=Math.min(20,outcome.errors+1);});
+    tab.on('pageerror',error=>classify(error,live?'CLICK':'LOAD'));
     await client.send('Page.enable');
     await client.send('Network.enable');
     await client.send('Network.setBypassServiceWorker',{bypass:true});
@@ -7872,6 +7903,33 @@ async function offlineCourseMenu(browser,plan,bodies,origin,scope,current){
     outcome.opaque=true;outcome.offline=true;
     const anchor=tab.locator('a[data-url="/mooc2-ans/work/list"]');
     if(await anchor.count()!==1 || !await current()){outcome.stage='BINDING';return outcome;}
+    // A delegated initializer can run from DOM-ready after the markup
+    // commits. Wait once for a listener without calling provider helpers.
+    await client.send('Runtime.enable');
+    const inspect=async()=>{
+      const shape=await client.send('Runtime.evaluate',{contextId:executionContextId,returnByValue:true,
+        expression:"({frames:Math.min(20,document.querySelectorAll('iframe').length),course:!!document.querySelector('input[id=courseId i],input[id=moocId i]'),cpi:!!document.querySelector('input[id=cpi i]'),group:!!document.querySelector('input[id=clazzid i],input[id=classid i]')})"});
+      if(shape.result?.value)outcome.prerequisites=shape.result.value;
+      const {root}=await client.send('DOM.getDocument',{depth:1});
+      const {nodeId}=await client.send('DOM.querySelector',{nodeId:root.nodeId,selector:'a[data-url]'});
+      if(!nodeId)return;
+      const group={anchor:0,ancestors:0,document:0,window:0};
+      for(const [where,expression] of [['anchor','this'],['ancestors','this.parentElement'],['document','this.ownerDocument'],['window','this.ownerDocument.defaultView']]){
+        let obj=(await client.send('DOM.resolveNode',{nodeId,executionContextId})).object.objectId;
+        for(let index=0;index<(where==='ancestors'?10:1);index++){
+          const ref=await client.send('Runtime.callFunctionOn',{objectId:obj,functionDeclaration:'function(){return '+expression+'}'});
+          obj=ref.result?.objectId;if(!obj)break;
+          const target=where==='window'?await client.send('Runtime.evaluate',{expression:'window'}):
+            await client.send('DOM.resolveNode',await client.send('DOM.describeNode',{objectId:obj}).then(q=>({backendNodeId:q.node.backendNodeId})));
+          const events=await client.send('DOMDebugger.getEventListeners',{objectId:target.object?.objectId||target.result?.objectId,depth:1,pierce:false});
+          group[where]=Math.min(20,group[where]+events.listeners.filter(v=>v.type==='click').length);
+        }
+      }
+      outcome.handlers=group;
+    };
+    await tab.waitForTimeout(125);
+    await bounded(inspect(),650,'MENU_LISTENER_UNCONFIRMED').catch(()=>{});
+    if(!await current()){outcome.stage='RECHECK';return outcome;}
     live=true;
     await anchor.click({timeout:950,noWaitAfter:true});
     outcome.clicked=1;
@@ -8162,7 +8220,7 @@ async function readBoundShell(page,bound,entry,identity,menuProbe=false,replay=f
          !control.has_query && !control.fragment && !control.credentials && !control.duplicate && !control.other_key &&
          !control.action_key && !control.auth_key && !control.placeholder && !control.inline_event && !control.limited){
         const parsedMenu=await cdp.send('Runtime.callFunctionOn',{executionContextId,returnByValue:true,
-          functionDeclaration:courseMenuPlan.toString(),arguments:[{value:raw},{value:{
+          functionDeclaration:courseMenuPlan.toString(),arguments:[{value:raw},{value:{origin:new URL(landing).origin,
             course:entry.searchParams.get('courseId'),cpi:entry.searchParams.get('cpi'),group:new URL(landing).searchParams.get('clazzid')}}]});
         if(!parsedMenu.exceptionDetails && parsedMenu.result?.value && await current()){
           const probe=await bounded(courseMenuEvidence(context,parsedMenu.result.value,landing,current,{
