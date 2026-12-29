@@ -332,6 +332,100 @@ function redirectShape(raw,entry,directHop=false) {
     courseId:comparison(['courseId','courseid'],course),
     cpi:comparison(['cpi'],entry.searchParams.get('cpi')),fields,omitted:url.searchParams.size-fields.length};
 }
+const courseSourcePages=new WeakMap();
+// Passive diagnostics for a refused native teacher redirect. No route here
+// authorizes navigation or fetches a missing script, document or resource.
+async function courseSourceProof(pages,context,entry,target,shape,sessionId) {
+  if (!shape?.directHop || !shape.moocCourseMatch || !shape.sameOrigin || !shape.optionsAligned ||
+      shape.cpi!=='match' || shape.teacherTemplate!=='EXACT') return;
+  const query=new URL(target).searchParams,pairs=[...query],family=familyOf(entry.href);
+  if (pairs.length!==10 || new Set(pairs.map(([key])=>key.toLowerCase())).size!==10 ||
+      !['moocId','clazzid','edit','v','cpi','pageHeader',null,null,null,'perspectiveType'].every((k,i)=>!k || pairs[i][0]===k) ||
+      !pairs.slice(6,9).every(([key,value])=>/^[A-Za-z_][A-Za-z_0-9]{0,39}$/.test(key) && /^\d$/.test(value))) return;
+  const frames=pages.flatMap(page=>{
+    if (page.isClosed() || ![courseURL(family,true),courseURL(family),'https://i.'+family+'/base'].includes(page.url())) return [];
+    return page.frames().filter(frame=>coursePortal(page,frame) && new URL(frame.url()).origin===entry.origin);
+  });
+  const proof={frame:'ABSENT',card:false,archive:false,selected:false,panel:false,script:false,slots:[]};
+  shape.sourceProof=proof;
+  if (frames.length!==1) { if(frames.length) proof.frame='AMBIGUOUS'; return; }
+  const frame=frames[0],page=frame.page(),before=frame.url();
+  if (await session(context,page)!==sessionId) return;
+  const local=await frame.evaluate(href=>{
+    const visible=n=>n.getClientRects().length>0 && getComputedStyle(n).visibility==='visible';
+    const anchors=[...document.querySelectorAll('a[href]')].filter(a=>a.href===href);
+    if (anchors.length!==1 || !visible(anchors[0])) return {frame:anchors.length?'AMBIGUOUS':'NO_LINK'};
+    const link=anchors[0];
+    const tabs=[...document.querySelectorAll('[aria-selected="true"],[aria-current="page"],.active,.current,.cur,.on,.selected')]
+      .filter(el=>visible(el) && /^我教的课(?:\s*[（(]?\d+[）)]?)?$/.test(el.innerText.trim()));
+    const panel=tabs.length===1 && document.getElementById(tabs[0].getAttribute('aria-controls')||'');
+    const card=link.closest('li,article,[class*="courseItem"],[class*="course-item"],[class*="course_item"]');
+    const controls=[...document.querySelectorAll('input[name],select[name]')].slice(0,256)
+      .filter(el=>el.name.length<=40 && /^[0-9]$/.test(el.value)).map(el=>[el.name,el.value,el.type==='hidden']);
+    const scripts=[...document.scripts].filter(el=>el.src && !el.hasAttribute('data-src')).map(el=>el.src).slice(0,40);
+    const inline=[...document.scripts].filter(el=>!el.src && /^(?:|text\/javascript|application\/javascript|module)$/i.test(el.type))
+      .slice(0,24).map(s=>s.textContent.slice(0,65536));
+    return {frame:'UNIQUE',selected:tabs.length===1,
+      panel:!!panel && visible(panel) && panel.contains(link) && !panel.closest('[aria-busy=true]') &&
+        !/加载中|正在加载/.test(panel.innerText) && document.querySelectorAll('[id]').length<10000 &&
+        [...document.querySelectorAll('[id]')].filter(el=>el.id===panel.id).length===1,
+      card:!!card && card.querySelectorAll('a[href*="/course/isNewCourse"]').length===1 &&
+        [...card.querySelectorAll('span,i,b,em,div')].some(el=>visible(el) && el.innerText.trim()==='教'),
+      archive:[...document.links].some(a=>visible(a) && /归档/.test(a.innerText) && a.origin===location.origin),
+      controls,scripts,inline};
+  },entry.href);
+  if(local.frame!=='UNIQUE'){proof.frame=local.frame;return;}
+  const official=new Set(local.scripts.filter(raw=>{
+    try {
+      const u=new URL(raw);
+      return u.origin===entry.origin && !u.username && !u.password && !u.hash &&
+        /^\/[a-zA-Z0-9_./-]+\.js$/.test(u.pathname) && (!u.search || /^\?v=[a-zA-Z0-9_.-]{1,32}$/.test(u.search));
+    } catch {return false;}
+  }));
+  const sources=local.inline;
+  if (official.size) {
+    const client=await context.newCDPSession(page);
+    try {
+      const tree=(await client.send('Page.getFrameTree')).frameTree;
+      const owners=[];
+      function walk(node){if(node.frame.url===before) owners.push(node.frame.id);for(const child of node.childFrames||[])walk(child);}
+      walk(tree);
+      const worlds=new Set(),loaded=[];
+      client.on('Runtime.executionContextCreated',({context:c})=>{
+        if(owners.length===1 && c.auxData?.frameId===owners[0] && c.auxData.isDefault && c.origin===entry.origin) worlds.add(c.id);
+      });
+      client.on('Debugger.scriptParsed',e=>{
+        if(worlds.has(e.executionContextId) && !e.hasSourceURL && official.has(e.url) && e.length>0 && e.length<=512000 &&
+            loaded.length<12) loaded.push(e.scriptId);
+      });
+      await client.send('Runtime.enable');
+      await client.send('Debugger.enable');
+      for (const scriptId of loaded) {
+        const result=await client.send('Debugger.getScriptSource',{scriptId});
+        if (result.scriptSource && result.scriptSource.length<=512000) { sources.push(result.scriptSource); proof.script=true; }
+      }
+    } finally {await client.detach().catch(()=>{});}
+  }
+  if (frame.url()!==before || !coursePortal(page,frame) || await session(context,page)!==sessionId) return;
+  Object.assign(proof,{frame:'UNIQUE',card:local.card,archive:local.archive,selected:local.selected,panel:local.panel});
+  proof.slots=pairs.slice(6,9).map(([name,value])=>{
+    const controls=local.controls.filter(([key])=>key===name);
+    const hits=sources.filter(source=>source.includes(name));
+    const escaped=name.replace(/\$/g,'\\$');
+    const match=re=>hits.some(source=>re.test(source));
+    const flags=[];
+    if(controls.length===1 && controls[0][1]===value) flags.push(controls[0][2]?'HIDDEN':'CONTROL');
+    if(hits.length) flags.push('TEXT');
+    if(match(new RegExp(String.raw`(?:get|getAll|getParameter|getQueryString)\s*\(\s*['"]${escaped}['"]\s*\)`))) flags.push('READ');
+    if(match(new RegExp(String.raw`[?&]${escaped}=`))) flags.push('QUERY');
+    if(match(new RegExp(String.raw`(?:^|[^?&a-zA-Z_0-9$])${escaped}\s*[:=](?!=)`))) flags.push('ASSIGN');
+    if(match(new RegExp(String.raw`(?:post\s*\(|\.submit\s*\(|\.send\s*\(|method\s*:\s*['"]post['"])[^;{}]{0,180}\b${escaped}\b`,'i'))) flags.push('WRITE_NEAR');
+    if(/save|submit|delete|update|remove|publish|send|insert|commit|write|drop|grant|change|logout|action|redirect|callback|returnurl/i.test(name)) flags.push('ACTION');
+    if(/token|auth|cookie|ticket|password|session|signature|secret|nonce|credential/i.test(name)) flags.push('SECRET');
+    return flags;
+  });
+}
+
 function validateBrowse(role, args) {
   if (['assignment_class_filter','review_readonly','review_dynamic_readonly','review_class_readonly','review_class_option_readonly','review_roster_readonly','review_native_answer','review_native_grade'].includes(args.view) || Object.hasOwn(args,'course_name')) {
     const fields=['view','page_id','assignment_list_id','assignment_id','assignment_title','class_name','course_name'];
@@ -388,7 +482,11 @@ async function navigationPage(context, pages, request) {
     const account=readers.accountIdentity(await context.cookies(),familyOf(args.url));
     if (account.conflict) throw new BridgeError('SESSION_UID_CONFLICT','The requested site family has conflicting accounts');
     if (!account.session) throw new BridgeError('LOGIN_REQUIRED','The course site family has no shared authenticated account');
-    try { return await context.newPage(); }
+    try {
+      const tab=await context.newPage();
+      if (request.role==='teacher') courseSourcePages.set(tab,pages.slice());
+      return tab;
+    }
     catch { throw new BridgeError('PAGE_RECOVERY_FAILED','Could not create an independent background course tab'); }
   }
   const selected = Object.hasOwn(args,'page_id') ? {page:await readers.selectById(pages,args.page_id),ambiguous:false} : await selectPage(pages,context);
@@ -6321,12 +6419,13 @@ function objectiveMenu({index,selection=null}) {
         // position must still be the same native control after earlier clicks.
         const initial=blankBindings.map(w=>w.state);
         const provider=wrong.map(w=>[w.right.outerHTML,w.right.onclick]);
-        let previous=Number(box.value);
+        let previous=Number(box.value),expectedText=box.value;
         const group=blanks[0].parentElement;
         // Never serialize the watched nodes or their values. The same DOM
         // references stay in this evaluation world until the route freeze ends.
         const failures=(target)=>{
           const slots=group.querySelectorAll(':scope > dd'),codes=new Set();
+          if(!box.isConnected || box.disabled || !box.readOnly || box.value!==expectedText)codes.add('NATIVE_TOTAL');
           if(slots.length!==blanks.length)codes.add('COUNT');
           for(const [j,slot] of blankBindings.entries()){
             const side=slot===target?'TARGET':slot.state==='right'?'UNCHANGED':
@@ -6348,17 +6447,25 @@ function objectiveMenu({index,selection=null}) {
           }
           return [...codes];
         };
-        const report=(target,when,first)=>()=>{
+        const report=(target,when,first,next)=>advance=>{
           const settled=failures(target);
-          return {when:first.length?when:'SETTLED',first,settled};
+          if(advance){
+            if(first.length || settled.length || !next)return fail('BLANK_READBACK');
+            return next();
+          }
+          return {when:first.length?when:'SETTLED',first,settled,more:!!next};
         };
-        for(const [step,w] of wrong.entries()){
+        // The next provider action stays in the original document. The host
+        // must acknowledge a quiet, unchanged interval before each advance.
+        const mark=step=>{
+          const w=wrong[step];
           const before=failures(w);
           if(before.length && selection.watch)return report(w,'BEFORE',before);
           if(before.length || !w.right.isConnected || !w.widget.contains(w.right) ||
              w.right.outerHTML!==provider[step][0] || w.right.onclick!==provider[step][1])return fail("BLANK_NODE");
           w.right.click();
           initial[w.index-1]='right';
+          expectedText=box.value;
           const after=failures(w);
           if(after.length)return selection.watch?report(w,'AFTER',after):fail("BLANK_READBACK");
           const current=Number(box.value);
@@ -6366,8 +6473,17 @@ function objectiveMenu({index,selection=null}) {
              current<=previous || (step+1===wrong.length ? current!==Number(maximum) : current>=Number(maximum)))
             return fail("BLANK_SCORE");
           previous=current;
-          if(selection.watch)recheck=report(w,'SETTLED',[]);
-        }
+          if(!selection.watch)return true;
+          const stable=box.value;
+          const next=step+1<wrong.length ? ()=>{
+            if(!box.isConnected || box.disabled || !box.readOnly || box.value!==stable)return fail('BLANK_SCORE');
+            return mark(step+1);
+          } : null;
+          return report(w,'SETTLED',[],next);
+        };
+        if(wrong.length>1 && !selection.watch)return fail('BLANK_NODE');
+        recheck=mark(0);
+        if(selection.watch || recheck!==true)return recheck;
       }else{
         const entry=pairs.find(r=>r.option===(selection.value==='0'?'ZERO':'FULL'));
         if(!entry?.target?.isConnected || entry.target.getAttribute('onclick')!==entry.source)return fail("OBJECTIVE_NODE");
@@ -6637,7 +6753,7 @@ async function readViewReady(page, view) {
   return false;
 }
 // The portal delegates clicks to plain tab labels. Never expose them as write actions.
-async function openTaughtCourses(page) {
+async function openTaughtCourses(page, shape) {
   const matches = [];
   for (const frame of page.frames()) {
     if (!coursePortal(page,frame)) continue;
@@ -6667,18 +6783,57 @@ async function openTaughtCourses(page) {
   while (Date.now() < deadline) {
     if (loginPage(page)) throw new BridgeError('LOGIN_REQUIRED','Teaching tab requires authentication');
     try {
-      const evidence = await tab.evaluate(el => {
-        const selected = el.closest('[aria-selected="true"],[aria-current="page"],.active,.current,.cur,.on,.selected');
-        if (!el.isConnected || !selected || !/^我教的课(?:\s*[（(]?\d+[）)]?)?$/.test(selected.innerText.trim())) return '';
-        const panel = document.getElementById(selected.getAttribute('aria-controls') || '');
-        if (!panel?.getClientRects().length || getComputedStyle(panel).visibility !== 'visible' ||
-            panel.closest('[aria-busy="true"]') || /加载中|正在加载/.test(panel.innerText)) return '';
-        if (/暂无课程|还没有课程|没有创建任何课程|课程列表为空|暂无授课课程/.test(panel.innerText)) return 'empty';
-        const link = [...panel.querySelectorAll('a[href]')].find(a => a.getClientRects().length &&
+      const evidence = readers.frameData(await tab.evaluate(el => {
+        const visible = node => !!node?.getClientRects().length && getComputedStyle(node).visibility === 'visible' &&
+          (!node.checkVisibility || node.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}));
+        const state = {selected:false, binding:'none', visible:false, loading:false,
+          teacher_badge:false, student_badge:false, course_link:false};
+        const tabs=el.closest('[role="tab"],li,[aria-controls]') || el;
+        state.aria_tab=tabs.hasAttribute('role') && tabs.getAttribute('role')==='tab';
+        state.has_controls=tabs.hasAttribute('aria-controls');
+        state.has_target=tabs.hasAttribute('data-target') || tabs.hasAttribute('data-tab');
+        state.has_teacher_mark=/(?:^|\s)教(?:\s|$)/.test(document.body.innerText);
+        const report = (url='',empty=false) => JSON.stringify({state,url,empty});
+        const exact = /^我教的课(?:\s*[（(]?\d+[）)]?)?$/;
+        const marker = '[aria-selected="true"],[aria-current="page"],.active,.current,.cur,.on,.selected';
+        const selected = el.closest(marker);
+        if (!el.isConnected || !visible(el) || !selected || !exact.test(selected.innerText.trim()) ||
+            selected.closest('[aria-selected="false"]')) return report();
+        state.selected=true;
+        const owner = tabs===el && !el.hasAttribute('aria-controls') && !el.matches('[role="tab"],li') ? selected : tabs;
+        const siblings = [...owner.parentElement.children].filter(node=>visible(node) &&
+          /^我学的课(?:\s*[（(]?\d+[）)]?)?$/.test(node.innerText.trim()));
+        if (siblings.length !== 1 || siblings[0].matches(marker) || siblings[0].querySelector(marker)) {
+          state.binding='conflict';
+          return report();
+        }
+        const controls=owner.getAttribute('aria-controls');
+        const panels = controls ? [...document.querySelectorAll('[id]')].filter(n=>n.id===controls) :
+          [...document.querySelectorAll('[role="tabpanel"][aria-labelledby]')].filter(n=>
+            owner.id && n.getAttribute('aria-labelledby')===owner.id);
+        if (panels.length !== 1 || panels[0].contains(el) || panels[0].contains(siblings[0]) ||
+            (panels[0].id && siblings[0].getAttribute('aria-controls')===panels[0].id)) {
+          state.binding=panels.length ? 'conflict' : 'none';
+          return report();
+        }
+        state.binding=controls?'controls':'labelledby';
+        const panel=panels[0];
+        state.visible=visible(panel) && !panel.closest('[aria-hidden="true"]');
+        if (!state.visible) return report();
+        state.loading=!!panel.closest('[aria-busy="true"]') || /加载中|正在加载/.test(panel.innerText);
+        if (state.loading) return report();
+        const badges=[...panel.querySelectorAll('span,i,b,em,strong,small,div')].filter(visible);
+        state.teacher_badge=badges.some(n=>n.innerText.trim()==='教');
+        state.student_badge=badges.some(n=>n.innerText.trim()==='学');
+        if (state.student_badge) return report();
+        const link=[...panel.querySelectorAll('a[href]')].find(a=>visible(a) &&
           a.innerText.trim() && /^\/(?:mycourse\/teachercourse|course\/isNewCourse)\/?$/i.test(a.pathname));
-        return link?.href || '';
-      });
-      if (evidence === 'empty' || (evidence && readURL(evidence))) return true;
+        state.course_link=!!link;
+        const empty=!link && !state.teacher_badge && /^(暂无课程|还没有课程|没有创建任何课程|课程列表为空|暂无授课课程)$/.test(panel.innerText.trim());
+        return report(link?.href || '',empty);
+      }),v=>v.state && typeof v.url==='string' && typeof v.empty==='boolean');
+      Object.assign(shape,evidence.state);
+      if (evidence.empty || (evidence.url && familyOf(evidence.url)===familyOf(page.url()) && readURL(evidence.url))) return true;
     } catch (error) {
       if (!transientFrame(error)) throw error;
       return false;
@@ -6741,7 +6896,7 @@ async function readNewCourse(page,role,args,mode) {
   if (!identity.session) throw new BridgeError(identity.conflict?'SESSION_UID_CONFLICT':'LOGIN_REQUIRED','The requested account could not be confirmed');
   // Tab-scoped interception only. Chrome pauses every HTTP redirect hop, too.
   const cdp=await context.newCDPSession(page);
-  let refusal=null,shape=null,entryRequest=null;
+  let refusal=null,shape=null,entryRequest=null,refusedTarget=null;
   function blocked() {
     const error=new BridgeError(refusal,'Course navigation refused');
     if (refusal==='COURSE_REDIRECT_REFUSED' && shape) error.redirect_shape=shape;
@@ -6764,12 +6919,19 @@ async function readNewCourse(page,role,args,mode) {
       if (!portal && top && refusal==='COURSE_REDIRECT_REFUSED' && !shape) {
         const direct=request.method==='GET' && !!entryRequest && event.redirectedRequestId===entryRequest;
         shape=redirectShape(request.url,entry,direct);
+        if (role==='teacher' && direct) refusedTarget=request.url;
       }
     });
     await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*',resourceType:'Document',requestStage:'Request'}]});
     try { await gotoReadPage(page,entry.href); }
     catch (error) {
-      if (refusal) throw blocked();
+      if (refusal) {
+        if (refusedTarget) {
+          await bounded(courseSourceProof(courseSourcePages.get(page)||[],context,entry,refusedTarget,shape,identity.session),
+            3500,'COURSE_REQUEST_UNCONFIRMED').catch(()=>{});
+        }
+        throw blocked();
+      }
       if (teacherLanding(entry) && error.code==='NAVIGATION_HTTP_ERROR') {
         throw new BridgeError('COURSE_LINK_UNCONFIRMED','The provider rejected the observed course link');
       }
@@ -6809,7 +6971,7 @@ async function readNewCourse(page,role,args,mode) {
     await page.unroute('**/*',reads).catch(()=>{});
   }
 }
-async function browse(page, role, args, mode) {
+async function browse(page, role, args, mode, shape={}) {
   validateBrowse(role,args);
   if (args.new_page) return readNewCourse(page,role,args,mode);
   if (args.assignment_list_id) return openAssignment(page,args,mode);
@@ -6820,7 +6982,7 @@ async function browse(page, role, args, mode) {
     throw new BridgeError('ASSIGNMENT_SELECTION_REQUIRED','Inspect the assignment list before choosing a review target');
   }
   if (args.view === 'taught_courses') {
-    return openTaughtCourses(page);
+    return openTaughtCourses(page,shape);
   } else if (args.view === 'courses') {
     const family=await preferredFamily(page.context(),page,[],!!(args.url||args.page_id));
     if (familyOf(page.url())===family&&await readViewReady(page,'courses')) return;
@@ -6888,23 +7050,37 @@ async function setFields(page, plan,trace={changed:0}) {
         const selection={key:change.control_id,binding,before:expected.before,value:change.value,diagnose:true};
         const frame=page.mainFrame();
         if(binding.blank_positions)watch=await frame.evaluateHandle(objectiveMenu,{index:0,selection:{...selection,watch:true}});
-        const status=watch?await watch.evaluate(reply=>typeof reply==='function'?true:reply):
-          await frame.evaluate(objectiveMenu,{index:0,selection});
-        if(status!==true){trace.stage=status?.stage||'OBJECTIVE_REFUSED';throw Error('Native objective mode refused');}
-        trace.stage='OBJECTIVE_NETWORK';
-        await page.waitForTimeout(180);
-        if(watch){
+        if(!watch){
+          const status=await frame.evaluate(objectiveMenu,{index:0,selection});
+          if(status!==true){trace.stage=status?.stage||'OBJECTIVE_REFUSED';throw Error('Native objective mode refused');}
+          trace.stage='OBJECTIVE_NETWORK';
+          await page.waitForTimeout(180);
+        }
+        const steps=binding.blank_positions?.split(',').length||0;
+        for(let step=0;watch && step<steps;step++){
+          const status=await watch.evaluate(reply=>typeof reply==='function'?true:reply);
+          if(status!==true){trace.stage=status?.stage||'OBJECTIVE_REFUSED';throw Error('Native objective mode refused');}
+          trace.stage='OBJECTIVE_NETWORK';
+          await page.waitForTimeout(180);
+          if(blocked)throw Error('Native objective change attempted a network request');
           trace.stage='BLANK_READBACK';
           const report=await watch.evaluate(check=>check());
           // A late recovery never authorizes a second click or submission.
           const codes=list=>[...new Set(list.filter(code=>typeof code==='string' &&
-            /^(?:COUNT|NEIGHBOR_(?:DETACHED|VALUE)|(?:TARGET|UNCHANGED|EARLIER|LATER)_(?:DETACHED|ORDER|WIDGET|(?:STATE|SCORE)_(?:PARENT|FORM|DISABLED|VALUE)))$/.test(code)))];
+            /^(?:COUNT|NATIVE_TOTAL|NEIGHBOR_(?:DETACHED|VALUE)|(?:TARGET|UNCHANGED|EARLIER|LATER)_(?:DETACHED|ORDER|WIDGET|(?:STATE|SCORE)_(?:PARENT|FORM|DISABLED|VALUE)))$/.test(code)))];
           if(!Array.isArray(report?.first) || !Array.isArray(report?.settled) ||
              !['BEFORE','AFTER','SETTLED'].includes(report.when) || report.first.length || report.settled.length){
             if(Array.isArray(report?.first) && Array.isArray(report?.settled))
               trace.blank={when:['BEFORE','AFTER','SETTLED'].includes(report.when)?report.when:'UNKNOWN',
                 first:codes(report.first),settled:codes(report.settled)};
             throw Error('Native blank evidence changed');
+          }
+          if(report.more!==(step+1<steps))throw Error('Native blank count changed');
+          if(report.more){
+            const previous=watch;
+            watch=await previous.evaluateHandle(check=>check(true));
+            await previous.dispose().catch(()=>{});
+            continue;
           }
           if(!blankReceiptMatches({objective_menus:(await frame.evaluate(objectiveMenu,{index:0})).diagnosis},binding))
             throw Error('Native blank state changed after scoring');
@@ -7478,13 +7654,17 @@ async function main() {
   }
   else if (request.operation === 'browse') {
     try {
-      const confirmed = await browse(page,request.role,request.args,request.browser_mode);
+      const shape={};
+      const confirmed = await browse(page,request.role,request.args,request.browser_mode,shape);
       if (request.args.assignment_list_id || request.args.new_page) result=confirmed;
       else {
         if (await humanAuthentication(page,false)) throw new BridgeError('LOGIN_REQUIRED','Navigation requires authentication in the shared login window');
         result = await inspect(page,context,request.role);
       }
-      if (request.args.view === 'taught_courses') result.taught_courses_confirmed = confirmed === true;
+      if (request.args.view === 'taught_courses') {
+        result.taught_courses_confirmed = confirmed === true;
+        result.taught_courses_shape = shape;
+      }
     } catch (error) {
       // Avoid piling up failed empty tabs on retries. Keep actual provider
       // pages (including login) and every tab that predates this operation.

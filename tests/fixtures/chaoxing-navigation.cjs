@@ -367,6 +367,52 @@ async function checkResponseReplay(context) {
         await blocked.close();
         assert.equal(landed,0);
       }
+      // Attribute evidence is descriptive only. Reuse a loaded official script
+      // without making a new request, invoking its function or opening its URL.
+      const source=await context.newPage();
+      const shell='https://mooc1.xuexitong.com/visit/interaction';
+      const counters={assets:0,entries:0,extra:0};
+      await source.route('**/*',r=>{
+        if(r.request().url()===portal) return r.fulfill({contentType:'text/html',body:'<iframe src="'+shell+'"></iframe>'});
+        if(r.request().url()===shell) return r.fulfill({contentType:'text/html; charset=utf-8',
+          body:'<div class="active">我教的课</div><div>我学的课</div><a href="/archive">归档</a>'+
+            '<ul id="panel"><li><span>教</span><a href="'+course+'">Fixture</a></li></ul>'+
+            '<input type=hidden name="sampleDisplay" value="1"><script src="/fixture.js"></script>'});
+        if(r.request().url()===new URL(course).origin+'/fixture.js') {
+          counters.assets++;
+          return r.fulfill({contentType:'application/javascript',body:'function neverCalled(){params.get("sampleDisplay");fetch("/action?testFlag=");xhr.send(saveAction)}'});
+        }
+        counters.extra++;
+        return r.abort();
+      });
+      await source.goto(portal);
+      const testFrame=source.frames().find(f=>f.url()===shell);
+      const examine=async()=>{
+        destination=new URL(course).origin+pattern+'?moocId=100&clazzid=678&edit=true&v=2&cpi=345&pageHeader=-1&sampleDisplay=1&testFlag=1&saveAction=1&perspectiveType=0';
+        await context.route(course,route=>{counters.entries++;return redirect(route);},{times:1});
+        const blocked=await bridge.navigationPage(context,[source],{role:'teacher',browser_mode:'background',operation:'browse',args:fresh});
+        try {
+          await assert.rejects(bridge.browse(blocked,'teacher',fresh,'background'),e=>{
+            const report=bridge.failure(e);
+            assert.equal(report.code,'COURSE_REDIRECT_REFUSED');
+            assert.doesNotMatch(JSON.stringify(report),/sampleDisplay|testFlag|saveAction|fixture.js|https:|678|345/);
+            examine.result=report.redirect_shape.sourceProof;
+            return true;
+          });
+          assert.equal(landed,0);
+          return examine.result;
+        } finally {await blocked.close();}
+      };
+      const seen=await examine();
+      assert.deepEqual(seen,{frame:'UNIQUE',card:true,archive:true,selected:true,panel:false,script:true,
+        slots:[['HIDDEN','TEXT','READ'],['TEXT','QUERY'],['TEXT','WRITE_NEAR','ACTION']]});
+      await testFrame.locator('.active').evaluate(el=>el.setAttribute('aria-controls','panel'));
+      assert.equal((await examine()).panel,true);
+      await testFrame.locator('li').evaluate(el=>el.after(el.cloneNode(true)));
+      assert.equal((await examine()).frame,'AMBIGUOUS');
+      assert.deepEqual(counters,{entries:3,assets:1,extra:0});
+      await source.close();
+
       // Only literal template tokens, parameter shapes and equality flags can
       // reach the caller. Provider-controlled text must never become an error.
       for (destination of ['https://mooc1.xuexitong.com/course/privatePath/?privateKey=100&id=7&cpi=345',
@@ -519,6 +565,40 @@ async function checkResponseReplay(context) {
     });
     assert.equal(await bridge.browse(page,'teacher',{view:'taught_courses'}),false);
     assert.match((await bridge.inspect(page,context,'teacher')).frames[1].text,/Fixture enrollment/);
+    const portal=page.frames()[1];
+    const teachingState={};
+    const teaching=()=>bridge.browse(page,'teacher',{view:'taught_courses'},'background',teachingState);
+    await portal.setContent(`
+      <ul><li>我学的课</li><li id="privateId" class="active"><span>我教的课</span></li></ul>
+      <section role="tabpanel" aria-labelledby="privateId">
+        <div><i>教</i><a href="/mycourse/teachercourse?courseId=1">Example</a></div>
+      </section>`);
+    assert.equal(await teaching(),true);
+    assert.equal(teachingState.binding,'labelledby');
+    assert.equal(teachingState.teacher_badge,true);
+    assert.doesNotMatch(JSON.stringify(teachingState),/privateId|Example|courseId|https:/);
+    await portal.evaluate(()=>document.querySelector('li').classList.add('active'));
+    assert.equal(await teaching(),false);
+    assert.equal(teachingState.binding,'conflict');
+    await portal.evaluate(()=>{
+      document.querySelector('li').classList.remove('active');
+      document.querySelector('section').hidden=true;
+      document.body.insertAdjacentHTML('beforeend','<div><i>教</i><a href="/mycourse/teachercourse">Unrelated</a></div>');
+    });
+    assert.equal(await teaching(),false);
+    assert.equal(teachingState.visible,false);
+    await portal.evaluate(()=>{
+      document.querySelector('section').hidden=false;
+      document.querySelector('section i').innerText='学';
+    });
+    assert.equal(await teaching(),false);
+    assert.equal(teachingState.student_badge,true);
+    await portal.evaluate(()=>{
+      document.querySelector('section i').innerText='教';
+      document.querySelector('section').removeAttribute('aria-labelledby');
+    });
+    assert.equal(await teaching(),false);
+    assert.equal(teachingState.binding,'none');
     await page.frames()[1].evaluate(()=>document.body.insertAdjacentHTML('beforeend','<span>我教的课</span>'));
     await assert.rejects(bridge.browse(page,'teacher',{view:'taught_courses'}),e=>e.code==='NAVIGATION_AMBIGUOUS');
     await page.goto('https://mooc1.chaoxing.com/mycourse/teacher-fixture');

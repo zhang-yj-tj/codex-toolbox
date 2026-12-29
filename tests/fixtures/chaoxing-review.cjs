@@ -212,7 +212,7 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
     [twoWrong.replace('window.touched++;','window.touched++;document.querySelectorAll("dd input")[2].value="wrong";'),1],
     [twoWrong.replace('window.touched++;','window.touched++;document.querySelectorAll("dd li.dui")[4].remove();'),1],
     [twoWrong.replace('window.touched++;','window.touched++;document.querySelectorAll("dd input")[1].value="changed";'),1],
-    [twoWrong.replace('window.touched++;','window.touched++;setTimeout(()=>document.querySelectorAll("dd input")[2].value="wrong",30);'),2]]){
+    [twoWrong.replace('window.touched++;','window.touched++;setTimeout(()=>document.querySelectorAll("dd input")[2].value="wrong",30);'),1]]){
     await extraPage.setContent(bad);
     await assert.rejects(bridge.setFields(extraPage,pending));
     assert.equal(await extraPage.evaluate(()=>window.touched),clicks);
@@ -234,9 +234,11 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
       ['TARGET_DETACHED','TARGET_ORDER','TARGET_STATE_FORM','TARGET_SCORE_FORM'],
       ['TARGET_DETACHED','TARGET_ORDER','TARGET_STATE_FORM','TARGET_SCORE_FORM'],1],
     [slots+'[1].value="changed";setTimeout(()=>'+slots+'[1].value="false",30);','AFTER',['TARGET_SCORE_VALUE'],[],1],
-    ['setTimeout(()=>'+slots+'[2].value="wrong",30);','SETTLED',[],['UNCHANGED_STATE_VALUE'],2],
-    ['setTimeout(()=>'+slots+'[1].value="changed",30);','SETTLED',[],['EARLIER_SCORE_VALUE'],2],
-    ['setTimeout(()=>'+slots+'[9].replaceWith('+slots+'[9].cloneNode(true)),30);','SETTLED',[],['TARGET_SCORE_PARENT','TARGET_SCORE_FORM'],2]]){
+    ['setTimeout(()=>'+slots+'[2].value="wrong",30);','SETTLED',[],['UNCHANGED_STATE_VALUE'],1],
+    ['setTimeout(()=>'+slots+'[1].value="changed",30);','SETTLED',[],['TARGET_SCORE_VALUE'],1],
+    ['setTimeout(()=>'+slots+'[9].replaceWith('+slots+'[9].cloneNode(true)),30);','SETTLED',[],['LATER_SCORE_PARENT','LATER_SCORE_FORM'],1],
+    ['setTimeout(()=>document.getElementById("score9941").value="4",30);','SETTLED',[],['NATIVE_TOTAL'],1],
+    ['if(window.touched===2)setTimeout(()=>'+slots+'[1].value="wrong",30);','SETTLED',[],['EARLIER_SCORE_VALUE'],2]]){
     const trace={changed:2,grade_click:0,provider_posts:0,receipt:0};
     await extraPage.setContent(twoWrong.replace(afterState,afterState+mutation));
     await assert.rejects(bridge.setFields(extraPage,pending,trace));

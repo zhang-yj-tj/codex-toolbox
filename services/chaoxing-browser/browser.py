@@ -270,6 +270,21 @@ def redirect_summary(shape):
         prefix+=" entry_redirect="+("direct" if shape["directHop"] else "unconfirmed")
         prefix+=" entry_options="+("match" if shape["optionsAligned"] else "unconfirmed")
         prefix+=" entry_origin="+("same" if shape["sameOrigin"] else "different")
+    if "sourceProof" in shape:
+        proof=shape["sourceProof"]
+        checks=("card","archive","selected","panel","script")
+        labels_allowed=("HIDDEN","CONTROL","TEXT","READ","QUERY","ASSIGN","WRITE_NEAR","ACTION","SECRET")
+        if (not isinstance(proof,dict) or set(proof)!={"frame","slots",*checks} or
+                proof["frame"] not in ("ABSENT","AMBIGUOUS","NO_LINK","UNIQUE") or
+                any(type(proof[k]) is not bool for k in checks) or not isinstance(proof["slots"],list) or
+                len(proof["slots"])!=(3 if proof["frame"]=="UNIQUE" else 0)):
+            return ""
+        prefix+=" portal_frame="+proof["frame"]+" "+" ".join(k+"="+str(int(proof[k])) for k in checks)
+        for offset,flags in enumerate(proof["slots"],7):
+            if (not isinstance(flags,list) or len(flags)>len(labels_allowed) or
+                    flags!=[item for item in labels_allowed if item in flags]):
+                return ""
+            prefix+=f" slot{offset}="+("+".join(flags) or "NONE")
     return prefix+" fields="+",".join(labels)+f" omitted={omitted}"
 
 
