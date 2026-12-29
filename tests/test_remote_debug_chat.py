@@ -447,6 +447,119 @@ class ChatApprovalTests(unittest.TestCase):
         self.write(self.retry_approval)
         self.assertFalse(self.consume())
 
+    def test_continue_previously_confirmed_device_by_short_name_after_plugin_repair(self):
+        self.authorize_candidate()
+        self.rows[1]['name'] = 'WIN-OTHER02'
+        self.ask('授权核验失败，原连接未建立。')
+        self.write(self.repair_plugin)
+        self.write(self.retry_approval)
+        self.write(self.release_and_debug)
+        self.ask('请按原范围继续。')
+        self.write('你自己完成插件更新和登记，然后继续连接 WIN-TEST 测试，确认正常后关闭 issue。')
+        self.assertFalse(self.consume('watch'))
+        self.assertFalse(self.consume(target='987654321'))
+        self.assertTrue(self.consume())
+        self.write('撤销远控授权')
+        self.assertFalse(self.consume())
+
+    def test_short_name_continuation_supports_explicit_connection_wording(self):
+        for directive in (
+            '继续连接 win-test 测试',
+            '请重新连接 WIN-TEST 检查一下。',
+            '更新插件并登记后重新连接 WiN-TeSt 验证',
+            '请你先完成更新、登记后，再继续通过 SSH 连接 WIN-TEST 检查',
+            '自行登记后继续连接 WIN-TEST，验证通过后关闭 ISSUE',
+        ):
+            self.authorize_candidate()
+            self.rows[1]['name'] = 'WIN-OTHER02'
+            self.write(directive)
+            self.assertTrue(self.consume(), directive)
+            self.write('撤销远控授权')
+
+    def test_short_name_does_not_create_consent_or_switch_scope(self):
+        directive = '继续连接 WIN-TEST 测试'
+        self.write(directive)
+        self.assertFalse(self.consume())
+        for text in (
+            'WIN-TEST', '连接 WIN-TEST', '继续连接 WIN-TES 检查', '继续连接 WIN-TEST0 测试',
+            '继续连接 IN-TEST 检查', '重新连接 WIN-OTHER02 检查',
+            '继续只读查看 WIN-TEST', '继续连接 WIN-TEST 后只读查看',
+            '不要继续连接 WIN-TEST', '继续连接 WIN-TEST，但先不要连',
+            '如果能继续连接 WIN-TEST 就测试', '“继续连接 WIN-TEST 测试”',
+            '继续连接 WIN-TEST 和 WIN-OTHER02', '继续连接 WIN-TEST，换成另一台',
+        ):
+            self.authorize_candidate()
+            self.rows[1]['name'] = 'WIN-OTHER02'
+            self.write(text)
+            self.assertFalse(self.consume(), text)
+            self.assertFalse(self.consume('watch'), text)
+            self.assertFalse(self.consume(target='987654321'), text)
+        for interruption in ('撤销远控授权', '先不要连接', '换个话题', '只读查看 WIN-TEST01', '连接 WIN-OTHER02'):
+            self.authorize_candidate()
+            self.rows[1]['name'] = 'WIN-OTHER02'
+            self.write(interruption)
+            self.write(directive)
+            self.assertFalse(self.consume(), interruption)
+        self.authorize_candidate()
+        self.rows[1]['name'] = 'WIN-OTHER02'
+        self.clock.advance(IDLE_SECONDS)
+        self.write(directive)
+        self.assertFalse(self.consume())
+
+    def test_short_name_continuation_requires_current_unique_name_and_matching_id(self):
+        directive = '继续连接 WIN-TEST 测试'
+        for rows in (
+            [{'name': 'WIN-TEST01', 'target': '123456789'}, {'name': 'WIN-TESTER', 'target': '987654321'}],
+            [{'name': 'WIN-TEST01', 'target': '123456789'}, {'name': 'win-test01', 'target': '987654321'}],
+            [{'name': 'WIN-TEST01', 'target': '123456789'}, {'name': 'WIN-OTHER02', 'target': '123456789'}],
+            [{'name': 'WIN-TEST03', 'target': '123456789'}],
+            [{'name': 'WIN-TEST01', 'target': '987654321'}],
+            [{'name': 'X-WIN-TEST01', 'target': '123456789'}],
+        ):
+            self.authorize_candidate()
+            self.write(directive)
+            self.rows = rows
+            self.assertFalse(self.consume(), rows)
+            self.assertFalse(self.consume(target='987654321'), rows)
+        self.authorize_candidate()
+        self.ask(self.candidate_question.replace('win-test', 'win-teſt'))
+        self.write('对的，允许你连接')
+        self.write(directive)
+        self.rows = [{'name': 'WIN-TEST01', 'target': '123456789'}]
+        self.assertFalse(self.consume())
+
+    def test_short_name_continuation_requires_a_genuine_adjacent_user_message(self):
+        directive = '继续连接 WIN-TEST 测试'
+        for fields in (dict(client_id=''), dict(turn=''),
+                       dict(content=[dict(type='text', text=directive, text_elements=[{}])])):
+            self.authorize_candidate()
+            self.write(directive, **fields)
+            self.rows[1]['name'] = 'WIN-OTHER02'
+            self.assertFalse(self.consume(), fields)
+        self.authorize_candidate()
+        self.write(self.repair_plugin)
+        self.ask(directive)
+        self.rollout.append('response_item', dict(type='function_call_output', output=directive))
+        self.write(directive, thread='other')
+        self.assertFalse(self.consume())
+        self.authorize_candidate()
+        self.ask('允许我只读查看「WIN-TEST01」吗？')
+        self.rollout.append('response_item', dict(type='function_call_output', output='合成工具回执'))
+        self.write(directive)
+        self.assertFalse(self.consume())
+
+    def test_short_name_rechecked_before_recording_a_fresh_scope(self):
+        self.authorize_candidate()
+
+        def encrypt(proof, label, decrypt=False):
+            self.write('继续连接 WIN-TEST 测试')
+            return proof[::-1]
+
+        with patch('remotedebug.chat_approval.seal', side_effect=encrypt):
+            self.assertFalse(self.consume())
+        self.write('换个话题')
+        self.assertFalse(self.consume())
+
     def test_retry_discards_revoked_expired_changed_or_unrelated_context(self):
         for interruption in (
             '撤销远控授权', '暂时不要连接', '我们聊聊别的功能',
