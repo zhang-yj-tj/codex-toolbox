@@ -730,13 +730,15 @@ async function courseSourceProof(pages,context,entry,target,shape,sessionId) {
 function validateBrowse(role, args) {
   if(Object.hasOwn(args,'assignment_menu_replay') && (args.assignment_menu_replay!==true || args.assignment_menu_probe!==true))
     throw new BridgeError('UNSUPPORTED_URL','Replay requires an explicit bound assignment menu probe');
+  if(Object.hasOwn(args,'assignment_menu_read') && (args.assignment_menu_read!==true || args.assignment_menu_replay!==true))
+    throw new BridgeError('UNSUPPORTED_URL','List read requires bound menu replay');
   if(Object.hasOwn(args,'assignment_menu_probe') && (role!=='teacher' || args.assignment_menu_probe!==true ||
      args.course_shell_only!==true || !Object.hasOwn(args,'course_link_digest')))
     throw new BridgeError('UNSUPPORTED_URL','The assignment menu probe requires a verified read-only teacher shell');
   if(Object.hasOwn(args,'course_shell_only') && (!Object.hasOwn(args,'course_link_digest') || args.course_shell_only!==true))
     throw new BridgeError('UNSUPPORTED_URL','A read-only shell requires a bound native teacher link');
   if (Object.hasOwn(args,'course_link_digest')) {
-    if (role!=='teacher' || args.new_page!==true || Object.keys(args).length!==3+Number(args.course_shell_only===true)+Number(args.assignment_menu_probe===true)+Number(args.assignment_menu_replay===true) ||
+    if (role!=='teacher' || args.new_page!==true || Object.keys(args).length!==3+Number(args.course_shell_only===true)+Number(args.assignment_menu_probe===true)+Number(args.assignment_menu_replay===true)+Number(args.assignment_menu_read===true) ||
         typeof args.page_id!=='string' || !/^[A-Za-z0-9_-]{8,128}$/.test(args.page_id) ||
         typeof args.course_link_digest!=='string' || !/^[a-f0-9]{64}$/.test(args.course_link_digest)) {
       throw new BridgeError('UNSUPPORTED_URL','Specify a teacher portal page ID and an observed native link digest only');
@@ -7778,7 +7780,7 @@ function courseMenuPlan(html,scope) {
   const handler=!href?'ABSENT':/^javascript:\s*;?$/i.test(href)?'EMPTY_SCRIPT':
     /^javascript:\s*void\s*\(\s*0\s*\)\s*;?$/i.test(href)?'VOID':'OTHER';
   const scripts=Object.values(gates).every(Boolean)?candidates.slice(0,40).map(n=>n.getAttribute('src')):[];
-  // Project a small inert DOM. Never copy account storage, hidden secrets,
+  // Project a small inert DOM. Never copy account storage, unrelated controls,
   // inline handlers, original frame documents, hrefs or external resource URLs.
   let replica=null;
   if(scripts.length && anchor){
@@ -7823,7 +7825,41 @@ function courseMenuPlan(html,scope) {
       if(u.origin!==scope.origin && /(?:^|[./_-])jquery(?:[./_-]|$)/i.test(u.pathname))signals.unavailable_library++;
     }catch{}
   }
-  return {scripts,gates,handler,label_binding,replica,signals};
+  // The list mode projects only the named bound fields with no storage or draft access.
+  const declaredFields=[];
+  for(const n of doc.querySelectorAll('input[type=hidden]')){
+    for(const k of new Set([n.id,n.name])){
+      if(!/^(?:courseid|moocid|clazzid|classid|cpi|enc|openc|enc2|t|ut|userid)$/i.test(k))continue;
+      if(declaredFields.length>=72)break;
+      declaredFields.push([k,!!n.value,n.id===k && !!replica && freshBinding(k)]);
+    }
+  }
+  function freshBinding(k){
+    if(!/^(?:courseid|moocid|clazzid|classid|cpi)$/i.test(k))return false;
+    return !!new DOMParser().parseFromString(replica,'text/html').querySelector('input[id="'+k+'"]');
+  }
+  const native=[];
+  if(scope.list && replica){
+    const host=new DOMParser().parseFromString(replica,'text/html');
+    for(const key of ['enc','openc','t','ut','userId','enc2']){
+      const controls=[...doc.querySelectorAll('input[type=hidden]')].filter(n=>n.id===key || n.name===key);
+      if(controls.length!==1)continue;
+      const item=controls[0];
+      if(item.id && item.id!==key || item.name && item.name!==key || item.disabled ||
+         item.closest('[inert],template') || item.form?.method==='post')continue;
+      const valid=/^enc2?$|^openc$/.test(key)?/^[A-Za-z0-9._~-]{8,256}$/.test(item.value):
+        key==='userId'?/^[1-9][0-9]{0,19}$/.test(item.value):/^[0-9]{1,20}$/.test(item.value);
+      if(!valid||/^(?:undefined|null|nan)$/i.test(item.value))continue;
+      const copy=host.createElement('input');copy.type='hidden';
+      if(item.id)copy.id=item.id;
+      if(item.name)copy.name=item.name;
+      copy.value=item.value;host.body.append(copy);
+      native.push([key,item.value]);
+      for(const f of declaredFields)if(f[0]===key)f[2]=true;
+    }
+    replica=host.body.innerHTML;
+  }
+  return {scripts,gates,handler,label_binding,replica,signals,declaredFields,native};
 }
 async function offlineCourseMenu(browser,plan,bodies,origin,scope,current){
   const outcome={stage:'SETUP',clicked:0,opaque:false,offline:false,closed:false,
@@ -7848,7 +7884,7 @@ async function offlineCourseMenu(browser,plan,bodies,origin,scope,current){
   };
   // These are blocked attempts, never addresses to reuse. Correlate request
   // metadata by browser frame only in memory; output a closed vocabulary.
-  const attempts=[],network=new Map();
+  const attempts=[],network=new Map(),events=[];
   const note=(source,raw,frame,reason='',method='',type='')=>{
     if(attempts.length>=12){outcome.truncated=true;return;}
     const row={source,phase:live?'CLICK':'INIT',frame:!main || !frame?'UNKNOWN':frame===main?'TOP':'CHILD',
@@ -7876,6 +7912,41 @@ async function offlineCourseMenu(browser,plan,bodies,origin,scope,current){
         row.scope[key]=matches.length>1?'DUPLICATE':!matches.length?'ABSENT':
           !scope[key]?'UNBOUND':matches[0][1]===scope[key]?'MATCH':'CONFLICT';
       }
+      const order=['courseid','clazzid','courseId','classId','clazzId','cpi','enc','openc','t','ut','userId','enc2'];
+      const required=['course','group','course','group','group','cpi'];
+      const actual=u.search.slice(1).split('&');
+      // Never normalize or deduplicate a provider navigation for reuse.
+      const literal=raw===u.href && !u.hash && !u.username && !u.password &&
+        raw.startsWith(origin+'/mooc2-ans/work/list?') && !/[%#\\\s;]/.test(raw) &&
+        actual.length===all.length && actual.every((v,p)=>v===all[p][0]+'='+all[p][1]);
+      row.binding={order:all.length===order.length && all.every(([name],p)=>name===order[p]),
+        literal,slots:[],identity:false,anchor_only:true,exact:false};
+      const projected=plan.declaredFields||[];
+      for(const [category,re] of [['course',/^(?:courseid|moocid)$/i],['group',/^(?:clazzid|classid)$/i],['cpi',/^cpi$/i]]){
+        const subset=all.filter(([key])=>re.test(key)),names=subset.map(([k])=>k);
+        const different=new Set(subset.map(([,v])=>v)).size>1;
+        const precise=new Set(names).size!==names.length,lower=new Set(names.map(n=>n.toLowerCase())).size!==names.length;
+        row.binding[category]={kind:!subset.length?'ABSENT':precise?'EXACT_REPEAT':lower?'CASE_REPEAT':subset.length>1?'ALIAS':'UNIQUE',
+          equal:!!subset.length&&!different,expected:!!subset.length && !!scope[category] && subset.every(([,v])=>v===scope[category]),
+          zero:subset.some(([,v])=>v==='0')};
+      }
+      for(const [position,[key,value]] of all.slice(0,20).entries()){
+        const slot=order.indexOf(key);
+        const hint=slot<0?'UNKNOWN':slot!==position?'REORDERED':'EXACT';
+        const field=projected.filter(([k])=>k===key);
+        const entry=scope.landing?.searchParams;
+        const source=field.length>1?'AMBIGUOUS':field[0]?.[2]?'PROJECTED':field.length?field[0][1]?'WITHHELD':'EMPTY_CONTROL':
+          projected.some(([k])=>k.toLowerCase()===key.toLowerCase())?'CASE_ALIAS':'UNDECLARED';
+        const item={key:hint,source,landing:entry?.has(key)?(entry.get(key)===value?'MATCH':'DIFFERENT'):'ABSENT',
+          content:/^(?:undefined|null|nan)$/i.test(value)?'PLACEHOLDER':!value?'EMPTY':'PRESENT'};
+        if(position<required.length)item.bound=scope[required[position]]===value;
+        if(key==='userId')row.binding.identity=/^[1-9]\d{0,19}$/.test(value)&&scope.account(value);
+        if(position>=6)item.native=plan.native.some(([n,v])=>key===n && value===v);
+        row.binding.slots.push(item);
+      }
+      const bound=row.binding;
+      bound.exact=bound.order && literal && bound.identity && bound.course.expected && bound.cpi.expected &&
+        bound.group.expected && bound.slots.every((v,p)=>v.content==='PRESENT' && (p<6||v.native));
       for(const [name,value] of all.slice(0,20)){
         const k=name.toLowerCase();
         const category=/^(?:courseid|moocid)$/.test(k)?'COURSE':k==='cpi'?'CPI':/^(?:clazzid|classid)$/.test(k)?'GROUP':
@@ -7932,7 +8003,7 @@ async function offlineCourseMenu(browser,plan,bodies,origin,scope,current){
       note('ROUTE',r.url(),null,'',r.method(),r.resourceType()==='document'?'Document':'Other');
       await route.abort().catch(()=>{});
     });
-    // No script receives the original URL, signatures or authenticated page.
+    // The teacher context is never copied. Explicit list mode projects only the six allowlisted native hidden values.
     tab.on('pageerror',error=>classify(error,live?'CLICK':'LOAD'));
     await client.send('Page.enable');
     await client.send('Network.enable');
@@ -7951,8 +8022,9 @@ async function offlineCourseMenu(browser,plan,bodies,origin,scope,current){
     });
     client.on('Page.frameRequestedNavigation',e=>{
       if(!live || !e.url || e.url==='about:blank')return;
-      note('NAV',e.url,e.frameId,e.reason,'','Document');
-      if(e.frameId===main || e.reason!=='scriptInitiated'){outcome.other++;return;}
+      const hit=note('NAV',e.url,e.frameId,e.reason,'','Document');
+      if(hit && events.length<3)events.push({hit,frame:e.frameId,raw:e.url});
+      if(e.frameId===main || e.reason!=='scriptInitiated' && !hit?.binding?.exact){outcome.other++;return;}
       try{
         const u=new URL(e.url);
         if(u.origin!==origin || u.pathname!=='/mooc2-ans/work/list' || u.username || u.password || u.hash ||
@@ -7963,9 +8035,9 @@ async function offlineCourseMenu(browser,plan,bodies,origin,scope,current){
         for(const [key,re] of [['course',/^(?:courseid|moocid)$/i],['cpi',/^cpi$/i],['group',/^(?:clazzid|classid)$/i]]){
           const values=pick(re);
           if(values.length===1 && values[0]===scope[key])outcome[key]++;
-          else if(values.length)outcome.conflict++;
+          else if(values.length && !hit?.binding?.exact)outcome.conflict++;
         }
-        if(all.some(([k])=>!/^(?:courseid|moocid|cpi|clazzid|classid)$/i.test(k)))outcome.unsupported++;
+        if(!hit?.binding?.exact && all.some(([k])=>!/^(?:courseid|moocid|cpi|clazzid|classid)$/i.test(k)))outcome.unsupported++;
       }catch{outcome.other++;}
     });
     if(!await current()){outcome.stage='RECHECK';return outcome;}
@@ -8010,12 +8082,30 @@ async function offlineCourseMenu(browser,plan,bodies,origin,scope,current){
     if(dirty || outcome.popups || outcome.navigated || isolated.pages().length!==1 || tab.url()!==origin+'/' || !await current()){
       outcome.stage='RECHECK';return outcome;
     }
+    if(scope.list && (plan.native.length!==6 || !plan.native.some(([name,v])=>name==='userId'&&scope.account(v)))){
+      outcome.stage='CONTROL_SCOPE';return outcome;
+    }
     live=true;
     await anchor.click({timeout:950,noWaitAfter:true});
     outcome.clicked=1;
     await tab.waitForTimeout(200);
     live=false;
     const intact=!dirty && !outcome.popups && !outcome.navigated && isolated.pages().length===1 && tab.url()===origin+'/';
+    if(scope.list && intact && outcome.frames===1 && events.length===1 && !outcome.truncated){
+      const {hit,frame,raw}=events[0];
+      if(hit.binding?.exact && hit.frame==='CHILD' && hit.origin==='SAME' && hit.route==='WORK_LIST' &&
+         ['SCRIPT','OTHER'].includes(hit.reason) && !outcome.errors && !outcome.navigated){
+        try{
+          const owner=await client.send('DOM.getFrameOwner',{frameId:frame});
+          const node=(await client.send('DOM.describeNode',{backendNodeId:owner.backendNodeId})).node;
+          const attrs=node.attributes||[],pos=attrs.indexOf('src');
+          const source=pos<0?'':attrs[pos+1];
+          hit.owner=node.nodeName==='IFRAME' && !attrs.includes('srcdoc') && !!source &&
+            [raw,raw.slice(origin.length)].includes(source) && new URL(source,origin).href===raw;
+          if(hit.owner && !outcome.other && !outcome.conflict && !outcome.unsupported && await current())scope.target=raw;
+        }catch{hit.owner=false;}
+      }
+    }
     outcome.stage=!intact?'BLOCKED_NAVIGATION':await current()?'OBSERVED':'SESSION_CHANGED';
     return outcome;
   }catch{outcome.stage='REFUSED';return outcome;}
@@ -8167,8 +8257,111 @@ async function courseMenuEvidence(context,plan,landing,current,scope,replay){
   finally{result.closed=true;}
 }
 
-async function readBoundShell(page,bound,entry,identity,menuProbe=false,replay=false) {
+// Reuse the already intercepted and verified teacher shell as an inert parent.
+// No second shell GET, signing, fallback URL, or script activation is permitted.
+async function nativeMenuList(tab,client,landing,target,current,identity,raw){
+  const proof={stage:'BINDING',list_get:0,closed:false,read_only:true,write_enabled:false};
+  const context=tab.context();
+  let initial=false,sent=false,held=false,denied=false;
+  const protect="default-src 'none'; script-src 'none'; connect-src 'none'; object-src 'none'; form-action 'none'; "+
+    "worker-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; sandbox allow-same-origin; ";
+  const headers=policy=>({'Content-Security-Policy':protect+policy,'Referrer-Policy':'no-referrer',
+    'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-DNS-Prefetch-Control':'off'});
+  try{
+    if(!await current())return proof;
+    await client.send('Fetch.disable');
+    // Use the existing isolated target only. The original shell is already
+    // intercepted; its parent response is memory-only and contains no JS.
+    const shell=new URL(landing);
+    const source=new URL(target);
+    if(!teacherLanding(shell) || source.origin!==shell.origin || source.pathname!=='/mooc2-ans/work/list' ||
+        !await current())return proof;
+    const transport=await context.newCDPSession(tab);
+    try{
+      await transport.send('Network.enable');
+      await transport.send('Network.setBypassServiceWorker',{bypass:true});
+      await transport.send('Network.setCacheDisabled',{cacheDisabled:true});
+      const {frameTree}=await transport.send('Page.getFrameTree');
+      const frame=frameTree.frame.id;
+      let requestId=null;
+      const stop=id=>transport.send('Fetch.failRequest',{requestId:id,errorReason:'BlockedByClient'}).catch(()=>{});
+      const reply=(id,body,policy)=>transport.send('Fetch.fulfillRequest',{requestId:id,responseCode:200,
+        responseHeaders:Object.entries({'Content-Type':'text/html; charset=utf-8',...headers(policy)}).map(([name,value])=>({name,value})),
+        body:Buffer.from(body,'utf8').toString('base64')});
+      const guard=async e=>{
+        const {requestId:id,request:r,responseStatusCode:status,responseHeaders:fields=[]}=e;
+        const refuse=reason=>{denied=true;proof.stage=reason;return stop(id);};
+        if(e.resourceType!=='Document')return stop(id);
+        if(r.method!=='GET' || r.hasPostData || r.postData || r.postDataEntries?.length ||
+           e.responseErrorReason || e.redirectedRequestId || denied)return refuse('REQUEST');
+        if(!initial && e.frameId===frame && !status && r.url===landing){
+          initial=true;
+          if(!await current())return refuse('SESSION_CHANGED');
+          const title=(raw.match(/<title[^>]*>[^<]{1,256}<\/title>/i)||[])[0];
+          if(!title)return refuse('TITLE');
+          return reply(id,'<!doctype html>'+title+'<body></body>',"frame-src "+shell.origin+"/mooc2-ans/work/list");
+        }
+        if(!initial || e.frameId===frame || r.url!==target)return refuse('DESTINATION');
+        if(!status && !sent && !requestId && held){
+          requestId=id;
+          if(!await current() || tab.url()!==landing || await session(context,tab)!==identity)return refuse('ACCOUNT');
+          const {frameTree:now}=await transport.send('Page.getFrameTree');
+          if(now.frame.id!==frame || now.frame.url!==landing || now.childFrames?.length!==1 ||
+             now.childFrames?.[0]?.frame?.id!==e.frameId || !await current())return refuse('CHILD_SCOPE');
+          sent=true;proof.list_get=1;proof.stage='GET';
+          return transport.send('Fetch.continueRequest',{requestId:id,interceptResponse:true});
+        }
+        if(!sent || id!==requestId || status!==200)return refuse('HTTP');
+        const h=name=>fields.filter(x=>x.name.toLowerCase()===name).map(x=>x.value);
+        const mime=h('content-type'),length=h('content-length');
+        if(mime.length!==1 || !/^text\/html(?:\s*;\s*charset\s*=\s*["']?utf-8["']?)?$/i.test(mime[0]) ||
+           ['location','refresh','content-disposition'].some(k=>h(k).length) ||
+           length.length>1 || length.some(v=>!/^\d+$/.test(v)||Number(v)>2097152))return refuse('MIME');
+        const res=await transport.send('Fetch.getResponseBody',{requestId:id});
+        const bytes=Buffer.from(res.body,res.base64Encoded?'base64':'utf8');
+        if(!bytes.length || bytes.length>2097152 || !await current() || await session(context,tab)!==identity)
+          return refuse('READBACK');
+        const html=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+        if(/<(?:base|object|embed)\b|<meta\b[^>]*http-equiv\s*=\s*['"]?refresh|<input\b[^>]*type\s*=\s*['"]?password/i.test(html))
+          return refuse('UNSAFE_BODY');
+        proof.stage='HTML';
+        return reply(id,html,"frame-src 'none'");
+      };
+      transport.on('Fetch.requestPaused',event=>guard(event).catch(()=>{denied=true;proof.stage='GUARD';return stop(event.requestId);}));
+      await transport.send('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Request'}]});
+      await client.send('Network.setBlockedURLs',{urls:[]});
+      proof.stage='SHELL';
+      await tab.goto(landing,{waitUntil:'domcontentloaded',timeout:2400});
+      if(!initial || denied || !await current() || tab.url()!==landing)return proof;
+      held=true;
+      const {frameTree:root}=await transport.send('Page.getFrameTree');
+      const {executionContextId}=await transport.send('Page.createIsolatedWorld',{frameId:root.frame.id});
+      const mounted=await transport.send('Runtime.callFunctionOn',{executionContextId,returnByValue:true,
+        functionDeclaration:function(href){
+          const frame=document.createElement('iframe');frame.width='1350';frame.height='1200';
+          frame.setAttribute('sandbox','allow-same-origin');frame.referrerPolicy='no-referrer';
+          frame.src=href;document.body.replaceChildren(frame);return true;
+        }.toString(),arguments:[{value:target}]});
+      if(!mounted.result?.value)return proof;
+      await tab.waitForURL(landing,{timeout:1000,waitUntil:'commit'});
+      const ready=tab.frames().find(f=>f.parentFrame()===tab.mainFrame() && f.url()===target) || await tab.waitForEvent('framenavigated',{predicate:f=>f.parentFrame()===tab.mainFrame() && f.url()===target,timeout:4900})
+        .catch(()=>tab.frames().find(f=>f.parentFrame()===tab.mainFrame() && f.url()===target));
+      if(!ready || proof.stage!=='HTML' || denied)return proof;
+      await ready.waitForLoadState('domcontentloaded',{timeout:1800});
+      await transport.send('Network.setBlockedURLs',{urls:['*']});
+      const list=await assignmentList(tab,ready);
+      if(list.identity!==identity || !await current() || await session(context,tab)!==identity || tab.url()!==landing ||
+          ready.url()!==target || denied || !list.summary.visible_rows.length ||
+          !list.candidates.length && !list.rows.length){proof.stage='ROWS_UNCONFIRMED';return proof;}
+      if(list.summary.diagnostics.native_selection.scope_rejected || list.summary.diagnostics.native_selection.session_rejected){proof.stage='ROW_SCOPE';return proof;}
+      proof.stage='LIST_BOUND';proof.assignment_list=list.summary;proof.page_id=list.page_id;
+      return proof;
+    }finally{await transport.detach().catch(()=>{});}
+  }catch{return proof;}
+}
+async function readBoundShell(page,bound,entry,identity,menuProbe=false,replay=false,list=false) {
   const context=page.context(),cdp=await context.newCDPSession(page);
+  let keep=false;
   const counts={entry_get:0,shell_get:0,landing_get:0,html:0,closed:false};
   const result=stage=>({course_shell:{stage,...counts},read_only:true,write_enabled:false});
   let stage='SETUP',first=null,target=null,next=null,landing=null,finalId=null,raw=null,done;
@@ -8317,13 +8510,30 @@ async function readBoundShell(page,bound,entry,identity,menuProbe=false,replay=f
          !control.has_query && !control.fragment && !control.credentials && !control.duplicate && !control.other_key &&
          !control.action_key && !control.auth_key && !control.placeholder && !control.inline_event && !control.limited){
         const parsedMenu=await cdp.send('Runtime.callFunctionOn',{executionContextId,returnByValue:true,
-          functionDeclaration:courseMenuPlan.toString(),arguments:[{value:raw},{value:{origin:new URL(landing).origin,
+          functionDeclaration:courseMenuPlan.toString(),arguments:[{value:raw},{value:{list,origin:new URL(landing).origin,
             course:entry.searchParams.get('courseId'),cpi:entry.searchParams.get('cpi'),group:new URL(landing).searchParams.get('clazzid')}}]});
         if(!parsedMenu.exceptionDetails && parsedMenu.result?.value && await current()){
-          const probe=await bounded(courseMenuEvidence(context,parsedMenu.result.value,landing,current,{
-                course:entry.searchParams.get('courseId'),cpi:entry.searchParams.get('cpi'),group:new URL(landing).searchParams.get('clazzid')},replay),
-              14000,'COURSE_REQUEST_UNCONFIRMED').catch(()=>({stage:'TIME_LIMIT',blocked:true}));
+          const scope={list,course:entry.searchParams.get('courseId'),cpi:entry.searchParams.get('cpi'),
+            group:new URL(landing).searchParams.get('clazzid'),landing:new URL(landing),
+            account:id=>hash([familyOf(landing),[id]])===identity};
+          if(list && parsedMenu.result.value.native.some(([name,v])=>name==='userId'&&!scope.account(v)))
+            return result('CONTROL_ACCOUNT');
+          const probe=await bounded(courseMenuEvidence(context,parsedMenu.result.value,landing,current,scope,replay),
+            14000,'COURSE_REQUEST_UNCONFIRMED').catch(()=>({stage:'TIME_LIMIT',blocked:true}));
+          if(list)probe.read_gate=scope.target && probe.observation?.closed && probe.observation?.cleared &&
+            probe.observation?.stage==='OBSERVED'?'READY':'UNPROVEN';
           if(!await current())return result('SESSION_CHANGED');
+          if(list && probe.read_gate==='READY' && await current()){
+            const listResult=await nativeMenuList(page,cdp,landing,scope.target,current,identity,raw);
+            if(listResult.stage==='LIST_BOUND' && await current() && await session(context,page)===identity){
+              keep=true;
+              report.assignment_list=listResult.assignment_list;
+              report.page_id=listResult.page_id;
+              delete listResult.assignment_list;delete listResult.page_id;
+            }
+            if(!keep){delete listResult.assignment_list;delete listResult.page_id;}
+            probe.list=listResult;
+          }
           report.menu_probe=probe;
         } else report.menu_probe.stage=parsedMenu.exceptionDetails?'PARSE_ERROR':!parsedMenu.result?.value?'NO_PLAN':'SESSION_CHANGED';
       }
@@ -8332,7 +8542,7 @@ async function readBoundShell(page,bound,entry,identity,menuProbe=false,replay=f
   } catch {return result('NETWORK_UNCONFIRMED');}
   finally {
     raw=null;
-    await page.close({runBeforeUnload:false}).catch(()=>{});
+    if(!keep)await page.close({runBeforeUnload:false}).catch(()=>{});
     counts.closed=page.isClosed();
     await cdp.detach().catch(()=>{});
   }
@@ -8355,7 +8565,7 @@ async function readNewCourse(page,role,args,mode) {
   if (!identity.session) throw new BridgeError(identity.conflict?'SESSION_UID_CONFLICT':'LOGIN_REQUIRED','The requested account could not be confirmed');
   if(args.course_shell_only){
     if(!bound || bound.identity!==identity.session)throw new BridgeError('COURSE_BINDING_CHANGED','Teacher identity changed');
-    const shell=await readBoundShell(page,bound,entry,identity.session,args.assignment_menu_probe===true,args.assignment_menu_replay===true);
+    const shell=await readBoundShell(page,bound,entry,identity.session,args.assignment_menu_probe===true,args.assignment_menu_replay===true,args.assignment_menu_read===true);
     return {...shell,course_shell:{...shell.course_shell,closed:page.isClosed()}};
   }
   // Tab-scoped interception only. Chrome pauses every HTTP redirect hop, too.
