@@ -156,7 +156,7 @@
       "title": "超星融合工具箱（实验版）",
       "description": "教师/学生共享账号；仅必要认证前台，完成后服务自动无头；课程作业批阅、草稿和确认后提交，手动退出换号。",
       "path": "plugins/chaoxing-toolbox",
-      "sha256": "daa5f68f88c3a1c6b96b5640757d1a23778c27c0107cd2e2d72dc33483a4aa3f",
+      "sha256": "b3375543e0b6e04b46115f9fb0668f1a41665a132066ef59d81efb9788ea73cb",
       "platforms": [
         "windows",
         "linux",
@@ -316,7 +316,7 @@
         "type": "bundled",
         "path": "services/chaoxing-browser"
       },
-      "sha256": "cf66fbb95c5df7cc0071937055dabfe61047e41e5635a3e721880a0d049b43ec",
+      "sha256": "d5aa336dcb32a503a361190a1b098fe1d764cddc97ff968d96dc102d5f7bd6ed",
       "depends_on": [],
       "platforms": [
         "windows",
