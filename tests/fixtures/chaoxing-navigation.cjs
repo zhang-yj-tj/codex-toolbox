@@ -1814,9 +1814,9 @@ async function checkResponseReplay(context) {
     const fixSource={...filteredArgs,read_only_row:filteredGraded.roster.visible_graded[0].read_only_row,roster_filter:"graded",view:'review_native_grade',correction_of:'b'.repeat(64)};
     const correctingJS=new URL(nativeDestination).origin+'/mooc2-ans/work/js/teacherCorrection.js';
     await context.route(correctingJS,r=>r.fulfill({contentType:'application/javascript',body:
-      'function markScoreItem(){document.getElementById("tmpscore").value="95"}function markAction(){throw Error("no synthetic submit")}'}));
+      'window.UE={instants:{pending:{isReady:false,getContent(){throw Error("Editor must remain inert")}}}};function markScoreItem(){document.getElementById("tmpscore").value="95"}function markAction(){throw Error("no synthetic submit")}'}));
     const editable=gradedFixture.replace('<form','<script src="'+correctingJS+'"></script><form')
-      .replace('修改成绩','提交').replace('</form>','<input id="fullScore" type="hidden" value="100"><input id="passingStandard" type="hidden" value="60">')+'</form>';
+      .replace('修改成绩','提交').replace('</form>','<input id="fullScore" type="hidden" value="100"><input id="passingStandard" type="hidden" value="60"><textarea id="commentDemo">保留原评语</textarea><div class="kark_comment_text">保留原评语</div>')+'</form>';
     await context.route(nativeDestination,r=>{
       assert.equal(r.request().method(),'GET');
       return r.fulfill({contentType:'text/html; charset=utf-8',body:priorBody});
@@ -1832,6 +1832,9 @@ async function checkResponseReplay(context) {
     priorBody=editable.replace('value="5.70"','value="5.60"').replace('value="1.70"','value="1.80"');
     await assert.rejects(bridge.assertNativeReview(correctionTab,context,oldGrade));
     priorBody=editable;
+    assert.ok(oldGrade.correction.persisted_notes);
+    await correctionTab.evaluate(()=>document.querySelector('#commentDemo').value='changed');
+    await assert.rejects(bridge.correctionDocument(correctionTab,oldGrade.correction));
     await correctionTab.close();
     await context.unroute(correctingJS);
     await context.unroute(nativeDestination);

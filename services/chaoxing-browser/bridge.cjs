@@ -4759,12 +4759,40 @@ async function correctionDocument(tab,baseline,after=false,probe={}) {
       enabled:Number(!!el && !el.disabled && !el.readOnly),
       callback:Number(/^\s*markScoreItem\s*\(\s*this\s*,\s*6\.70*\s*\)\s*;?\s*$/.test(el?.getAttribute('onblur')||'')),
       total_unique:Number(document.querySelectorAll('#tmpscore').length===1)};
-    const notes=[...document.querySelectorAll('textarea')].map(n=>[n.id,n.name,n.value]);
+    // Freezing a grade must never initialize, focus, sync or invoke a
+    // provider editor. The CSP can leave dormant UE instances on the page.
+    // Persisted textareas and the visible teacher mirrors remain authoritative.
+    const textareas=[...document.querySelectorAll('textarea')];
+    const drafts=textareas.map(n=>[n.id,n.name,n.value]);
+    const previews=[...document.querySelectorAll('.kark_comment_text,.teacher-comment,.teacherComment')]
+      .filter(n=>!n.closest('dd,.mark_name,.stu_Answer,pre,code')).map(n=>n.innerHTML);
+    const fields=[...document.querySelectorAll('input[type=hidden]')].filter(n=>
+      /^(?:comment|answer|remark|teacherComment|markComment|reviewComment)\d*$/i.test(n.name||n.id||'') &&
+      !n.closest('dd,.mark_name,.stu_Answer,pre,code')).map(n=>[n.id,n.name,n.value]);
+    const surfaces=[...document.querySelectorAll('[contenteditable=true]')].map(n=>n.innerHTML);
     const editors=Object.values(window.UE?.instants||{});
     checks.editors=Math.min(12,editors.length);
-    checks.initialized=Number(editors.every(ed=>!!ed.isReady && typeof ed.getContent==='function'));
-    if(checks.initialized)for(const ed of editors)notes.push([ed.key,ed.getContent()]);
-    return {checks,terms:terms.map(e=>e.value),persisted:[...document.querySelectorAll('textarea')].map(n=>[n.id,n.name,n.defaultValue]),
+    checks.initialized=Number(editors.every(ed=>!!ed?.isReady));
+    checks.note_slots=Math.min(16,drafts.length);
+    checks.note_previews=Math.min(16,previews.length);
+    checks.note_area=Number(textareas.length>0 && textareas.length<=100);
+    checks.note_content=Number(drafts.some(n=>n[2].trim()) || previews.some(t=>t.trim()) || fields.some(n=>n[2].trim()));
+    // Read actual local editing surfaces when present, without calling UE
+    // functions. An active inaccessible editor cannot establish continuity.
+    checks.editor_access=1;
+    for(const ed of editors){
+      try{
+        const body=ed.body;
+        if(body && body.ownerDocument && typeof body.innerHTML==='string')surfaces.push(body.innerHTML);
+        else if(ed.isReady)checks.editor_access=0;
+      }catch{checks.editor_access=0;}
+    }
+    const notes=[drafts,previews,fields,surfaces];
+    const persisted=[textareas.map(n=>[n.id,n.name,n.defaultValue]),previews,
+      [...document.querySelectorAll('input[type=hidden]')].filter(n=>
+        /^(?:comment|answer|remark|teacherComment|markComment|reviewComment)\d*$/i.test(n.name||n.id||'') &&
+        !n.closest('dd,.mark_name,.stu_Answer,pre,code')).map(n=>[n.id,n.name,n.defaultValue])];
+    return {checks,terms:terms.map(e=>e.value),persisted,
       originals:terms.map(e=>e.getAttribute('value')),notes,field:{id:el?.id,name:el?.name},total:document.querySelector('#tmpscore')?.value};
   });
   const equal=(a,b)=>typeof a==='string' && /^(?:0|[1-9]\d{0,3})(?:\.\d{1,3}0*)?$/.test(a.trim()) && Number(a)===Number(b);
@@ -4776,7 +4804,7 @@ async function correctionDocument(tab,baseline,after=false,probe={}) {
   checks.notes=Number(!baseline.comments || baseline.comments===hash(state.notes));
   probe.correction_guards=checks;
   if(!checks.counts || !checks.ordered || !checks.provider || !checks.outside_student || checks.form_owner!=='NATIVE' ||
-     !checks.pair || !checks.unique || !checks.enabled || !checks.callback || !checks.total_unique || !checks.initialized ||
+     !checks.pair || !checks.unique || !checks.enabled || !checks.callback || !checks.total_unique || !checks.note_area || !checks.editor_access ||
      !checks.total || checks.values!=='1'.repeat(15) || (!after && checks.attributes!=='1'.repeat(15)) ||
      !checks.binding || !checks.notes)throw reviewSelectionRefusal('CORRECTION_DOCUMENT');
   if(baseline.persisted_notes && baseline.persisted_notes!==hash(state.persisted))throw reviewSelectionRefusal('CORRECTION_NOTES');
@@ -5000,7 +5028,6 @@ async function openNativeAnswer(context,bound,identity,args,guard) {
       if (navigationFailure || tab.url()!==target || await session(context,tab)!==identity || await nativeReviewStamp(tab)!==stamp)throw mismatch();
       if(proof.correction){
         phase='CORRECTION_DOCUMENT';
-        await tab.waitForFunction(()=>Object.values(window.UE?.instants||{}).every(x=>x.isReady),null,{timeout:2200}).catch(()=>{});
         Object.assign(proof.correction,await correctionDocument(tab,proof.correction,false,fixed));
       }
       await tab.evaluate(()=>{window.name='teacher-live-native-grade';});
@@ -7151,5 +7178,5 @@ function failure(error) {
   if (transientFrame(error)) return {ok:false,code:'PAGE_NOT_READY',error:'A frame navigated while being read; no automatic write retry'};
   return {ok:false,code:'UNSUPPORTED_PAGE',error:'The browser operation failed on the current page; inspect the template and role browser'};
 }
-module.exports = {reviewReceiptFields,providerReceipt,assertNativeReview,rosterRequests,reviewAssetResponse,reviewReplay,allowed,readURL,inspect,browse,setFields,verify,execute,failure,readViewReady,selectPage,navigationPage,accountDetails,inactivePage};
+module.exports = {correctionDocument,reviewReceiptFields,providerReceipt,assertNativeReview,rosterRequests,reviewAssetResponse,reviewReplay,allowed,readURL,inspect,browse,setFields,verify,execute,failure,readViewReady,selectPage,navigationPage,accountDetails,inactivePage};
 if (require.main === module) main().catch(error => { process.stdout.write(JSON.stringify(failure(error)));process.exit(1); });
