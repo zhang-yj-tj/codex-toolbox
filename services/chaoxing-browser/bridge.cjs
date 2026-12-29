@@ -3145,8 +3145,8 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
   if (!markup || markup.length>3000000) throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Roster document unavailable');
   const {result,exceptionDetails}=await cdp.send('Runtime.callFunctionOn',{
     executionContextId:world,returnByValue:true,timeout:1400,
-    arguments:[{value:markup},{value:doc},{value:args.assignment_title},{value:args.class_name},{value:selectedSource},{value:fragment},{value:assets},{value:requestedPage}],
-    functionDeclaration:String(function(body,expected,title,label,direct,fragment,assets,requestedPage) {
+    arguments:[{value:markup},{value:doc},{value:args.assignment_title},{value:args.class_name},{value:selectedSource},{value:fragment},{value:assets},{value:requestedPage},{value:args.roster_filter==='graded'}],
+    functionDeclaration:String(function(body,expected,title,label,direct,fragment,assets,requestedPage,marked) {
       if (location.href!==expected || window.origin!=='null') return {failure:'ROSTER_ORIGIN'};
       if (document.querySelector('input[type=password]')) return {failure:'AUTH'};
       const url=new URL(expected),qs=url.searchParams;
@@ -3243,8 +3243,20 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
       // Non-table templates are common. Compare fixed structural predicates
       // outside text fields before enumerating a bounded, native answer row.
       const review=/^(?:批阅|批改|批阅作业|查看答卷|查看作业|查看作答)$/;
+      // The completed variant may replace 批阅 with a viewing caption.
+      // Captions alone carry no authority: use only the original read handler
+      // inside the exact, scoped, graded ten-column template.
+      const gradedLabel=/^(?:查看|查看详情|查看批阅|查看批阅详情|查看批改|查看评分|查看答题|查看批改详情|查看答卷|查阅|已批阅|已批改|已评阅)$/;
+      const gradedState=/^(?:已批阅|已批改|已评阅)$/;
+      const nativeReader=el=>/^(?:return\s+)?toMarkWork\s*\(\s*this\s*\)\s*;?$/.test(el.getAttribute('onclick')?.trim()||'');
+      const gradedControl=a=>{
+        if(!marked || !fragment || !a.matches('a[data][onclick]') || !gradedLabel.test(a.innerText.trim()) || !nativeReader(a))return false;
+        const g=a.closest('ul'),cells=g?[...g.children]:[];
+        return cells.length===10 && cells.every(n=>n.tagName==='LI' && shown(n)) && cells[9].contains(a) &&
+          gradedState.test(cells[5].innerText.trim()) && !g.closest('table,form,[role=table],[role=grid],[contenteditable]');
+      };
       const controls=[...root.querySelectorAll('a,button,[role=button]')].slice(0,1500)
-        .filter(a=>shown(a) && review.test(a.innerText.trim()) && !a.closest('textarea,[contenteditable]'));
+        .filter(a=>shown(a) && (review.test(a.innerText.trim()) || gradedControl(a)) && !a.closest('textarea,[contenteditable]'));
       const actions=evidence.actions={visible:0,href:0,placeholder:0,handler:0,native:0,other:0,
         pending_label:0,items:0,containers:0,other_class:0,bound_links:0};
       const candidateGroups=new Set();
@@ -3536,7 +3548,7 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
         // This read path never depends on the presence, type, value or
         // visibility of a scoring widget. Keep a fixed bit for each gate.
         const checkboxCount=liCells[0]?.querySelectorAll('input[type=checkbox]').length||0;
-        const isMark=el=>/^(?:return\s+)?toMarkWork\s*\(\s*this\s*\)\s*;?$/.test(el.getAttribute('onclick')?.trim()||'');
+        const isMark=nativeReader;
         const targets=[...(liCells[9]?.querySelectorAll('a[onclick]')||[])].filter(isMark);
         const clickCount=liCells[9]?.querySelectorAll('[onclick]').length||0;
         const gates={
@@ -3778,13 +3790,81 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
           totalpage:'pages',totalpages:'pages',pagecount:'pages',page:'page',pages:'page',currentpage:'page',
           pagenum:'page',currentpagenum:'page',pageno:'page',pagesize:'size',size:'size'};
         for (const el of [...root.querySelectorAll('input[type=hidden]')].slice(0,900)) {
-          if (el.closest('table,li,[role=row],form[method=post]') || !/^[1-9]\d{0,4}$/.test(el.value)) continue;
+          if (el.closest('table,li,[role=row],form[method=post]') || !/^(?:0|[1-9]\d{0,4})$/.test(el.value)) continue;
           for (const key of new Set([el.name,el.id].map(k=>k.toLowerCase()))) {
-            if (Object.hasOwn(classify,key)) sourcePages[classify[key]].push(Number(el.value));
+            if (Object.hasOwn(classify,key) && (el.value!=='0' || classify[key]==='total')) sourcePages[classify[key]].push(Number(el.value));
           }
         }
         const project=values=>new Set(values).size===1?values[0]:null;
         pagination.declared=Object.fromEntries(Object.entries(sourcePages).map(([k,values])=>[k,project(values)]));
+        if(marked){
+          // Preserve bounded structural facts only. Do not expose captions,
+          // names, raw classes, IDs, onclick strings, row text or signed URLs.
+          const items=[...root.querySelectorAll('ul,ol,article,tr,[role=row]')].slice(0,450);
+          const candidates=items.filter(el=>el.querySelector(':scope>td,:scope>[role=cell]') ||
+            el.matches('ul,ol,article') && el.querySelectorAll(':scope>li').length>=5);
+          const info={totals:sourcePages.total.length,zero:sourcePages.total.filter(v=>v===0).length,
+            contradictory:Number(new Set(sourcePages.total).size>1),html:Math.min(5000,root.children.length),
+            tables:tables.length,lists:items.filter(e=>e.matches('ul,ol')).length,structural:candidates.length,
+            visible:candidates.filter(shown).length,markers:0,no_grade:0,spinner:0,templates:[]};
+          const clean=node=>(node?.textContent||'').replace(/\s+/g,'').replace(/[。！!~～]+$/,'').slice(0,40);
+          const indicator=/^(?:暂无(?:相关|符合条件的|更多)?(?:学生|名单|数据|作业|作答|记录|答卷|内容|结果)|暂无(?:已批阅|已批改)(?:的)?(?:学生|学生作业|作业|记录|答卷)|(?:未找到|没有|未查询到|没有找到|未搜索到)(?:符合条件的|相关)?(?:作业|数据|学生|学生作业|记录|结果|名单)|暂无|无数据|无记录)$/;
+          const leaves=[...root.querySelectorAll('div,p,li,span,em,td,h2,h3,a,button,b,strong,label')].slice(0,4000)
+            .filter(e=>!e.children.length && shown(e));
+          for(const leaf of leaves){
+            const txt=clean(leaf);
+            if(outsideRow(leaf) && indicator.test(txt))info.markers++;
+            if(/^(?:暂无已批阅|暂无已批改|暂无已评阅|没有已批阅|暂无批阅记录)/.test(txt))info.no_grade++;
+            if(/^(?:加载中|正在加载|请稍候|数据加载中)(?:\.{1,4}|…)?$/.test(txt))info.spinner++;
+          }
+          function outsideRow(el){return !el.closest('ul:has(> li:nth-child(5)),tr:has(td+td),[role=row],form,textarea,[contenteditable]');}
+          const options=[...root.querySelectorAll('a,button,span[onclick],div[onclick],[role=button],input[type=button]')].slice(0,1400);
+          const allControls=options.filter(e=>!e.closest('pre,code,form,textarea,[contenteditable]'));
+          info.actions={found:allControls.length,shown:allControls.filter(shown).length,
+            native:allControls.filter(nativeReader).length,graded:allControls.filter(e=>gradedLabel.test(clean(e))).length,
+            accepted:controls.length,old:allControls.filter(e=>review.test(clean(e))).length,
+            data:allControls.filter(e=>e.hasAttribute('data')).length};
+          info.has_rows=Number(!!root.querySelector('input[type=checkbox],input[name=score],[data-workanswerid],input[workanswerid]'));
+          info.scopes=Number(listScope);
+          const patterns=new Map();
+          for(const r of candidates.slice(0,100)){
+            const cells=[...r.children].filter(n=>n.matches('li,td,[role=cell]'));
+            const status=s=>gradedState.test(s)?'GRADED':/^(?:待批|待批改|待批阅|未批阅|待评阅|未批改)$/.test(s)?'PENDING':
+              /^(?:已退回|已打回|已退回重做|已重批)$/.test(s)?'RETURNED':
+              /^(?:已交|未交|未提交|已提交|未完成|已完成)$/.test(s)?'SUBMISSION':'OTHER';
+            const category=a=>a.matches('a')?'A':a.matches('button')?'BUTTON':a.matches('span')?'SPAN':a.matches('input')?'INPUT':'OTHER';
+            const shapes={kind:r.matches('ul')?'UL':r.matches('tr')?'TR':r.matches('ol')?'OL':'OTHER',
+              visible:Number(shown(r)),columns:Math.min(32,cells.length),boxes:Math.min(4,r.querySelectorAll('input[type=checkbox]').length),
+              name:Number(!!cells[1] && [...cells[1].classList].some(k=>/(?:^|[-_])name$|Name$/i.test(k))),
+              status:status(clean(cells[5])),status_slots:cells.flatMap((e,i)=>status(clean(e))!=='OTHER'?[i+1]:[]).slice(0,4),
+              score:!cells[8]?'MISSING':cells[8].querySelector('input:not([type=hidden])')?'INPUT':
+                !clean(cells[8])?'EMPTY':/^\d{1,4}(?:\.\d{1,3})?分?$/.test(clean(cells[8]))?'NUMBER':'OTHER',
+              tail:[...(cells.at(-1)?.querySelectorAll('a,button,[onclick],[role=button],input[type=button]')||[])].slice(0,5).map(a=>{
+                const text=clean(a),inline=a.getAttribute('onclick')||'',data=a.getAttribute('data')||'';
+                let target='NONE';
+                if(data && URL.canParse(data,expected)){
+                  const original=new URL(data,expected);
+                  target=original.origin!==url.origin?'FOREIGN':
+                    original.pathname==='/mooc2-ans/work/library/review-work'?'LIBRARY_REVIEW':'OTHER';
+                }
+                return {tag:category(a),shown:Number(shown(a)),action:nativeReader(a)?'NATIVE':
+                  /save|delete|submit|write|grade|score|publish|update|edit|modify|returnWork/i.test(inline)?'MUTATION':inline?'OTHER':'NONE',
+                  role:review.test(text)?'REVIEW':gradedLabel.test(text)?'VIEW':
+                    /^(?:重新批阅|重新批改|重批|修改成绩|修改分数|修改批阅)$/.test(text)?'CHANGE':
+                    /^(?:退回|打回|发回重做)$/.test(text)?'RETURN':'OTHER',
+                  label:Number(!!text),nested:Number(!!a.closest('p')),data:target};
+              })};
+            const k=JSON.stringify(shapes);
+            if(patterns.has(k))patterns.get(k).count++;
+            else if(patterns.size<4)patterns.set(k,{count:1,...shapes});
+          }
+          info.templates=[...patterns.values()];
+          info.classification=info.contradictory?'CONFLICTING_TOTAL':
+            candidates.length||allControls.some(nativeReader)||info.has_rows?'ROW_MARKUP':
+              info.spinner?'LOADING':pagination.declared.total===0 && info.markers?'DECLARED_EMPTY':
+              pagination.declared.total===0?'ZERO_ONLY':info.markers?'EMPTY_LABEL_ONLY':'UNRECOGNIZED';
+          evidence.fragment_shape=info;
+        }
         pagination.inline_scripts=Math.min(30,root.querySelectorAll('script:not([src])').length);
         pagination.native_scripts=Math.min(30,declarations.filter(js=>/\bpages\b/.test(js) &&
           /\bsize\b/.test(js) && /pageDiv|xlPaging|pagination|paging|pageNum|jumpPage/i.test(js)).length);
@@ -5457,13 +5537,21 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
               filter.list_shape={seen:receipt.roster.native_rows.length,pending:receipt.roster.visible_pending.length,
                 graded:receipt.roster.visible_graded.length,other:receipt.roster.native_rows.filter(x=>
                   !/^(?:待批|待批阅|待批改|未批阅|未批改|待评阅|已批阅|已批改|已评阅)$/.test(x.status||'')).length,
-                controls:receipt.roster.binding.native_rows?.rows||0,declared:paging||null};
+                controls:receipt.roster.binding.native_rows?.rows||0,declared:paging||null,
+                body:receipt.roster.binding.fragment_shape,grid:receipt.roster.binding.grid?.live||0,
+                controls_seen:receipt.roster.binding.actions?.visible||0,checks:receipt.roster.binding.native_rows?.columns||{},
+                refused:{conflict:receipt.roster.binding.native_rows?.conflict||0,ambiguous:receipt.roster.binding.native_rows?.ambiguous||0,
+                  duplicate:receipt.roster.binding.native_rows?.duplicate||0,blocked:receipt.roster.binding.native_rows?.blocked||0}};
             }
             if(args.roster_filter && (receipt.failure || !receipt.roster.native_rows.length ||
               receipt.roster.native_rows.some(r=>!/^(?:已批阅|已批改|已评阅)$/.test(r.status)))){
               if(args.read_only_row)throw reviewSelectionRefusal('GRADED_STATUS');
+              const detail=bootstrap.result.marking_filter.list_shape;
+              const empty=detail?.body?.classification==='DECLARED_EMPTY' && !receipt.failure && !detail.seen &&
+                detail.declared?.page===1 && detail.declared?.pages===1 && !detail.controls_seen;
+
               return {review_read_only:true,tab_closed:true,session_confirmed:true,verified:false,
-                roster:{visible_pending:[],visible_graded:[],native_rows:[],load_state:'GRADED_READBACK_UNCONFIRMED',
+                roster:{visible_pending:[],visible_graded:[],native_rows:[],load_state:empty?'GRADED_DECLARED_EMPTY':'GRADED_READBACK_UNCONFIRMED',
                   marking_filter:bootstrap.result.marking_filter}};
             }
             if (!receipt.failure && receipt.boundControl) {

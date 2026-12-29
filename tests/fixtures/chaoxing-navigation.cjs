@@ -1883,6 +1883,42 @@ async function checkResponseReplay(context) {
     await assert.rejects(navigate({...filteredArgs,roster_filter:'graded',roster_page:2}),
       e=>bridge.failure(e).selection_stage==='GRADED_FILTER');
     assert.deepEqual(requestsOut.slice(beforeFilter),Array(5).fill('GET'));
+    const compactFragment=filteredBody.body;
+    const markers='<input type="hidden" name="pages" value="1"><input type="hidden" name="size" value="20">'+
+      '<input type="hidden" id="totalPage" value="1">';
+    const inspectGrades=async content=>{
+      filteredBody.body=markers+content;
+      return navigate({...filteredArgs,roster_filter:'graded'});
+    };
+    const absentList=await inspectGrades('<input type="hidden" id="totalCount" value="0"><div>暂无已批阅的作业</div>');
+    assert.equal(absentList.roster.load_state,'GRADED_DECLARED_EMPTY',JSON.stringify(absentList.roster.marking_filter));
+    assert.equal(absentList.roster.marking_filter.list_shape.body.classification,'DECLARED_EMPTY');
+    assert.equal(absentList.roster.marking_filter.list_shape.declared.total,0);
+    const ambiguousList=await inspectGrades('<div class="empty">暂无数据</div>');
+    assert.equal(ambiguousList.roster.load_state,'GRADED_READBACK_UNCONFIRMED');
+    assert.equal(ambiguousList.roster.marking_filter.list_shape.body.classification,'EMPTY_LABEL_ONLY');
+    const gradedCard=completedItem('测试甲','94');
+    const viewed=await inspectGrades(gradedCard.replace('>批阅</a>','>查看</a>'));
+    assert.deepEqual(viewed.roster.visible_graded.map(x=>x.display_name),['测试甲']);
+    assert.equal(viewed.dynamic_evidence.bootstrap.marking_filter.list_shape.body.actions.native,1);
+    assert.equal(viewed.answer_preview,undefined);
+    for(const body of [gradedCard.replace('>批阅</a>','>修改成绩</a>'),
+          gradedCard.replace('toMarkWork(this)','saveGrade(this)').replace('>批阅</a>','>查看</a>'),
+          gradedCard.replace('>批阅</a>','>未知姓名敏感值</a>')]){
+      const unsupported=await inspectGrades(body);
+      const census=unsupported.roster.marking_filter.list_shape;
+      assert.equal(census.body.classification,'ROW_MARKUP');
+      assert.equal(census.body.templates[0].status,'GRADED');
+      assert.equal(census.body.templates[0].columns,10);
+      assert.deepEqual(unsupported.roster.native_rows,[]);
+      assert.equal(unsupported.answer_preview,undefined);
+      assert.doesNotMatch(JSON.stringify(census),/测试甲|76543219|4111151|未知姓名|saveGrade|toMarkWork|https?:|value=/);
+    }
+    const contradiction=await inspectGrades('<input type="hidden" id="total" value="0"><div>暂无数据</div>'+gradedCard.replace('已批阅','待批阅'));
+    assert.equal(contradiction.roster.load_state,'GRADED_READBACK_UNCONFIRMED');
+    assert.equal(contradiction.roster.marking_filter.list_shape.body.classification,'ROW_MARKUP');
+    assert.deepEqual(requestsOut.slice(beforeFilter),Array(12).fill('GET'));
+    filteredBody.body=compactFragment;
     filterShell='';filterJS='';filteredBody=null;
     customRows=pairItem('测试甲',4111151,nativeDestination);
     const otherDestination=nativeDestination.replace('4111151','4111152');
