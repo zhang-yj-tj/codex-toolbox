@@ -7723,14 +7723,26 @@ function shellLandingLocation(raw,entry){
 function courseMenuPlan(html) {
   const doc=new DOMParser().parseFromString(html,'text/html');
   const links=[...doc.querySelectorAll('a[data-url]')].filter(a=>a.getAttribute('data-url')==='/mooc2-ans/work/list');
-  if(links.length!==1 || doc.querySelector('base,object,embed,meta[http-equiv=refresh i]'))return null;
-  const anchor=links[0],menu=anchor.closest('nav,[role=navigation],[role=menu],[class*=menu i],[class*=nav i]');
-  if(!menu || !/^作业(?:管理)?$/.test(anchor.textContent.trim()) ||
-     !/^javascript:\s*void\s*\(\s*0\s*\)\s*;?$/i.test(anchor.getAttribute('href')||'') ||
-     anchor.hasAttribute('onclick') || anchor.closest('form,[hidden],[disabled],[aria-hidden=true],[aria-disabled=true],[inert]'))return null;
-  const scripts=[...doc.scripts].filter(n=>n.hasAttribute('src') && !n.hasAttribute('data-src') &&
-    /^(?:|text\/javascript|application\/javascript)$/i.test(n.type)).slice(0,40).map(n=>n.getAttribute('src'));
-  return {scripts};
+  const anchor=links.length===1?links[0]:null;
+  const href=anchor?.getAttribute('href')?.trim()||'';
+  const declarations=[...doc.scripts].filter(n=>n.hasAttribute('src'));
+  const candidates=declarations.filter(n=>!n.hasAttribute('data-src') &&
+    /^(?:|text\/javascript|application\/javascript)$/i.test(n.type));
+  // Mirror the shell parser's inert href vocabulary. Neither attribute is invoked.
+  const gates={
+    unique:!!anchor,base:!doc.querySelector('base'),embedded:!doc.querySelector('object,embed'),
+    refresh:!doc.querySelector('meta[http-equiv=refresh i]'),
+    menu:!!anchor?.closest('nav,[role=navigation],[role=menu],[class*=menu i],[class*=nav i]'),
+    title:!!anchor && /^作业(?:管理)?$/.test(anchor.textContent.trim()),
+    inert:/^javascript:\s*(?:void\s*\(\s*0\s*\)|;?)\s*;?$/i.test(href),
+    plain:!!anchor && !anchor.hasAttribute('onclick'),
+    enabled:!!anchor && !anchor.closest('form,[hidden],[disabled],[aria-hidden=true],[aria-disabled=true],[inert]'),
+    declarations:declarations.length>0,classic:candidates.length>0
+  };
+  const handler=!href?'ABSENT':/^javascript:\s*;?$/i.test(href)?'EMPTY_SCRIPT':
+    /^javascript:\s*void\s*\(\s*0\s*\)\s*;?$/i.test(href)?'VOID':'OTHER';
+  const scripts=Object.values(gates).every(Boolean)?candidates.slice(0,40).map(n=>n.getAttribute('src')):[];
+  return {scripts,gates,handler};
 }
 async function menuScriptBytes(ctx,url){
   // A temporary context without inherited storage acquires one declared JS
@@ -7769,7 +7781,7 @@ async function menuScriptBytes(ctx,url){
   finally{await tab.close({runBeforeUnload:false}).catch(()=>{});await client.detach().catch(()=>{});}
 }
 async function courseMenuEvidence(context,plan,landing,current){
-  const result={stage:'TEMPLATE',declared:0,eligible:0,received:0,read_data:0,listen:0,work_path:0,
+  const result={stage:'TEMPLATE',gates:plan.gates,handler:plan.handler,declared:0,eligible:0,received:0,read_data:0,listen:0,work_path:0,
     frame_target:0,course_join:0,cpi_join:0,write_near:0,linked:0,
     blocked:true,closed:false};
   const origin=new URL(landing).origin;
@@ -7787,9 +7799,9 @@ async function courseMenuEvidence(context,plan,landing,current){
     }catch{}
   }
   result.eligible=urls.size;
-  if(!urls.size || urls.size>20)return result;
+  if(!urls.size || urls.size>20){result.stage=urls.size?'ASSET_LIMIT':'NO_ELIGIBLE';return result;}
   const browser=context.browser();
-  if(!browser)return result;
+  if(!browser){result.stage='NO_BROWSER';return result;}
   const isolated=await browser.newContext({serviceWorkers:'block',acceptDownloads:false});
 
   try{
@@ -7985,7 +7997,7 @@ async function readBoundShell(page,bound,entry,identity,menuProbe=false) {
               14000,'COURSE_REQUEST_UNCONFIRMED').catch(()=>({stage:'TIME_LIMIT',blocked:true}));
           if(!await current())return result('SESSION_CHANGED');
           report.menu_probe=probe;
-        } else report.menu_probe.stage='TEMPLATE';
+        } else report.menu_probe.stage=parsedMenu.exceptionDetails?'PARSE_ERROR':!parsedMenu.result?.value?'NO_PLAN':'SESSION_CHANGED';
       }
     }
     return {course_shell:{...report,...counts},read_only:true,write_enabled:false};

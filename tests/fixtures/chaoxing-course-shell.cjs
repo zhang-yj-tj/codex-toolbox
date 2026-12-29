@@ -42,6 +42,11 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
           '<script src="https://bad.invalid/evil.js"></script><script>fetch("/blocked-script")</script>';
         const layouts={STRUCTURE_PROBE:probeDoc,STRUCTURE_PROBE_REDIRECT:probeDoc,STRUCTURE_PROBE_BAD:probeDoc,
           STRUCTURE_PROBE_DUP:probeDoc+probeDoc,STRUCTURE_PROBE_MISMATCH:probeDoc.replace('work/list','work/delete'),
+          STRUCTURE_PROBE_INERT:probeDoc.replace('javascript:void(0)','javascript:;'),
+          STRUCTURE_PROBE_HIDDEN:probeDoc.replace('<nav>','<nav aria-hidden=true>'),
+          STRUCTURE_PROBE_EMBED:'<object data="https://invalid.invalid/"></object>'+probeDoc,
+          STRUCTURE_PROBE_LABEL:probeDoc.replace('</a>','sensitive-marker</a>'),
+          STRUCTURE_PROBE_NOSRC:probeDoc.replaceAll('src=', 'data-src='),
           STRUCTURE_PROBE_FORM:'<form>'+probeDoc+'</form>',
           STRUCTURE_SHELL:'<nav><a href="javascript:void(0)" data-url="/mooc2-ans/work/list?courseid=100&v=2"><span>作业</span></a>'+
             '<a href="javascript:void(0)"><span>章节</span></a></nav>'+
@@ -425,6 +430,27 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
       assert.equal(tested.menu_probe.received,1);
       assert.equal(tested.menu_probe.eligible,1);
       assert.equal(tested.menu_probe.closed,true);assert.equal(other,0);
+      assert.ok(Object.values(tested.menu_probe.gates).every(Boolean));
+      assert.equal(tested.menu_probe.handler,'VOID');
+      scenario='STRUCTURE_PROBE_INERT';
+      const inertReport=await run();
+      assert.equal(inertReport.menu_probe.stage,'STATIC_ONLY',JSON.stringify(inertReport.menu_probe));
+      assert.equal(inertReport.menu_probe.handler,'EMPTY_SCRIPT');
+      assert.deepEqual(hits,['ENTRY','LANDED','TEACHER','ASSET']);
+      scenario='STRUCTURE_PROBE_EMBED';
+      assert.equal((await run()).menu_probe.stage,'NOT_BOUND');
+      assert.deepEqual(hits,['ENTRY','LANDED','TEACHER']);
+      scenario='STRUCTURE_PROBE_NOSRC';
+      assert.equal((await run()).menu_probe.stage,'NO_ELIGIBLE');
+      assert.deepEqual(hits,['ENTRY','LANDED','TEACHER']);
+      for(const [key,failure] of [['HIDDEN','enabled'],['LABEL','title']]){
+        scenario='STRUCTURE_PROBE_'+key;
+        const probe=(await run()).menu_probe;
+        assert.equal(probe.stage,'TEMPLATE',key+JSON.stringify(probe));
+        assert.equal(probe.gates[failure],false);
+        assert.deepEqual(hits,['ENTRY','LANDED','TEACHER']);
+        assert.doesNotMatch(JSON.stringify(probe),/sensitive-marker|https?:|fixture-only|345/i);
+      }
       for(scenario of ['STRUCTURE_PROBE_REDIRECT','STRUCTURE_PROBE_BAD','STRUCTURE_PROBE_DUP',
                       'STRUCTURE_PROBE_FORM','STRUCTURE_PROBE_MISMATCH']){
         const refused=await run();
