@@ -1654,6 +1654,78 @@ async function checkResponseReplay(context) {
     assert.equal(scopedAssets.questions[0].reference_answer,'参考输出');
     assert.deepEqual(downloadHits,[]);
     assert.doesNotMatch(JSON.stringify(scopedAssets),/obj_sample_15|ignore_12345|https?:|submission\.png/);
+    // The response is inert. Empty DDs, scripts stripped by the sanitizer
+    // and unrelated review attachments must never supply an answer or grade.
+    assert.equal(scopedAssets.questions[4].material_binding.submission_check.cell,'EMPTY_UNCONFIRMED');
+    await context.unroute(mixedCaseDestination);
+    const beforeNoResponse=new Set(context.pages());
+    let paperSlots='';
+    const emptyItem=(num,body='',after='',tag='',flags='')=>
+      '<div class="mark_item"><h3 class="mark_name">'+num+'（程序设计题，6.7分）边界</h3>'+
+      '<div class="mark_answer"><dl class="mark_color_mark_Pic_student_Ans" '+flags+'><dt><i>学生答案：</i>'+
+      '<span class="wordNumLabel" data="0">0字</span>'+tag+'</dt><dd class="stu_Answer">'+body+'</dd></dl>'+
+      '<dl><dt><i>标准答案：</i></dt><dd><img class="ans_img" src="/images/key.png">'+
+      '<a href="/teacher/key.py" download>参考附件</a>参考源码</dd></dl></div>'+
+      '<div class="mark_answer_score"><div class="Attach" data="teacher_demo_45">仅教师可用</div></div>'+after+'</div>';
+    const unattended='<span class="answer-status">未作答</span>';
+    const stamped='data-answer-status="unanswered"';
+    const gradedEmpty=emptyItem(1)+
+      emptyItem(2,'<template><img src="/lost.png"></template>')+
+      emptyItem(3,'','<div class="documentAttach" data="434562"><div>文件声明</div></div>')+
+      emptyItem(4,'','<input type="hidden" name="studentFileIds" value="abc98764">')+
+      emptyItem(5,'','',unattended,stamped)+
+      emptyItem(6,'','',unattended)+
+      emptyItem(7,'<iframe src="/wrong/grade"></iframe>','',unattended,stamped)+
+      emptyItem(8,'<textarea name="studentAnswer">RAW_DEFERRED_CODE</textarea>')+
+      emptyItem(9,'<script>fetch("/wrong/grade")</script>')+
+      emptyItem(10,'','',unattended,stamped).replace('0字','1字');
+    await context.route(mixedCaseDestination,r=>r.fulfill({contentType:'text/html;charset=utf-8',body:
+      '<input type="hidden" name="courseid" value="121"><input type="hidden" name="clazzid" value="76543219">'+gradedEmpty+paperSlots}));
+    const emptyPage=(await navigate(filteredArgs)).answer_preview;
+    assert.ok(emptyPage);
+    const states=emptyPage.questions.map(q=>q.material_binding.submission_check);
+    assert.equal(states[0].cell,'EMPTY_UNCONFIRMED');
+    assert.equal(states[0].word_status,'ZERO');
+    assert.equal(states[0].word_data,'ZERO');
+    assert.equal(states[0].slots.rejected>0,true);
+    assert.equal(states[1].cell,'DEFERRED_OR_EMBEDDED');
+    assert.equal(states[2].cell,'UNRESOLVED_ATTACHMENT_SCOPE');
+    assert.equal(states[3].slots.student_declared,1);
+    assert.equal(states[4].cell,'NATIVE_UNANSWERED',JSON.stringify(states[4]));
+    assert.equal(states[5].cell,'EMPTY_UNCONFIRMED');
+    assert.equal(states[6].cell,'DEFERRED_OR_EMBEDDED');
+    assert.equal(states[7].slots.input,1);
+    assert.equal(states[8].raw_deferred,1);
+    assert.equal(states[9].cell,'EMPTY_UNCONFIRMED');
+    assert.ok(emptyPage.questions.every(q=>!q.response && !q.image_count && !q.file_count));
+    assert.ok(emptyPage.materials_incomplete);
+    assert.equal((emptyPage.resources||[]).filter(r=>r.part==='response').length,0);
+    assert.doesNotMatch(JSON.stringify(states),/RAW_DEFERRED_CODE|teacher_demo_45|abc98764|https?:|434562|key\.png|参考源码/);
+    assert.deepEqual(downloadHits,[]);
+    paperSlots='<input type="hidden" name="studentAttachmentIds" value="private_value">'+
+      '<div class="submissionFile"><a download href="/unsafe/source.zip">下载附件</a></div>'+
+      '<script>loadStudentFiles();fetch("/wrong/grade")</script>';
+    const whole=(await navigate(filteredArgs)).answer_preview;
+    const current=whole.questions[4].material_binding.submission_check;
+    assert.equal(current.cell,'UNRESOLVED_ATTACHMENT_SCOPE');
+    assert.ok(current.slots.document>=3);
+    assert.equal(current.whole_document.scripts,1);
+    assert.doesNotMatch(JSON.stringify(whole),/private_value|source\.zip|wrong\/grade/);
+    // Both fixtures intentionally include eligible reference images. Each
+    // successful answer preview owns one inert snapshot, even when it has
+    // no student resources. Close exactly those two receipts and nothing else.
+    assert.equal(context.pages().length,beforeNoResponse.size+2);
+    for(const preview of [emptyPage,whole]){
+      assert.ok(preview.page_id && preview.resources.length>0);
+      assert.ok(preview.resources.every(resource=>resource.part==='reference'));
+      const inertReference=await readers.selectById(context.pages(),preview.page_id);
+      assert.ok(!beforeNoResponse.has(inertReference));
+      assert.ok(new URL(inertReference.url()).hash.startsWith('#review-snapshot-'));
+      await inertReference.close();
+    }
+    assert.deepEqual(new Set(context.pages()),beforeNoResponse);
+    assert.deepEqual(downloadHits,[]);
+    await context.unroute(mixedCaseDestination);
     const onlyAssets=await readers.selectById(context.pages(),scopedAssets.page_id);
     const [photo,sourceFile]=scopedAssets.resources;
     const bytes=await readers.readResource(onlyAssets,'teacher',photo.resource_id);
@@ -1694,6 +1766,9 @@ async function checkResponseReplay(context) {
     await context.unroute('**/images/submission.png');
     await context.unroute('**/ananas/status/obj_sample_15');
     await context.unroute(mixedCaseDestination);
+    // Class-bound roster and answer probes.
+    assert.deepEqual(directHits.slice(0),Array(54).fill('GET'));
+    const beforeCompletedGrades=directHits.length;
     // A completed submission can be inspected by a new row key only. It
     // must not acquire the pending workflow's answer/grade capability.
     const completedItem=(name,score)=>pairItem(name,4111151,nativeDestination)
@@ -1746,6 +1821,9 @@ async function checkResponseReplay(context) {
     assert.equal(alteredScore.answer_preview,undefined);
     assert.equal(alteredScore.roster.answer_probe.stage,'GRADED_SCORE_CHANGED');
     assert.deepEqual(gradedHits,['GET','GET']);
+    // Completed row binding, stale rows and rejected pending views.
+    assert.deepEqual(directHits.slice(beforeCompletedGrades),Array(10).fill('GET'));
+    const beforeOriginalTerms=directHits.length;
     // Only the native answer's own total terms can establish item scores.
     const priorPage=gradedHtml('94');
     const gradedFixture=priorPage.slice(0,priorPage.indexOf('<div class="mark_item">')) +
@@ -1784,9 +1862,9 @@ async function checkResponseReplay(context) {
     assert.equal(padded.answer_preview.questions[14].original_score,'5.700');
     assert.equal(padded.answer_preview.graded_readback.score_sum_confirmed,true);
     priorBody=gradedFixture.replace('value="5.70"','value="5.70"><input type="text" class="questionScore" value="5.7"');
-    const repeated=await navigate(probeGraded);
-    assert.equal(repeated.answer_preview.questions[14].original_score,null);
-    assert.equal(repeated.answer_preview.graded_readback.score_sum_confirmed,false);
+    const repeatedGrade=await navigate(probeGraded);
+    assert.equal(repeatedGrade.answer_preview.questions[14].original_score,null);
+    assert.equal(repeatedGrade.answer_preview.graded_readback.score_sum_confirmed,false);
     priorBody=gradedFixture.replace('value="5.70"','value="" placeholder="5.70"');
     const placeholder=await navigate(probeGraded);
     assert.equal(placeholder.answer_preview.questions[14].original_score,null);
@@ -1794,6 +1872,9 @@ async function checkResponseReplay(context) {
     assert.equal(placeholder.answer_preview.write_enabled,false);
     await context.unroute(nativeDestination);
     customRows=pairItem('测试甲',4111151,nativeDestination);
+    // Original score controls, overflow, duplicates and blank slots.
+    assert.deepEqual(directHits.slice(beforeOriginalTerms),Array(10).fill('GET'));
+    const beforeProviderFilter=directHits.length;
     // The provider filter, not a guessed status number, emits this GET.
     const providerFilter=listEvent.replace('status=0','status=8');
     filterShell='<select id="status"><option value="0" selected>待批阅</option><option value="8">已批阅</option></select>';
@@ -1809,6 +1890,9 @@ async function checkResponseReplay(context) {
     assert.deepEqual(requestsOut.slice(beforeFilter),['GET']);
     assert.equal(filteredGraded.answer_preview,undefined);
     assert.doesNotMatch(JSON.stringify(filteredGraded.dynamic_evidence.bootstrap.marking_filter),/https?:|76543219|3000333|onlyMine/);
+    // Original provider-completed filter.
+    assert.deepEqual(directHits.slice(beforeProviderFilter),Array(1).fill('GET'));
+    const beforeCorrection=directHits.length;
     // A confirmed graded correction is a different source. Its exact row
     // and all fifteen fields must remain stable on every independent read.
     const fixSource={...filteredArgs,read_only_row:filteredGraded.roster.visible_graded[0].read_only_row,roster_filter:"graded",view:'review_native_grade',correction_of:'b'.repeat(64)};
@@ -1982,6 +2066,9 @@ async function checkResponseReplay(context) {
       e=>bridge.failure(e).selection_stage==='GRADED_FILTER');
     repeatRequest=false;
     assert.deepEqual(requestsOut.slice(beforeFilter),['GET','GET','GET']);
+    // Seven source rechecks and fifteen status/control probes.
+    assert.deepEqual(directHits.slice(beforeCorrection),Array(22).fill('GET'));
+    const beforeCompactFilter=directHits.length;
     // The official filter may issue its own smaller XHR. Missing fields
     // must stay missing; the list reader must not copy first-load defaults.
     const slimFilter=providerFilter.replace('&sort=&order=&flag=1&search=','').replace('&pages=1&size=20','');
@@ -2002,9 +2089,12 @@ async function checkResponseReplay(context) {
     assert.doesNotMatch(JSON.stringify(slimGate),/https?:|4111151|测试甲|76543219|onlyMine|pickGrade/);
     for(const [dest,edit] of [[slimFilter,false],[slimFilter.replace('status=8','status=9'),true],
       [slimFilter.replace('clazzid=76543219','clazzid=76543211'),true],[slimFilter.replace('cpi=322','cpi=323'),true],
-      [slimFilter.replace('workid=3000333','workid=3000334'),true],[slimFilter.replace('courseid=121','courseid=199'),true],
+      [slimFilter.replace('workId=3000333','workId=3000334'),true],[slimFilter.replace('courseid=121','courseid=199'),true],
       [slimFilter.replace('topicid=77','topicid=76'),true],[slimFilter+'&status=8',true],[slimFilter+'&action=save',true],
       [slimFilter.replace('&filter=0',''),true],[slimFilter+'&size=50',true],[slimFilter.replace('filter=0','filter=3'),true]]){
+      // The native request inherited workId above. Never let an unchanged
+      // GET masquerade as a negative scope case if a fixture spelling drifts.
+      if(edit)assert.notEqual(dest,slimFilter,'Negative fixture must mutate the captured provider URL');
       filterJS=setNative(dest,edit);
       const deniedFilter=await navigate({...filteredArgs,roster_filter:'graded'});
       assert.equal(deniedFilter.roster.load_state,'FILTER_UNCONFIRMED');
@@ -2041,6 +2131,9 @@ async function checkResponseReplay(context) {
     await assert.rejects(navigate({...filteredArgs,roster_filter:'graded',roster_page:2}),
       e=>bridge.failure(e).selection_stage==='GRADED_FILTER');
     assert.deepEqual(requestsOut.slice(beforeFilter),Array(5).fill('GET'));
+    // Thirteen compact and ten reordered filter checks.
+    assert.deepEqual(directHits.slice(beforeCompactFilter),Array(23).fill('GET'));
+    const beforeFilteredRows=directHits.length;
     const compactFragment=filteredBody.body;
     const markers='<input type="hidden" name="pages" value="1"><input type="hidden" name="size" value="20">'+
       '<input type="hidden" id="totalPage" value="1">';
@@ -2120,6 +2213,9 @@ async function checkResponseReplay(context) {
     const otherDestination=nativeDestination.replace('4111151','4111152');
     customRows=pairItem('测试甲',4111151,nativeDestination)+pairItem('测试乙',4111152,otherDestination)
       .replace('id="912333"','id="912334"');
+    // Seven list shapes and fourteen graded-row bindings.
+    assert.deepEqual(directHits.slice(beforeFilteredRows),Array(21).fill('GET'));
+    const beforePendingControls=directHits.length;
     const scopedNames=await navigate(filteredArgs);
     const secondKey=scopedNames.roster.visible_pending[1].read_only_row;
     assert.equal(scopedNames.roster.selected_row,scopedNames.roster.visible_pending[0].read_only_row);
@@ -2338,6 +2434,9 @@ async function checkResponseReplay(context) {
     await context.route(pagedScope,r=>r.fulfill({contentType:'text/html; charset=utf-8',body:backHTML}));
     const classTurn=(number,snapshot)=>navigate({view:'assignment_page',page_id:filteredArgs.page_id,
       assignment_list_id:snapshot.list_id,page_number:number});
+    // Other pending-row and active form checks.
+    assert.deepEqual(directHits.slice(beforePendingControls),Array(13).fill('GET'));
+    const beforeNativePaging=directHits.length;
     const beforeTurn=await returnArgs(pagedScope,scopedHTML);
     const pagerSecond=(await classTurn(2,beforeTurn)).frames[1].assignment_list;
     assert.equal(pagerSecond.current_page,2);
@@ -2363,7 +2462,7 @@ async function checkResponseReplay(context) {
     await context.unroute(pagerURL);
     await teacherFrame.evaluate(()=>document.querySelector('span.banji_select_name_text').textContent='Python 2班');
     await assert.rejects(navigate(liveArgs),e=>bridge.failure(e).selection_stage==='HEADER_LABEL');
-    assert.deepEqual(directHits,Array(66).fill('GET'));
+    assert.deepEqual(directHits.slice(beforeNativePaging),['GET']);
     // The official selector sends a six-field document GET and drops the
     // shell class, page, perspective and search parameters on this template.
     const compactSrc=listUrl+'&clazzid=99&status=0&v=2&size=12&search=&recycle=0';
@@ -2403,7 +2502,7 @@ async function checkResponseReplay(context) {
     const compactRoster=await navigate(compactArgs);
     assert.deepEqual(compactRoster.roster.visible_pending.map(item=>item.display_name),['sample']);
     assert.deepEqual(compactHits,['GET']);
-    assert.deepEqual(directHits,Array(67).fill('GET'));
+    assert.deepEqual(directHits.slice(beforeNativePaging),['GET','GET']);
     await teacherFrame.evaluate(()=>document.querySelector('#perspectiveType').value='53');
     assert.deepEqual((await bridge.inspect(page,context,'teacher')).frames[1].assignment_list.read_only_rows,[]);
     await context.unroute(compactScope);
@@ -2556,6 +2655,66 @@ async function checkResponseReplay(context) {
     const redirectAsset=host+'/mooc2-ans/portal/work/js/bad.js';
     const nestedScript=host+'/mooc2-ans/portal/work/js/pager.min.js?version=2.3&t=1';
     const nestedStyle=host+'/mooc2-ans/portal/work/theme/css/mark.min.css?v=1.2';
+    // A directory that mentions an action word can be a vendor
+    // component; an actual action filename remains denied. CDP timing
+    // and library hints are evidence only, never authorization.
+    const observedAssets=bridge.reviewTraffic(host+'/mooc2-ans/work/mark');
+    const vendorDir='/mooc2-ans/js/fileUpload/';
+    const rejectedFile=vendorDir+'send-jquery.min.js';
+    const vendorJQ='/mooc2-ans/common/jquery.min.js';
+    const approvedFile=vendorDir+'plain.min.js';
+    observedAssets.discover([rejectedFile,vendorJQ,approvedFile].map(y=>'<script src="'+y+'"></script>').join(''));
+    assert.equal(observedAssets.declared.has(host+rejectedFile),false);
+    assert.equal(observedAssets.declared.get(host+approvedFile),'script');
+    assert.ok(observedAssets.summary.declaration_denials.some(x=>x.action_scope==='file' && x.boundary==='word_part'));
+    const fakeParser=part=>({type:'Script',frameId:'fixture',documentURL:host+'/mooc2-ans/work/mark',
+      initiator:{type:'parser',url:host+'/mooc2-ans/work/mark'},request:{url:host+part,method:'GET'}});
+    const fakeRequest=part=>({method:()=>'GET',url:()=>host+part,resourceType:()=>'script'});
+    observedAssets.blocked(fakeRequest(vendorJQ));
+    observedAssets.observeAsset(fakeParser(vendorJQ),true,'fixture');
+    observedAssets.observeAsset({...fakeParser(approvedFile),initiator:{type:'script',stack:{callFrames:[{}]}}},true,'fixture');
+    observedAssets.blocked(fakeRequest(approvedFile));
+    assert.equal(observedAssets.parsed.size,0);
+    assert.equal(observedAssets.used.size,0);
+    const derived=observedAssets.reportScripts();
+    assert.ok(derived.some(d=>d.family==='JQUERY' && d.initiator==='parser' && d.late===1 && d.denial==='non_parser'));
+    assert.ok(derived.some(d=>d.family==='OTHER' && d.initiator==='script' && d.stack==='FRAMES' && d.late===0));
+    assert.doesNotMatch(JSON.stringify(derived),/https?:|plain\.min|send-jquery|fileUpload/);
+    // The Playwright route can arrive before the independent CDP parser
+    // event. The held request still needs its own full parser proof.
+    const parserGate=()=>{
+      const evidence=bridge.reviewTraffic(host+'/mooc2-ans/work/mark');
+      evidence.discover('<script src="'+vendorJQ+'"></script>');
+      return evidence;
+    };
+    const exactAsset=parserGate(),assetHref=host+vendorJQ;
+    const held=exactAsset.awaitParser(assetHref);
+    assert.equal(exactAsset.parsed.size,0);
+    assert.equal(await exactAsset.awaitParser(assetHref),false);
+    exactAsset.observeParser(fakeParser(vendorJQ),true,'fixture');
+    assert.equal(await held,true);
+    exactAsset.used.add(assetHref);
+    assert.equal(await exactAsset.awaitParser(assetHref),false);
+    const arrivedFirst=parserGate();
+    arrivedFirst.observeParser(fakeParser(vendorJQ),true,'fixture');
+    assert.equal(await arrivedFirst.awaitParser(assetHref),true);
+    for(const mutate of [
+      e=>({...e,frameId:'foreign'}),e=>({...e,documentURL:host+'/other'}),
+      e=>({...e,initiator:{...e.initiator,url:host+'/other'}}),
+      e=>({...e,initiator:{...e.initiator,stack:{callFrames:[]}}}),
+      e=>({...e,initiator:{type:'script'}}),e=>({...e,redirectResponse:{status:302}}),
+      e=>({...e,type:'Stylesheet'}),e=>({...e,request:{...e.request,method:'POST'}})]){
+      const rejected=parserGate(),waiting=rejected.awaitParser(assetHref);
+      rejected.observeParser(mutate(fakeParser(vendorJQ)),true,'fixture');
+      rejected.observeParser(fakeParser(vendorJQ),true,'fixture');
+      assert.equal(await waiting,false);
+      assert.equal(rejected.parsed.size,0);
+    }
+    const unobservedAsset=parserGate();
+    assert.equal(await unobservedAsset.awaitParser(assetHref),false);
+    unobservedAsset.observeParser(fakeParser(vendorJQ),true,'fixture');
+    assert.equal(await unobservedAsset.awaitParser(assetHref),false);
+    assert.equal(await unobservedAsset.awaitParser(assetHref+'?v=1'),false);
     const deniedAssets=['portal/work/js/save.js','portal/work/js/updateScore.js','portal/work/js/page.js?op=del',
       'portal/work/js/reset.js','portal/work/js/data.js?v=1&v=2','portal/work/js/data.js?uid=1',
       'portal/work/js/data.jsp','portal/work/upload/index.js','portal/work/js/%75pdate.js',

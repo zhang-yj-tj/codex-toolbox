@@ -1323,7 +1323,12 @@ function reviewAssetHint(url,reason) {
   const segments=url.pathname.split('/').slice(2);
   const file=segments.pop()||'';
   if (reason!=='action_path') return {};
-  const actionDir=segments.find(part=>reviewAction.test(part));
+  // Match the actual policy: an incidental word in a vendor directory
+  // does not explain a rejection of an action-shaped filename elsewhere.
+  const actionDir=segments.find(part=>{
+    const match=reviewAction.exec(part);
+    return match && match[0].length===part.length;
+  });
   const segment=actionDir || file.replace(/\.(?:js|css)$/i,'');
   const match=reviewAction.exec(segment);
   if (!match) return {};
@@ -1368,7 +1373,73 @@ function reviewAssetResponse(kind,request,responseStatusCode,responseHeaders) {
 function reviewTraffic(documentURL) {
   const base=new URL(documentURL).origin;
   const declared=new Map(),used=new Set(),parsed=new Set(),loaded=new Set(),excluded=new Map();
+  // Playwright routing and CDP parser evidence use separate sessions. Hold
+  // the declared request paused until the first matching observation. A
+  // later parser event can never redeem a script-created or repeated URL.
+  const seenAssets=new Set(),awaitingParser=new Map();
+  function observeParser(event,received,mainFrame) {
+    const href=event.request?.url;
+    if(!declared.has(href))return;
+    const repeated=seenAssets.has(href);
+    seenAssets.add(href);
+    const kind=event.type==='Script'?'script':event.type==='Stylesheet'?'stylesheet':null;
+    if(!repeated && received && mainFrame && event.frameId===mainFrame &&
+       event.documentURL===documentURL && event.initiator?.type==='parser' && !event.initiator.stack &&
+       event.initiator.url===documentURL && !event.redirectResponse && event.request.method==='GET' &&
+       kind && declared.get(href)===kind)parsed.add(href);
+    else parsed.delete(href);
+    awaitingParser.get(href)?.();
+  }
+  async function awaitParser(href) {
+    if(!declared.has(href) || used.has(href) || awaitingParser.has(href))return false;
+    if(!seenAssets.has(href)){
+      await new Promise(resolve=>{
+        const done=()=>{
+          clearTimeout(timer);
+          awaitingParser.delete(href);
+          resolve();
+        };
+        const timer=setTimeout(()=>{seenAssets.add(href);done();},200);
+        awaitingParser.set(href,done);
+      });
+    }
+    return parsed.has(href) && !used.has(href);
+  }
   const rejectedScripts=[];
+  // This observation is orthogonal to the parser authorization below.
+  // The route may be delivered first on a second CDP session.
+  const scripts=new Map();
+  const scriptKey=href=>/^jquery(?:[.-](?:\d+|min|slim|js)){0,7}\.js$/i.test(new URL(href).pathname.split('/').pop())?'JQUERY':'OTHER';
+  function record(href) {
+    if(!scripts.has(href) && scripts.size<100)scripts.set(href,{});
+    return scripts.get(href);
+  }
+  function observeAsset(e,received,frame){
+    if(e.type!=='Script' || typeof e.request?.url!=='string')return;
+    if(!URL.canParse(e.request.url) || new URL(e.request.url).origin!==base)return;
+    const state=record(e.request.url);
+    if(!state)return;
+    const driver=e.initiator||{},origin=driver.url;
+    const relation=identifier=>identifier===documentURL?'EXACT':!identifier?'NO_URL':
+       URL.canParse(identifier) && new URL(identifier).origin===base?'LOCAL_OTHER':'NONLOCAL';
+    const info={family:scriptKey(e.request.url),
+      initiator:['parser','script','preload','other'].includes(driver.type)?driver.type:'UNKNOWN',
+      stack:!driver.stack?'ABSENT':driver.stack.callFrames?.length || driver.stack.parent || driver.stack.parentId?'FRAMES':'EMPTY',
+      document:relation(e.documentURL),source:relation(origin),
+      main:Number(!!frame && frame===e.frameId),ready:Number(!!received),
+      listed:Number(declared.get(e.request.url)==='script'),redirect:Number(!!e.redirectResponse),method_get:Number(e.request.method==='GET')};
+    if(!state.event)state.event=info;
+    else state.repeat=1;
+    if(state.denial && !state.denial.observed)state.denial.late=1;
+  }
+  function reportScripts() {
+    const groups=[];
+    for(const [href,state] of scripts)if(state.denial){
+      const hint=state.event||{family:scriptKey(href),initiator:'UNOBSERVED'};
+      tally(groups,{...hint,denial:state.denial.reason,late:Number(!!state.denial.late),repeat:Number(!!state.repeat)});
+    }
+    return groups;
+  }
   const summary={sandbox_opaque:1,declared_script:0,declared_stylesheet:0,blocked_asset_template:0,
     received_script:0,received_stylesheet:0,redirect_blocked:0,security_error:0,script_error:0,
     denied_requests:[],declaration_denials:[],script_exceptions:[],omitted:0};
@@ -1469,9 +1540,13 @@ function reviewTraffic(documentURL) {
     const reason=!['script','stylesheet'].includes(type) ? 'network_gate' :
       excluded.get(url.href) || (!declared.has(url.href) ? 'undeclared' : declared.get(url.href)!==type ? 'type_mismatch' :
       used.has(url.href) ? 'already_used' : !parsed.has(url.href) ? 'non_parser' : 'network_gate');
+    if(type==='script' && method==='GET' && url.origin===base && (declared.has(url.href)||excluded.has(url.href))){
+      const saved=record(url.href);
+      if(saved && !saved.denial)saved.denial={reason,observed:!!saved.event};
+    }
     tally(summary.denied_requests,{method,type,shape,reason});
   }
-  return {summary,declared,used,parsed,loaded,discover,blocked,classifyError};
+  return {summary,declared,used,parsed,loaded,discover,blocked,classifyError,observeAsset,reportScripts,observeParser,awaitParser};
 }
 // Fetch.getResponseBody returns decoded bytes. Re-fulfill that same paused
 // response: Chromium can ignore header edits on continueResponse after a read.
@@ -4264,7 +4339,50 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
         mark_item:count('.mark_item,.mark_item1'),mark_answer:count('.mark_answer'),question_li:count('.questionLi'),
         answer_labels:0,blocked:0,states:{}};
       if (root.querySelector('base,input[type=password]')) return {reason:'AUTH_OR_BASE',exam};
-      for (const node of root.querySelectorAll('script,style,template,object,iframe,frame,embed,noscript,link,meta,svg,math')) node.remove();
+      // Keep bounded evidence of declarations before sanitizing. A client
+      // renderer can leave an apparently empty DD after its template, iframe
+      // or data block is stripped. These nodes never become resource handles.
+      const removed='script,style,template,object,iframe,frame,embed,noscript,link,meta,svg,math';
+      const erased=[...root.querySelectorAll(removed)],hadPayload=new WeakSet();
+      for(const node of erased){
+        const group=node.closest('dl');
+        if(group)hadPayload.add(group);
+      }
+      const linkedSlots=[];
+      const compactKey=k=>k.replace(/^data-/i,'').replace(/[-_]/g,'').toLowerCase();
+      const denotesFile=k=>/^(?:(?:student|stu|submit|submission|answer|workanswer|work|paper|reply|response|upload|source)?(?:attachment|attach|file|upload|image|picture|photo|screenshot|object)(?:s|list|ids?|count|url|path|names?|data|info|array)?|studentcode|answercode|submitcode|sourcecode|ansimg|enclosure|fujian|download|richtext|editor)$/.test(k);
+      const slotType=v=>/^(?:0|\[\s*\]|\{\s*\})$/.test(v)?'empty':!v?'blank':'set';
+      const nodes=root.querySelectorAll('*');
+      let capped=nodes.length>30000;
+      const teacherArea='.mark_answer_score,.teacher-comment,.mark_answer_comment,.answer-analysis,.analysis,.edui-editor,.kark_comment_box';
+      const staticSlots={scripts:0,form_terms:0,whole_media:0,whole_files:0};
+      const inc=(bucket,k)=>bucket[k]=Math.min(99,bucket[k]+1);
+      for(let i=0;i<Math.min(30000,nodes.length);i++){
+        const el=nodes[i],owner=el.closest(sections);
+        if(el.closest(stem+',pre,code,'+teacherArea))continue;
+        const tokens=[el.getAttribute('id')||'',el.getAttribute('name')||'',...el.classList].filter(Boolean).map(compactKey);
+        const keys=[...el.attributes].filter(a=>a.name.startsWith('data-') || /^(?:objectid|fileid)$/i.test(a.name));
+        const filesNamed=keys.filter(a=>denotesFile(compactKey(a.name)));
+        const family=tokens.some(k=>denotesFile(k)||/(?:attach(?:ment)?|file)(?:list|wrap|panel|block|icon|div|item|btn)?$/.test(k));
+        const globalLink=el.matches('a[href],a[onclick]') && /下载附件|提交附件|作答附件|学生附件|附件下载|查看源码|查看图片|下载源码|下载作答|\.(?:py|ipynb|cpp|zip|pdf|rar|java|c|txt)\s*$/i.test(el.textContent.trim().slice(0,90));
+        const medium=el.matches('iframe,frame,object,embed,video,audio,canvas,source,picture,input[type=file],template,svg') ||
+          !!el.closest('dd') && (el.matches('img,script,style,link,noscript') || !!keys.length);
+        const material=el.matches(files+',img.ans_img,[data-objectid],[objectid],[data-fileid],a[download]') || family || filesNamed.length || globalLink;
+        const marker=el.matches('input[type=hidden],textarea') && tokens.some(t=>/^(?:studentanswer|stuanswer|answertext|submission|answercontent|workanswercontent|answerhtml|answerbody|answerdata|answerstatus|studentresponse|studentcontent|answerattachments|hasanswer|isanswered)$/.test(t));
+        const hydration=el.tagName==='SCRIPT' && !el.hasAttribute('src') && /(?:load|render|get|init|show|query)(?:Student|Stu|Work|Answer|Paper|Submission)?(?:Files?|Attachments?|Answer(?:Text|Content)|StuAnswer|Submissions?|SourceCode|Screenshots?)\b|\b(?:stuAnswer|studentAnswer|workAnswerFiles?|answerFiles?|answerAttachments?|studentAttachments?|submitFiles?|studentFiles?)\s*[:=]/i.test(el.textContent);
+        if(!material && !medium && !marker && !hydration)continue;
+        if(!owner){
+          if(hydration)inc(staticSlots,'scripts');
+          if(marker)inc(staticSlots,'form_terms');
+          if(medium)inc(staticSlots,'whole_media');
+          if(material)inc(staticSlots,'whole_files');
+        }
+        if(linkedSlots.length>=500){capped=true;break;}
+        const raw=el.matches('input,textarea')?el.value:filesNamed[0]?.value??el.getAttribute('data')??'';
+        linkedSlots.push({el,owner,media:Number(medium),file:Number(!!material),loaded:Number(!!hydration),field:Number(!!marker),
+          shape:slotType((raw||'').trim()),native:Number(tokens.some(k=>/^(?:student|stu|submit|submission|answer|workanswer|response)(?:attachment|attach|file|image|picture|photo|code|object|screenshot)/.test(k)))});
+      }
+      for (const node of erased) node.remove();
       const fields=[...root.querySelectorAll('input[type=hidden]')].filter(el=>!el.closest(sections+',textarea,pre,code,[contenteditable],.mark_answer'));
       const markers=new Set([...root.querySelectorAll('h1,h2,h3,h4,[role=heading],a,span,em,p,strong,div,li,b,dt,dd,label')].filter(el=>
           !el.closest(sections+',table,.subject,[role=row],textarea,pre,code,[contenteditable],.mark_answer,[hidden]') &&
@@ -4397,6 +4515,55 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
       const boundary=/(?:我的答案|学生答案|学生作答|考生答案|我的作答|考生作答|学生的答案|学员答案|作答内容|正确答案|标准答案|参考答案|参考作答|正确选项|答案解析|解析|教师评语|教师点评|题目批语|快速打分|相似度查询|得分)\s*[：:]/g;
       const standard='.correctAnswer,.standardAnswer,.rightAnswer,.referenceAnswer,.mark_answer_correct,.mark_answer_right,.standard-answer';
       const skip=ignore+',.answer-analysis,.mark_answer_analysis,.answerAnalysis,.analysis';
+      const submissionAudit=(section,mine,reply,strict,key,outside,adjacent)=>{
+        const guards={reply:0,question:0,document:0,rejected:0,student_declared:0,
+          attachment:0,deferred:0,input:0,empty:0,blank:0,set:0,truncated:Number(capped)};
+        const count=k=>guards[k]=Math.min(99,guards[k]+1);
+        for(const slot of linkedSlots){
+          const n=slot.el;
+          if(slot.owner && slot.owner!==section && !slot.owner.contains(section))continue;
+          if(key?.parentElement?.contains(n) || n.closest(standard+','+teacherArea+','+stem)){
+            count('rejected');continue;
+          }
+
+          if(!slot.owner && n.closest('nav,header,footer,aside,[role=navigation]'))continue;
+          count(mine?.contains(n)?'reply':slot.owner?'question':'document');
+          if(slot.native)count('student_declared');
+          if(slot.file)count('attachment');
+          if(slot.media || slot.loaded)count('deferred');
+          if(slot.field)count('input');
+          count(slot.shape);
+        }
+        const label=mine?.previousElementSibling;
+        const counter=[...label?.querySelectorAll('span')||[]].filter(n=>[...n.classList].some(k=>compactKey(k)==='wordnumlabel'));
+        const meter=counter.length===1?counter[0]:null;
+        const wc=v=>!v?'EMPTY':/^(?:0|0字)$/.test(v)?'ZERO':/^[1-9]\d{0,8}字?$/.test(v)?'POSITIVE':'OTHER';
+        const panel=mine?.parentElement;
+        const nativeLabel=!!mine && panel.parentElement?.parentElement===section &&
+          panel.matches('dl') && panel.children.length===2 && panel.firstElementChild===label &&
+          !!panel.closest('.mark_answer') && mine.classList.length===1 && compactKey(mine.classList[0])==='stuanswer';
+        const bare=!!mine && !mine.children.length && !mine.textContent.trim() && ![...mine.childNodes].some(n=>n.nodeType!==3);
+        const detached=Number(!!mine && hadPayload.has(panel));
+        const attrs=!!mine && [...mine.attributes,...panel.attributes].some(a=>!['class','id','style','hidden','data-answer-status'].includes(a.name));
+        const status=label?[...label.children].filter(n=>!n.children.length &&
+          n.matches('.answer-status,.answerStatus,.stuAnswerStatus,.stu_answer_status,[data-answer-status]') &&
+          /^(?:未作答|未答题|未答|未提交答案|未提交作答)$/.test(n.textContent.trim())):[];
+        const state=panel?.getAttribute('data-answer-status')||mine?.getAttribute('data-answer-status')||'';
+        const unattempted=Number(status.length===1 && /^(?:unanswered|not_answered)$/i.test(state) &&
+          [panel,mine,...status].every(el=>!el.hasAttribute('data-answer-status') || el.getAttribute('data-answer-status')===state));
+        const outsideBound=adjacent.length || outside || guards.question || guards.document || Object.values(staticSlots).some(Boolean);
+        const obstructed=guards.reply || detached || outsideBound || capped || attrs || !nativeLabel ||
+          !!counter.length && (!meter || wc(meter.textContent.trim())!=='ZERO' || wc(meter.getAttribute('data')?.trim())!=='ZERO');
+        return {cell:!strict || mine!==reply?'UNBOUND':
+          guards.reply || detached?'DEFERRED_OR_EMBEDDED':!bare?'HAS_DOM':
+          outsideBound?'UNRESOLVED_ATTACHMENT_SCOPE':unattempted && !obstructed?'NATIVE_UNANSWERED':'EMPTY_UNCONFIRMED',
+          strict_pair:Number(!!nativeLabel),bare:Number(bare),raw_deferred:detached,cell_metadata:Number(attrs),
+          word_status:!counter.length?'ABSENT':counter.length!==1?'MULTIPLE':wc(meter.textContent.trim()),
+          word_data:!meter?'ABSENT':wc(meter.getAttribute('data')?.trim()),provider_status:unattempted,
+          label_slots:Math.min(6,label?.querySelectorAll(':scope > span[data]').length||0),
+          status_term:Number(status.length===1),separate_key:Number(!!key),
+          slots:guards,whole_document:staticSlots};
+      };
       const redact=value=>value.replace(/(?:https?:\/\/|\/\/(?:www\.|[a-z0-9.-]+\.(?:cn|com|net)\/))\S+/ig,'[链接]')
         .replace(/(?:token|cookie|password|sessionid|authorization|signature|access_key)\s*[:=]\s*\S+/ig,'[凭据]')
         .replace(/(?:姓名|学号|手机号|身份证号|工号|账号)\s*[：:]\s*[^\s，,]{1,70}/g,'[身份信息]');
@@ -4658,7 +4825,8 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
           reference_answer:correct,structure:shapes.get(sig)||null,unclassified_visible:residual,
           ...((nativeReplies.length || index>=13 || section.querySelector('dl dd img'))?{material_binding:{replies:nativeReplies.length,student_term:studentSlots.length,reference_term:referenceSlots.length,
             exact:Number(!!providerCell),bound:Number(!!reply),guards:{...ownership,reference_free:Number(!!referenceFree)},source_images:Math.min(99,mine?.querySelectorAll('img.ans_img').length||0),
-            attachment_nodes:Math.min(99,mine?.querySelectorAll(files).length||0)}}:{}),
+            attachment_nodes:Math.min(99,mine?.querySelectorAll(files).length||0),
+            ...(!response && !studentResources.length?{submission_check:submissionAudit(section,mine,reply,providerCell,key,outside,siblingFiles)}:{})}}:{}),
           ...(attachmentEvidence.length?{sibling_attachments:attachmentEvidence}:{}),
           image_count:studentResources.filter(r=>r.kind==='image').length,
           file_count:studentResources.filter(r=>r.kind!=='image').length,unbound_assets:Math.min(100,outside)});
@@ -5135,9 +5303,13 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
     // Ignore service workers and cache. Only the exact native top-level GET
     // and declared static assets may leave this tab. Never follow redirects.
     const cdp=await context.newCDPSession(tab);
-    if (roster && landing) {
+    let probeFrame='';
+    if (dynamic) {
       const {frameTree}=await cdp.send('Page.getFrameTree');
-      bootstrap=rosterRequests(row.href,traffic,frameTree.frame.id);
+      probeFrame=frameTree.frame.id;
+    }
+    if (roster && landing) {
+      bootstrap=rosterRequests(row.href,traffic,probeFrame);
       cdp.on('Network.loadingFailed',bootstrap.failed);
       for (const name of ['requestWillBeSentExtraInfo','responseReceived','responseReceivedExtraInfo','dataReceived','loadingFinished','requestServedFromCache']) {
         cdp.on('Network.'+name,bootstrap.external);
@@ -5150,12 +5322,10 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
     // preload or a URL hidden in a comment. Only the native HTML parser
     // may initiate one matching script/stylesheet request per declaration.
     if (dynamic) cdp.on('Network.requestWillBeSent',event=>{
+      if(roster)traffic.observeAsset(event,received,probeFrame);
       if(received && filterProbe)filterProbe.observe(event);
       if (received && bootstrap && !frozen) bootstrap.observe(event);
-      if (!received || event.documentURL!==row.href || event.initiator.type!=='parser' || event.initiator.stack ||
-          event.initiator.url!==row.href || event.redirectResponse || event.request.method!=='GET') return;
-      const kind=event.type==='Script' ? 'script' : event.type==='Stylesheet' ? 'stylesheet' : null;
-      if (kind && traffic.declared.get(event.request.url)===kind) traffic.parsed.add(event.request.url);
+      traffic.observeParser(event,received,probeFrame);
     });
     // Fetch can hide Set-Cookie even when the network stack received it.
     // Retain only the presence bit, never values or account state.
@@ -5177,7 +5347,7 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
       tab.on('dialog',dialog=>dialog.dismiss().catch(()=>{}));
       tab.on('popup',child=>{block('POPUP');child.close({runBeforeUnload:false}).catch(()=>{});});
     }
-    await tab.route('**/*',route=>{
+    await tab.route('**/*',async route=>{
       const r=route.request();
       if (!sent && r.method()==='GET' && r.url()===row.href && r.isNavigationRequest() &&
           r.frame()===tab.mainFrame() && !r.redirectedFrom()) {
@@ -5188,7 +5358,8 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
       }
       if (!frozen && dynamic && received && r.method()==='GET' && !r.isNavigationRequest() &&
           r.frame()===tab.mainFrame() && !r.redirectedFrom() && !traffic.used.has(r.url()) &&
-          traffic.parsed.has(r.url()) && traffic.declared.get(r.url())===r.resourceType()) {
+          traffic.declared.get(r.url())===r.resourceType() && await traffic.awaitParser(r.url()) &&
+          !frozen && !denied && !traffic.used.has(r.url()) && traffic.parsed.has(r.url()) && tab.url()===row.href) {
         traffic.used.add(r.url());
         return route.fallback();
       }
@@ -5796,7 +5967,7 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
         if(!capturedPage)throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','The selected pending answer could not be verified');
         return await openNativeAnswer(context,capturedPage,list.identity,args,keepGuard);
       }
-      const trafficEvidence={...traffic.summary,shape:shellEvidence?.shape,frames:shellEvidence?.frames,
+      const trafficEvidence={...traffic.summary,script_sources:traffic.reportScripts(),shape:shellEvidence?.shape,frames:shellEvidence?.frames,
         bootstrap:bootstrap.result,policy_seen:probe.policy_seen};
       return {...receipt,...(answerPage?{answer_preview:answerPage}:{}),dynamic_evidence:trafficEvidence,roster:{...receipt.roster,
         source_pending:nativeSource.pending,complete:false,answer_probe:answerEvidence,
@@ -6031,7 +6202,7 @@ function objectiveMenu({index,selection=null}) {
     const pairs=operations.slice(0,3).map(li=>signatures(li,box));
     const blanks=[...panel.querySelectorAll('dd')].filter(dd=>dd.parentElement?.tagName==='DL' &&
       /(?:学生答案|学生作答|我的答案|我的作答|考生答案|考生作答)\s*[:：]/.test(dd.parentElement.querySelector(':scope > dt')?.textContent||''));
-    const blankBindings=[];
+    const blankBindings=[],blankReceipts=[];
     const blankFacts=blanks.slice(0,16).map((dd,blankIndex)=>{
       // Only the provider's direct scoring widget, never arbitrary nested answer HTML.
       const widgets=[...dd.children].filter(el=>el.matches('div') && el.querySelectorAll(':scope > input[type=hidden]').length===2 &&
@@ -6042,15 +6213,20 @@ function objectiveMenu({index,selection=null}) {
       const info=widgetsHere.map(m=>signatures(m,box).info);
       const active=privateFields[0].value;
       const roles=info.map(op=>op.semantics?.data?.map(d=>d.code).filter(c=>['RIGHT','WRONG'].includes(c))||[]);
-      const supported=widgetsHere[0].parentElement===widgetsHere[1].parentElement &&
+      const paired=widgetsHere[0].parentElement===widgetsHere[1].parentElement &&
+        !dd.closest('pre,code,.mark_name,.stu_Answer,.student-answer,[contenteditable],.mark_comment') &&
         widgetsHere.every((li,k)=>/^\s*(?:return\s+)?(?:modifyBlank|modify_blank)\s*\(\s*this\s*\)\s*;?\s*$/.test(li.getAttribute('onclick')||'') &&
-          !info[k].side && !info[k].direct_action && !!info[k].native_function && !!info[k].inline_ready &&
+          !info[k].side &&
           roles[k].length===1 && info[k].semantics.attributes.includes(roles[k][0]==='RIGHT'?'PINYIN_RIGHT':'PINYIN_WRONG') &&
           !info[k].semantics.attributes.includes(roles[k][0]==='RIGHT'?'PINYIN_WRONG':'PINYIN_RIGHT')) &&
         roles[0][0]!==roles[1][0] && /^(?:right|wrong)$/.test(active) &&
         privateFields.every(m=>!m.disabled && m.form===box.form) &&
         /score/i.test(privateFields[1].name||privateFields[1].id);
+      // Read-only response rechecks run with provider scripts disabled.
+      if(paired)blankReceipts.push(active);
+      const supported=paired && info.every(op=>!op.direct_action && op.native_function && op.inline_ready);
       if(supported)blankBindings.push({index:blankIndex+1,state:active,stateField:privateFields[0],scoreField:privateFields[1],
+        dd,widget:widgets[0],score:privateFields[1].value,
         right:widgetsHere[roles.findIndex(r=>r[0]==='RIGHT')]});
       return {widgets:1,native_pair:Number(supported),options:info,
         item_data:[...widgets[0].attributes].filter(a=>a.name.startsWith('data-')||a.name==='data').slice(0,6)
@@ -6078,13 +6254,16 @@ function objectiveMenu({index,selection=null}) {
     // original platform menu, unique input and provider-verified item ceiling.
     const providerPair=pairs.length===2 && pairs.every(r=>r.info?.semantics?.word_in_provider &&
       ['PINYIN_RIGHT','PINYIN_WRONG'].includes(r.info.semantics.word) && r.info.semantics.mutation);
-    const onlyBlank=blanks.length>1 && blanks.length<=16 && blankBindings.length===blanks.length && wrong.length===1 &&
+    const blankGroup=blanks.length>1 && blanks.length<=16 && blankReceipts.length===blanks.length &&
       blanks.every(el=>el.parentElement===blanks[0].parentElement) && blanks[0].parentElement.querySelectorAll(':scope > dd').length===blanks.length &&
       operations.length===0 && /填空题/.test(section.querySelector('.mark_name').textContent.slice(0,60));
+    const onlyBlank=blankGroup && blankBindings.length===blanks.length && wrong.length>0;
     const baseValid=trusted && !box.disabled && distinctBinding &&
       box.type==='text' && !box.classList.contains('questionScore') && !owner.querySelector('.questionScore') &&
       /^\d{1,3}(?:\.\d{1,3})?$/.test(box.value) && Number(maximum)>0 && Number(box.value)<=Number(maximum) && declarations.length===1;
-    const correctBlank=baseValid && onlyBlank && Number(box.value)<Number(maximum) && Number(box.value)>0;
+    const correctBlank=baseValid && onlyBlank && Number(box.value)<Number(maximum) &&
+      (wrong.length===blanks.length ? Number(box.value)===0 : Number(box.value)>0);
+    const positions=wrong.map(slot=>slot.index).join(',');
     const valid=correctBlank || baseValid && (visible(box)||providerPair) && !blanks.length &&
       operations.length===2 && operations[0].parentElement===operations[1].parentElement &&
       ['FULL','ZERO'].every(k=>pairs.filter(r=>r.option===k && Number(r.max)===Number(maximum)).length===1);
@@ -6100,27 +6279,54 @@ function objectiveMenu({index,selection=null}) {
         unique:Number(!!distinctBinding),cap:Number(!!maximum),pair:Number(operations.length===2),
         cap_matches:Number(pairs.length===2 && pairs.every(op=>Number(op.max)===Number(maximum))),
         base_valid:Number(!!baseValid),provider_pair:Number(!!providerPair),blank_pair:Number(!!onlyBlank),
-        blank_target:correctBlank?wrong[0].index:null,
+        blank_target:correctBlank && wrong.length===1?wrong[0].index:null,
+        ...(blankGroup?{blank_receipt:{count:blanks.length,all_right:blankReceipts.every(v=>v==='right'),
+          id:box.id,name:box.name,ceiling:maximum}}:{}),
         local_state:Number(!!box.value.trim() && Number(box.value)<=Number(maximum))}});
 
     if(!valid)continue;
     const binding={id:box.id,name:box.name,objective_menu:true,question:i+1,ceiling:maximum,
-      ...(correctBlank?{blank_position:wrong[0].index,blank_count:blanks.length}:{})};
-    const option={key:'f'+index+':o'+(i+1),label:'原生第'+(i+1)+'题'+(correctBlank?'第'+wrong[0].index+'空判对':'判分菜单'),purpose:'score',tag:'LI',type:'native-choice',
+      ...(correctBlank?{blank_count:blanks.length,...(wrong.length===1?{blank_position:wrong[0].index}:{blank_positions:positions})}:{})};
+    const option={key:'f'+index+':o'+(i+1),label:'原生第'+(i+1)+'题'+(correctBlank?'第'+positions.replaceAll(',','、')+'空判对':'判分菜单'),purpose:'score',tag:'LI',type:'native-choice',
       writable:true,max:maximum,value:box.value,binding,platform_choices:correctBlank?[maximum]:['0',maximum],counts_toward_total:true};
     if(selection?.key===option.key){
       const fail=stage=>selection.diagnose?{stage}:deny();
-      const same=Object.entries(binding).every(([k,v])=>selection.binding[k]===v);
+      const same=Object.keys(selection.binding).length===Object.keys(binding).length && Object.entries(binding).every(([k,v])=>selection.binding[k]===v);
       if(!same || selection.before!==box.value || !option.platform_choices.includes(selection.value) ||
          Number(selection.before)===Number(selection.value))return fail("OBJECTIVE_STALE");
-      const entry=correctBlank?{target:wrong[0].right,source:wrong[0].right.getAttribute('onclick')}:
-        pairs.find(r=>r.option===(selection.value==='0'?'ZERO':'FULL'));
-      if(!entry?.target?.isConnected || entry.target.getAttribute('onclick')!==entry.source)return fail("OBJECTIVE_NODE");
       const untouched=terms.filter(t=>t!==box).map(t=>[t,t.value]);
-      const untouchedSlots=blankBindings.filter(w=>w!==wrong[0]).map(w=>[w.stateField,w.stateField.value,w.scoreField,w.scoreField.value]);
-      entry.target.click();
-      if(correctBlank && (wrong[0].stateField.value!=='right' || !wrong[0].stateField.isConnected ||
-         untouchedSlots.some(([node,old,field,score])=>!node.isConnected || !field.isConnected || node.value!==old || field.value!==score)))return fail("BLANK_READBACK");
+      if(correctBlank){
+        // The receipt and private fields are readback only. Each approved
+        // position must still be the same native control after earlier clicks.
+        const initial=blankBindings.map(w=>w.state);
+        const provider=wrong.map(w=>[w.right.outerHTML,w.right.onclick]);
+        let previous=Number(box.value);
+        const group=blanks[0].parentElement;
+        const intact=()=>{
+          const slots=group.querySelectorAll(':scope > dd');
+          return slots.length===blanks.length && blankBindings.every((w,j)=>w.dd.isConnected &&
+          slots[j]===w.dd && w.widget.parentElement===w.dd &&
+          w.stateField.parentElement===w.widget && w.scoreField.parentElement===w.widget &&
+          w.stateField.form===box.form && w.scoreField.form===box.form &&
+          !w.stateField.disabled && !w.scoreField.disabled && w.stateField.value===initial[j] && w.scoreField.value===w.score);
+        };
+        for(const [step,w] of wrong.entries()){
+          if(!intact() || !w.right.isConnected || !w.widget.contains(w.right) ||
+             w.right.outerHTML!==provider[step][0] || w.right.onclick!==provider[step][1])return fail("BLANK_NODE");
+          w.right.click();
+          initial[w.index-1]='right';
+          if(!intact() || untouched.some(([el,v])=>!el.isConnected || el.value!==v))return fail("BLANK_READBACK");
+          const current=Number(box.value);
+          if(!box.isConnected || !box.readOnly || box.disabled || !/^\d{1,3}(?:\.\d{1,3})?$/.test(box.value) ||
+             current<=previous || (step+1===wrong.length ? current!==Number(maximum) : current>=Number(maximum)))
+            return fail("BLANK_SCORE");
+          previous=current;
+        }
+      }else{
+        const entry=pairs.find(r=>r.option===(selection.value==='0'?'ZERO':'FULL'));
+        if(!entry?.target?.isConnected || entry.target.getAttribute('onclick')!==entry.source)return fail("OBJECTIVE_NODE");
+        entry.target.click();
+      }
       if(untouched.some(([el,v])=>!el.isConnected || el.value!==v))return fail("OBJECTIVE_NEIGHBOR");
       if(box.value.trim()==='' || Number(box.value)!==Number(selection.value) || !box.readOnly || !box.isConnected)return fail("OBJECTIVE_VALUE");
       return true;
@@ -6618,6 +6824,8 @@ async function setFields(page, plan,trace={changed:0}) {
       const expected=plan.expected.find(t=>t.control_id===change.control_id);
       const field=/^f0:o[1-9]\d{0,2}$/.test(change.control_id);
       if(!field || !plan.native_scope || plan.kind!=='grade' || !expected)throw new Error('Bound native grade required');
+      if(binding.blank_positions && (plan.native_scope.correction || plan.native_scope.selection?.view!=='review_native_grade' ||
+         plan.native_scope.selection.roster_filter || plan.native_scope.selection.correction_of))throw Error('Pending native answer required');
       // A score correction may only change the current page locally.
       // If the widget attempts a network write or a navigation, stop before
       // allowing the existing, separately authorized grading action.
@@ -6630,6 +6838,8 @@ async function setFields(page, plan,trace={changed:0}) {
         if(status!==true){trace.stage=status?.stage||'OBJECTIVE_REFUSED';throw Error('Native objective mode refused');}
         trace.stage='OBJECTIVE_NETWORK';
         await page.waitForTimeout(180);
+        if(binding.blank_positions && !blankReceiptMatches({objective_menus:(await page.mainFrame().evaluate(objectiveMenu,{index:0})).diagnosis},binding))
+          throw Error('Native blank state changed after scoring');
         if(blocked)throw Error('Native objective change attempted a network request');
       }finally{await page.unroute('**/*',freeze);}
 
@@ -6681,6 +6891,12 @@ async function setFields(page, plan,trace={changed:0}) {
 // Receipts belong to physical provider fields. A hidden readonly input
 // is not a visible browser control. Missing, ambiguous and nonnumeric slots
 // are explicit failed checks, never TypeErrors or empty successful reads.
+function blankReceiptMatches(frame,binding){
+  if(!binding?.blank_positions)return true;
+  const receipt=frame?.objective_menus?.find(d=>d.question===binding.question)?.checks?.blank_receipt;
+  return receipt?.all_right===true && receipt.count===binding.blank_count &&
+    receipt.ceiling===binding.ceiling && receipt.id===binding.id && receipt.name===binding.name;
+}
 function reviewReceiptFields(current,plan){
   const byKey=new Map(current.frames.flatMap(f=>f.controls).map(c=>[c.key,c]));
   const same=(a,b)=>a && b && Object.keys(a).length===Object.keys(b).length && Object.keys(a).every(k=>a[k]===b[k]);
@@ -6700,7 +6916,7 @@ function reviewReceiptFields(current,plan){
     const field=controls.length===1?controls[0]:null;
     const compare=(expected)=>!!field && (change.purpose==='score' && (menu || field.purpose==='score') ?
       numeric(field.value,expected) : field.value===expected);
-    return {control_id:change.control_id,matched:compare(change.after),...(plan.native_scope ?
+    return {control_id:change.control_id,matched:compare(change.after) && blankReceiptMatches(owner,binding),...(plan.native_scope ?
       {initial:compare(change.before),slots:Math.min(2,controls.length),from:menu?'TOTAL_TERM':'CONTROL',
        ...(change.purpose==='score'?{before_type:scoreType(change.before),observed_type:scoreType(field?.value),
           exact_initial:!!field && (menu||field.purpose==='score') && typeof change.before==='string' && field.value===change.before}:{})}:{})};
@@ -6937,7 +7153,8 @@ async function runBoundAction(page, context, role, plan,trace) {
       trace.stage="OBJECTIVE_SUMMARY";
       for(const change of plan.expected.filter(e=>e.binding?.objective_menu)){
         const matched=limits.total_terms.filter(el=>el.id===change.binding.id && el.name===change.binding.name);
-        if(matched.length!==1 || !String(matched[0].value).trim() || Number(matched[0].value)!==Number(change.after))
+        if(!blankReceiptMatches(ready.frames.find(f=>f.index===Number(m[1])),change.binding) ||
+           matched.length!==1 || !String(matched[0].value).trim() || Number(matched[0].value)!==Number(change.after))
           throw Error('Native objective readback changed before grading confirmation');
       }
     }
@@ -7228,5 +7445,5 @@ function failure(error) {
   if (transientFrame(error)) return {ok:false,code:'PAGE_NOT_READY',error:'A frame navigated while being read; no automatic write retry'};
   return {ok:false,code:'UNSUPPORTED_PAGE',error:'The browser operation failed on the current page; inspect the template and role browser'};
 }
-module.exports = {correctionRoute,correctionDocument,reviewReceiptFields,providerReceipt,assertNativeReview,rosterRequests,reviewAssetResponse,reviewReplay,allowed,readURL,inspect,browse,setFields,verify,execute,failure,readViewReady,selectPage,navigationPage,accountDetails,inactivePage};
+module.exports = {reviewTraffic,correctionRoute,correctionDocument,reviewReceiptFields,providerReceipt,assertNativeReview,rosterRequests,reviewAssetResponse,reviewReplay,allowed,readURL,inspect,browse,setFields,verify,execute,failure,readViewReady,selectPage,navigationPage,accountDetails,inactivePage};
 if (require.main === module) main().catch(error => { process.stdout.write(JSON.stringify(failure(error)));process.exit(1); });

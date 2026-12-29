@@ -573,3 +573,8 @@ chaoxing-teacher 与 chaoxing-student 均为本项目新增工作流，agents/op
 - 0.4.123：只读核验更正前评语，不调用未初始化富文本编辑器；复核根规则及分发模板，无规则或人工确认断点变化。
 
 - 0.4.124：仅允许已核验单题更正，经唯一请求和独立逐题回读确认；复核根规则及分发模板，无规则或人工确认断点变化。
+
+- 0.4.125: Preserve bounded evidence of deferred student submission carriers before sanitization; keep ambiguous empty answers unconfirmed. Synthetic isolated navigation tests cover student, teacher, reference, and whole-document attachment scopes.
+- 0.4.125: When all incorrectly judged blanks of a pending question are explicitly assessed correct, bind their positions and execute verified provider-native marks sequentially; preserve original no-replay safeguards and require final per-blank readback. Synthetic grading fixtures cover multi-step drift and refusal.
+- 0.4.125: Resolve independent browser/CDP event ordering for declared static resources using a bounded held-route wait and the same origin, frame, parser and no-redirect gates. Synthetic tests cover delayed parser evidence and fail-closed negative paths; actual original incident cause remains unproven.
+- Repository AGENTS.md and docs/templates/AGENTS.md reviewed: no rule change needed; the existing teacher grading authorization and native readback constraints remain unchanged, while parser timing and per-blank binding are internal implementation details.

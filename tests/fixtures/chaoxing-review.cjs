@@ -174,6 +174,49 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
     await assert.rejects(bridge.setFields(extraPage,scoreOnly(fillChoice)));
     assert.equal(await extraPage.evaluate(()=>window.touched),0);
   }
+  // Two equivalent components require independent official clicks, never a
+  // synthetic total or editing the readonly receipt. Only the provider mock
+  // computes scores. A changed set of positions invalidates the entire plan.
+  const twoWrong=fillBody.replace('value="right"','value="wrong"').replace('readonly value="5.4"','readonly value="4.0"')
+    .replace('document.getElementById("score9941").value="6.7";',
+      'document.getElementById("score9941").value=window.touched===1?"5.4":"6.7";');
+  await extraPage.setContent(twoWrong);
+  const multiple=(await bridge.inspect(extraPage,context,'teacher')).frames[0].controls.find(c=>c.binding?.objective_menu);
+  assert.equal(multiple.binding.blank_positions,'1,5');
+  assert.equal(multiple.binding.blank_count,5);
+  assert.deepEqual(multiple.platform_choices,['6.7']);
+  const pending={...scoreOnly(multiple),native_scope:{selection:{view:'review_native_grade'}}};
+  const after={...pending.expected[0],after:'6.7',purpose:'score'};
+  for(const invalid of [scoreOnly(multiple),{...pending,native_scope:{...pending.native_scope,correction:{}}},
+    {...pending,changes:[{control_id:multiple.key,value:'5.4'}]},
+    {...pending,expected:[{...pending.expected[0],binding:{...multiple.binding,blank_positions:'2,5'}}]}]){
+    await assert.rejects(bridge.setFields(extraPage,invalid));
+    assert.equal(await extraPage.evaluate(()=>window.touched),0);
+  }
+  await bridge.setFields(extraPage,pending);
+  assert.equal(await extraPage.evaluate(()=>window.touched),2);
+  assert.equal(await extraPage.locator('#score9941').inputValue(),'6.7');
+  const confirmed=(await bridge.inspect(extraPage,context,'teacher')).frames[0];
+  assert.equal(evidenceFor(confirmed,after).matched,true);
+  await extraPage.locator('dd input[name=blankState]').last().evaluate(e=>e.value='wrong');
+  assert.equal(evidenceFor((await bridge.inspect(extraPage,context,'teacher')).frames[0],after).matched,false);
+  await assert.rejects(bridge.setFields(extraPage,pending));
+  assert.equal(await extraPage.evaluate(()=>window.touched),2);
+  for(const [bad,clicks] of [
+    [twoWrong.replace('value="wrong"','value="right"'),0],
+    [twoWrong.replace('modifyBlank(this)','modifyBlank(this);markAction(1)'),0],
+    [twoWrong.replace('data="right"','data="wrong"'),0],
+    [twoWrong.replace('value="right"','value="unresolved"'),0],
+    [twoWrong.replace('window.touched===1?"5.4":"6.7"','"6.7"'),1],
+    [twoWrong.replace('window.touched===1?"5.4":"6.7"','"5.4"'),2],
+    [twoWrong.replace('window.touched++;','window.touched++;document.querySelectorAll("dd input")[2].value="wrong";'),1],
+    [twoWrong.replace('window.touched++;','window.touched++;document.querySelectorAll("dd li.dui")[4].remove();'),1],
+    [twoWrong.replace('window.touched++;','window.touched++;document.querySelectorAll("dd input")[1].value="changed";'),1],
+    [twoWrong.replace('window.touched++;','window.touched++;setTimeout(()=>document.querySelectorAll("dd input")[2].value="wrong",30);'),2]]){
+    await extraPage.setContent(bad);
+    await assert.rejects(bridge.setFields(extraPage,pending));
+    assert.equal(await extraPage.evaluate(()=>window.touched),clicks);
+  }
   await extraPage.close();
   const scorePlan={native_scope:{},kind:'grade',expected:[{control_id:menu.key,binding:menu.binding,before:'0'}],
     changes:[{control_id:menu.key,value:'6.7'}]};
