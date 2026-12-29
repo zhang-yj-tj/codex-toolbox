@@ -2674,12 +2674,12 @@ function frozenReviewNavigation(source) {
 // against the same teacher account, source row, assignment and native link.
 // Observe native roster bootstrap without replaying transport or copying a
 // session. Keep no free-form path, body, query name, script or identifier.
-function rosterRequests(href,traffic,mainFrameId) {
+function rosterRequests(href,traffic,mainFrameId,initial=null) {
   const doc=new URL(href),scope=doc.searchParams,groups=[];
   const result={groups,omitted:0,gate:'UNOBSERVED',attempts:0,read_get:0,closed:0};
   const scripts=new Map();
   let budget=4000000,approved=null,intercepted=null,consumed=false;
-  let approvedId=null,unsafe=false;
+  let approvedId=null,unsafe=false,issuer=null;
   result.wire_block='NONE';
   result.route_seen=0;
   result.route_first=0;
@@ -2727,7 +2727,7 @@ function rosterRequests(href,traffic,mainFrameId) {
     // In particular the unrelated four-key bootstrap call has no read grant.
     if (event.type!=='XHR' || req.method!=='GET' || event.redirectResponse || req.hasPostData || req.postData ||
         url.origin!==doc.origin || url.protocol!=='https:' || url.username || url.password || url.hash ||
-        !url.pathname.startsWith('/mooc2-ans/work/') || !p.has('pages') || !p.has('size')) return;
+        (initial?url.pathname!==initial.route:!url.pathname.startsWith('/mooc2-ans/work/') || !p.has('pages') || !p.has('size'))) return;
     result.attempts=Math.min(9,result.attempts+1);
     approved=null;
     if (result.attempts!==1) {result.gate='AMBIGUOUS';return;}
@@ -2747,6 +2747,54 @@ function rosterRequests(href,traffic,mainFrameId) {
     result.on_stack=Number(!!local.length);
     result.filter_use=Number(source.some(js=>/\bsubmit\b/.test(js) && /\bstatus\b/.test(js) &&
       /\bpages\b/.test(js) && /\bsize\b/.test(js) && /\b(?:workId|workid)\b/.test(js)));
+    if (initial){
+      const original=new URL(initial.raw),entries=[...original.searchParams],now=[...p.keys()];
+      const raw=original.search.slice(1).split('&'),next=url.search.slice(1).split('&');
+      const changed=[],missing=[],duplicates=[],different=[],present=[],unchanged=[];
+      const sourceAsset=framesWithSource.filter(f=>initial.issuer.has(f.url)).map(f=>scripts.get(f.url)).filter(x=>source.includes(x));
+      const evidence=result.filter_shape={changed,missing,duplicates,different,present,unchanged,
+        issuer:Number(!!sourceAsset.length),literal:result.literal,stack:result.on_stack,
+        binding:Number(leafMatch && original.pathname===url.pathname),first:Number(p.get('pages')==='1'),
+        unique:Number(now.length===new Set(now.map(k=>k.toLowerCase())).size),
+        extra:Number(now.some(k=>!original.searchParams.has(k))),ordered:0,declares:[],
+        extension:'UNCLASSIFIED'};
+      const fieldRole=k=>/^(?:sorttype|sortby|order|sort|orderby|orderbytype|sortfield|ordertype|sortname)$/i.test(k)?'SORT':
+        /^(?:filter|type|status|isSubmit|commitStatus|markStatus|workStatus|submitStatus|reviewStatus|onlyMine|showAll|selectType|isShow|showType|isNew)$/i.test(k)?'DISPLAY':'OTHER';
+      const positional=[...entries].map(([k])=>k);
+      evidence.extension=fieldRole(positional[10]);
+      for(let i=0;i<entries.length;i++){
+        const [k,v]=entries[i],all=p.getAll(k);
+        if(sourceAsset.some(js=>js.includes(k)))evidence.declares.push(i+1);
+        if(!all.length)missing.push(i+1);
+        else if(all.length!==1)duplicates.push(i+1);
+        else {
+          present.push(i+1);
+          if(all[0]!==v)different.push(i+1);else unchanged.push(i+1);
+        }
+        if(!all.length || all.length>1 || all[0]!==v)changed.push(i+1);
+      }
+      evidence.ordered=Number(now.length===present.length && now.every((k,i)=>k===entries[present[i]-1][0]));
+      // Keep just one renderer-issued candidate. Duplication, transport,
+      // redirects, undeclared scripts and changed identity remain fatal.
+      if(!leafMatch || !sourceAsset.length || !result.filter_use || !evidence.unique || evidence.extra ||
+          !evidence.ordered || !/^[A-Za-z_][A-Za-z0-9_]*=[^&]*(&[A-Za-z_][A-Za-z0-9_]*=[^&]*){9,15}$/.test(url.search.slice(1))){
+        result.gate='FILTER_BINDING';return;
+      }
+      const slot=present.indexOf(5);
+      if(slot<0 || !/^status=-?\d{1,4}$/.test(next[slot]) || !different.includes(5) ||
+         ![1,2,3,4,6,7,8,13,14].every(i=>unchanged.includes(i)) ||
+         !present.every((i,n)=>i===5 || raw[i-1]===next[n])){
+        result.gate='FILTER_SCOPE';return;
+      }
+      const compact=missing.join(',')==='9,10,11,12,15,16';
+      if(missing.length && (!compact || !missing.every(i=>evidence.declares.includes(i)))){
+        result.gate='FILTER_UNPROVEN_DEFAULTS';return;
+      }
+      result.gate='CAPTURED';
+      approved=req.url;
+      approvedId=event.requestId;
+      return;
+    }
     if (!result.declared || !result.literal || !result.filter_use || !result.on_stack) {result.gate='DECLARATION';return;}
     if (url.pathname!=='/mooc2-ans/work/'+tail || !/^[a-zA-Z]+(?:[-_][a-zA-Z]+){0,3}$/.test(tail) ||
         tokens.some(t=>!dictionary.includes(t)) || !tokens.some(t=>['list','roster','table','students'].includes(t))) {
@@ -2782,6 +2830,7 @@ function rosterRequests(href,traffic,mainFrameId) {
     result.page_limit=Number(p.get('size'));
     result.gate='CAPTURED';
     approved=req.url;
+    issuer=new Set(framesWithSource.filter(f=>source.includes(scripts.get(f.url))).map(f=>f.url));
     approvedId=event.requestId;
   }
   function observe(event) {
@@ -2822,7 +2871,7 @@ function rosterRequests(href,traffic,mainFrameId) {
         r.resourceType()!=='xhr' || r.redirectedFrom() || !URL.canParse(r.url())) return;
     const raw=r.url(),url=new URL(raw);
     if (url.origin!==doc.origin || url.protocol!=='https:' || url.username || url.password || url.hash ||
-        !url.pathname.startsWith('/mooc2-ans/work/') || !url.searchParams.has('pages') || !url.searchParams.has('size')) return;
+        (initial?url.pathname!==initial.route:!url.pathname.startsWith('/mooc2-ans/work/') || !url.searchParams.has('pages') || !url.searchParams.has('size'))) return;
     result.route_seen=Math.min(9,result.route_seen+1);
     if (result.route_seen!==1) {intercepted=null;return;}
     result.route_first=Number(!result.attempts);
@@ -2865,7 +2914,8 @@ function rosterRequests(href,traffic,mainFrameId) {
   }
   function forFilter(){
     if(consumed)return null;
-    const gate=rosterRequests(href,traffic,mainFrameId);
+    if(!approved || !issuer)return null;
+    const gate=rosterRequests(href,traffic,mainFrameId,{route:new URL(approved).pathname,raw:approved,issuer});
     for(const [asset,body] of scripts)gate.declare(asset,{body});
     return gate;
   }
@@ -3064,6 +3114,11 @@ async function inspectRosterFilter(cdp,world,source,doc,activate){
         group.dispatchEvent(new Event('change',{bubbles:true}));
       }else trigger.click();
       proof.selection_after=ui();
+      const selected=tracked.filter((el,i)=>el.value!==before[i] && el.value===wire);
+      const valid=selected.filter(el=>/^(?:status|markstatus|workstatus|reviewstatus|markstate)$/i.test(el.name||el.id));
+      proof.control_bound=Number(valid.length===1 && selected.length===1 && tracked.filter(el=>
+        /^(?:status|markstatus|workstatus|reviewstatus|markstate)$/i.test(el.name||el.id)).length===1);
+
       return {proof:{...proof,activated:1,gate:'OBSERVING'},wire};
     })
   });
@@ -5335,6 +5390,7 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
               proof.attempts=second.result.attempts;
               proof.network_denied=second.result.wire_block;
               proof.capture=second.result.gate;
+              if(second.result.filter_shape)proof.request_shape=second.result.filter_shape;
               if(filtered){
                 const before=new URL(observed),after=new URL(filtered);
                 const initial=before.search.slice(1).split('&'),next=after.search.slice(1).split('&');
@@ -5342,7 +5398,16 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
                   selected:Number(after.searchParams.get('status')===wire),
                   changed:initial.flatMap((k,i)=>k!==next[i]?[i+1]:[]).slice(0,16)};
               }
-              proof.exact_get=Number(sameRosterFilter(observed,filtered,wire));
+              const compact=second.result.filter_shape?.missing?.join(',')==='9,10,11,12,15,16';
+              // No recomposition: the second guard already compared every
+              // retained field verbatim and required the original loaded script.
+              // A compact GET also needs an actual hidden status transition.
+              const authored=proof.control_bound===1 && proof.selection_after.connected===1 &&
+                proof.control_event.seen===1 && proof.selection_after.modified===1;
+              proof.compact=Number(compact);
+              proof.exact_get=Number(!!filtered && signals.route===1 && signals.xhr===1 && signals.get===1 &&
+                !signals.post && !signals.body && signals.first_bound===1 && (compact?
+                authored && proof.delta?.selected===1 && rosterPage===1 : sameRosterFilter(observed,filtered,wire)));
               if(!proof.exact_get)return await refuseGraded(proof);
               observed=filtered;
             }
@@ -5379,6 +5444,14 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
               if (overlap || !returned.length || returned.length>declared.size) throw missingPage();
               proof.verified=1;
               receipt=selected;
+            }
+            if(args.roster_filter && !receipt.failure){
+              const filter=bootstrap.result.marking_filter;
+              const paging=receipt.roster.pagination?.declared;
+              filter.list_shape={seen:receipt.roster.native_rows.length,pending:receipt.roster.visible_pending.length,
+                graded:receipt.roster.visible_graded.length,other:receipt.roster.native_rows.filter(x=>
+                  !/^(?:待批|待批阅|待批改|未批阅|未批改|待评阅|已批阅|已批改|已评阅)$/.test(x.status||'')).length,
+                controls:receipt.roster.binding.native_rows?.rows||0,declared:paging||null};
             }
             if(args.roster_filter && (receipt.failure || !receipt.roster.native_rows.length ||
               receipt.roster.native_rows.some(r=>!/^(?:已批阅|已批改|已评阅)$/.test(r.status)))){
@@ -5442,7 +5515,7 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
         source_pending:nativeSource.pending,complete:false,answer_probe:answerEvidence,
         roster_controls:receipt.roster.binding.native_rows?.rows||0,
         status_confirmed:receipt.roster.binding.native_rows?.status||0,
-        page_estimate:Number.isSafeInteger(nativeSource.pending) && bootstrap.result.page_limit ?
+        page_estimate:args.roster_filter?receipt.roster.pagination.declared?.pages??null:Number.isSafeInteger(nativeSource.pending) && bootstrap.result.page_limit ?
           Math.ceil(nativeSource.pending/bootstrap.result.page_limit):null,
         load_state:receipt.roster.visible_pending.length?'BOUND_ROWS':
           receipt.roster.native_rows.length?'NATIVE_ROWS':receipt.roster.binding.native_rows?.rows?'UNBOUND_CONTROLS':

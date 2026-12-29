@@ -1824,6 +1824,35 @@ async function checkResponseReplay(context) {
       e=>bridge.failure(e).selection_stage==='GRADED_FILTER');
     repeatRequest=false;
     assert.deepEqual(requestsOut.slice(beforeFilter),['GET','GET','GET']);
+    // The official filter may issue its own smaller XHR. Missing fields
+    // must stay missing; the list reader must not copy first-load defaults.
+    const slimFilter=providerFilter.replace('&sort=&order=&flag=1&search=','').replace('&pages=1&size=20','');
+    const setNative=(dest,update=true)=>'function pickGrade(el){'+
+      (update?'document.getElementById("status").value=el.getAttribute("data");':'')+
+      'var req=new XMLHttpRequest();req.open("GET","'+dest+'");req.send()}';
+    filterJS=setNative(slimFilter);
+    filteredBody.url=slimFilter;
+    const slim=await navigate({...filteredArgs,roster_filter:'graded'});
+    const slimGate=slim.dynamic_evidence?.bootstrap?.marking_filter;
+    assert.equal(slimGate?.exact_get,1,JSON.stringify(slim.roster.marking_filter));
+    assert.deepEqual(slimGate.request_shape.missing,[9,10,11,12,15,16]);
+    assert.deepEqual(slimGate.request_shape.different,[5]);
+    assert.equal(slimGate.events.pager,0);
+    assert.equal(slimGate.control_bound,1);
+    assert.deepEqual(slim.roster.visible_graded.map(x=>x.display_name),['测试甲']);
+    assert.deepEqual(requestsOut.slice(beforeFilter),['GET','GET','GET','GET']);
+    assert.doesNotMatch(JSON.stringify(slimGate),/https?:|4111151|测试甲|76543219|onlyMine|pickGrade/);
+    for(const [dest,edit] of [[slimFilter,false],[slimFilter.replace('status=8','status=9'),true],
+      [slimFilter.replace('clazzid=76543219','clazzid=76543211'),true],[slimFilter.replace('cpi=322','cpi=323'),true],
+      [slimFilter.replace('workid=3000333','workid=3000334'),true],[slimFilter.replace('courseid=121','courseid=199'),true],
+      [slimFilter.replace('topicid=77','topicid=76'),true],[slimFilter+'&status=8',true],[slimFilter+'&action=save',true],
+      [slimFilter.replace('&filter=0',''),true],[slimFilter+'&size=50',true],[slimFilter.replace('filter=0','filter=3'),true]]){
+      filterJS=setNative(dest,edit);
+      const deniedFilter=await navigate({...filteredArgs,roster_filter:'graded'});
+      assert.equal(deniedFilter.roster.load_state,'FILTER_UNCONFIRMED');
+      assert.equal(deniedFilter.roster.marking_filter.exact_get,0);
+      assert.deepEqual(requestsOut.slice(beforeFilter),['GET','GET','GET','GET']);
+    }
     filterShell='';filterJS='';filteredBody=null;
     customRows=pairItem('测试甲',4111151,nativeDestination);
     const otherDestination=nativeDestination.replace('4111151','4111152');
