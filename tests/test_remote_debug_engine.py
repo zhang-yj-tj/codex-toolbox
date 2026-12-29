@@ -674,6 +674,14 @@ class EngineTests(unittest.TestCase):
 
 
 class LocalCheckTests(unittest.TestCase):
+    def test_activity_budget_error_reports_only_a_fixed_reason(self):
+        with patch('remotedebug.local_session.verify_host',
+                   side_effect=activity.ActivityScanTimeout('private path')):
+            result = entry.local_check()
+        self.assertEqual(result['local_session_check'], 'NO_ACTIVITY_SOURCE')
+        self.assertEqual(result['activity_check'], 'scan_budget_exceeded')
+        self.assertNotIn('private path', str(result))
+
     def test_local_check_never_opens_engine_or_claims_chat_tools(self):
         for problem, expected in [(None, 'verified'), (RuntimeError('NO_THREAD_ID'), 'NO_THREAD_ID'),
                                   (ActivityError('private path'), 'NO_ACTIVITY_SOURCE')]:

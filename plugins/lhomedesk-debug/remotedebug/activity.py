@@ -20,11 +20,16 @@ from . import VERSION
 MAX_LINE_BYTES = 16 * 1024 * 1024
 MAX_EVENTS_PER_POLL = 100_000
 SCAN_BATCH_BYTES = 4 * 1024 * 1024
+INITIAL_SCAN_SECONDS = 20
 MAX_SCAN_SECONDS = 5
 
 
 class ActivityError(RuntimeError):
     """The thread's activity source cannot be trusted at this time."""
+
+
+class ActivityScanTimeout(ActivityError):
+    """The opening snapshot could not be fully verified within its budget."""
 
 
 @dataclass(frozen=True)
@@ -264,7 +269,7 @@ class ActivityReader:
             raise ActivityError("The local activity source is unavailable.") from None
 
     def _poll(self) -> list[ActivityEvent]:
-        deadline = monotonic() + MAX_SCAN_SECONDS
+        deadline = monotonic() + (INITIAL_SCAN_SECONDS if self._path is None else MAX_SCAN_SECONDS)
         path = self._lookup_path()
         if self._path is not None and path != self._path:
             raise ActivityError("The activity rollout moved.")
@@ -332,4 +337,4 @@ class ActivityReader:
     @staticmethod
     def _check_deadline(deadline):
         if monotonic() >= deadline:
-            raise ActivityError("The activity rollout could not be verified within the scan budget.")
+            raise ActivityScanTimeout("The activity rollout could not be verified within the scan budget.")

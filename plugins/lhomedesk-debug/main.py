@@ -527,13 +527,16 @@ class Stdio:
 
 def local_check():
     """Check the signed local fallback without opening a device or inferring MCP exposure."""
-    from remotedebug.activity import ActivityError
+    from remotedebug.activity import ActivityError, ActivityScanTimeout
     from remotedebug.local_session import verify_host
     result = {'plugin': 'lhomedesk-debug', 'version': VERSION,
               'local_connect_declared': any(item['name'] == 'connect' for item in tools()),
               'chat_mcp_visibility': 'unverified'}
     try:
         verify_host()
+    except ActivityScanTimeout:
+        result['local_session_check'] = 'NO_ACTIVITY_SOURCE'
+        result['activity_check'] = 'scan_budget_exceeded'
     except ActivityError:
         result['local_session_check'] = 'NO_ACTIVITY_SOURCE'
     except Exception as error:

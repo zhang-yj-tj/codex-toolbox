@@ -302,12 +302,78 @@ class RemoteDebugApprovalTests(unittest.TestCase):
         reader = ActivityReader(self.home, "chat-a")
         self.rollout.user()
         with patch("remotedebug.activity.SCAN_BATCH_BYTES", 1), patch(
-            "remotedebug.activity.monotonic", side_effect=[0, 0, 10]
+            "remotedebug.activity.monotonic", side_effect=[0, 0, 21]
         ), self.assertRaisesRegex(ActivityError, "scan budget"):
             reader.poll()
         with self.assertRaisesRegex(ActivityError, "can no longer verify"):
             reader.poll()
         self.assertEqual(len(ActivityReader(self.home, "chat-a").poll()), 2)
+
+    def test_cold_scan_has_more_time_without_extending_the_live_poll_budget(self):
+        reader = ActivityReader(self.home, "chat-a")
+        with patch("remotedebug.activity.monotonic", side_effect=[0, 0, 8]):
+            self.assertEqual(len(reader.poll()), 1)
+        self.rollout.user()
+        with patch("remotedebug.activity.monotonic", side_effect=[0, 0, 8]):
+            with self.assertRaisesRegex(ActivityError, "scan budget"):
+                reader.poll()
+
+    def test_cold_scan_does_not_block_expiry_or_duplicate_an_approval(self):
+        active = self.ensure()
+        self.clock.advance(IDLE_SECONDS)
+        pending = Rollout(self.home, "pending", self.clock)
+        pending.user()
+        scanned, resume = threading.Event(), threading.Event()
+        original = ActivityReader.poll
+        result = {}
+
+        def poll(reader):
+            events = original(reader)
+            if reader.thread_id == "pending" and not scanned.is_set():
+                scanned.set()
+                if not resume.wait(5):
+                    raise ActivityError("Fixture timed out.")
+            return events
+
+        def attempt():
+            try:
+                result["grant"] = self.ensure(thread_id="pending")
+            except ApprovalError as error:
+                result["error"] = error.code
+
+        worker = threading.Thread(target=attempt)
+        with patch.object(ActivityReader, "poll", poll):
+            worker.start()
+            try:
+                self.assertTrue(scanned.wait(2))
+                with self.assertRaises(ApprovalError) as pending_check:
+                    self.ensure(thread_id="pending")
+                self.assertEqual(pending_check.exception.code, "APPROVAL_PENDING")
+                self.assertEqual(self.manager.sweep_reasons(), {active: "APPROVAL_ENDED"})
+                self.manager.revoke_all()
+            finally:
+                resume.set()
+                worker.join(6)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(result, {"error": "APPROVAL_STALE"})
+        self.assertEqual(len(self.prompts), 1)
+
+    def test_cold_scan_rechecks_the_rollout_before_requesting_approval(self):
+        original = ActivityReader.poll
+        scanned = False
+
+        def poll(reader):
+            nonlocal scanned
+            events = original(reader)
+            if not scanned:
+                scanned = True
+                self.rollout.append("unknown", {"content": "invalid fixture record"})
+            return events
+
+        with patch.object(ActivityReader, "poll", poll), self.assertRaises(ApprovalError) as failure:
+            self.ensure()
+        self.assertEqual(failure.exception.code, "NO_ACTIVITY_SOURCE")
+        self.assertEqual(self.prompts, [])
 
     def test_scan_excludes_concurrent_append_until_next_snapshot(self):
         reader = ActivityReader(self.home, "chat-a")

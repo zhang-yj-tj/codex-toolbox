@@ -8,7 +8,9 @@ import re
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
+from itertools import chain
 from pathlib import Path
 from typing import Callable, Iterable
 
@@ -110,6 +112,7 @@ class ApprovalManager:
         self._threads: dict[str, _ThreadActivity] = {}
         self._grants: dict[GrantKey, _Grant] = {}
         self._pending: dict[str, object] = {}
+        self._scanning: dict[str, object] = {}
         self._revoked: dict[GrantKey, str] = {}
 
     def _discard(self, key: GrantKey, reason: str = "APPROVAL_ENDED") -> None:
@@ -132,18 +135,53 @@ class ApprovalManager:
         self._threads.pop(thread_id, None)
         self._pending.pop(thread_id, None)
 
-    def _refresh(self, thread_id: str) -> _ThreadActivity:
+    def _new_activity(self, thread_id: str) -> _ThreadActivity:
+        return _ThreadActivity(self._reader_factory(self._home, thread_id), self._monotonic(), self._wall())
+
+    @contextmanager
+    def _ensure_activity(self, thread_id: str):
+        with self._lock:
+            if thread_id in self._threads:
+                self._refresh(thread_id)
+                yield
+                return
+            if thread_id in self._scanning:
+                raise ApprovalError("APPROVAL_PENDING", "The chat's activity is being verified.")
+            ticket = object()
+            self._scanning[thread_id] = ticket
+
+        try:
+            # A cold scan can take longer than a live poll. Keep other threads'
+            # expiry and revocation checks running while we verify this one.
+            try:
+                state = self._new_activity(thread_id)
+                initial_events = state.reader.poll()
+            except ActivityError as error:
+                raise ApprovalError("NO_ACTIVITY_SOURCE", str(error)) from None
+
+            with self._lock:
+                if self._scanning.get(thread_id) is not ticket:
+                    raise ApprovalError("APPROVAL_STALE", "The activity check is no longer current.")
+                self._threads[thread_id] = state
+                # Revalidate identity and scan any appends before publishing
+                # events or starting an approval on this snapshot.
+                self._refresh(thread_id, initial_events)
+                yield
+        finally:
+            with self._lock:
+                if self._scanning.get(thread_id) is ticket:
+                    self._scanning.pop(thread_id)
+
+    def _refresh(self, thread_id: str, initial_events=()) -> _ThreadActivity:
         try:
             state = self._threads.get(thread_id)
             if state is None:
-                state = _ThreadActivity(
-                    self._reader_factory(self._home, thread_id), self._monotonic(), self._wall()
-                )
+                state = self._new_activity(thread_id)
                 self._threads[thread_id] = state
             events = state.reader.poll()
             now_mono = self._monotonic()
             now_wall = self._wall()
-            for event in events:
+            for event in chain(initial_events, events):
                 stamp = event.timestamp
                 if stamp > now_wall + 60 or (state.last_stamp is not None and stamp < state.last_stamp):
                     raise ActivityError("Activity message times are inconsistent.")
@@ -201,8 +239,7 @@ class ApprovalManager:
         if not requested or not requested <= {"ssh", "watch"}:
             raise ApprovalError("INVALID_BINDING", "The requested remote capabilities are invalid.")
 
-        with self._lock:
-            self._refresh(thread_id)
+        with self._ensure_activity(thread_id):
             for key in self._thread_keys(thread_id):
                 if (
                     key.os_user == self._user
@@ -321,4 +358,5 @@ class ApprovalManager:
             for key in list(self._grants):
                 self._discard(key)
             self._pending.clear()
+            self._scanning.clear()
             self._threads.clear()

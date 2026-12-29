@@ -1,4 +1,10 @@
 {
+  "candidate_0_1_22": {
+    "version": "0.1.22",
+    "scope": "Cold activity scans have a 20-second budget outside the shared approval lock. Live polls retain the 5-second budget, and revalidation must succeed before any approval is requested. The 0.1.21 fixed close reasons remain available.",
+    "native_chat_tools_verified": false,
+    "actual_remote_device_tested": false
+  },
   "candidate_0_1_21": {
     "version": "0.1.21",
     "scope": "Sanitized first close reason on binding, activity and SSH transport failures.",
