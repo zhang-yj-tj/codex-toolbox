@@ -1,4 +1,10 @@
 {
+  "release_0_3_11": {
+    "version": "0.3.11",
+    "issues": [46, 57],
+    "scope": "Independent login after verified dead local window, retaining the original unknown outcome and controller lease; repeat Gogs login reuses the verified saved token.",
+    "live_acceptance": "Pending installed-window verification; issues remain open until all original scenarios pass."
+  },
   "release_0_3_10": {
     "version": "0.3.10",
     "gogs_password_login": "Masked local password; official token API; encrypted receipt and account storage; no browser.",

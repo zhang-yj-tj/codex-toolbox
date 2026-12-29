@@ -277,7 +277,17 @@ def saved_login_state(home):
     return 'missing', None
 
 
-def open_login(home, request_id=None, *, add_account=False, require_input=False):
+def open_login(home, request_id=None, *, add_account=False, require_input=False, recover_interaction_id=None):
+    if recover_interaction_id is not None:
+        from .login_recovery import independent_login
+        if add_account or require_input:
+            raise LoginError('INVALID_LOGIN_ARGUMENTS')
+        return independent_login(load_launcher(), home, request_id, recover_interaction_id)
+    if request_id and not require_input:
+        from .login_recovery import bound_login
+        receipt = bound_login(load_launcher(), home, request_id)
+        if receipt:
+            return receipt
     if not (add_account or require_input):
         state, code = saved_login_state(home)
         if state == 'ready':

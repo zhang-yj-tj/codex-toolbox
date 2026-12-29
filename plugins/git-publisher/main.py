@@ -14,7 +14,7 @@ def tools():
       tool('health','Check this independent MCP, local Git and credential-store availability. Never requires the OpenAI GitHub app or opens a browser.',read=True),
       tool('wait_for_availability','Wait up to 15 seconds for the shared publisher state lock. Waiting never publishes or replays an action; continue waiting if busy, then reconcile the original receipt.',{'wait_ms':{'type':'integer','minimum':1,'maximum':15000}},read=True),
       tool('accounts','List saved account identities and defaults without secrets. probe=true verifies each identity through its own provider API.',{'probe':boolean},read=True),
-      tool('login','Reuse an actually verified saved account, or open the native multi-platform login window if needed. add_account=true only for an explicitly requested new identity. Enter tokens only in that window.',{'request_id':s,'add_account':boolean}),
+      tool('login','Reuse an actually verified saved account, or open the native multi-platform login window if needed. add_account=true only for an explicitly requested new identity. For an explicitly requested independent empty window after an abandoned UI, pass recover_interaction_id and a fresh stable request_id. Never replay the original action.',{'request_id':s,'add_account':boolean,'recover_interaction_id':s}),
       tool('switch_account','On explicit account-switch request, select a saved identity. Optional project switches its credentials for this origin, preserving its exact repository owner; adding a new origin requires first-publication approval.',{'account_id':s,'project':s},['account_id']),
       tool('logout','Only on explicit logout request: remove this one saved account, retaining every other platform/account. Does not revoke the server token.',{'account_id':s},['account_id']),
       tool('publication_platforms','Read the confirmed persistent publication platform/account list and saved identities, without secrets.',read=True),
@@ -72,7 +72,8 @@ def _dispatch(home,name,args):
         return result
     if name=='login':
         from publisher.ui import open_login
-        return open_login(home,request_id=args.get('request_id'),add_account=args.get('add_account',False))
+        return open_login(home,request_id=args.get('request_id'),add_account=args.get('add_account',False),
+                          recover_interaction_id=args.get('recover_interaction_id'))
     if name=='logout':
         with lock(home):
             value=store.accounts();account=value['accounts'].pop(args['account_id'],None)

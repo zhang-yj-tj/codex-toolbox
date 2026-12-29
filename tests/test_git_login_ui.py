@@ -1,12 +1,14 @@
 """Git publisher authentication regression fixtures, no live accounts or remote writes."""
 from importlib.util import spec_from_file_location, module_from_spec
 from pathlib import Path
+from contextlib import closing
 from types import SimpleNamespace
 from unittest.mock import patch, Mock
 import hashlib
 import json
 import os
 import queue
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -130,7 +132,10 @@ class GitLoginTests(unittest.TestCase):
 
     def test_missing_login_launches_supported_adapter_and_valid_account_is_reused(self):
         launch=Mock(return_value={'state':'window_opened','window_opened':True})
-        with patch.object(ui,'load_launcher',return_value=SimpleNamespace(launch=launch)):
+        launcher=ui.load_launcher()
+        launcher._root=lambda *args:self.home/'interactions'
+        launcher.launch=launch
+        with patch.object(ui,'load_launcher',return_value=launcher):
             self.assertEqual(ui.open_login(self.home,'stable')['state'],'window_opened')
             launch.assert_called_once_with(purpose='login',home=self.home,request_id='stable')
             self.saved()
@@ -163,6 +168,176 @@ class GitLoginTests(unittest.TestCase):
         launcher.verify_controller=Mock(return_value=self.home)
         launcher._process=Mock(return_value=('gone',0))
         return launcher,root,ident
+
+
+    def orphan(self):
+        launcher, root, ident = self.abandoned()
+        value = launcher._registry(root)
+        value['records'][ident].update(created=time.time()-5000, updated=time.time()-4600)
+        launcher._save(root, value)
+        self.saved()  # Newer readable account store including GitHub.
+        broker = self.home / 'broker.sqlite3'
+        detail = json.dumps({'started': True, 'pid': 33, 'process_start': 44}).encode()
+        window = json.dumps({'pid': 33, 'process_start': 44, 'class': 'CoWorkTkHost_9'}).encode()
+        with closing(sqlite3.connect(broker)) as db, db:
+            db.executescript('''
+                CREATE TABLE sessions(id,request,state,mode,label);
+                CREATE TABLE operations(session,request,state,payload);
+                CREATE TABLE leases(session,payload,expires);
+                CREATE TABLE browser_owners(session);
+            ''')
+            db.execute("INSERT INTO sessions VALUES(1,?,'open','shared','git-publisher login')",(ident+'-session',))
+            db.execute("INSERT INTO operations VALUES(1,?,'completed',?)",(ident+'-launch',detail))
+            db.execute("INSERT INTO leases VALUES(1,?,?)",(window,time.time()-3500))
+        controller = SimpleNamespace(home=self.home, unseal=json.loads)
+        codec = patch.object(login_recovery, '_controller_state', return_value=controller)
+        codec.start()
+        self.addCleanup(codec.stop)
+        return launcher, root, ident, broker
+
+    def test_explicit_independent_login_is_atomic_and_preserves_unknown(self):
+        launcher, root, ident, broker = self.orphan()
+        old = launcher._registry(root)
+        old_ui = launcher._result_path(root,ident).read_bytes()
+        before = broker.read_bytes(), (self.home/'accounts.dpapi').read_bytes()
+        with patch.object(ui,'load_launcher',return_value=launcher), \
+                patch.object(launcher.subprocess,'Popen',side_effect=OSError('no actual UI')) as spawn, \
+                patch.object(ui,'github_browser_login') as browser, patch.object(ui,'save_login') as save, \
+                patch.object(ui,'saved_login_state') as probe:
+            def recover(key):
+                return entry.dispatch(self.home,'login',{'request_id':key,'recover_interaction_id':ident})
+            self.assertFalse(recover('old')['window_requested'])
+            self.assertEqual(launcher._registry(root),old)
+            result = recover('fresh')
+            new = result['interaction_id']
+            self.assertNotEqual(ident,new)
+            self.assertEqual(result['previous_provider_outcome'],'unknown')
+            self.assertEqual(result['error_code'],'WORKER_START_FAILED')
+            self.assertEqual(recover('fresh')['interaction_id'],new)
+            self.assertFalse(recover('different')['window_requested'])
+            self.assertEqual(launcher.status('old',home=self.home)['state'],'unknown')
+            self.assertEqual(ui.open_login(self.home,'old')['state'],'unknown')
+            self.assertEqual(ui.open_login(self.home,'fresh')['interaction_id'],new)
+            self.assertEqual(launcher.status(interaction_id=ident,home=self.home)['interaction_id'],ident)
+            self.assertEqual(spawn.call_count,1)
+            browser.assert_not_called()
+            save.assert_not_called()
+            probe.assert_not_called()
+        stored = launcher._registry(root)
+        record = stored['records'][ident]
+        audit = launcher._independent_logins(root,stored)[ident]
+        # An old worker can read, validate, and save the original schema.
+        self.assertEqual(set(record),set(old['records'][ident]))
+        self.assertEqual(set(stored),{'records','requests'})
+        launcher._save(root,stored)
+        self.assertEqual(launcher._independent_logins(root,launcher._registry(root))[ident],audit)
+        self.assertEqual(record,old['records'][ident])
+        self.assertEqual(audit['store_observation'],'mtime_since_start')
+        self.assertEqual(audit['provider_outcome'],'unknown')
+        self.assertEqual(audit['successor'],new)
+        self.assertEqual(stored['requests'][audit['request_hash']],new)
+        self.assertEqual(launcher._result_path(root,ident).read_bytes(),old_ui)
+        self.assertEqual((broker.read_bytes(),(self.home/'accounts.dpapi').read_bytes()),before)
+        self.assertNotIn(SECRET,json.dumps(stored))
+
+
+    def test_independent_reservation_crash_and_tampered_link_preserve_guard(self):
+        launcher, root, ident, broker = self.orphan()
+        original = launcher._registry(root)
+        def request(key):
+            return login_recovery.independent_login(launcher,self.home,key,ident)
+        with patch.object(launcher.subprocess,'Popen',side_effect=OSError('fixture')) as spawn:
+            with patch.object(launcher,'_save',side_effect=OSError('before registry save')):
+                self.assertFalse(request('stable')['window_requested'])
+            self.assertEqual(launcher._registry(root),original)
+            self.assertEqual(launcher._independent_logins(root,original),{})
+            self.assertFalse(request('unrelated')['window_requested'])
+            self.assertEqual(launcher.status('old',home=self.home)['state'],'unknown')
+            spawn.assert_not_called()
+            audit = root/(ident+'.independent.json')
+            reservation = launcher._read(audit)
+            result = request('stable')
+            self.assertEqual(result['interaction_id'],reservation['successor'])
+            self.assertEqual(spawn.call_count,1)
+            launcher._atomic(audit,{**reservation,'provider_outcome':'failed'})
+            self.assertEqual(request('stable')['error_code'],'INTERACTION_STATE_INVALID')
+            self.assertEqual(launcher.status('old',home=self.home)['state'],'unknown')
+            self.assertEqual(spawn.call_count,1)
+
+    def test_concurrent_independent_windows_have_one_successor(self):
+        launcher, root, ident, broker = self.orphan()
+        # Both requests see valid evidence before either can reserve.
+        barrier = threading.Barrier(2)
+        entered = threading.Event()
+        def verify(*args):
+            entered.set()
+            barrier.wait(timeout=5)
+            return self.home
+        launcher.verify_controller.side_effect=verify
+        results = {}
+        def attempt(key):
+            results[key]=login_recovery.independent_login(launcher,self.home,key,ident)
+        with patch.object(launcher.subprocess,'Popen',side_effect=OSError('synthetic')) as start:
+            threads = [threading.Thread(target=attempt,args=(key,)) for key in ('first','second')]
+            threads[0].start()
+            self.assertTrue(entered.wait(timeout=4))
+            threads[1].start()
+            for thread in threads:
+                thread.join(timeout=9)
+            self.assertEqual(len(results),2)
+            self.assertEqual(start.call_count,1)
+            self.assertEqual(sum(r['window_requested'] for r in results.values()),1)
+            self.assertEqual(len(launcher._registry(root)['records']),2)
+
+    def test_explicit_recovery_rejects_live_or_unresolved_controller_activity(self):
+        launcher, root, ident, broker = self.orphan()
+        old = launcher._registry(root)
+        changes = ["UPDATE leases SET expires=9999999999",
+                   "INSERT INTO operations VALUES(1,'other','running',NULL)",
+                   "INSERT INTO browser_owners VALUES(1)",
+                   "INSERT INTO leases SELECT * FROM leases",
+                   "UPDATE operations SET state='unknown'",
+                   "UPDATE sessions SET mode='isolated'",
+                   "UPDATE leases SET payload='{}'",
+                   "UPDATE operations SET payload='{}'",
+                   "UPDATE sessions SET request='different'"]
+        with patch.object(launcher.subprocess,'Popen') as spawn:
+            baseline = broker.read_bytes()
+            for change in changes:
+                with self.subTest(change=change):
+                    broker.write_bytes(baseline)  # Synthetic fixture only.
+                    with closing(sqlite3.connect(broker)) as db, db:
+                        db.execute(change)
+                    result = login_recovery.independent_login(launcher,self.home,'new',ident)
+                    self.assertEqual(result.get('error_code'),'LOGIN_RECOVERY_UNVERIFIED')
+                    self.assertEqual(launcher._registry(root),old)
+            spawn.assert_not_called()
+
+    def test_independent_login_rechecks_worker_ui_and_receipt_at_reservation(self):
+        launcher, root, ident, broker = self.orphan()
+        original = launcher._registry(root)
+        def check():
+            result = login_recovery.independent_login(launcher,self.home,'new',ident)
+            self.assertEqual(result['error_code'],'LOGIN_RECOVERY_UNVERIFIED')
+            self.assertEqual(launcher._registry(root),original)
+        with patch.object(launcher.subprocess,'Popen') as spawn:
+            for state in ['alive','unknown']:
+                for pid in [11,33]:
+                    launcher._process.side_effect=lambda p,started:(state if p==pid else 'gone',started)
+                    check()
+            launcher._process.side_effect=None
+            def recheck(change):
+                def verify(*args):
+                    change()
+                    return self.home
+                launcher.verify_controller.side_effect=verify
+                check()
+            recheck(self.saved)
+            def renew():
+                with closing(sqlite3.connect(broker)) as db, db:
+                    db.execute('UPDATE leases SET expires=?',(time.time()+800,))
+            recheck(renew)
+            spawn.assert_not_called()
 
     def test_dead_window_reconciles_only_explicit_fresh_add_and_never_replays_oauth(self):
         launcher,root,ident=self.abandoned()
@@ -505,6 +680,72 @@ class GitLoginTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'AUTH_EXPIRED'):
                 gogs_login.password_login(self.home,'https://gogs.example.invalid','test-user','wrong')
         self.assertEqual(save.call_count,1)
+
+    def test_gogs_repeat_password_login_reuses_verified_existing_token(self):
+        from publisher import gogs_login
+        class Response:
+            def __init__(self,value):self.value=value
+            def __enter__(self):return self
+            def __exit__(self,*unused):pass
+            def read(self,*unused):return json.dumps(self.value).encode()
+        class Opener:
+            posts=0
+            def open(self,request,timeout):
+                if request.get_method()=='GET':return Response([])
+                self.posts+=1
+                return Response({'name':json.loads(request.data)['name'],'sha1':'synthetic-token'})
+        opener=Opener()
+        with patch('publisher.gogs_login.urllib.request.build_opener',return_value=opener), \
+                patch.object(ui,'Client',return_value=SimpleNamespace(identity=lambda:'test-user')), \
+                patch.object(gogs_login,'Client',return_value=SimpleNamespace(identity=lambda:'test-user')):
+            first=gogs_login.password_login(self.home,'https://gogs.example.invalid','test-user','password')
+            second=gogs_login.password_login(self.home,'https://gogs.example.invalid','test-user','password')
+        self.assertEqual(first,second)
+        self.assertEqual(opener.posts,1)
+
+    def test_gogs_repeat_login_rejects_wrong_password_without_new_token(self):
+        from publisher import gogs_login
+        import urllib.error
+        class Response:
+            def __init__(self,value):self.value=value
+            def __enter__(self):return self
+            def __exit__(self,*unused):pass
+            def read(self,*unused):return json.dumps(self.value).encode()
+        class Opener:
+            posts=0
+            def open(self,request,timeout):
+                if request.get_method()=='GET':
+                    raise urllib.error.HTTPError(request.full_url,401,'Unauthorized',{},None)
+                self.posts+=1
+                return Response({'name':json.loads(request.data)['name'],'sha1':'synthetic-token'})
+        opener=Opener()
+        with patch('publisher.gogs_login.urllib.request.build_opener',return_value=opener), \
+                patch.object(ui,'Client',return_value=SimpleNamespace(identity=lambda:'test-user')):
+            gogs_login.password_login(self.home,'https://gogs.example.invalid','test-user','correct')
+            with self.assertRaisesRegex(ValueError,'AUTH_EXPIRED'):
+                gogs_login.password_login(self.home,'https://gogs.example.invalid','test-user','wrong')
+        self.assertEqual(opener.posts,1)
+
+    def test_gogs_repeat_login_reissues_only_after_token_expired(self):
+        from publisher import gogs_login
+        class Response:
+            def __init__(self,value):self.value=value
+            def __enter__(self):return self
+            def __exit__(self,*unused):pass
+            def read(self,*unused):return json.dumps(self.value).encode()
+        class Opener:
+            posts=0
+            def open(self,request,timeout):
+                if request.get_method()=='GET':return Response([])
+                self.posts+=1
+                return Response({'name':json.loads(request.data)['name'],'sha1':'synthetic-token-'+str(self.posts)})
+        opener=Opener()
+        with patch('publisher.gogs_login.urllib.request.build_opener',return_value=opener), \
+                patch.object(ui,'Client',return_value=SimpleNamespace(identity=lambda:'test-user')), \
+                patch.object(gogs_login,'Client',return_value=SimpleNamespace(identity=Mock(side_effect=ValueError('AUTH_EXPIRED: revoked')))):
+            gogs_login.password_login(self.home,'https://gogs.example.invalid','test-user','password')
+            gogs_login.password_login(self.home,'https://gogs.example.invalid','test-user','password')
+        self.assertEqual(opener.posts,2)
 
     def test_irreversible_login_cannot_be_cancelled_during_request(self):
         attempt=ui.LoginAttempt()

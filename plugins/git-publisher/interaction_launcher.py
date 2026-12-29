@@ -8,7 +8,7 @@ before performing work that requires valid credentials or an authenticated user.
 """
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import hashlib
 import importlib.util
 import json
@@ -319,6 +319,45 @@ def _registry(root):
     return value
 
 
+def _independent_logins(root, value):
+    # Old workers require the exact original registry schema. A side receipt
+    # has no effect until BOTH the successor and its request binding are durable.
+    if _plugin() != "git-publisher":
+        return {}
+    records, requests = value["records"], value["requests"]
+    result = {}
+    for ident, row in records.items():
+        if row["state"] != "unknown" or row["error_code"] != "WORKER_OUTCOME_UNKNOWN":
+            continue
+        path = root / (ident + ".independent.json")
+        if not path.exists():
+            continue
+        audit = _read(path)
+        if (not isinstance(audit, dict) or not isinstance(audit.get("successor"), str)
+                or not ID.fullmatch(audit["successor"]) or not isinstance(audit.get("request_hash"), str)
+                or not DIGEST.fullmatch(audit["request_hash"])):
+            raise InteractionError("INTERACTION_STATE_INVALID")
+        successor = records.get(audit["successor"])
+        if successor is None and audit["request_hash"] not in requests:
+            continue  # Crash before registry save. The old guard stays in force.
+        if (not successor or successor is row or successor["scope"] != row["scope"]
+                or successor["created"] <= row["updated"] or row["phase"] != "finished" or row["window_opened"]
+                or set(audit) != {"successor", "request_hash", "window_exited", "provider_outcome",
+                                  "store_observation", "interaction_id", "record_digest", "receipt_digest"}
+                or requests.get(audit["request_hash"]) != audit["successor"]
+                or audit["interaction_id"] != ident or audit["record_digest"] != _receipt_digest(row)
+                or audit["receipt_digest"] != _receipt_digest(_ui_result(root, ident))
+                or audit["window_exited"] is not True or audit["provider_outcome"] != "unknown"
+                or audit["store_observation"] not in {"mtime_before_start", "mtime_since_start"}):
+            raise InteractionError("INTERACTION_STATE_INVALID")
+        result[ident] = audit
+    return result
+
+
+def _receipt_digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 def _save(root, value):
     _atomic(root / "state.json", value)
 
@@ -525,11 +564,11 @@ def _required(code, target=None, device=None):
     return result
 
 
-def _lookup(registry, scope, request_hash):
+def _lookup(registry, scope, request_hash, *, exited=()):
     if request_hash in registry["requests"]:
         ident = registry["requests"][request_hash]
         return ident, registry["records"][ident]
-    candidates = [(ident, row) for ident, row in registry["records"].items() if row["scope"] == scope and _active(row)]
+    candidates = [(ident, row) for ident, row in registry["records"].items() if row["scope"] == scope and ident not in exited and _active(row)]
     return max(candidates, key=lambda item: item[1]["created"]) if candidates else (None, None)
 
 
@@ -564,7 +603,7 @@ def _worker_args(root, ident):
             "--toolbox-home", str(root.parent.parent)]
 
 
-def launch(purpose="login", *, home=None, credential_file=None, device=None, request_id=None, toolbox_home=None, wait_seconds=12):
+def launch(purpose="login", *, home=None, credential_file=None, device=None, request_id=None, toolbox_home=None, wait_seconds=12, recovery=None):
     """Request at most one login window per target; never replay unknown actions."""
     target = None
     requested_id = None
@@ -574,13 +613,33 @@ def launch(purpose="login", *, home=None, credential_file=None, device=None, req
         target, _ = _target(home, credential_file, device)
         scope = _scope(target, device)
         request_hash = _request_hash(scope, request_id)
+        if recovery is not None and (_plugin() != "git-publisher" or not request_hash):
+            raise InteractionError("INVALID_LOGIN_ARGUMENTS")
         root = _root(toolbox_home)
         verified = False
+        controller = None
         while True:
-            with _locked(root):
+            with (recovery.guard(target) if recovery is not None else nullcontext()), _locked(root):
                 value = _registry(root)
-                ident, row = _lookup(value, scope, request_hash)
-                if row:
+                exited = _independent_logins(root, value)
+                ident, row = _lookup(value, scope, request_hash, exited=exited)
+                if recovery is not None:
+                    original = value["records"].get(recovery.ident)
+                    if not original or original["scope"] != scope:
+                        raise InteractionError("LOGIN_RECOVERY_UNVERIFIED")
+                    audit = exited.get(recovery.ident)
+                    if audit:
+                        if request_hash != audit["request_hash"] or ident != audit["successor"]:
+                            raise InteractionError("LOGIN_RECOVERY_ALREADY_BOUND")
+                        return _public(ident, row, reused=True)
+                    if (request_hash in value["requests"] or ident != recovery.ident
+                            or any(k != ident and k not in exited and r["scope"] == scope and _active(r)
+                                   for k, r in value["records"].items())):
+                        raise InteractionError("LOGIN_RECOVERY_CONFLICT")
+                    # Explicit recovery is a new blank form. Only proof of a
+                    # dead local form can authorize a reservation, never age alone.
+                    observation = recovery.observe(root, target, row, controller)
+                elif row:
                     requested_id = ident
                     changed = _refresh(root, ident, row)
                     if request_hash and request_hash not in value["requests"]:
@@ -605,6 +664,23 @@ def launch(purpose="login", *, home=None, credential_file=None, device=None, req
                            "state": "starting", "phase": "pending", "window_opened": False,
                            "worker_pid": 0, "worker_start": 0, "error_code": "", "ticket_outcome": "", "check_state_access": False,
                            "device": device}
+                    if recovery is not None:
+                        # Persist audit first. The binding takes effect only at
+                        # the atomic registry save, always before spawning.
+                        path = root / (recovery.ident + ".independent.json")
+                        audit = {"interaction_id": recovery.ident, "record_digest": _receipt_digest(original),
+                                 "receipt_digest": _receipt_digest(recovery.snapshot[1]),
+                                 "successor": ident, "request_hash": request_hash, "window_exited": True,
+                                 "provider_outcome": "unknown", "store_observation": observation}
+                        if path.exists():
+                            prior = _read(path)
+                            if prior != {**audit, "successor": prior["successor"]}:
+                                raise InteractionError("LOGIN_RECOVERY_CONFLICT")
+                            ident = prior["successor"]
+                            if ident in value["records"] or _result_path(root, ident).exists() or (root / (".bytecode-" + ident)).exists():
+                                raise InteractionError("LOGIN_RECOVERY_CONFLICT")
+                        else:
+                            _atomic(path, audit, exclusive=True)
                     value["records"][ident] = row
                     if request_hash:
                         value["requests"][request_hash] = ident
@@ -627,7 +703,9 @@ def launch(purpose="login", *, home=None, credential_file=None, device=None, req
                     break
             # Controller validation hashes the entire package. Keep it outside
             # the registry lock, then recheck the request before reserving.
-            verify_controller(root.parent.parent)
+            controller = verify_controller(root.parent.parent)
+            if recovery is not None:
+                recovery.verify(root, controller)
             verified = True
         deadline = time.monotonic() + wait_seconds
         while result["state"] == "starting" and time.monotonic() < deadline:

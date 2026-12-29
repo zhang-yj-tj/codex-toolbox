@@ -5,7 +5,7 @@ import urllib.error
 import urllib.request
 import uuid
 
-from .remote import NoRedirect, origin, slug
+from .remote import Client, NoRedirect, origin, slug
 from .state import Store, digest, lock
 
 
@@ -36,6 +36,29 @@ def password_login(home, server, username, password, *, commit=None):
     with lock(home):
         store = Store(home)
         receipt = store.secure_load(operation)
+        if receipt and receipt.get('state') == 'completed':
+            account_id = digest({'origin': server, 'provider': 'gogs', 'login': username})[:24]
+            existing = store.accounts()['accounts'].get(account_id)
+            if existing and existing.get('token') and existing.get('provider') == 'gogs':
+                try:
+                    request('GET', discard=True)
+                except urllib.error.HTTPError as error:
+                    if error.code == 401:
+                        raise ValueError('AUTH_EXPIRED') from None
+                    if error.code == 403:
+                        raise ValueError('PERMISSION_DENIED') from None
+                    raise ValueError('API_UNAVAILABLE') from None
+                except (OSError, ValueError):
+                    raise ValueError('API_UNAVAILABLE') from None
+                try:
+                    identity = Client(existing).identity()
+                except ValueError as error:
+                    if not str(error).startswith('AUTH_EXPIRED:'):
+                        raise
+                else:
+                    if identity != username:
+                        raise ValueError('ACCOUNT_IDENTITY_MISMATCH')
+                    return {key: value for key, value in existing.items() if key not in ('token', 'password')}
         if receipt and receipt.get('state') in ('requesting', 'issued'):
             token = receipt.get('token')
             try:
