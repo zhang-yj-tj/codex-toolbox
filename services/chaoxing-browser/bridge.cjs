@@ -7464,6 +7464,98 @@ function shellDocument(html,expected){
   };
   const course=field(['moocid','courseid'],expected.course),cpi=field(['cpi'],expected.cpi);
   if(course==='CONFLICT' || cpi==='CONFLICT'){report.stage='IDENTITY_CONFLICT';return report;}
+  // Evidence only. Inspect the already intercepted final provider body in
+  // the detached world. No script evaluation, activation, fetch or grant.
+  if(expected.landing && report.title==='MATCH' && course==='MATCH' && cpi==='MATCH'){
+    const shape={forms:0,fields:0,anchors:0,frames:0,images:0,inline:0,external:0,
+      menu_roots:0,empty_frames:0,other_frames:0,truncated:false,
+      work:{label:0,href:0,src:0,data_url:0,data_href:0,other_attr:0,handler:0,inline_path:0,
+        bound:0,missing:0,conflict:0,foreign:0,beyond_limit:0},
+      chapters:{label:0,href:0,src:0,data_url:0,data_href:0,other_attr:0,handler:0,inline_path:0,
+        bound:0,missing:0,conflict:0,foreign:0,beyond_limit:0},
+      controls:[]};
+    report.landing_structure=shape;
+    const add=(object,key)=>{object[key]=Math.min(500,object[key]+1);};
+    const categories=new Set();
+    const routeKind=path=>path==='/mooc2-ans/work/list'?'work':
+      /^\/(?:mooc2-ans|mooc-ans)\/(?:chapter|knowledge)\/(?:list|index)$/.test(path)?'chapters':null;
+    const inspectRoute=(value,slot,index)=>{
+      const literal=String(value).trim();
+      if(!literal || literal.length>4096)return 'OTHER';
+      let dest;
+      try{dest=new URL(literal,expected.origin);}catch{return 'OTHER';}
+      const key=routeKind(dest.pathname);
+      if(!key)return 'OTHER';
+      const counts=shape[key];
+      add(counts,slot);
+      if(index>500)add(counts,'beyond_limit');
+      if(![expected.origin,expected.sibling].includes(dest.origin) || dest.username || dest.password || dest.hash){
+        add(counts,'foreign');return 'FOREIGN';
+      }
+      const q=[...dest.searchParams];
+      const id=q.filter(([k])=>/^(?:courseid|moocid)$/i.test(k));
+      const who=q.filter(([k])=>/^cpi$/i.test(k));
+      const status=(arr,value)=>!arr.length?'ABSENT':arr.length===1 && arr[0][1]===value?'MATCH':'CONFLICT';
+      const left=status(id,expected.course),right=status(who,expected.cpi);
+      if(left==='CONFLICT' || right==='CONFLICT'){add(counts,'conflict');return 'CONFLICT';}
+      if(left==='ABSENT' || right==='ABSENT'){add(counts,'missing');return 'PARTIAL';}
+      add(counts,'bound');
+      return 'BOUND';
+    };
+    const nodes=doc.querySelectorAll('*');
+    const kind=el=>el.matches('a')?'ANCHOR':el.matches('li')?'ITEM':el.matches('button')?'BUTTON':
+      el.matches('iframe')?'FRAME':el.matches('span')?'SPAN':el.matches('div')?'DIV':'OTHER';
+    const attribute=key=>key==='href'?'href':key==='src'?'src':['data-url','dataurl'].includes(key)?'data_url':
+      ['data-href','datahref'].includes(key)?'data_href':key==='onclick'?'handler':'other_attr';
+    const label=text=>/^作业(?:管理)?$/.test(text)?'work':/^章节(?:管理)?$/.test(text)?'chapters':null;
+    let total=0,scanned=0;
+    for(const el of nodes){
+      if(++scanned>16000){shape.truncated=true;break;}
+      if(el.matches('a[href],iframe[src]'))total++;
+      if(el.matches('form'))add(shape,'forms');
+      if(el.matches('input[type=hidden]'))add(shape,'fields');
+      if(el.matches('a[href]'))add(shape,'anchors');
+      if(el.matches('img'))add(shape,'images');
+      if(el.matches('nav,[role=navigation],[role=menu],[class*=menu i],[class*=nav i]'))add(shape,'menu_roots');
+      if(el.matches('iframe,frame')){
+        add(shape,'frames');
+        if(!el.getAttribute('src') || /^about:blank$/i.test(el.getAttribute('src')))add(shape,'empty_frames');
+        else if(!/\/(?:work|chapter|knowledge)\/(?:list|index)/.test(el.getAttribute('src')))add(shape,'other_frames');
+      }
+      if(el.tagName==='SCRIPT'){
+        if(el.hasAttribute('src')){add(shape,'external');continue;}
+        add(shape,'inline');
+        const script=el.textContent.slice(0,65536);
+        if(script.includes('/mooc2-ans/work/list'))add(shape.work,'inline_path');
+        if(/\/(?:mooc2-ans|mooc-ans)\/(?:chapter|knowledge)\/(?:list|index)/.test(script))add(shape.chapters,'inline_path');
+        continue;
+      }
+      if(el.matches('style,textarea,noscript,option,template,title'))continue;
+      for(const attr of [...el.attributes].slice(0,40)){
+        if(!/\/(?:mooc2-ans|mooc-ans)\/(?:work|chapter|knowledge)\//.test(attr.value))continue;
+        const slot=attribute(attr.name);
+        if(slot==='handler'){
+          if(attr.value.includes('/mooc2-ans/work/list'))add(shape.work,'handler');
+          if(/\/(?:mooc2-ans|mooc-ans)\/(?:chapter|knowledge)\/(?:list|index)/.test(attr.value))add(shape.chapters,'handler');
+        } else inspectRoute(attr.value,slot,slot==='href'||slot==='src'?total:0);
+      }
+      if(el.childElementCount>8 || !el.matches('li,span,div,a,button,b,em,i,p,label,[role=tab],[role=menuitem]'))continue;
+      const category=label(normalize(el.textContent));
+      if(!category || [...el.children].some(c=>label(normalize(c.textContent))===category))continue;
+      add(shape[category],'label');
+      const clickable=el.closest('a,li,button,[onclick],[data-url],[data-href],[dataurl],[role=tab],[role=menuitem]')||el;
+      const attr=['href','data-url','data-href','dataurl','datahref','data-src','url','data','src'].find(k=>clickable.hasAttribute(k));
+      const val=(attr?clickable.getAttribute(attr):'').trim();
+      const link=attr?(val===''?'EMPTY':val.startsWith('#')?'FRAGMENT':/^javascript:/i.test(val)?'SCRIPT':
+        /\/(?:mooc2-ans|mooc-ans)\/(?:work|chapter|knowledge)\//.test(val)?'ROUTE':'OTHER'):'ABSENT';
+      const flags=[category==='work'?'WORK':'CHAPTER',kind(el),kind(clickable),
+        attr?attribute(attr).toUpperCase():'NONE',link,
+        clickable.hasAttribute('onclick')?'HANDLER':'PLAIN',
+        clickable.closest('form,[disabled],[inert],[hidden],[aria-disabled=true]')?'RESTRICTED':'NORMAL'];
+      if(categories.size<12)categories.add(flags.join('/'));
+    }
+    shape.controls=[...categories];
+  }
   const controls=[...doc.querySelectorAll('a[href],iframe[src]')].slice(0,500);
   let matched=false;
   for(const n of controls){
@@ -7668,7 +7760,7 @@ async function readBoundShell(page,bound,entry,identity) {
     const parsed=await cdp.send('Runtime.callFunctionOn',{executionContextId,returnByValue:true,
       functionDeclaration:shellDocument.toString(),arguments:[{value:raw},{value:{
         course:entry.searchParams.get('courseId'),cpi:entry.searchParams.get('cpi'),labels:bound.labels,
-        origin:landing?new URL(landing).origin:entry.origin,sibling:'https://mooc2-ans.'+familyOf(entry.href)}}]});
+        landing:!!landing,origin:landing?new URL(landing).origin:entry.origin,sibling:'https://mooc2-ans.'+familyOf(entry.href)}}]});
     if(parsed.exceptionDetails || !parsed.result?.value || !await current())return result('PARSE_REFUSED');
     const report=parsed.result.value;
     if(landing && report.stage==='SHELL_READ' && (report.title!=='MATCH' ||

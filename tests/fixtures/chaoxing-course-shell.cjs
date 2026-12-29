@@ -23,6 +23,20 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
       if(scenario==='LANDING_TWICE'){res.writeHead(302,{location:'/blocked-next'});return res.end();}
       if(scenario==='LANDING_ACCOUNT')res.setHeader('Set-Cookie','_uid=changed-fixture; Secure; Path=/; Domain=.xuexitong.com');
       res.setHeader('Content-Type',scenario==='LANDING_MIME'?'application/json':type);
+      if(scenario.startsWith('STRUCTURE_')){
+        const layouts={
+          STRUCTURE_DATA:'<ul role=menu><li data-url="/mooc2-ans/work/list?courseid=100&cpi=345&enc=private"><span>作业</span></li></ul>',
+          STRUCTURE_JS:'<a href="javascript:void(0)" onclick="neverRun(this)"><span>作业</span></a><script>'+
+            'function neverRun(){fetch("/mooc2-ans/work/list?private=1",{method:"POST"})}</script><iframe src="about:blank"></iframe>',
+          STRUCTURE_PARTIAL:'<div><a href="/mooc2-ans/work/list?courseid=100">作业</a></div>',
+          STRUCTURE_OTHER:'<a href="https://other.invalid/mooc2-ans/work/list?courseid=100&cpi=345">作业</a>',
+          STRUCTURE_REPEATED:'<li data-href="/mooc2-ans/work/list?courseid=100&cpi=345&cpi=345">作业</li>',
+          STRUCTURE_LINE:'<a href="#">Other</a>'.repeat(500)+'<a href="/mooc2-ans/work/list?courseid=100&cpi=345">作业</a>',
+          STRUCTURE_WRONG:'<a href="/mooc2-ans/work/list?courseid=100&cpi=999">作业</a>'};
+        return res.end('<!doctype html><title>Fixture</title><input type=hidden id="courseId" value="100">'+
+          '<input type=hidden id="cpi" value="345">'+layouts[scenario]+'<img src="/blocked-image">'+
+          '<iframe src="/blocked-frame"></iframe><script src="/blocked-script"></script><form method=POST action="/blocked-submit"></form>');
+      }
       return res.end('<!doctype html><title>'+(scenario==='LANDING_TITLE'?'Other':'Fixture')+'</title>'+
         '<input type=hidden id="courseId" value="'+(scenario==='LANDING_ID'?'200':'100')+'"><input type=hidden id="cpi" value="345">'+
         '<a href="/mooc2-ans/work/list?courseid=100&cpi='+(scenario==='LANDING_WRONG_ROW'?'999':'345')+'">Private</a>'+
@@ -31,7 +45,7 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     }
     if(url!==destination){other++;res.writeHead(403);return res.end();}
     hits.push('LANDED');
-    if(scenario.startsWith('LANDING')){
+    if(scenario.startsWith('LANDING') || scenario.startsWith('STRUCTURE_')){
       if(scenario==='LANDING_REPEAT'){
         res.writeHead(302,['Location',observedLanding,'Location',observedLanding]);return res.end();
       }
@@ -308,6 +322,23 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
       assert.deepEqual(hits,['ENTRY','LANDED','TEACHER']);
       assert.equal(verified.response_probe.landing_bound,true);
       assert.doesNotMatch(JSON.stringify(verified),/https:|enc=|d{16}|private|fixture-only|345/i);
+      assert.equal(verified.landing_structure.work.bound,1);
+      for(const [mode,feature] of [['STRUCTURE_DATA','data_url'],['STRUCTURE_JS','inline_path'],
+          ['STRUCTURE_PARTIAL','missing'],['STRUCTURE_OTHER','foreign'],['STRUCTURE_REPEATED','conflict'],
+          ['STRUCTURE_LINE','beyond_limit'],['STRUCTURE_WRONG','conflict']]){
+        scenario=mode;
+        const proof=await run();
+        assert.deepEqual(hits,['ENTRY','LANDED','TEACHER']);
+        assert.equal(proof.stage,'LANDING_UNCONFIRMED');
+        assert.equal(proof.assignments,'ABSENT');
+        assert.equal(proof.identity,'BOUND_FIELDS');
+        assert.equal(proof.landing_structure.work[feature],1);
+        assert.equal(proof.landing_structure.work.label,1);
+        assert.deepEqual(proof.landing_structure.controls.length,1);
+        assert.doesNotMatch(JSON.stringify(proof),/https:|other.invalid|enc=|private|neverRun|data-url|blocked-frame|345|courseid=|作业/i);
+        assert.equal(other,0);
+      }
+      scenario='LANDING';
       for(const bad of [teacher.replace('mooc2-ans.','cross.'),teacher.replace('xuexitong.com','chaoxing.com'),
           teacher.replace('courseid=100','courseid=101'),teacher.replace('cpi=345','cpi=999'),
           teacher.replace('clazzid=123456789','clazzid=1234'),teacher.replace('enc=','enc=broken'),
