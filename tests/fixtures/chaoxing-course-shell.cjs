@@ -795,6 +795,17 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
           const item=restored.read_only_rows[0];
           const choice={view:'assignment_class_filter',page_id:report.page_id,assignment_list_id:restored.list_id,
             assignment_id:item.assignment_id,assignment_title:item.title,course_name:'Fixture',class_name:item.classes[0]};
+          if(mode==='GOOD'){
+            for(const [delta,gate] of [[{course_name:'Fixture Other'},'FILTER_COURSE'],
+               [{class_name:'Wrong'},'LABEL'],[{assignment_title:'Wrong'},'TITLE'],[{assignment_id:'e'.repeat(64)},'ROW'],
+               [{unexpected:true},'SELECTION_FIELDS']]){
+              await assert.rejects(freshBridge().browse(nativePage,'teacher',{...choice,...delta},'background'),err=>err.selection_stage===gate);
+            }
+            await assert.rejects(freshBridge().browse(nativePage,'teacher',choice,'visible'),err=>err.selection_stage==='FILTER_MODE');
+            await assert.rejects(freshBridge().browse(nativePage,'teacher',{view:'assignment_page',page_id:report.page_id,
+              assignment_list_id:restored.list_id,page_number:3},'background'),err=>err.control_stage==='PAGE_NOT_LISTED');
+            assert.equal(hits.filter(n=>n==='LIST').length,1);
+          }
           const selected=await freshBridge().browse(nativePage,'teacher',choice,'background');
           if(mode==='GOOD'){
             assert.equal(selected.class_filter.certified,true,JSON.stringify(selected.class_filter));

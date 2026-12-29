@@ -1354,6 +1354,33 @@ async function teacherListControl(page,frame,source,action={}){
   }
 }
 
+// Discrete rejection classes only. Never propagate the captured request,
+// hidden values, class identifier, search text or arbitrary query names.
+function pagerControlRefusal(observation,list,action){
+  const raw=observation.href,from=list.source;
+  let url;try{url=new URL(raw);}catch{return 'ADDRESS';}
+  if(url.origin!==from.origin || url.pathname!==from.pathname || url.username || url.password || url.hash)return 'PATH';
+  const q=url.searchParams;
+  if([...q].some(([k])=>q.getAll(k).length!==1))return 'DUPLICATE';
+  if(!['courseid','cpi'].every(k=>from.searchParams.has(k)&&from.searchParams.get(k)===q.get(k)))return 'COURSE';
+  if(q.get('pages')!==String(action.number))return 'PAGE_NUMBER';
+  if(q.get('selectClassid')!==(from.searchParams.get('selectClassid')||'0'))return 'PAGE_SCOPE';
+  if(!['0',from.searchParams.get('clazzid')].includes(q.get('clazzid')))return 'FRAME_CLASS';
+  const known=['courseid','clazzid','cpi','recycle','pid','status','pages','size','selectClassid','search','v','topicid','perspectiveType'];
+  if(known.some(k=>!q.has(k))||q.size!==known.length)return 'TEMPLATE';
+  if(q.get('search')!=='')return 'SEARCH';
+  if(!/^[1-9]\\d{0,2}$/.test(q.get('size'))||Number(q.get('size'))>100)return 'SIZE';
+  for(const k of known){
+    if(k==='pages')continue;
+    if(from.searchParams.has(k)){
+      if(from.searchParams.get(k)!==q.get(k))return 'DRIFT';
+      continue;
+    }
+    const facts=observation.facts?.filter(([n])=>n===k)||[];
+    if(facts.length!==1 || facts[0][1]!==q.get(k))return 'CONTROL_'+k.toUpperCase();
+  }
+  return 'NATIVE_FIELDS';
+}
 function authenticatedControlURL(observation,list,action){
   const {source}=list;
   if(!observation.href || !observation.report.closed || observation.report.stage!=='OBSERVED'||
@@ -1389,7 +1416,11 @@ async function replayTeacherList(page,list,args){
   const {source,identity,frame,summary}=list,filter=args.view==='assignment_class_filter';
   const shell=page.url(),outer=new URL(shell);
   const current=async()=>page.url()===shell && !page.isClosed() && await session(page.context(),page)===identity;
-  const refused=stage=>{throw new BridgeError('ASSIGNMENT_PAGE_INVALID','Native teacher control denied at '+stage);};
+  const refused=stage=>{
+    const error=new BridgeError('ASSIGNMENT_PAGE_INVALID','Bound provider control not confirmed');
+    error.control_stage=stage;
+    throw error;
+  };
   if(!await current() || !await resumedTeacherList(page,frame,source,outer,identity))return refused('SCOPE');
   const action=filter?{group:args.class_name,scope:list.candidates.find(r=>r.assignment_id===args.assignment_id)?.key[1]}:{number:args.page_number};
   if(filter && !/^(?:0|[1-9]\d{0,19})$/.test(action.scope||''))return refused('UNBOUND_CLASS');
@@ -1397,7 +1428,10 @@ async function replayTeacherList(page,list,args){
   const refusedEvent=(stage)=>filter?{page_id:list.page_id,class_filter:{status:stage,certified:false,activated:!!capture.report.events,
     list_get:0,offline:capture.report}}:refused(stage);
   if(!capture.href || !capture.report.closed)return refusedEvent(capture.report.stage);
-  if(!authenticatedControlURL(capture,list,action))return refusedEvent('NATIVE_FIELDS');
+  if(!authenticatedControlURL(capture,list,action)){
+    if(!filter)return refusedEvent(pagerControlRefusal(capture,list,action));
+    return refusedEvent('NATIVE_FIELDS');
+  }
   if(filter)action.scope=capture.menu.scope;
   const previous=await checkedList(page,args);
   if(previous.frame!==frame || previous.identity!==identity || !await current() ||
@@ -1841,17 +1875,20 @@ async function filterAssignmentClass(page,list,args,mode) {
     r.classes.length===1 && r.classes[0]===args.class_name);
   const course=()=>page.evaluate(name=>document.title.trim()===name ||
     document.body?.innerText.split(/\r?\n/).some(s=>s.trim()===name),args.course_name);
-  if(list.controlled && mode==='background' && row.length===1 && summary.current_page && await course() &&
-     (!source.searchParams.has('selectClassid') || source.searchParams.get('selectClassid')==='0')){
-    return replayTeacherList(page,list,args);
-  }
-  if (mode!=='background' || row.length!==1 || !summary.current_page || !await course() ||
-      source.searchParams.getAll('selectClassid').length!==1 || source.searchParams.get('selectClassid')!=='0' ||
-      ['courseid','cpi'].some(k=>source.searchParams.getAll(k).length!==1 ||
+  if(mode!=='background')throw reviewSelectionRefusal('FILTER_MODE');
+  const candidate=list.candidates.filter(r=>r.assignment_id===args.assignment_id);
+  if(candidate.length!==1)throw reviewSelectionRefusal('ROW');
+  if(candidate[0].title!==args.assignment_title)throw reviewSelectionRefusal('TITLE');
+  if(row.length!==1)throw reviewSelectionRefusal('LABEL');
+  if(!summary.current_page)throw reviewSelectionRefusal('PAGER');
+  if(!await course())throw reviewSelectionRefusal('FILTER_COURSE');
+  if(['courseid','cpi'].some(k=>source.searchParams.getAll(k).length!==1 ||
         new URL(page.url()).searchParams.getAll(k).length!==1 ||
-        new URL(page.url()).searchParams.get(k)!==source.searchParams.get(k))) {
-    throw new BridgeError('ASSIGNMENT_SELECTION_REQUIRED','Use the bound unfiltered native list and exact class');
-  }
+        new URL(page.url()).searchParams.get(k)!==source.searchParams.get(k)))throw reviewSelectionRefusal('FRAME_SCOPE');
+  if(list.controlled && !source.searchParams.has('selectClassid'))return replayTeacherList(page,list,args);
+  if(source.searchParams.getAll('selectClassid').length!==1 || source.searchParams.get('selectClassid')!=='0')
+    throw reviewSelectionRefusal('FILTER');
+  if(list.controlled)return replayTeacherList(page,list,args);
   const context=page.context(),shell=page.url(),cdp=await context.newCDPSession(page);
   const observe=phase=>frame.evaluate(assignmentClassMenu,{group:args.class_name,phase});
   let requestOpen=false,approved=null,requested=null,interrupted=false,selectedMenu,compactUrl;
@@ -6756,7 +6793,8 @@ async function openAssignment(page,args,mode,proofOnly=false) {
   if (args.view==='assignment_page') {
     if(list.controlled){
       if(mode!=='background'||!list.summary.available_pages.includes(args.page_number))
-        throw new BridgeError('ASSIGNMENT_PAGE_INVALID','Choose an available provider page');
+        throw Object.assign(new BridgeError('ASSIGNMENT_PAGE_INVALID','Choose an available provider page'),{
+          control_stage:mode!=='background'?'MODE':'PAGE_NOT_LISTED'});
       return replayTeacherList(page,list,args);
     }
     const id=await turnAssignmentPage(page,list,args.page_number);
@@ -9990,6 +10028,9 @@ function failure(error) {
              .includes(error.card_gate)?{card_gate:error.card_gate}:{})}:{}),
       ...(['SOURCE_DUPLICATE','RECHECK_DUPLICATE'].includes(error.course_stage) && error.anchor_counts ?
         {anchor_counts:error.anchor_counts}:{})};
+  if (error instanceof BridgeError && error.code==='ASSIGNMENT_PAGE_INVALID' && error.control_stage) {
+    return {ok:false,code:error.code,error:'Native list navigation refused',control_stage:error.control_stage};
+  }
   if (error instanceof BridgeError && error.code==='ASSIGNMENT_SELECTION_REQUIRED' && error.selection_stage) {
     return {ok:false,code:error.code,error:'Native row selection refused',selection_stage:error.selection_stage};
   }

@@ -975,6 +975,23 @@ class Browser:
                 kind, elapsed = connection.get("kind"), connection.get("elapsed")
                 if kind in ("timeout","other") and elapsed in ("under_1s","1_to_15s","15_to_60s","60s_plus"):
                     raise ValueError(f"{code}: stage=connect kind={kind} elapsed={elapsed}")
+            if request.get("role") == "teacher" and request.get("operation") == "browse":
+                view = request.get("args",{}).get("view")
+                if (view == "assignment_class_filter" and code == "ASSIGNMENT_SELECTION_REQUIRED"
+                        and result.get("selection_stage") in ("ROW","TITLE","LABEL","PAGER","FILTER_MODE","FILTER_COURSE",
+                                                             "FILTER","FRAME_SCOPE","LIST_FRAME","SELECTION_FIELDS")):
+                    raise ValueError(code + ": stage=" + result["selection_stage"])
+                controls = ("COURSEID","CLAZZID","CPI","RECYCLE","PID","STATUS","SIZE","SELECTCLASSID","SEARCH","V",
+                            "TOPICID","PERSPECTIVETYPE")
+                stages = ("MODE","PAGE_NOT_LISTED","SCOPE","UNBOUND_CLASS","TEMPLATE","HEADER","OPTION","PAGE","EVENT",
+                          "ROWS","PAGER","SOURCE_CHANGED","READBACK_SCOPE","READBACK_CLASS","FINAL","NATIVE_FIELDS",
+                          "ADDRESS","PATH","DUPLICATE","COURSE","PAGE_NUMBER","PAGE_SCOPE","FRAME_CLASS","SEARCH","SIZE","DRIFT")
+                if (view in ("assignment_class_filter","assignment_page") and code == "ASSIGNMENT_PAGE_INVALID"
+                        and result.get("control_stage") in (*stages,*("CONTROL_"+k for k in controls),
+                            *("READBACK_"+k for k in ("HTTP","REQUEST","HTML","MIME","GUARD","READBACK","SCOPE",
+                               "ROWS_UNCONFIRMED","ROW_SCOPE","BINDING","TRANSITION","TITLE","ACCOUNT","SESSION_CHANGED",
+                               "UNSAFE_BODY","CHILD_SCOPE","DESTINATION","DENIED","DOCUMENT","REDIRECT","GET")))):
+                    raise ValueError(code + ": stage=" + result["control_stage"])
             if (code == "ASSIGNMENT_SELECTION_REQUIRED" and request.get("role") == "teacher"
                     and request.get("operation") == "browse" and request.get("args",{}).get("view")=="review_roster_readonly"
                     and result.get("selection_stage") in ("ROW","TITLE","LABEL","PAGER","HEADER_MISSING","HEADER_CONFLICT",
