@@ -1,4 +1,12 @@
 {
+  "candidate_0_1_19": {
+    "version": "0.1.19",
+    "scope": "Explicit single-device antecedent for SSH and signed read-only local device listing.",
+    "original_chat_local_devices": {"exit_code": 0, "device_count": 3, "exact_target_matched": true},
+    "device_connection_tested": false,
+    "synthetic_chat_tests_passed": 24,
+    "local_cli_tests_passed": 4
+  },
   "candidate_0_1_18": {
     "version": "0.1.18",
     "scope": "Distinguish CIM permission denial from other host verification failures and retain all identity checks.",

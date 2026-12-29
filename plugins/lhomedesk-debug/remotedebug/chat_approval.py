@@ -25,6 +25,12 @@ NATURAL_ACTION = re.compile(
     r'(?:重新)?(?P<action>连接|连上|接入|登录|登陆|远程查看|只读查看|只读观看)'
 )
 NATURAL_DENY = re.compile(r'(?:不要|不许|不准|不能|不可以|不可|不需要|不必|不再|禁止|拒绝|暂不|暂时不|先不连|先不操作|先别|别(?:再)?(?:连|操作|开始)|无需|无须|不用|撤销|取消|等我|待我|稍后|以后|先问|先确认|确认后|先请示|先征求|经我同意|获得授权|尚未|没说|假如|如果|假设|例如|比如|解释|示例|演示|模拟|怎么|如何|能否|是否|[?？“”‘’"\r\n])')
+# A single named antecedent followed by an explicit SSH instruction in the same message.
+NAMED_SSH = re.compile(
+    r'就是[ \t]*「(?P<device>[^「」，,。！？?!\r\n]+)」[ \t]*[,，][ \t]*'
+    r'你[ \t]*通过[ \t]*(?i:SSH)[ \t]*连接这台(?:电脑|设备)'
+    r'(?:[,，][ \t]*(?:继续)?(?:排查|检查|诊断|核对|修复)(?P<task>[^,，。！!「」\r\n]*))?[。！!]?'
+)
 NATURAL_WATCH = re.compile(r'(?:只读|观看|远程查看)')
 DEVICE_LABEL = re.compile(r'(?:笔记本(?:电脑)?|台式(?:机|电脑)|主机|电脑|设备)[ \t]+')
 AFTER_DEVICE = re.compile(
@@ -70,6 +76,13 @@ def _instruction(text, question):
     natural = text.strip()
     if NATURAL_DENY.search(natural):
         return
+    named = NAMED_SSH.fullmatch(natural)
+    if named:
+        task = named['task'] or ''
+        if NATURAL_WATCH.search(task) or re.search(
+                r'连接|连上|接入|登录|登陆|授权|同意|要是|别|暂缓|暂停|停止|确认|引用|转述|原话|等到|等我|再连|另一台|其他设备', task):
+            return
+        return 'ssh', {named['device']}, None, (natural, '')
     mode, device_clause = None, None
     names = set()
     for form in forms:
