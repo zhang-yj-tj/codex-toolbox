@@ -160,6 +160,8 @@ class BackgroundTests(unittest.TestCase):
         def schema(role):
             return next(t["inputSchema"] for t in plugin.tools(role) if t["name"]=="browse")
         self.assertEqual(schema("teacher")["properties"]["assignment_menu_probe"]["enum"],[True])
+        self.assertEqual(schema("teacher")["properties"]["assignment_menu_replay"]["enum"],[True])
+        self.assertNotIn("assignment_menu_replay",schema("student")["properties"])
         self.assertNotIn("assignment_menu_probe",schema("student")["properties"])
         teacher=schema("teacher")
         student=schema("student")

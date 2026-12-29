@@ -617,3 +617,5 @@ chaoxing-teacher 与 chaoxing-student 均为本项目新增工作流，agents/op
 - 0.4.156: Isolate each anonymous declared-script request and return redacted rejection categories. No script execution, credentials, business GET or grading access added. Root AGENTS.md and distribution templates reviewed; no rule change required.
 
 - 0.4.157: Isolate upstream static response cookies within per-resource anonymous contexts; clear and verify storage before returning the read-only result. No credentials, business GET, script execution or grading access added. Root AGENTS.md and templates reviewed; no rule change required.
+
+- 0.4.158: Optional offline isolated replay captures only redacted native menu-navigation evidence; all business requests and grading remain blocked. Root AGENTS.md and templates reviewed; no rule change required.

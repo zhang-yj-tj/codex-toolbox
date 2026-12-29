@@ -728,13 +728,15 @@ async function courseSourceProof(pages,context,entry,target,shape,sessionId) {
 }
 
 function validateBrowse(role, args) {
+  if(Object.hasOwn(args,'assignment_menu_replay') && (args.assignment_menu_replay!==true || args.assignment_menu_probe!==true))
+    throw new BridgeError('UNSUPPORTED_URL','Replay requires an explicit bound assignment menu probe');
   if(Object.hasOwn(args,'assignment_menu_probe') && (role!=='teacher' || args.assignment_menu_probe!==true ||
      args.course_shell_only!==true || !Object.hasOwn(args,'course_link_digest')))
     throw new BridgeError('UNSUPPORTED_URL','The assignment menu probe requires a verified read-only teacher shell');
   if(Object.hasOwn(args,'course_shell_only') && (!Object.hasOwn(args,'course_link_digest') || args.course_shell_only!==true))
     throw new BridgeError('UNSUPPORTED_URL','A read-only shell requires a bound native teacher link');
   if (Object.hasOwn(args,'course_link_digest')) {
-    if (role!=='teacher' || args.new_page!==true || Object.keys(args).length!==3+Number(args.course_shell_only===true)+Number(args.assignment_menu_probe===true) ||
+    if (role!=='teacher' || args.new_page!==true || Object.keys(args).length!==3+Number(args.course_shell_only===true)+Number(args.assignment_menu_probe===true)+Number(args.assignment_menu_replay===true) ||
         typeof args.page_id!=='string' || !/^[A-Za-z0-9_-]{8,128}$/.test(args.page_id) ||
         typeof args.course_link_digest!=='string' || !/^[a-f0-9]{64}$/.test(args.course_link_digest)) {
       throw new BridgeError('UNSUPPORTED_URL','Specify a teacher portal page ID and an observed native link digest only');
@@ -7720,7 +7722,7 @@ function shellLandingLocation(raw,entry){
     url.search==='?'+url.searchParams.toString() && !raw.includes('&&') &&
     teacherLanding(url) && courseDestination(raw,entry,'teacher');
 }
-function courseMenuPlan(html) {
+function courseMenuPlan(html,scope) {
   const doc=new DOMParser().parseFromString(html,'text/html');
   const links=[...doc.querySelectorAll('a[data-url]')].filter(a=>a.getAttribute('data-url')==='/mooc2-ans/work/list');
   const anchor=links.length===1?links[0]:null;
@@ -7776,7 +7778,109 @@ function courseMenuPlan(html) {
   const handler=!href?'ABSENT':/^javascript:\s*;?$/i.test(href)?'EMPTY_SCRIPT':
     /^javascript:\s*void\s*\(\s*0\s*\)\s*;?$/i.test(href)?'VOID':'OTHER';
   const scripts=Object.values(gates).every(Boolean)?candidates.slice(0,40).map(n=>n.getAttribute('src')):[];
-  return {scripts,gates,handler,label_binding};
+  // Project a small inert DOM. Never copy account storage, hidden secrets,
+  // inline handlers, original frame documents, hrefs or external resource URLs.
+  let replica=null;
+  if(scripts.length && anchor){
+    const fresh=doc.implementation.createHTMLDocument('');
+    let count=0;
+    const clone=node=>{
+      if(++count>2500)return null;
+      const tag=node.localName;
+      if(!['nav','div','main','section','aside','header','ul','ol','li','a','em','i','b','span','sup','input','iframe'].includes(tag))return null;
+      if(tag==='input' && (node.type!=='hidden' || !/^(?:courseid|moocid|clazzid|classid|cpi)$/i.test(node.id) ||
+          !/^[0-9]{1,20}$/.test(node.value)))return null;
+      if(tag==='input'){
+        const expected=/^cpi$/i.test(node.id)?scope.cpi:/^(?:clazzid|classid)$/i.test(node.id)?scope.group:scope.course;
+        if(node.value!==expected || node.name && node.name.toLowerCase()!==node.id.toLowerCase())return null;
+      }
+      const el=fresh.createElement(tag);
+      if(/^[a-z][a-z0-9_-]{0,45}$/i.test(node.id))el.id=node.id;
+      el.className=[...node.classList].filter(t=>/^[a-z][a-z0-9_-]{0,48}$/i.test(t)).slice(0,16).join(' ');
+      if(tag==='input'){el.type='hidden';el.value=node.value;if(node.name)el.name=node.name;}
+      if(tag==='iframe')el.setAttribute('sandbox','');
+      if(node===anchor){
+        el.setAttribute('data-url',anchor.getAttribute('data-url'));
+        const caption=fresh.createElement('span');caption.textContent='作业';el.append(caption);
+      }else for(const child of node.children){const copy=clone(child);if(copy)el.append(copy);}
+      return el;
+    };
+    for(const node of doc.body.children){const copy=clone(node);if(copy)fresh.body.append(copy);}
+    if(count<=2500 && fresh.querySelectorAll('a[data-url]').length===1 && fresh.body.innerHTML.length<=160000)
+      replica=fresh.body.innerHTML;
+  }
+  return {scripts,gates,handler,label_binding,replica};
+}
+async function offlineCourseMenu(browser,plan,bodies,origin,scope,current){
+  const outcome={stage:'SETUP',clicked:0,opaque:false,offline:false,closed:false,
+    frames:0,other:0,course:0,cpi:0,group:0,conflict:0,unsupported:0,errors:0,eligible:false};
+  if(!plan.replica){outcome.stage='NO_TEMPLATE';return outcome;}
+  const isolated=await browser.newContext({serviceWorkers:'block',acceptDownloads:false,offline:true});
+  // Use a fresh opaque top-level sandbox; no srcdoc child with site privileges.
+  const nonce=crypto.randomBytes(24).toString('hex');
+  const policy="sandbox allow-scripts; default-src 'none'; script-src 'nonce-"+nonce+
+    "'; form-action 'none'; base-uri 'none'; object-src 'none'; worker-src 'none'; frame-src 'none'; connect-src 'none'";
+  const html='<!doctype html><meta charset=utf-8>'+plan.replica+
+    bodies.map(b=>'<script nonce="'+nonce+'">'+b+'</script>').join('');
+  let once=false,live=false,main=null;
+  try{
+    const tab=await isolated.newPage();
+    const client=await isolated.newCDPSession(tab);
+    await isolated.route('**/*',async route=>{
+      const r=route.request();
+      if(!once && r.method()==='GET' && r.url()===origin+'/' && r.isNavigationRequest() && r.frame()===tab.mainFrame()){
+        once=true;
+        return route.fulfill({status:200,contentType:'text/html; charset=utf-8',body:html,headers:{
+          'Content-Security-Policy':policy,'Cache-Control':'no-store','Referrer-Policy':'no-referrer',
+          'X-DNS-Prefetch-Control':'off','X-Content-Type-Options':'nosniff'}});
+      }
+      outcome.other++;await route.abort().catch(()=>{});
+    });
+    // No script receives the original URL, signatures or authenticated page.
+    tab.on('pageerror',()=>{outcome.errors=Math.min(20,outcome.errors+1);});
+    await client.send('Page.enable');
+    await client.send('Network.enable');
+    await client.send('Network.setBypassServiceWorker',{bypass:true});
+    await client.send('Network.setCacheDisabled',{cacheDisabled:true});
+    await isolated.setOffline(true);
+    client.on('Page.frameRequestedNavigation',e=>{
+      if(!live || !e.url || e.url==='about:blank')return;
+      if(e.frameId===main || e.reason!=='scriptInitiated'){outcome.other++;return;}
+      try{
+        const u=new URL(e.url);
+        if(u.origin!==origin || u.pathname!=='/mooc2-ans/work/list' || u.username || u.password || u.hash ||
+            /[%#\\\s;]/.test(e.url)){outcome.other++;return;}
+        outcome.frames++;
+        const all=[...u.searchParams];
+        const pick=re=>all.filter(([k])=>re.test(k)).map(([,v])=>v);
+        for(const [key,re] of [['course',/^(?:courseid|moocid)$/i],['cpi',/^cpi$/i],['group',/^(?:clazzid|classid)$/i]]){
+          const values=pick(re);
+          if(values.length===1 && values[0]===scope[key])outcome[key]++;
+          else if(values.length)outcome.conflict++;
+        }
+        if(all.some(([k])=>!/^(?:courseid|moocid|cpi|clazzid|classid)$/i.test(k)))outcome.unsupported++;
+      }catch{outcome.other++;}
+    });
+    await tab.goto(origin+'/',{waitUntil:'domcontentloaded',timeout:2000});
+    if(!once || !await current()){outcome.stage='RECHECK';return outcome;}
+    await client.send('Network.setBlockedURLs',{urls:['*']});
+    const {frameTree}=await client.send('Page.getFrameTree');main=frameTree.frame.id;
+    const {executionContextId}=await client.send('Page.createIsolatedWorld',{frameId:main});
+    const proof=await client.send('Runtime.evaluate',{contextId:executionContextId,returnByValue:true,
+      expression:"window.origin==='null' && navigator.onLine===false && document.querySelectorAll('a[data-url]').length===1"});
+    if(proof.result?.value!==true){outcome.stage='SANDBOX';return outcome;}
+    outcome.opaque=true;outcome.offline=true;
+    const anchor=tab.locator('a[data-url="/mooc2-ans/work/list"]');
+    if(await anchor.count()!==1 || !await current()){outcome.stage='BINDING';return outcome;}
+    live=true;
+    await anchor.click({timeout:950,noWaitAfter:true});
+    outcome.clicked=1;
+    await tab.waitForTimeout(200);
+    live=false;
+    outcome.stage=await current()?'OBSERVED':'SESSION_CHANGED';
+    return outcome;
+  }catch{outcome.stage='REFUSED';return outcome;}
+  finally{await isolated.close();outcome.closed=true;}
 }
 async function menuScriptBytes(browser,url){
   // A temporary context without inherited storage acquires one declared JS
@@ -7839,7 +7943,7 @@ async function menuScriptBytes(browser,url){
     if(!cleaned)throw new Error('STATIC_STORAGE_UNCONFIRMED');
   }
 }
-async function courseMenuEvidence(context,plan,landing,current){
+async function courseMenuEvidence(context,plan,landing,current,scope,replay){
   const result={stage:'TEMPLATE',gates:plan.gates,handler:plan.handler,label_binding:plan.label_binding,declared:0,eligible:0,received:0,read_data:0,listen:0,work_path:0,
     frame_target:0,course_join:0,cpi_join:0,write_near:0,linked:0,
     blocked:true,closed:false};
@@ -7900,13 +8004,15 @@ async function courseMenuEvidence(context,plan,landing,current){
       result.write_near+=+/(?:\.submit\s*\(|\.post\s*\(|method\s*:\s*['"]post['"])/i.test(body);
       if(read && click && (frame || path))result.linked++;
     }
+    if(replay && result.linked===1 && result.received===result.eligible && await current())
+      result.observation=await offlineCourseMenu(browser,plan,queue.map(url=>documents.get(url)),origin,scope,current);
     result.stage='STATIC_ONLY';
     return result;
   }catch{return {...result,stage:'PROBE_BLOCKED'};}
   finally{result.closed=true;}
 }
 
-async function readBoundShell(page,bound,entry,identity,menuProbe=false) {
+async function readBoundShell(page,bound,entry,identity,menuProbe=false,replay=false) {
   const context=page.context(),cdp=await context.newCDPSession(page);
   const counts={entry_get:0,shell_get:0,landing_get:0,html:0,closed:false};
   const result=stage=>({course_shell:{stage,...counts},read_only:true,write_enabled:false});
@@ -8056,9 +8162,11 @@ async function readBoundShell(page,bound,entry,identity,menuProbe=false) {
          !control.has_query && !control.fragment && !control.credentials && !control.duplicate && !control.other_key &&
          !control.action_key && !control.auth_key && !control.placeholder && !control.inline_event && !control.limited){
         const parsedMenu=await cdp.send('Runtime.callFunctionOn',{executionContextId,returnByValue:true,
-          functionDeclaration:courseMenuPlan.toString(),arguments:[{value:raw}]});
+          functionDeclaration:courseMenuPlan.toString(),arguments:[{value:raw},{value:{
+            course:entry.searchParams.get('courseId'),cpi:entry.searchParams.get('cpi'),group:new URL(landing).searchParams.get('clazzid')}}]});
         if(!parsedMenu.exceptionDetails && parsedMenu.result?.value && await current()){
-          const probe=await bounded(courseMenuEvidence(context,parsedMenu.result.value,landing,current),
+          const probe=await bounded(courseMenuEvidence(context,parsedMenu.result.value,landing,current,{
+                course:entry.searchParams.get('courseId'),cpi:entry.searchParams.get('cpi'),group:new URL(landing).searchParams.get('clazzid')},replay),
               14000,'COURSE_REQUEST_UNCONFIRMED').catch(()=>({stage:'TIME_LIMIT',blocked:true}));
           if(!await current())return result('SESSION_CHANGED');
           report.menu_probe=probe;
@@ -8092,7 +8200,7 @@ async function readNewCourse(page,role,args,mode) {
   if (!identity.session) throw new BridgeError(identity.conflict?'SESSION_UID_CONFLICT':'LOGIN_REQUIRED','The requested account could not be confirmed');
   if(args.course_shell_only){
     if(!bound || bound.identity!==identity.session)throw new BridgeError('COURSE_BINDING_CHANGED','Teacher identity changed');
-    const shell=await readBoundShell(page,bound,entry,identity.session,args.assignment_menu_probe===true);
+    const shell=await readBoundShell(page,bound,entry,identity.session,args.assignment_menu_probe===true,args.assignment_menu_replay===true);
     return {...shell,course_shell:{...shell.course_shell,closed:page.isClosed()}};
   }
   // Tab-scoped interception only. Chrome pauses every HTTP redirect hop, too.

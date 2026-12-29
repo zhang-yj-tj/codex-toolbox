@@ -38,6 +38,13 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
       assert.equal(req.method,'GET');assert.equal(req.headers.cookie,undefined);assert.equal(req.headers.authorization,undefined);
       if(scenario==='STRUCTURE_PROBE_REDIRECT'){res.writeHead(302,{location:'/blocked-redirect'});return res.end();}
       res.setHeader('Content-Type',scenario==='STRUCTURE_PROBE_BAD'?'text/html':'application/javascript');
+      if(scenario.startsWith('STRUCTURE_PROBE_REPLAY_')){
+        const site=scenario.endsWith('_SITE')?'other.invalid':new URL(shell).host;
+        const tail=scenario.endsWith('_WRONG')?'?courseid=888&cpi=345':scenario.endsWith('_DUPLICATE')?
+          '?courseid=100&courseid=100&cpi=345':scenario.endsWith('_UNKNOWN')?'?courseid=100&cpi=345&submit=1':'?courseid=100&cpi=345';
+        return res.end("document.querySelector('a').addEventListener('click',function(){const path=this.getAttribute('data-url');"+
+          "const iframe=document.createElement('iframe');document.body.append(iframe);iframe.src='https://"+site+"'+path+'"+tail+"';});");
+      }
       return res.end("document.querySelector('a').addEventListener('click',function(){const u=this.getAttribute('data-url');"+
         "const a=document.getElementById('courseId').value,b=document.getElementById('cpi').value;"+
         "const iframe=document.createElement('iframe');document.body.append(iframe);"+
@@ -55,7 +62,9 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
           '<script src="/mooc2-ans/js/menu-fixture.js?v=2"></script>'+
           '<script src="/mooc2-ans/js/post.js"></script><script src="/mooc2-ans/js/other.js?submit=1"></script>'+
           '<script src="https://bad.invalid/evil.js"></script><script>fetch("/blocked-script")</script>';
-        const layouts={STRUCTURE_PROBE:probeDoc,STRUCTURE_PROBE_REDIRECT:probeDoc,STRUCTURE_PROBE_BAD:probeDoc,
+        const cases=['WRONG','UNKNOWN','SITE','DUPLICATE'];
+        const replayCases=Object.fromEntries(cases.map(key=>['STRUCTURE_PROBE_REPLAY_'+key,probeDoc]));
+        const layouts={...replayCases,STRUCTURE_PROBE:probeDoc,STRUCTURE_PROBE_REDIRECT:probeDoc,STRUCTURE_PROBE_BAD:probeDoc,
           STRUCTURE_PROBE_DUP:probeDoc+probeDoc,STRUCTURE_PROBE_MISMATCH:probeDoc.replace('work/list','work/delete'),
           STRUCTURE_PROBE_INERT:probeDoc.replace('javascript:void(0)','javascript:;'),
           STRUCTURE_PROBE_HIDDEN:probeDoc.replace('<nav>','<nav aria-hidden=true>'),
@@ -472,6 +481,35 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
         if(kind)assert.equal(rejected.label_binding,kind);
         assert.deepEqual(hits,['ENTRY','LANDED','TEACHER']);
       }
+      assert.equal(tested.menu_probe.observation,undefined);
+      await assert.rejects(open({...pinned,assignment_menu_replay:true}));
+      await assert.rejects(open({...request,assignment_menu_replay:false}));
+      request={...request,assignment_menu_replay:true};
+      scenario='STRUCTURE_PROBE';
+      const replay=await run();
+      assert.equal(replay.write_enabled,undefined);
+      assert.equal(replay.assignments,'ABSENT');
+      assert.equal(replay.menu_probe.observation.stage,'OBSERVED',JSON.stringify(replay.menu_probe.observation));
+      assert.equal(replay.menu_probe.observation.clicked,1);
+      assert.equal(replay.menu_probe.observation.opaque,true);
+      assert.equal(replay.menu_probe.observation.frames,1,JSON.stringify(replay.menu_probe.observation));
+      assert.equal(replay.menu_probe.observation.course,1);
+      assert.equal(replay.menu_probe.observation.cpi,1);
+      assert.equal(replay.menu_probe.observation.closed,true);
+      assert.equal(other,0);
+      assert.deepEqual(hits,['ENTRY','LANDED','TEACHER','ASSET']);
+      assert.doesNotMatch(JSON.stringify(replay.menu_probe),/sensitive-marker|https?:|fixture-only|345|enc=/i);
+      for(const [mode,field] of [['WRONG','conflict'],['UNKNOWN','unsupported'],['SITE','other'],['DUPLICATE','conflict']]){
+        scenario='STRUCTURE_PROBE_REPLAY_'+mode;
+        const rejected=(await run()).menu_probe.observation;
+        assert.equal(rejected.clicked,1,mode+JSON.stringify(rejected));
+        assert.equal(rejected[field],1,mode+JSON.stringify(rejected));
+        assert.equal(rejected.eligible,false);
+        assert.equal(rejected.closed,true);
+        assert.equal(other,0);
+        assert.deepEqual(hits,['ENTRY','LANDED','TEACHER','ASSET']);
+      }
+      request={...pinned,course_shell_only:true,assignment_menu_probe:true};
       const sharedCookies=await context.cookies();
       const originalContext=browser.newContext.bind(browser);
       const contextsBefore=browser.contexts().length;
