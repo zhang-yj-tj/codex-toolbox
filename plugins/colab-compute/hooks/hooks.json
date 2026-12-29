@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -I -B -c \"import os,sys;sys.path.insert(0,os.environ['PLUGIN_ROOT']);import main;main.session_end()\"",
+            "timeout": 3
+          }
+        ]
+      }
+    ]
+  }
+}

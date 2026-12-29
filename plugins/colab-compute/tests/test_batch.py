@@ -2,6 +2,7 @@ import hashlib
 import json
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -74,6 +75,112 @@ class BatchTests(unittest.TestCase):
 
     def run_batch(self, reconcile=False):
         return batch.worker(self.root, self.ident, main.operation_lock, reconcile=reconcile)
+
+    def start_task(self):
+        self.ident = 'b' * 32
+        self.addCleanup(main.TASKS.pop, self.ident, None)
+        self.owner = {'request_id': self.ident, 'thread_id': 'synthetic-thread'}
+        ctx = patch.object(main, 'THREAD', self.owner['thread_id'])
+        ctx.start()
+        self.addCleanup(ctx.stop)
+        request = dict(self.owner, spec=SPEC, items=self.steps[:1])
+        self.assertEqual(main.dispatch('task_start', request)['state'], 'started_unverified')
+        main.TASKS[self.ident].poll.return_value = None
+        return request
+
+    def test_dynamic_items_share_one_session_and_close_after_final_download(self):
+        self.start_task()
+        args = dict(self.owner, offset=1, items=self.steps[1:], finish=True)
+        def on_idle(_):
+            self.assertTrue((self.root / 'out0').exists())
+            self.assertFalse((self.root / 'out1').exists())
+            self.assertEqual(main.job_status(self.ident)['state'], 'waiting')
+            self.assertEqual(main.dispatch('task_append', dict(args, thread_id='another'))['accepted'], False)
+            with patch.object(main, 'TASKS', {}), self.assertRaisesRegex(ValueError, 'OWNED'):
+                main.dispatch('task_finish', self.owner)
+            with self.assertRaisesRegex(ValueError, 'OFFSET'):
+                main.dispatch('task_append', dict(args, offset=2))
+            with self.assertRaisesRegex(ValueError, 'OUTPUT_EXISTS'):
+                main.dispatch('task_append', dict(args, items=self.steps[:1]))
+            self.assertTrue(main.dispatch('task_append', args)['accepted'])
+            self.assertTrue(main.dispatch('task_append', args)['accepted'])
+        disconnected = threading.Event()
+        with patch.object(disconnected, 'wait', side_effect=on_idle):
+            result = batch.worker(self.root, self.ident, main.operation_lock, disconnected=disconnected)
+        self.assertEqual((result['completed'], result['end_reason'], result['cleanup']), (3, 'explicit', 'closed'))
+        self.assertEqual(self.client.calls.count('create_runtime'), 1)
+        self.assertEqual(self.client.calls.count('delete_runtime'), 1)
+        self.assertEqual(len({row['session'] for row in self.client.cells}), 1)
+        self.assertEqual(len(self.client.cells), 3)
+        self.assertEqual(self.client.runtimes, {'runtimes/unrelated'})
+
+    def test_finish_is_idempotent(self):
+        self.start_task()
+        event = threading.Event()
+        def finish(_):
+            for _ in range(2):
+                self.assertTrue(main.dispatch('task_finish', self.owner)['closing'])
+        with patch.object(event, 'wait', side_effect=finish):
+            result = batch.worker(self.root, self.ident, main.operation_lock, disconnected=event)
+        self.assertEqual((result['end_reason'], result['cleanup']), ('explicit', 'closed'))
+
+    def test_session_end_signals_only_the_matching_chat_and_drains_work(self):
+        self.start_task()
+        other = batch.thread_folder(self.root, 'unrelated')
+        other.mkdir(parents=True)
+        foreign = other / ('d' * 32 + '.active')
+        foreign.touch()
+        lease = batch.thread_folder(self.root, self.owner['thread_id']) / (self.ident + '.active')
+        batch.end_session(self.root, {'hook_event_name': 'Stop', 'session_id': self.owner['thread_id']})
+        self.assertTrue(lease.exists())
+        batch.end_session(self.root, {'hook_event_name': 'SessionEnd', 'session_id': self.owner['thread_id']})
+        self.assertTrue(lease.with_suffix('.ended').exists())
+        result = batch.worker(self.root, self.ident, main.operation_lock, disconnected=threading.Event())
+        self.assertEqual((result['end_reason'], result['cleanup'], result['completed']), ('session_end', 'closed', 1))
+        self.assertTrue((self.root / 'out0').exists())
+        self.assertTrue(foreign.is_file())
+        self.assertEqual(self.client.runtimes, {'runtimes/unrelated'})
+
+    def test_transport_loss_drains_accepted_work(self):
+        self.start_task()
+        event = threading.Event()
+        event.set()
+        result = batch.worker(self.root, self.ident, main.operation_lock, disconnected=event)
+        self.assertEqual((result['completed'], result['end_reason'], result['cleanup']), (1, 'transport_closed', 'closed'))
+        self.assertTrue((self.root / 'out0').exists())
+        self.assertEqual(self.client.runtimes, {'runtimes/unrelated'})
+
+    def test_idle_expiry_uses_only_waiting_time(self):
+        self.start_task()
+        folder = self.root / 'batches' / self.ident
+        auth.save(folder / 'plan.dpapi', {'items': self.steps[:1], 'finish': False})
+        progress = dict(completed=1)
+        with patch.object(batch.time, 'monotonic', side_effect=[0, 901]):
+            self.assertIsNone(batch.wait_next(folder, main.operation_lock, threading.Event(), progress, lambda: None))
+        self.assertEqual(progress['end_reason'], 'idle_timeout')
+        self.assertTrue(auth.load(self.root / 'batches' / self.ident / 'plan.dpapi')['finish'])
+
+    def test_unbound_host_cannot_start_a_lease(self):
+        with patch.object(main, 'THREAD', None):
+            self.assertFalse(main.dispatch('task_start', dict(self.args, thread_id='synthetic'))['accepted'])
+        self.assertFalse(main.TASKS)
+
+    def test_crash_recovery_never_replays(self):
+        self.start_task()
+        with patch.object(batch, 'wait_next', side_effect=SystemExit), self.assertRaises(SystemExit):
+            batch.worker(self.root, self.ident, main.operation_lock, disconnected=threading.Event())
+        batch.monitor(self.root, self.ident, main.operation_lock)
+        self.assertEqual(len(self.client.cells), 1)
+        self.assertEqual(self.client.runtimes, {'runtimes/unrelated'})
+
+    def test_resource_filter_uses_eligibility_and_memory(self):
+        specs = {'runtimeSpecs': [{'eligible': name != 'H100', 'key': {
+            'variant': 'VARIANT_GPU', 'accelerator': name, 'shape': 'SHAPE_STANDARD'}}
+            for name in ('A100', 'L4', 'T4', 'H100')]}
+        self.assertEqual([row['accelerator'] for row in colab.suitable_specs(specs, 12)], ['T4', 'L4', 'A100'])
+        self.assertEqual([row['accelerator'] for row in colab.suitable_specs(specs, 20)], ['L4', 'A100'])
+        self.assertEqual(colab.suitable_specs(specs, 60), [])
+        self.assertEqual(colab.suitable_specs(specs, 10, True), [])
 
     def test_single_runtime_same_session_and_durable_each_item(self):
         self.assertIn('run_batch', [row['name'] for row in main.schemas()])

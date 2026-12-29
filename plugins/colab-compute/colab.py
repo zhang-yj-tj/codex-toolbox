@@ -405,6 +405,23 @@ def recover_disconnected(client, journal, record, nonce, outputs, result):
         time.sleep(max(0, min(5, deadline - time.monotonic())))
 
 
+def suitable_specs(available, gpu_gib=0, high_memory=False):
+    # Conservative usable-memory estimates, not a promise of a particular allocation.
+    if type(gpu_gib) not in (int, float) or not 0 <= gpu_gib < float('inf') or type(high_memory) is not bool:
+        raise ValueError('INVALID_RESOURCE_REQUIREMENTS')
+    capacity = {'T4': 14, 'L4': 21, 'G4': 22, 'A100': 38, 'H100': 75}
+    variant = 'VARIANT_GPU' if gpu_gib else 'VARIANT_CPU'
+    shape = 'SHAPE_HIGHMEM' if high_memory else 'SHAPE_STANDARD'
+    choices = []
+    for item in available.get('runtimeSpecs', []):
+        spec = item.get('key', {})
+        if item.get('eligible') is not True or spec.get('variant') != variant or spec.get('shape') != shape:
+            continue
+        if not gpu_gib or capacity.get(spec.get('accelerator'), 0) >= gpu_gib:
+            choices.append(spec)
+    return sorted(choices, key=lambda row: capacity.get(row.get('accelerator'), 0))
+
+
 def check_spec(client, spec):
     available = client.call('list_runtime_specs', {})
     valid = any(item.get('eligible') is True and item.get('key') == spec

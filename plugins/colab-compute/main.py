@@ -1,4 +1,4 @@
-"""Draft stdio entry for Colab compute. Not yet ready for installation."""
+"""Colab compute MCP server and isolated background workers."""
 import json
 import hashlib
 import errno
@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import uuid
+import threading
 import time
 from contextlib import contextmanager
 
@@ -19,6 +20,10 @@ ROOT = Path(__file__).resolve().parent
 HOME = Path(os.environ.get('COLAB_COMPUTE_HOME') or Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'CodexToolbox' / 'colab-compute')
 ID = re.compile(r'[a-f0-9]{32}\Z')
 _AUTO = object()
+# Only a worker launched by this server and bound to the host thread can be extended.
+# A public status receipt is never a lease.
+THREAD = os.environ.get('CODEX_THREAD_ID')
+TASKS = {}
 
 
 @contextmanager
@@ -52,9 +57,9 @@ def operation_lock(wait=False, *, folder=None):
                 fcntl.flock(stream, fcntl.LOCK_UN)
 
 
-def spawn(arguments):
+def spawn(arguments, *, channel=subprocess.DEVNULL):
     return subprocess.Popen([sys.executable, '-X', 'utf8', '-B', str(ROOT / 'main.py'), *arguments],
-                            cwd=str(ROOT), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            cwd=str(ROOT), stdin=channel, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
 
 
@@ -115,7 +120,13 @@ def claim_job(request_id, payload, fingerprint, worker):
         return job_status(request_id)
     try:
         auth.save(jobs / (request_id + '.payload'), payload)
-        spawn([worker, request_id])
+        if worker == 'task-worker':
+            folder = batch.thread_folder(HOME, THREAD)
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / (request_id + '.active')).touch(exist_ok=False)
+            TASKS[request_id] = spawn([worker, request_id], channel=subprocess.PIPE)
+        else:
+            spawn([worker, request_id])
     except Exception:
         return {'state': 'startup_unknown', 'request_id': request_id}
     return {'state': 'started_unverified', 'request_id': request_id}
@@ -243,12 +254,22 @@ def schemas():
     return [tool('login', '打开首次配置窗口，用户点击按钮后以默认浏览器进行 Google 官方授权。', {'request_id': string}),
             tool('account_settings', '打开本机账号窗口，由用户选择是否重新授权；不会自动切换 Google 账号。', {'request_id': string}),
             tool('status', '读取本地凭据存在状态及当前插件创建的待处理运行时。', {}),
-            tool('runtime_specs', '查询当前账号可用运行时规格。', {}),
+            tool('runtime_specs', '查询资格并按预计峰值显存、主机内存筛出够用的 CPU 或 GPU 规格。gpu_gib 含安全余量，0 表示 CPU。',
+                 {'gpu_gib': {'type': 'number', 'minimum': 0}, 'high_memory': {'type': 'boolean'}}),
             tool('run', '按稳定 request_id 启动独占运行时任务；下载结果后关闭。超时或结果未知不得换 ID 重发。', {'request_id': string, 'spec': {'type': 'object'}, 'code': string, 'inputs': {'type': 'array', 'items': file_pair}, 'outputs': {'type': 'array', 'items': file_pair}, 'recover_on_disconnect': {
                 'type': 'boolean', 'description': '有 outputs 时默认在 Python 末尾自动写校验清单。true 使用代码自写清单，false 原样执行并关闭断线回收。'}}, ['request_id', 'spec', 'code']),
             tool('run_batch', '一次申请独占实例，同一会话按序逐项上传、执行并核验本地结果，结束或异常时关闭。未知任务只查原 ID。',
                  {'request_id': string, 'spec': {'type': 'object'}, 'items': {'type': 'array', 'minItems': 1, 'maxItems': 128, 'items': step}},
                  ['request_id', 'spec', 'items']),
+            tool('task_start', '同一任务后续还需计算时启动独占会话。指定满足整项需求的规格，空闲默认 900 秒回收，thread_id 必须与宿主 CODEX_THREAD_ID 一致。每项须有文件输出。',
+                 {'request_id': string, 'thread_id': string, 'spec': {'type': 'object'}, 'idle_seconds': {'type': 'integer', 'minimum': 60, 'maximum': 1800},
+                  'items': {'type': 'array', 'minItems': 1, 'maxItems': 128, 'items': step}},
+                 ['request_id', 'thread_id', 'spec', 'items']),
+            tool('task_append', '仅本连接在 waiting 时追加，offset 为已完成项数。最后一组用 finish=true，避免继续占用。',
+                 {'request_id': string, 'thread_id': string, 'offset': {'type': 'integer', 'minimum': 1}, 'items': {'type': 'array', 'minItems': 1, 'maxItems': 128, 'items': step}, 'finish': {'type': 'boolean'}},
+                 ['request_id', 'thread_id', 'offset', 'items']),
+            tool('task_finish', '本连接停止追加，已接收的步骤核验下载后关闭。用 job_status 确认 cleanup。',
+                 {'request_id': string, 'thread_id': string}, ['request_id', 'thread_id']),
             tool('batch_reconcile', '仅核对已中断批次的文件与关闭状态；活跃批次拒绝，绝不重新运行代码。', {'request_id': string}, ['request_id']),
             tool('job_status', '查询原任务或批次的进度。diagnose_creation 可只读核对原任务的创建拒绝原因。', {'request_id': string, 'diagnose_creation': {'type': 'boolean'}}, ['request_id']),
             tool('cleanup', '仅核对和关闭本插件拥有的指定实例；未保存结果可能丢失。', {'job': string}, ['job']),
@@ -259,14 +280,42 @@ def dispatch(name, args):
     if name == 'login': return setup(**args)
     if name == 'account_settings': return setup(reconnect=True, **args)
     if name == 'status': return {'app_configured': (HOME / 'app.dpapi').exists(), 'credentials_saved': (HOME / 'account.dpapi').exists(), 'pending': colab.Journal(HOME).pending() + batch.pending(HOME)}
-    if name == 'run_batch':
+    if name in ('task_start', 'task_append', 'task_finish'):
+        if not THREAD or args.get('thread_id') != THREAD:
+            return {'state': 'thread_unavailable_or_mismatch', 'accepted': False}
+    if name in ('task_append', 'task_finish'):
+        ident = args['request_id']
+        if not ID.fullmatch(ident) or ident not in TASKS:
+            raise ValueError('TASK_NOT_OWNED')
+        process = TASKS[ident]
+        if process.poll() is not None or process.stdin.closed is True:
+            return {'accepted': False, **job_status(ident)}
+        folder = HOME / 'batches' / ident
+        if name == 'task_finish':
+            if not (folder / 'plan.dpapi').exists():
+                # No plan yet. Dropping our writer prevents an idle lease after startup.
+                process.stdin.close()
+                return {'accepted': True, 'closing': True}
+            return batch.extend(folder, operation_lock, [], 0, True)
+        if not isinstance(args['items'], list) or not args['items']:
+            raise ValueError('EMPTY_TASK_EXTENSION')
+        return batch.extend(folder, operation_lock, args['items'], args['offset'], args.get('finish', False))
+    if name in ('run_batch', 'task_start'):
         ident = args['request_id']
         if not ID.fullmatch(ident):
             raise ValueError('INVALID_REQUEST_ID')
         if not (HOME / 'account.dpapi').is_file():
             return {'state': 'login_required', 'request_id': ident}
         fingerprint = batch.fingerprint(args['spec'], args['items'])
-        return claim_job(ident, {'spec': args['spec'], 'items': args['items']}, fingerprint, 'batch-worker')
+        payload = {'spec': args['spec'], 'items': args['items']}
+        if name == 'task_start':
+            idle = args.get('idle_seconds', 900)
+            if type(idle) is not int or not 60 <= idle <= 1800:
+                raise ValueError('INVALID_TASK_IDLE_LIMIT')
+            payload['idle_seconds'] = idle
+            payload['thread_hash'] = batch.thread_folder(HOME, THREAD).name
+            return claim_job(ident, payload, batch.task_digest(fingerprint, idle, payload['thread_hash']), 'task-worker')
+        return claim_job(ident, payload, fingerprint, 'batch-worker')
     if name == 'batch_reconcile':
         if not ID.fullmatch(args['request_id']):
             raise ValueError('INVALID_REQUEST_ID')
@@ -274,7 +323,9 @@ def dispatch(name, args):
     if name == 'run': return start_job(**args)
     if name == 'job_status': return job_status(**args)
     client, journal = colab.Client(HOME / 'account.dpapi'), colab.Journal(HOME)
-    if name == 'runtime_specs': return client.call('list_runtime_specs', {})
+    if name == 'runtime_specs':
+        specs = client.call('list_runtime_specs', {})
+        return {**specs, 'suitable_specs': colab.suitable_specs(specs, **args)}
     if name in ('cleanup', 'recover_outputs'):
         try:
             with operation_lock():
@@ -287,7 +338,7 @@ def dispatch(name, args):
     raise ValueError('UNKNOWN_TOOL')
 
 
-def mcp():
+def serve():
     if (HOME / 'jobs.sqlite3').exists() and (HOME / 'account.dpapi').exists():
         try:
             spawn(['recover-worker'])
@@ -303,7 +354,7 @@ def mcp():
         try:
             value = json.loads(line.decode('utf-8')); ident = value.get('id'); method = value.get('method')
             if ident is None: continue
-            if method == 'initialize': result = {'protocolVersion': '2025-03-26', 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'colab-compute', 'version': '0.1.6'}}
+            if method == 'initialize': result = {'protocolVersion': '2025-03-26', 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'colab-compute', 'version': '0.1.7'}}
             elif method == 'ping': result = {}
             elif method == 'tools/list': result = {'tools': schemas()}
             elif method == 'tools/call':
@@ -319,9 +370,38 @@ def mcp():
         sys.stdout.buffer.write((json.dumps(response, ensure_ascii=False) + '\n').encode('utf-8')); sys.stdout.buffer.flush()
 
 
+def session_end():
+    event = json.loads(sys.stdin.buffer.read(1024 * 1024).decode('utf-8'))
+    batch.end_session(HOME, event)
+
+
+def mcp():
+    try:
+        serve()
+    finally:
+        for process in TASKS.values():
+            process.stdin.close()
+
+
+def task_worker(request_id):
+    disconnected = threading.Event()
+    def listen():
+        try:
+            os.read(0, 1)
+        finally:
+            disconnected.set()
+    threading.Thread(target=listen, daemon=True).start()
+    batch.worker(HOME, request_id, operation_lock, disconnected=disconnected,
+                 watch=lambda: spawn(['task-monitor', request_id]))
+
+
 if __name__ == '__main__':
     if len(sys.argv) == 3 and sys.argv[1] == 'job-worker' and ID.fullmatch(sys.argv[2]):
         job_worker(sys.argv[2])
+    elif len(sys.argv) == 3 and sys.argv[1] == 'task-worker' and ID.fullmatch(sys.argv[2]):
+        task_worker(sys.argv[2])
+    elif len(sys.argv) == 3 and sys.argv[1] == 'task-monitor' and ID.fullmatch(sys.argv[2]):
+        batch.monitor(HOME, sys.argv[2], operation_lock)
     elif len(sys.argv) == 3 and sys.argv[1] == 'batch-worker' and ID.fullmatch(sys.argv[2]):
         batch.worker(HOME, sys.argv[2], operation_lock)
     elif len(sys.argv) == 2 and sys.argv[1] == 'batch-recover':

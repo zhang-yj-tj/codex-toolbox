@@ -11,6 +11,16 @@ description: Run user-authorized Python tasks using a dedicated Google Colab run
 
 运行前使用 `runtime_specs` 核对当前可用规格，根据任务需求、模型大小、显存和资格按需选择 CPU 或 GPU；轻量任务优先 CPU，不擅自购买或升级。确认输入文件和需要下载的输出路径。为每个新任务生成 32 位小写 UUID 十六进制 `request_id`；`run` 是后台任务，使用相同 ID 通过 `job_status` 读取结果，不因未知回执换 ID 重发。最多 16 个输入文件、每个 32 MiB，最多 16 个输出文件、每个 256 MiB；远程路径限于 `/content/`，输出不覆盖已有文件。必要时解释资源可用性和使用配额以当前 Google 状态为准。
 
+### 同一对话任务分次计算
+
+先合并考虑整项工作。已知多步用 `run_batch`。后续代码要根据前一步结果决定时，用 `task_start(request_id, thread_id, spec, items)`，保留本任务的 request_id 和 MCP 连接。thread_id 必须取自当前宿主 CODEX_THREAD_ID，勿从其他聊天或待清理列表推断。若宿主缺少标识或不一致，动态入口会返回 thread_unavailable_or_mismatch，未启动时可把已知步骤合并成一个批次。已经启动但回执未知时只查原 ID。各任务独占实例，同一对话内需要兼容算力的后续计算尽量沿用该任务，不跨聊天借用会话。
+
+查看 `job_status`，仅在 state=waiting 时用 `task_append(request_id, thread_id, offset=completed, items, finish=true/false)` 追加。每项用下文批次格式并提供文件结果，累计不超过 128 项；同一会话可复用已载入的模型和变量。只有 accepted=true 才表示已接收，仍需核对 completed、total 和本地结果。回执未知核对原进度和原偏移，禁止变更偏移重复执行。
+
+最后一组传 finish=true。没有后续计算、取消、任务结束或准备向用户交付最终答复时，对本次尚开放的每个任务调用 `task_finish(request_id, thread_id)` 并轮询原任务，确认 cleanup=closed 或 not_created。主动结束停止接收新步骤，先完成已接收步骤的结果保存和核验。受支持的本地主线程在宿主中审阅并信任插件挂钩后，SessionEnd 命令按 session_id 通知本聊天的开放任务保存并关闭。子代理没有该事件，切换标签页不会立即触发。MCP 管道断开或空闲默认 900 秒（idle_seconds 可设 60–1800，计算和下载期间不计）也会触发收尾。工作进程异常退出后监视进程等待该任务的锁释放，只核对当前清单并回收，绝不重跑。整机断电、同时丢失监视进程或网络故障时，按原 ID 在下次启动时继续核对。不能承诺关闭聊天的瞬间已删除。
+
+用 `runtime_specs(gpu_gib, high_memory)` 传入整个任务的预计峰值显存 GiB（含安全余量）和主机高内存需求。无显卡需求填 0。结合模型精度、批量、并发和时限，在 suitable_specs 中优先选择够用的最小规格。候选使用保守估值，仅含系统识别且账号有资格的规格；无匹配时检查 runtimeSpecs 和实际需求，不自动升档、购买或重复创建。已创建实例不能就地换规格。
+
 ### 多文件任务共用一个独占运行时
 
 同一已授权任务连续处理 1–128 项时优先考虑 `run_batch(request_id, spec, items)`。每项为 `{code, inputs: [{local,remote}], outputs: [{local,remote}]}`。按原顺序增量传输，每项 0–16 个输入、1–16 个输出，每个文件沿用原大小限制。本地使用绝对路径，远端限定 /content/。本地输出及远端输出均须在批次内唯一，不能覆盖旧结果；同批次可以复用一个上传输入位置。每项 Python 代码末尾自动发出独立原子清单，各项共享 session，可在首项载入模型并在后续项复用。环境一次初始化，首项应包含自己的实际输出。

@@ -22,16 +22,21 @@ def fingerprint(spec, items):
     return hashlib.sha256(raw).hexdigest().encode('ascii')
 
 
-def validate(items):
+def task_digest(digest, idle, thread_hash):
+    return hashlib.sha256(f'task:{idle}:{thread_hash}:'.encode('ascii') + digest).hexdigest().encode('ascii')
+
+
+def validate(items, *, saved=0):
     """Reject the whole plan before allocation, including cross-step output conflicts."""
     destinations, produced, uploaded = set(), set(), set()
-    for step in items:
+    for index, step in enumerate(items):
         if not isinstance(step, dict) or set(step) - {'code', 'inputs', 'outputs'}:
             raise ValueError('INVALID_BATCH_ITEM')
         inputs, outputs = step.get('inputs', []), step['outputs']
         if not isinstance(inputs, list) or not isinstance(outputs, list):
             raise ValueError('INVALID_BATCH_FILES')
-        colab.validate_step(step['code'], inputs, outputs, '0' * 32)
+        if index >= saved:
+            colab.validate_step(step['code'], inputs, outputs, '0' * 32)
         for group in (inputs, outputs):
             for item in group:
                 if not Path(item['local']).is_absolute():
@@ -109,10 +114,84 @@ def checkpoint(client, runtime, step, progress, save, *, timeout=300):
     return False
 
 
-def run(client, journal, payload, result, save):
+def thread_folder(home, thread_id):
+    return home / 'leases' / hashlib.sha256(thread_id.encode('utf-8')).hexdigest()
+
+
+def end_session(home, event):
+    # SessionEnd has a three-second command budget. Signal only this host's leases.
+    ident = event.get('session_id')
+    if event.get('hook_event_name') != 'SessionEnd' or not isinstance(ident, str) or not ident:
+        return
+    for lease in thread_folder(home, ident).glob('*.active'):
+        if not re.fullmatch('[a-f0-9]{32}', lease.stem):
+            continue
+        try:
+            lease.replace(lease.with_suffix('.ended'))
+        except FileNotFoundError:
+            continue
+
+
+def extend(folder, lock, items, offset, finish):
+    """Append only to an idle worker. The offset makes a lost reply safe to query."""
+    if type(offset) is not int or offset < 0 or type(finish) is not bool:
+        raise ValueError('INVALID_EXTENSION')
+    path = folder / 'plan.dpapi'
+    with lock(folder=folder / 'control'):
+        plan = auth.load(path)
+        if items and ended(folder, plan):
+            raise ValueError('SESSION_ALREADY_ENDED')
+        steps = plan['items']
+        if items and offset < len(steps) and steps[offset:offset + len(items)] == items:
+            return {'accepted': True, 'total': len(steps), 'closing': plan['finish']}
+        if not items and finish and plan['finish']:
+            return {'accepted': True, 'total': len(steps), 'closing': True}
+        if plan['finish'] or (items and offset != len(steps)) or not (items or finish):
+            raise ValueError('TASK_CLOSED_OR_OFFSET_CONFLICT')
+        if items:
+            progress = auth.load(folder / 'progress.dpapi')
+            if progress['state'] != 'waiting' or progress['completed'] != offset:
+                raise ValueError('TASK_NOT_READY')
+            steps.extend(items)
+            fingerprint(plan['spec'], steps)
+            validate(steps, saved=offset)
+        plan['finish'] = finish
+        auth.save(path, plan)
+        return {'accepted': True, 'total': len(steps), 'closing': finish}
+
+
+def ended(folder, plan):
+    tag = plan.get('thread_hash')
+    return bool(tag and (folder.parents[1] / 'leases' / tag / (folder.name + '.ended')).exists())
+
+
+def wait_next(folder, lock, disconnected, result, save, *, idle=900):
+    deadline = time.monotonic() + idle
+    result.update(state='waiting', phase='waiting', idle_seconds=idle)
+    save()
+    while True:
+        with lock(wait=True, folder=folder / 'control'):
+            path = folder / 'plan.dpapi'
+            plan = auth.load(path)
+            if len(plan['items']) > result['completed']:
+                result.update(state='running', total=len(plan['items']))
+                return plan['items']
+            ending = ended(folder, plan)
+            if plan['finish'] or ending or disconnected.is_set() or time.monotonic() >= deadline:
+                result['end_reason'] = ('session_end' if ending else 'explicit' if plan['finish'] else
+                                        'transport_closed' if disconnected.is_set() else 'idle_timeout')
+                plan['finish'] = True
+                auth.save(path, plan)
+                return None
+        disconnected.wait(1)
+
+
+def run(client, journal, payload, result, save, next_items=None):
     spec, items = payload['spec'], payload['items']
     validate(items)
     colab.check_spec(client, spec)
+    result.update(state='running', phase='allocating', cleanup='creation_unresolved')
+    save()
     record = journal.create()
     result.update(id=record['id'], state='running', phase='creating', cleanup='creation_unresolved')
     save()
@@ -121,7 +200,15 @@ def run(client, journal, payload, result, save):
     runtime = record['runtime']
     session = runtime + '/sessions/codex-' + record['id']
     result['cleanup'] = 'owned'
-    for index, step in enumerate(items):
+    while True:
+        index = result['completed']
+        if index == len(items):
+            if next_items is None:
+                break
+            items = next_items()
+            if items is None:
+                break
+        step = items[index]
         result.update(current=index, phase='uploading')
         save()
         for item in step.get('inputs', []):
@@ -145,10 +232,10 @@ def run(client, journal, payload, result, save):
             return
         if result.pop('execution_error', None):
             result.setdefault('recovered_items', []).append(index)
-    result['state'] = 'completed'
+    result.update(state='completed', phase='saved')
 
 
-def worker(home, request_id, lock, *, reconcile=False):
+def worker(home, request_id, lock, *, reconcile=False, disconnected=None, watch=None):
     """An OS lease belongs only to this request; it is released on process exit."""
     folder = home / 'batches' / request_id
     receipt = folder / 'progress.dpapi'
@@ -158,8 +245,15 @@ def worker(home, request_id, lock, *, reconcile=False):
         journal = colab.Journal(folder)
         data = home / 'requests' / (request_id + '.payload')
         payload = auth.load(data)
-        if fingerprint(payload['spec'], payload['items']) != data.with_suffix('.claim').read_bytes():
+        digest = fingerprint(payload['spec'], payload['items'])
+        if 'idle_seconds' in payload:
+            digest = task_digest(digest, payload['idle_seconds'], payload['thread_hash'])
+        if digest != data.with_suffix('.claim').read_bytes():
             raise ValueError('BATCH_REQUEST_MISMATCH')
+        task = 'idle_seconds' in payload
+        plan_path = folder / 'plan.dpapi'
+        if task and reconcile and plan_path.exists():
+            payload = auth.load(plan_path)
         if receipt.exists():
             if not reconcile:
                 return status(home, request_id)
@@ -176,7 +270,9 @@ def worker(home, request_id, lock, *, reconcile=False):
         try:
             if reconcile:
                 # No worker owns the lease. Do not submit any code on restart.
-                if result['state'] == 'running':
+                result['total'] = len(payload['items'])
+                if result['state'] in ('waiting', 'running', 'preparing'):
+                    result['end_reason'] = 'worker_interrupted'
                     result['state'] = 'completed' if result['completed'] == result['total'] else 'interrupted'
                 if result.get('marker'):
                     record = journal.get(result['id'])
@@ -185,14 +281,50 @@ def worker(home, request_id, lock, *, reconcile=False):
                             client, record['runtime'], payload['items'][result['current']], result, save):
                         result['state'] = 'completed' if result['completed'] == result['total'] else 'interrupted'
             else:
-                run(client, journal, payload, result, save)
+                next_items = None
+                if task:
+                    if disconnected is None:
+                        raise ValueError('TASK_OWNER_REQUIRED')
+                    auth.save(plan_path, dict(payload, finish=False))
+                    if watch:
+                        watch()
+                    def next_items():
+                        return wait_next(folder, lock, disconnected, result, save, idle=payload['idle_seconds'])
+                run(client, journal, payload, result, save, next_items)
         except Exception as exc:
             result['state'] = 'outcome_unknown' if result.get('marker') else 'batch_failed'
             result['error'] = colab.error_category(exc)
             if isinstance(exc, auth.AuthenticationRequired):
                 result['authentication_required'] = True
         finally:
+            if 'id' not in result and reconcile:
+                # A crash can occur between the journal insert and the receipt rename.
+                owned = journal.pending()
+                if len(owned) == 1:
+                    result['id'] = owned[0]['id']
+                elif not owned:
+                    result['cleanup'] = 'not_created'
             if 'id' in result:
                 colab.apply_cleanup(result, colab.close_owned(client, journal, result['id']))
             save()
+            if task:
+                lease = home / 'leases' / payload['thread_hash'] / (request_id + '.active')
+                lease.unlink(missing_ok=True)
+                lease.with_suffix('.ended').unlink(missing_ok=True)
         return {'request_id': request_id, **result}
+
+
+def monitor(home, request_id, lock):
+    # Wait for this worker's OS lease, including abrupt exit. Never run user code.
+    folder = home / 'batches' / request_id
+    with lock(wait=True, folder=folder):
+        pass
+    for attempt in range(7):
+        try:
+            report = worker(home, request_id, lock, reconcile=True)
+            if report['cleanup'] in ('closed', 'not_created') or report.get('authentication_required'):
+                return
+        except Exception:
+            pass
+        if attempt < 6:
+            time.sleep(10 * (attempt + 1))
