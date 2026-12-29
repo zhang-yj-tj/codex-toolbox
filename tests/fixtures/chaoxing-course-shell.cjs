@@ -25,6 +25,18 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
       res.setHeader('Content-Type',scenario==='LANDING_MIME'?'application/json':type);
       if(scenario.startsWith('STRUCTURE_')){
         const layouts={
+          STRUCTURE_SHELL:'<nav><a href="javascript:void(0)" data-url="/mooc2-ans/work/list?courseid=100&v=2"><span>作业</span></a>'+
+            '<a href="javascript:void(0)"><span>章节</span></a></nav>'+
+            '<input type=hidden id="clazzid" value="private"><script src="/static/menu.js?v=2"></script>'+
+            '<script src="https://untrusted.invalid/private.js"></script>'+
+            '<script>function neverRun(n){const address=n.getAttribute("data-url");const courseid=document.getElementById("courseId");'+
+            'const cpi=document.getElementById("cpi");iframe.src=address+"&cpi="+cpi;}</script>',
+          STRUCTURE_HOLDER:'<li data-url="https://mooc2-ans.xuexitong.com/mooc2-ans/work/list"><a href="javascript:privateFn()"><span>作业</span></a></li>'+
+            '<script>if(false) fetch("/mooc2-ans/work/list?private=secret",{method:"POST"})</script>',
+          STRUCTURE_DUPLICATE:'<a data-url="/mooc2-ans/work/list?courseid=100" href="#"><span>作业</span></a>'+
+            '<div data-url="/mooc2-ans/work/list?courseid=100"></div>',
+          STRUCTURE_SEPARATE:'<div data-url="/mooc2-ans/work/list?courseid=100&cpi=345&secret=private&save=1"></div>'+
+            '<a href="javascript:void(0)"><span>作业</span></a>',
           STRUCTURE_DATA:'<ul role=menu><li data-url="/mooc2-ans/work/list?courseid=100&cpi=345&enc=private"><span>作业</span></li></ul>',
           STRUCTURE_JS:'<a href="javascript:void(0)" onclick="neverRun(this)"><span>作业</span></a><script>'+
             'function neverRun(){fetch("/mooc2-ans/work/list?private=1",{method:"POST"})}</script><iframe src="about:blank"></iframe>',
@@ -337,6 +349,46 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
         assert.deepEqual(proof.landing_structure.controls.length,1);
         assert.doesNotMatch(JSON.stringify(proof),/https:|other.invalid|enc=|private|neverRun|data-url|blocked-frame|345|courseid=|作业/i);
         assert.equal(other,0);
+      }
+      for(scenario of ['STRUCTURE_SHELL','STRUCTURE_HOLDER','STRUCTURE_DUPLICATE','STRUCTURE_SEPARATE']){
+        const receipt=await run();
+        assert.deepEqual(hits,['ENTRY','LANDED','TEACHER']);
+        assert.equal(other,0);
+        assert.equal(receipt.stage,'LANDING_UNCONFIRMED');
+        assert.equal(receipt.assignments,'ABSENT');
+        const hint=receipt.landing_structure.work_source;
+        assert.equal(hint.fetched,0);
+        assert.doesNotMatch(JSON.stringify(hint),/https:|private|secret=|xuexitong|\b345\b|neverRun|data-url|courseid=|作业/i);
+        if(scenario==='STRUCTURE_SHELL'){
+          assert.equal(hint.route,'UNIQUE');
+          assert.equal(hint.label_link,'SAME_CONTROL');
+          assert.equal(hint.target.carrier,'ANCHOR');
+          assert.equal(hint.target.path_style,'ROOT_RELATIVE');
+          assert.equal(hint.target.path_exact,true);
+          assert.equal(hint.target.site,'TEACHER');
+          assert.equal(hint.target.menu,true);
+          assert.equal(hint.target.scope.course,'MATCH');
+          assert.equal(hint.target.scope.cpi,'ABSENT');
+          assert.equal(hint.hidden.cpi,'ID');assert.equal(hint.hidden.class,'ID');
+          assert.equal(hint.inline.data_read,1);assert.equal(hint.inline.cpi_join,1);
+          assert.equal(hint.inline.frame_target,1);
+          assert.equal(hint.declarations.menu_path,1);
+          assert.equal(hint.declarations.untrusted,2);
+          assert.equal(hint.handler,'INERT');
+        } else if(scenario==='STRUCTURE_HOLDER'){
+          assert.equal(hint.label_link,'ANCESTOR');
+          assert.equal(hint.target.path_style,'HTTPS');
+          assert.equal(hint.target.site,'TEACHER');
+          assert.equal(hint.target.header_only,true);
+          assert.equal(hint.inline.write_near,1);assert.equal(hint.handler,'CALL');
+        } else if(scenario==='STRUCTURE_DUPLICATE'){
+          assert.equal(hint.route,'MULTIPLE');
+          assert.equal(hint.target,undefined);
+        } else {
+          assert.equal(hint.label_link,'SEPARATE');
+          assert.equal(hint.target.auth_key,true);
+          assert.equal(hint.target.action_key,true);
+        }
       }
       scenario='LANDING';
       for(const bad of [teacher.replace('mooc2-ans.','cross.'),teacher.replace('xuexitong.com','chaoxing.com'),

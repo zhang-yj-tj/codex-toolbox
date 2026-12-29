@@ -605,3 +605,5 @@ chaoxing-teacher 与 chaoxing-student 均为本项目新增工作流，agents/op
 - 0.4.150: Allow one verified native teacher landing hop in the sandboxed shell probe, binding its account, course and cpi and retaining all write restrictions. Root and distributed AGENTS rules remain applicable; real course and grading verification remain outstanding.
 
 - 0.4.151: Add only redacted static structure counts to the identity-bound read-only course shell probe. Existing request and grading gates remain unchanged. Root AGENTS.md and distributable rule templates were reviewed; no rule change is required for internal diagnostics.
+
+- 0.4.152: Classify only redacted menu and identity evidence within the already bound read-only course shell; no additional request or grading authority. Root AGENTS.md and distribution templates were reviewed; no rule change is required.

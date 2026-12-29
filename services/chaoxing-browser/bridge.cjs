@@ -7479,13 +7479,57 @@ function shellDocument(html,expected){
     const categories=new Set();
     const routeKind=path=>path==='/mooc2-ans/work/list'?'work':
       /^\/(?:mooc2-ans|mooc-ans)\/(?:chapter|knowledge)\/(?:list|index)$/.test(path)?'chapters':null;
-    const inspectRoute=(value,slot,index)=>{
+    const holders=[],workLabels=[],inlineSamples=[];
+    const evidence=shape.work_source={route:'NONE',label_link:'UNKNOWN',
+      hidden:{},declarations:{teacher:0,entry:0,untrusted:0,shell_path:0,menu_path:0,work_path:0,version_only:0},
+      inline:{data_read:0,route_literal:0,frame_target:0,formatter:0,click:0,write_near:0,course_read:0,cpi_read:0,
+        class_read:0,course_join:0,cpi_join:0,work_linked:0},handler:'ABSENT',fetched:0};
+    // The account and fields are already equal above. Only test the presence
+    // of allowlisted binding markers, not any unrelated control's value.
+    for(const [key,pattern] of [['course',/^(?:moocid|courseid)$/i],['cpi',/^cpi$/i],
+        ['class',/^(?:clazzid|classid)$/i],['perspective',/^perspectivetype$/i]]){
+      const group=fields.filter(el=>pattern.test(el.id)||pattern.test(el.name));
+      evidence.hidden[key]=!group.length?'ABSENT':group.length>1?'MULTIPLE':group[0].id?'ID':'NAME';
+    }
+    const captureWork=(el,name,raw,dest)=>{
+      if(holders.length>1)return;
+      const same=[expected.origin,expected.sibling].includes(dest.origin);
+      const query=[...dest.searchParams.keys()];
+      const hints={
+        carrier:kind(el),attribute:name==='data-url'?'DASH':'COMPACT',
+        path_style:raw.startsWith('//')?'PROTOCOL_RELATIVE':raw.startsWith('/')?'ROOT_RELATIVE':
+          /^https:\/\//i.test(raw)?'HTTPS':/^[a-z]+:/i.test(raw)?'OTHER_SCHEME':'RELATIVE',
+        site:dest.origin===expected.origin?'TEACHER':dest.origin===expected.entryOrigin?'ENTRY':'OTHER',
+        path_exact:dest.pathname==='/mooc2-ans/work/list' && raw.split(/[?#]/,1)[0].endsWith('/mooc2-ans/work/list') &&
+          !/(?:\/\.{1,2}\/|\\|%)/.test(raw.split(/[?#]/,1)[0]),
+        has_query:raw.includes('?'),query_tail:raw.endsWith('?') || raw.endsWith('&'),fragment:!!dest.hash,
+        credentials:!!dest.username || !!dest.password,duplicate:new Set(query.map(k=>k.toLowerCase())).size!==query.length,
+        header_only:!query.length,scope:{},other_key:false,action_key:false,auth_key:false,
+        placeholder:/[{}]|<%|%>|\$\(|\$\{|#\{/.test(raw),
+        inline_event:el.hasAttribute('onclick'),menu:!!el.closest('nav,[role=menu],[role=navigation],[class*=menu i],[class*=nav i]'),
+        limited:!!el.closest('form,[disabled],[inert],[hidden],[aria-disabled=true]')};
+      for(const [family,pattern,expectedValue] of [['course',/^(?:moocid|courseid)$/i,expected.course],['cpi',/^cpi$/i,expected.cpi],
+          ['class',/^(?:clazzid|classid)$/i,null],['tag',/^(?:topicid|status|pages|size|v|perspectivetype|selectclassid|recycle|classfilter)$/i,null]]){
+        const ks=query.filter(k=>pattern.test(k));
+        if(!ks.length){hints.scope[family]='ABSENT';continue;}
+        if(!expectedValue || !same){hints.scope[family]='PRESENT';continue;}
+        // Compare only scope keys covered by the authenticated shell binding.
+        const data=dest.searchParams.get(ks[0]);
+        hints.scope[family]=ks.length>1?'DUPLICATE':!data?'EMPTY':data===expectedValue?'MATCH':'CONFLICT';
+      }
+      hints.other_key=query.some(k=>!/^(?:moocid|courseid|cpi|clazzid|classid|topicid|status|pages|size|v|perspectivetype|selectclassid|recycle|classfilter)$/i.test(k));
+      hints.action_key=query.some(k=>/save|submit|delete|update|publish|send|drop|change|logout|redirect|returnurl|write|post|approve|release|command|method/i.test(k));
+      hints.auth_key=query.some(k=>/token|enc|signature|secret|nonce|credential|auth|cookie|session|pass|ticket/i.test(k));
+      holders.push({el,hints});
+    };
+    const inspectRoute=(value,slot,index,el,name)=>{
       const literal=String(value).trim();
       if(!literal || literal.length>4096)return 'OTHER';
       let dest;
       try{dest=new URL(literal,expected.origin);}catch{return 'OTHER';}
       const key=routeKind(dest.pathname);
       if(!key)return 'OTHER';
+      if(key==='work' && slot==='data_url')captureWork(el,name,literal,dest);
       const counts=shape[key];
       add(counts,slot);
       if(index>500)add(counts,'beyond_limit');
@@ -7523,9 +7567,26 @@ function shellDocument(html,expected){
         else if(!/\/(?:work|chapter|knowledge)\/(?:list|index)/.test(el.getAttribute('src')))add(shape,'other_frames');
       }
       if(el.tagName==='SCRIPT'){
-        if(el.hasAttribute('src')){add(shape,'external');continue;}
+        if(el.hasAttribute('src')){
+          add(shape,'external');
+          try{
+            const u=new URL(el.getAttribute('src'),expected.origin);
+            const owned=[expected.origin,expected.entryOrigin].includes(u.origin) && !u.username && !u.password && !u.hash &&
+              /^\/[A-Za-z0-9_./-]+\.js$/.test(u.pathname);
+            add(evidence.declarations,!owned?'untrusted':u.origin===expected.origin?'teacher':'entry');
+            if(owned){
+              if(/(?:^|[\/_.-])(?:course|mycourse|tch|teachercourse|teacher)(?:[\/_.-]|$)/i.test(u.pathname))add(evidence.declarations,'shell_path');
+              if(/(?:^|[\/_.-])(?:nav|navigation|menu|sidebar|tab)(?:[\/_.-]|$)/i.test(u.pathname))add(evidence.declarations,'menu_path');
+              if(/(?:^|[\/_.-])(?:work|homework|assignment)(?:[\/_.-]|$)/i.test(u.pathname))add(evidence.declarations,'work_path');
+              if(!u.search || /^\?v=[a-zA-Z0-9_.-]{1,32}$/.test(u.search))add(evidence.declarations,'version_only');
+            }
+          }catch{add(evidence.declarations,'untrusted');}
+          continue;
+        }
         add(shape,'inline');
         const script=el.textContent.slice(0,65536);
+        if(inlineSamples.length<24 && /^(?:|text\/javascript|application\/javascript|module)$/i.test(el.type))inlineSamples.push(script);
+        if(el.textContent.length>65536 || inlineSamples.length>=24)shape.truncated=true;
         if(script.includes('/mooc2-ans/work/list'))add(shape.work,'inline_path');
         if(/\/(?:mooc2-ans|mooc-ans)\/(?:chapter|knowledge)\/(?:list|index)/.test(script))add(shape.chapters,'inline_path');
         continue;
@@ -7537,12 +7598,13 @@ function shellDocument(html,expected){
         if(slot==='handler'){
           if(attr.value.includes('/mooc2-ans/work/list'))add(shape.work,'handler');
           if(/\/(?:mooc2-ans|mooc-ans)\/(?:chapter|knowledge)\/(?:list|index)/.test(attr.value))add(shape.chapters,'handler');
-        } else inspectRoute(attr.value,slot,slot==='href'||slot==='src'?total:0);
+        } else inspectRoute(attr.value,slot,slot==='href'||slot==='src'?total:0,el,attr.name);
       }
       if(el.childElementCount>8 || !el.matches('li,span,div,a,button,b,em,i,p,label,[role=tab],[role=menuitem]'))continue;
       const category=label(normalize(el.textContent));
       if(!category || [...el.children].some(c=>label(normalize(c.textContent))===category))continue;
       add(shape[category],'label');
+      if(category==='work' && workLabels.length<2)workLabels.push(el);
       const clickable=el.closest('a,li,button,[onclick],[data-url],[data-href],[dataurl],[role=tab],[role=menuitem]')||el;
       const attr=['href','data-url','data-href','dataurl','datahref','data-src','url','data','src'].find(k=>clickable.hasAttribute(k));
       const val=(attr?clickable.getAttribute(attr):'').trim();
@@ -7553,6 +7615,35 @@ function shellDocument(html,expected){
         clickable.hasAttribute('onclick')?'HANDLER':'PLAIN',
         clickable.closest('form,[disabled],[inert],[hidden],[aria-disabled=true]')?'RESTRICTED':'NORMAL'];
       if(categories.size<12)categories.add(flags.join('/'));
+    }
+    if(holders.length===1){
+      const {el,hints}=holders[0],label=workLabels.length===1?workLabels[0]:null;
+      const node=label?.closest('a,li,button,[onclick],[data-url],[dataurl],[role=tab],[role=menuitem]');
+      evidence.route='UNIQUE';
+      evidence.target=hints;
+      evidence.label_link=!label?'NOT_UNIQUE':el===label?'SELF':el===node?'SAME_CONTROL':
+        el.contains(label)?'ANCESTOR':label.contains(el)?'DESCENDANT':node?.contains(el)?'CHILD_CONTROL':'SEPARATE';
+      const code=node?.getAttribute('href')?.trim()||'';
+      evidence.handler=/^javascript:\s*(?:void\s*\(\s*0\s*\)|;?)\s*;?$/i.test(code)?'INERT':
+        /^javascript:\s*(?:return\s+)?[A-Za-z_$][A-Za-z0-9_$]*\s*\(/i.test(code)?'CALL':
+        /^javascript:/i.test(code)?'COMPOUND':code?'NON_SCRIPT':'ABSENT';
+    }else if(holders.length)evidence.route='MULTIPLE';
+    // Fixed vocabulary, static co-occurrence only. No body acquisition or
+    // evaluation of any declared provider script, selector or handler.
+    for(const body of inlineSamples){
+      const signals={
+        data_read:/(?:getAttribute|\.attr|\.data)\s*\(\s*['"](?:data-?url|url)['"]\s*\)|\.dataset\.url\b/i,
+        route_literal:/\/mooc2-ans\/work\/list\b/,
+        frame_target:/\b(?:iframe|contentWindow)\b|\.src\s*=|\.attr\s*\(\s*['"]src['"]/i,
+        formatter:/(?:URLSearchParams|\.searchParams\b|\.append\s*\(|\.serialize\s*\()/,
+        click:/(?:\.click\s*\(|\.on\s*\(\s*['"]click|addEventListener\s*\(\s*['"]click)/i,
+        write_near:/(?:\.submit\s*\(|\.send\s*\(|\.post\s*\(|method\s*:\s*['"](?:post|delete|put|patch)['"])/i,
+        course_read:/\b(?:courseid|moocid)\b/i,cpi_read:/\bcpi\b/i,class_read:/\b(?:clazzid|classid)\b/i,
+        course_join:/[?&](?:courseid|moocid)=|(?:append|set)\s*\(\s*['"](?:courseid|moocid)['"]/i,
+        cpi_join:/[?&]cpi=|(?:append|set)\s*\(\s*['"]cpi['"]/i};
+      for(const [k,re] of Object.entries(signals))if(re.test(body))add(evidence.inline,k);
+      if(signals.route_literal.test(body) && (signals.data_read.test(body) || signals.course_join.test(body) || signals.cpi_join.test(body)))
+        add(evidence.inline,'work_linked');
     }
     shape.controls=[...categories];
   }
@@ -7760,7 +7851,7 @@ async function readBoundShell(page,bound,entry,identity) {
     const parsed=await cdp.send('Runtime.callFunctionOn',{executionContextId,returnByValue:true,
       functionDeclaration:shellDocument.toString(),arguments:[{value:raw},{value:{
         course:entry.searchParams.get('courseId'),cpi:entry.searchParams.get('cpi'),labels:bound.labels,
-        landing:!!landing,origin:landing?new URL(landing).origin:entry.origin,sibling:'https://mooc2-ans.'+familyOf(entry.href)}}]});
+        landing:!!landing,entryOrigin:entry.origin,origin:landing?new URL(landing).origin:entry.origin,sibling:'https://mooc2-ans.'+familyOf(entry.href)}}]});
     if(parsed.exceptionDetails || !parsed.result?.value || !await current())return result('PARSE_REFUSED');
     const report=parsed.result.value;
     if(landing && report.stage==='SHELL_READ' && (report.title!=='MATCH' ||
