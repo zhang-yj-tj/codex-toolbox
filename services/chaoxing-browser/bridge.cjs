@@ -7380,6 +7380,22 @@ function shellTargetEvidence(entry,target,location,account) {
     account:account===true,extra
   };
 }
+// A literal schema label is useful for matching published documentation.
+// This exception belongs only to the refusal receipt, after source and target
+// evidence. Never include a value or use the spelling to approve navigation.
+function refusedShellOption(target,checks,proof){
+  if(proof?.sourceProof?.frame!=='UNIQUE' || !proof.sourceProof.card || !proof.sourceProof.selected ||
+     !checks.entry_host || !checks.entry_cpi || !checks.https || !checks.origin || !checks.path ||
+     !checks.template || !checks.direct || !checks.account || !checks.extra[0].action ||
+     !checks.extra[0].mutation || checks.extra[0].dispatch || checks.extra[0].secret ||
+     !checks.extra[0].boolean || !checks.extra[0].shape)return;
+  const hits=checks.extra[0].rule_hits;
+  if(!Array.isArray(hits) || hits.length!==1 || hits[0][0]!=='APPROVE' || hits[0][1]!=='PREFIX')return;
+  const key=[...new URL(target).searchParams.keys()][6];
+  if(!/^approve[a-z][A-Za-z]{11}$/.test(key) ||
+     /token|auth|cookie|ticket|password|session|signature|secret|nonce|credential|sign|access|key|pwd|pass|cred|private|csrf|xsrf|bearer|oauth|jwt|sso|code|salt|hash|hmac|cipher|crypt|encrypt|decrypt|uid|login|user|account|openid|email|name|phone|mobile|seed|pin|otp|cert|saml|proof|digest|principal|device|api|data|payload|security|captcha|client|grant|verify|enc/i.test(key))return;
+  return key;
+}
 function nativeShellTarget(entry,raw) {
   if(entry.origin!=='https://mooc1.xuexitong.com' || entry.pathname!=='/course/isNewCourse' ||
      !courseEntry(entry.href,'teacher') || !/^[1-9]\d{0,19}$/.test(entry.searchParams.get('cpi')||'') ||
@@ -7486,7 +7502,11 @@ async function readBoundShell(page,bound,entry,identity) {
             proof.shellEvidence=true;
             await bounded(courseSourceProof([bound.source],context,entry,target,proof,identity),
               3500,'COURSE_REQUEST_UNCONFIRMED').catch(()=>{});
-            if(proof.shellSources && await current())checks.sources=proof.shellSources;
+            if(proof.shellSources && await current()){
+              checks.sources=proof.shellSources;
+              const label=refusedShellOption(target,checks,proof);
+              if(label)checks.option_label=label;
+            }
           }
           return refuse(id,'TARGET');
         }
