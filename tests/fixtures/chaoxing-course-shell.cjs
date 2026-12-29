@@ -116,6 +116,15 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
           STRUCTURE_PROBE_NATIVE_HTML:probeDoc+witnesses,
           STRUCTURE_PROBE_NATIVE_UID:probeDoc+witnesses.replace('900000123','900000999'),
           STRUCTURE_PROBE_NATIVE_HIDDEN:probeDoc+witnesses+'<input type=hidden id="ut" value="1">'};
+        Object.assign(scopes,{
+          STRUCTURE_PROBE_NATIVE_POST:probeDoc+'<form method=post action="/blocked-write">'+witnesses+'<button>Submit</button></form>',
+          STRUCTURE_PROBE_NATIVE_MIXED:probeDoc+witnesses.replace('id="ut"','id="ut" name="write"'),
+          STRUCTURE_PROBE_NATIVE_CASE:probeDoc+witnesses.replace('id="ut"','id="Ut"'),
+          STRUCTURE_PROBE_NATIVE_DISABLED:probeDoc+witnesses.replace('id="ut"','id="ut" disabled'),
+          STRUCTURE_PROBE_NATIVE_EMPTY:probeDoc+witnesses.replace('id="ut" value="1"','id="ut" value=""'),
+          STRUCTURE_PROBE_NATIVE_LOST:probeDoc,
+          STRUCTURE_PROBE_NATIVE_SHAPE:probeDoc+witnesses.replace('id="ut" value="1"','id="ut" value="fixture-private"')
+        });
         const layouts={...scopes,...Object.fromEntries(["SAME","WRONG","EXACT","EXTRA"].map(x=>["STRUCTURE_PROBE_ALIASES_"+x,probeDoc])),...replayCases,STRUCTURE_PROBE_ENCODED:probeDoc,STRUCTURE_PROBE_STORAGE:probeDoc,STRUCTURE_PROBE_EXCEPTION:probeDoc,STRUCTURE_PROBE:probeDoc,STRUCTURE_PROBE_REDIRECT:probeDoc,STRUCTURE_PROBE_BAD:probeDoc,
           STRUCTURE_PROBE_DUP:probeDoc+probeDoc,STRUCTURE_PROBE_MISMATCH:probeDoc.replace('work/list','work/delete'),
           STRUCTURE_PROBE_INERT:probeDoc.replace('javascript:void(0)','javascript:;'),
@@ -589,6 +598,28 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
       assert.equal(valid.observation.attempts[0].owner,true);
       assert.doesNotMatch(JSON.stringify(valid),/900000123|nativeFixture|https?:|enc=|1716000000012/);
       assert.equal(other,0);
+      scenario='STRUCTURE_PROBE_NATIVE_POST';
+      hits.length=0;
+      const holder=await open();
+      const onceMore=(await bridge.browse(holder,'teacher',request,'background')).course_shell;
+      assert.equal(onceMore.menu_probe.list?.stage,'LIST_BOUND',JSON.stringify(onceMore.menu_probe));
+      assert.equal(onceMore.menu_probe.controls.every(f=>f.form==='POST_OWNER'&&f.gate==='BOUND'),true);
+      assert.equal(onceMore.menu_probe.observation.clicked,1);
+      assert.deepEqual(hits,['ENTRY','LANDED','TEACHER','ASSET','LIST']);
+      assert.equal(other,0);
+      await holder.close();
+      for(const [mode,expected] of [['MIXED','CONFLICT'],['CASE','NO_SOURCE'],['DISABLED','DISABLED'],
+        ['EMPTY','SHAPE'],['LOST','NO_SOURCE'],['SHAPE','SHAPE'],['HIDDEN','REPEAT']]){
+        scenario='STRUCTURE_PROBE_NATIVE_'+mode;
+        const denied=(await run()).menu_probe;
+        assert.equal(denied.observation.stage,'CONTROL_SCOPE',JSON.stringify(denied));
+        assert.equal(denied.observation.clicked,0);
+        assert.equal(denied.controls.length,6);
+        assert.equal(denied.controls[3].gate,expected,JSON.stringify(denied));
+        assert.doesNotMatch(JSON.stringify(denied),/nativeFixture|900000123|fixture-private|https?:|1716000000012/i);
+        assert.deepEqual(hits,['ENTRY','LANDED','TEACHER','ASSET']);
+        assert.equal(other,0);
+      }
       scenario='STRUCTURE_PROBE_NATIVE_UID';
       assert.equal((await run()).stage,'CONTROL_ACCOUNT');
       assert.deepEqual(hits,['ENTRY','LANDED','TEACHER']);

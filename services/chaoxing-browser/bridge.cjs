@@ -7838,28 +7838,62 @@ function courseMenuPlan(html,scope) {
     if(!/^(?:courseid|moocid|clazzid|classid|cpi)$/i.test(k))return false;
     return !!new DOMParser().parseFromString(replica,'text/html').querySelector('input[id="'+k+'"]');
   }
-  const native=[];
+  const native=[],projection=[];
   if(scope.list && replica){
     const host=new DOMParser().parseFromString(replica,'text/html');
-    for(const key of ['enc','openc','t','ut','userId','enc2']){
-      const controls=[...doc.querySelectorAll('input[type=hidden]')].filter(n=>n.id===key || n.name===key);
-      if(controls.length!==1)continue;
-      const item=controls[0];
-      if(item.id && item.id!==key || item.name && item.name!==key || item.disabled ||
-         item.closest('[inert],template') || item.form?.method==='post')continue;
-      const valid=/^enc2?$|^openc$/.test(key)?/^[A-Za-z0-9._~-]{8,256}$/.test(item.value):
-        key==='userId'?/^[1-9][0-9]{0,19}$/.test(item.value):/^[0-9]{1,20}$/.test(item.value);
-      if(!valid||/^(?:undefined|null|nan)$/i.test(item.value))continue;
+    const allInputs=[...doc.querySelectorAll('input')].slice(0,512);
+    const names=['enc','openc','t','ut','userId','enc2'];
+    // Preserve only already proved identity controls beneath discarded forms.
+    for(const el of allInputs){
+      if(el.type!=='hidden' || !/^(?:courseid|moocid|clazzid|classid|cpi)$/i.test(el.id) ||
+         el.name && el.name.toLowerCase()!==el.id.toLowerCase() || el.disabled ||
+         el.closest('template,[inert]') || !/^[0-9]{1,20}$/.test(el.value) ||
+         host.getElementById(el.id) || doc.querySelectorAll('[id="'+el.id+'"]').length!==1)continue;
+      const expected=/^cpi$/i.test(el.id)?scope.cpi:/^(?:clazzid|classid)$/i.test(el.id)?scope.group:scope.course;
+      if(!expected || el.value!==expected)continue;
+      const copy=host.createElement('input');copy.type='hidden';copy.id=el.id;
+      if(el.name)copy.name=el.name;
+      copy.value=el.value;host.body.append(copy);
+    }
+    for(const key of names){
+      const controls=allInputs.filter(n=>n.id===key || n.name===key);
+      const exact=controls.filter(n=>n.type==='hidden');
+      const matching=allInputs.filter(n=>[n.id,n.name].some(t=>t && t.toLowerCase()===key.toLowerCase()));
+      const status={field:({enc:'PROOF',openc:'OPEN_PROOF',t:'TIME',ut:'ROLE',userId:'ACCOUNT',enc2:'SECOND_PROOF'})[key],
+        location:controls.length>1?'MULTIPLE':!controls.length?matching.length?'CASE_VARIANT':'ABSENT':
+          !exact.length?'NON_HIDDEN':exact[0].name && exact[0].id?'BOTH':exact[0].id?'ID':'NAME',
+        value:'UNAVAILABLE',form:'NONE',gate:'NO_SOURCE',
+        markup:!!doc.querySelector('[data-'+key.toLowerCase()+']'),
+        literal:[...doc.scripts].filter(el=>!el.src).slice(0,20).some(el=>
+          new RegExp("(?:^|[^a-zA-Z0-9_$])"+key+"\\s*(?:=|:)").test(el.textContent.slice(0,65536)))};
+      projection.push(status);
+      if(controls.length>1){status.gate='REPEAT';continue;}
+      if(controls.length!==1 || exact.length!==1){if(controls.length)status.gate='TYPE';continue;}
+      const item=exact[0];
+      status.form=item.form?(item.form.method==='post'?'POST_OWNER':'GET_OWNER'):'NONE';
+      if(item.disabled || item.closest('[inert],template') || item.matches(':disabled')){status.gate='DISABLED';continue;}
+      if(item.hasAttribute('form') || item.id && doc.querySelectorAll('[id="'+key+'"]').length!==1 ||
+         item.getAttributeNames().some(k=>/^on/i.test(k))){status.gate='INTERACTIVE';continue;}
+      if(item.id && item.id!==key || item.name && item.name!==key){status.gate='CONFLICT';continue;}
+      const value=item.value;
+      status.value=!value?'EMPTY':/^(?:undefined|null|nan)$/i.test(value)?'PLACEHOLDER':
+        /^[1-9][0-9]{0,19}$/.test(value)?'POSITIVE':/^0+$/.test(value)?'ZERO':
+        /^\d+$/.test(value)?'DIGITS':/^[A-Za-z0-9._~-]{1,256}$/.test(value)?'SIMPLE_TEXT':'OTHER';
+      const valid=/^enc2?$|^openc$/.test(key)?/^[A-Za-z0-9._~-]{8,256}$/.test(value):
+        key==='userId'?/^[1-9][0-9]{0,19}$/.test(value):/^[0-9]{1,20}$/.test(value);
+      if(!valid || status.value==='PLACEHOLDER'){status.gate='SHAPE';continue;}
+      // An associated form's method never runs. Only a unique hidden field
+      // is copied, disconnected from its owner and from every submit control.
       const copy=host.createElement('input');copy.type='hidden';
       if(item.id)copy.id=item.id;
       if(item.name)copy.name=item.name;
-      copy.value=item.value;host.body.append(copy);
-      native.push([key,item.value]);
+      copy.value=value;host.body.append(copy);
+      native.push([key,value]);status.gate='BOUND';
       for(const f of declaredFields)if(f[0]===key)f[2]=true;
     }
     replica=host.body.innerHTML;
   }
-  return {scripts,gates,handler,label_binding,replica,signals,declaredFields,native};
+  return {scripts,gates,handler,label_binding,replica,signals,declaredFields,native,projection};
 }
 async function offlineCourseMenu(browser,plan,bodies,origin,scope,current){
   const outcome={stage:'SETUP',clicked:0,opaque:false,offline:false,closed:false,
@@ -8081,6 +8115,10 @@ async function offlineCourseMenu(browser,plan,bodies,origin,scope,current){
     await bounded(inspect(),650,'MENU_LISTENER_UNCONFIRMED').catch(()=>{});
     if(dirty || outcome.popups || outcome.navigated || isolated.pages().length!==1 || tab.url()!==origin+'/' || !await current()){
       outcome.stage='RECHECK';return outcome;
+    }
+    if(scope.list){
+      outcome.controls=plan.projection;
+      outcome.account_control=plan.native.some(([k,v])=>k==='userId' && scope.account(v))?'MATCH':'UNPROVEN';
     }
     if(scope.list && (plan.native.length!==6 || !plan.native.some(([name,v])=>name==='userId'&&scope.account(v)))){
       outcome.stage='CONTROL_SCOPE';return outcome;
@@ -8520,6 +8558,7 @@ async function readBoundShell(page,bound,entry,identity,menuProbe=false,replay=f
             return result('CONTROL_ACCOUNT');
           const probe=await bounded(courseMenuEvidence(context,parsedMenu.result.value,landing,current,scope,replay),
             14000,'COURSE_REQUEST_UNCONFIRMED').catch(()=>({stage:'TIME_LIMIT',blocked:true}));
+          if(list)probe.controls=parsedMenu.result.value.projection;
           if(list)probe.read_gate=scope.target && probe.observation?.closed && probe.observation?.cleared &&
             probe.observation?.stage==='OBSERVED'?'READY':'UNPROVEN';
           if(!await current())return result('SESSION_CHANGED');

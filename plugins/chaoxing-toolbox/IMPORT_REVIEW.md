@@ -627,3 +627,5 @@ chaoxing-teacher 与 chaoxing-student 均为本项目新增工作流，agents/op
 - 0.4.161: Classify offline native menu navigation attempts without exposing URLs or values. No business request or grading access added. Root AGENTS.md and templates reviewed; no rule change required.
 
 - 0.4.162: Bind the observed native assignment list to the original teacher shell, identity and provider fields; admit a single scoped read-only GET only after validation. Existing grading locks remain. Root AGENTS.md and distribution templates reviewed; no rule change required.
+
+- 0.4.163: Read identity-bound hidden controls within inert form containers without importing forms; classify rejection. No write access added. Root AGENTS.md and templates reviewed; no rule change required.
