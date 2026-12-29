@@ -128,9 +128,9 @@ class PublisherTests(unittest.TestCase):
     while pending:
      widget=pending.pop();pending.extend(widget.winfo_children())
      if widget.winfo_class() in ('TEntry','TCombobox'):fields.append(widget)
-    self.assertEqual(len(fields),4)
-    self.assertTrue(all(widget.winfo_parent()==str(widget.grid_info()['in']) for widget in fields),'Each login field must belong to the real form layout')
-    self.assertEqual(sum(widget.winfo_class()=='TCombobox' for widget in fields),2)
+    self.assertEqual(len(fields),6)
+    self.assertTrue(all(widget.winfo_parent()==str(widget.grid_info()['in']) for widget in fields if widget.grid_info()),'Each visible login field must belong to the real form layout')
+    self.assertEqual(sum(widget.winfo_class()=='TCombobox' for widget in fields),3)
     self.assertEqual(sum(widget.winfo_class()=='TEntry' and widget.cget('show')=='*' for widget in fields),1)
     # BackgroundTk uses the effective requested size when no explicit geometry
     # is set. The login form must grow with the real Windows font metrics.

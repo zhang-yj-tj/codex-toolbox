@@ -385,6 +385,140 @@ class GitLoginTests(unittest.TestCase):
             token.assert_not_called()
             remote.assert_not_called()
 
+    def test_gogs_password_window_uses_masked_input_and_no_browser(self):
+        def scenario(window):
+            selection,provider,server,username,auth_mode,credential,status=window.variables
+            provider.set('Gogs')
+            window.combos[1].events['<<ComboboxSelected>>']()
+            server.set('https://gogs.example.invalid')
+            username.set('test-user')
+            credential.set('synthetic password with spaces')
+            self.assertEqual(auth_mode.get(),'密码')
+            self.assertEqual(window.entry[1].settings['show'],'*')
+            self.assertFalse(window.buttons['在浏览器授权 GitHub'].visible)
+            window.buttons['验证并保存'].click()
+            window.pump(lambda:'test-user 已验证并保存' in status.get())
+            self.assertEqual(credential.get(),'')
+            window.buttons['取消'].click()
+        window=FakeWindow(scenario)
+        saved={'id':'fixture','provider':'gogs','origin':'https://gogs.example.invalid','login':'test-user'}
+        with patch.dict(sys.modules,{'tkinter':FAKE_TK}), \
+                patch('publisher.gogs_login.password_login',return_value=saved) as login, \
+                patch.object(ui,'github_browser_login') as browser:
+            result=ui.gui(self.home,root_factory=lambda:window)
+        self.assertEqual(result['state'],'completed')
+        self.assertEqual(login.call_count,1)
+        browser.assert_not_called()
+
+    def test_gogs_password_token_creation_and_unknown_response_recovery(self):
+        from publisher import gogs_login
+        issued={}
+        class Response:
+            def __init__(self,value):self.value=value
+            def __enter__(self):return self
+            def __exit__(self,*unused):pass
+            def read(self,*unused):return json.dumps(self.value).encode()
+        class Opener:
+            def open(self,request,timeout):
+                if request.get_method()=='GET':
+                    return Response([issued] if issued else [])
+                self.posts+=1
+                data=json.loads(request.data)
+                issued.update(name=data['name'],sha1='synthetic-token')
+                if self.posts==1:raise TimeoutError('synthetic unknown response')
+                return Response(issued)
+            posts=0
+        opener=Opener()
+        saved={'id':'fixture','provider':'gogs','origin':'https://gogs.example.invalid','login':'test-user'}
+        with patch('publisher.gogs_login.urllib.request.build_opener',return_value=opener), \
+                patch.object(ui,'save_login',return_value=saved) as save:
+            with self.assertRaisesRegex(ValueError,'GOGS_TOKEN_OUTCOME_UNKNOWN'):
+                gogs_login.password_login(self.home,'https://gogs.example.invalid','test-user','synthetic password')
+            result=gogs_login.password_login(self.home,'https://gogs.example.invalid','test-user','synthetic password')
+        self.assertEqual(result,saved)
+        self.assertEqual(opener.posts,1)
+        self.assertEqual(save.call_count,1)
+        for path in self.home.rglob('*'):
+            if path.is_file():
+                self.assertNotIn(b'synthetic-token',path.read_bytes())
+                self.assertNotIn(b'synthetic password',path.read_bytes())
+
+    def test_gogs_password_rejection_does_not_create_an_account(self):
+        from publisher import gogs_login
+        import urllib.error
+        class Opener:
+            def open(self,request,timeout):
+                raise urllib.error.HTTPError(request.full_url,401,'Unauthorized',{},None)
+        with patch('publisher.gogs_login.urllib.request.build_opener',return_value=Opener()), \
+                patch.object(ui,'save_login') as save:
+            with self.assertRaisesRegex(ValueError,'AUTH_EXPIRED'):
+                gogs_login.password_login(self.home,'https://gogs.example.invalid','test-user','wrong password')
+        save.assert_not_called()
+        self.assertFalse(self.store.accounts()['accounts'])
+
+    def test_gogs_password_saves_token_encrypted_without_changing_other_default(self):
+        from publisher import gogs_login
+        previous=self.saved()
+        case=self
+        class Response:
+            def __init__(self,value):self.value=value
+            def __enter__(self):return self
+            def __exit__(self,*unused):pass
+            def read(self,*unused):return json.dumps(self.value).encode()
+        class Opener:
+            def open(self,request,timeout):
+                case.assertEqual(request.full_url,'https://gogs.example.invalid/api/v1/users/test-user/tokens')
+                case.assertEqual(request.get_method(),'POST')
+                case.assertTrue(request.get_header('Authorization').startswith('Basic '))
+                case.assertNotIn('synthetic password',request.full_url)
+                name=json.loads(request.data)['name']
+                return Response({'name':name,'sha1':'synthetic-token'})
+        with patch('publisher.gogs_login.urllib.request.build_opener',return_value=Opener()), \
+                patch.object(ui,'Client',return_value=SimpleNamespace(identity=lambda:'test-user')):
+            result=gogs_login.password_login(self.home,'https://gogs.example.invalid','test-user','synthetic password')
+        accounts=self.store.accounts()
+        self.assertEqual(result['login'],'test-user')
+        self.assertEqual(accounts['active'],previous['active'])
+        self.assertEqual(accounts['accounts'][result['id']]['token'],'synthetic-token')
+        for path in self.home.rglob('*'):
+            if path.is_file():
+                self.assertNotIn(b'synthetic-token',path.read_bytes())
+                self.assertNotIn(b'synthetic password',path.read_bytes())
+
+    def test_gogs_recovery_checks_password_before_reusing_issued_token(self):
+        from publisher import gogs_login
+        import urllib.error
+        class Response:
+            def __init__(self,value):self.value=value
+            def __enter__(self):return self
+            def __exit__(self,*unused):pass
+            def read(self,*unused):return json.dumps(self.value).encode()
+        class Opener:
+            def open(self,request,timeout):
+                if request.get_method()=='GET':
+                    raise urllib.error.HTTPError(request.full_url,401,'Unauthorized',{},None)
+                return Response({'name':json.loads(request.data)['name'],'sha1':'synthetic-token'})
+        with patch('publisher.gogs_login.urllib.request.build_opener',return_value=Opener()), \
+                patch.object(ui,'save_login',side_effect=ValueError('API_UNAVAILABLE')) as save:
+            with self.assertRaisesRegex(ValueError,'API_UNAVAILABLE'):
+                gogs_login.password_login(self.home,'https://gogs.example.invalid','test-user','correct')
+            with self.assertRaisesRegex(ValueError,'AUTH_EXPIRED'):
+                gogs_login.password_login(self.home,'https://gogs.example.invalid','test-user','wrong')
+        self.assertEqual(save.call_count,1)
+
+    def test_irreversible_login_cannot_be_cancelled_during_request(self):
+        attempt=ui.LoginAttempt()
+        started=threading.Event()
+        release=threading.Event()
+        def operation(commit):
+            started.set()
+            release.wait(2)
+            return {'id':'fixture','provider':'gogs','origin':'https://example.invalid','login':'test-user'}
+        self.assertTrue(attempt.begin(operation,wait_on_cancel=True,irreversible=True))
+        self.assertTrue(started.wait(2))
+        self.assertFalse(attempt.cancel())
+        release.set()
+
     def test_missing_issue_token_and_write_account_prompt_without_replay(self):
         from publisher.legacy import ORIGIN,USERNAME
         account={'id':'shared','provider':'gogs','origin':ORIGIN,'login':USERNAME,'credential_source':'plugin-importer-gogs'}
@@ -450,7 +584,7 @@ class GitLoginTests(unittest.TestCase):
                 return 'new-github' if self.account['provider']=='github' else 'new-gitea'
 
         def scenario(window):
-            selection,provider,server,token,status=window.variables
+            selection,provider,server,username,auth_mode,token,status=window.variables
             self.assertEqual(window.entry[1].settings['show'],'*')
             token.set(SECRET)
             window.buttons['验证并保存'].click()
@@ -698,7 +832,7 @@ class GitLoginTests(unittest.TestCase):
 
     def test_missing_cli_and_empty_token_do_not_offer_broken_actions(self):
         def scenario(window):
-            selection,provider,server,token,status = window.variables
+            selection,provider,server,username,auth_mode,token,status = window.variables
             cli=window.buttons['复用 GitHub CLI 登录']
             save=window.buttons['验证并保存']
             self.assertFalse(cli.visible)
@@ -732,7 +866,7 @@ class GitLoginTests(unittest.TestCase):
     def test_failed_second_login_is_distinct_from_first_success_and_can_retry(self):
         reports=[]
         def scenario(window):
-            selection,provider,server,token,status=window.variables
+            selection,provider,server,username,auth_mode,token,status=window.variables
             cli=window.buttons['复用 GitHub CLI 登录']
             token.set(SECRET)
             window.buttons['验证并保存'].click()

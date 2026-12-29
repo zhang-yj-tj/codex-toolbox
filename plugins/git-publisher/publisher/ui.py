@@ -318,17 +318,17 @@ class LoginAttempt:
         self.lock = threading.Lock()
         self.phase = 'idle'
 
-    def begin(self, operation, *, wait_on_cancel=False):
+    def begin(self, operation, *, wait_on_cancel=False, irreversible=False):
         with self.lock:
             if self.phase != 'idle':
                 return False
-            self.phase = 'verifying'
+            self.phase = 'issuing' if irreversible else 'verifying'
         threading.Thread(target=self._run, args=(operation,), daemon=not wait_on_cancel).start()
         return True
 
     def cancel(self):
         with self.lock:
-            if self.phase in ('committing', 'saved', 'commit_unknown'):
+            if self.phase in ('issuing', 'committing', 'saved', 'commit_unknown'):
                 return False
             self.phase = 'cancelled'
             self.cancelled.set()
@@ -358,7 +358,7 @@ class LoginAttempt:
             code = str(exc).split(':', 1)[0] if isinstance(exc, ValueError) else ''
             if code == 'AUTH_EXPIRED':
                 code = 'AUTHENTICATION_REJECTED'
-            elif code in LOCAL_CHECK_ERRORS or code in ('AUTH_FAILED', 'CREDENTIAL_SAVE_FAILED', 'COMMIT_OUTCOME_UNKNOWN',
+            elif code in LOCAL_CHECK_ERRORS or code in ('AUTH_FAILED', 'CREDENTIAL_SAVE_FAILED', 'COMMIT_OUTCOME_UNKNOWN', 'GOGS_TOKEN_OUTCOME_UNKNOWN',
                           'GITHUB_BROWSER_UNAVAILABLE', GCM_ERROR, 'GITHUB_BROWSER_TIMEOUT'):
                 pass
             elif code in ('DPAPI_UNAVAILABLE', 'BUSY'):
@@ -412,6 +412,8 @@ def gui(home, *, root_factory=None, on_state=None):
         selection = tk.StringVar(root, value=new_account)
         provider = tk.StringVar(root, value=platforms['github'])
         server = tk.StringVar(root, value=GITHUB_ORIGIN)
+        username = tk.StringVar(root)
+        auth_mode = tk.StringVar(root, value='令牌')
         token = tk.StringVar(root)
         cli_available = bool(shutil.which('gh'))
         github_hint = '浏览器授权无需填写令牌。\n授权完成后会自动验证并保存。'
@@ -421,6 +423,10 @@ def gui(home, *, root_factory=None, on_state=None):
         provider_box = ttk.Combobox(frame, textvariable=provider, values=list(platforms.values()), state='readonly')
         server_box = ttk.Entry(frame, textvariable=server)
         token_box = ttk.Entry(frame, textvariable=token, show='*')
+        username_box = ttk.Entry(frame, textvariable=username)
+        username_label = ttk.Label(frame, text='用户名')
+        mode_box = ttk.Combobox(frame, textvariable=auth_mode, values=['密码', '令牌'], state='readonly')
+        mode_label = ttk.Label(frame, text='登录方式')
         for index, (label, widget) in enumerate((('账号', profile), ('平台', provider_box),
                                                 ('HTTPS 地址', server_box))):
             ttk.Label(frame, text=label).grid(row=index, column=0, sticky='w', pady=5, padx=(0, 20))
@@ -429,17 +435,21 @@ def gui(home, *, root_factory=None, on_state=None):
         for index, widget in enumerate(saved_fields):
             widget.grid(row=index, column=1, sticky='w', pady=5)
         token_label = ttk.Label(frame, text='访问令牌')
-        token_label.grid(row=3, column=0, sticky='w', pady=5, padx=(0, 20))
-        token_box.grid(row=3, column=1, sticky='ew', pady=5)
+        mode_label.grid(row=3, column=0, sticky='w', pady=5, padx=(0, 20))
+        mode_box.grid(row=3, column=1, sticky='ew', pady=5)
+        username_label.grid(row=4, column=0, sticky='w', pady=5, padx=(0, 20))
+        username_box.grid(row=4, column=1, sticky='ew', pady=5)
+        token_label.grid(row=5, column=0, sticky='w', pady=5, padx=(0, 20))
+        token_box.grid(row=5, column=1, sticky='ew', pady=5)
         status_label = ttk.Label(frame, textvariable=status, wraplength=line_width, justify='left')
-        status_label.grid(row=4, column=0, columnspan=2, sticky='w', pady=(8, 3))
+        status_label.grid(row=6, column=0, columnspan=2, sticky='w', pady=(8, 3))
         # Reserve both lines up front so retry clicks cannot land on another
         # action when the message changes between one and two lines.
-        frame.rowconfigure(4, minsize=status_label.winfo_reqheight() + 11)
+        frame.rowconfigure(6, minsize=status_label.winfo_reqheight() + 11)
         guidance = ttk.Label(frame, wraplength=line_width, justify='left')
-        guidance.grid(row=5, column=0, columnspan=2, sticky='w', pady=(0, 12))
+        guidance.grid(row=7, column=0, columnspan=2, sticky='w', pady=(0, 12))
         buttons = ttk.Frame(frame)
-        buttons.grid(row=6, column=0, columnspan=2, sticky='ew')
+        buttons.grid(row=8, column=0, columnspan=2, sticky='ew')
 
         def message(value, color=''):
             status_label.configure(foreground=color)
@@ -456,7 +466,8 @@ def gui(home, *, root_factory=None, on_state=None):
 
         def valid_token():
             value = token.get()
-            return bool(value) and not any(c.isspace() for c in value)
+            password_mode = provider.get().lower() == 'gogs' and auth_mode.get() == '密码'
+            return bool(value) and (not any(c in value for c in '\r\n') if password_mode else not any(c.isspace() for c in value))
 
         def update_controls(*unused):
             account = profiles.get(selection.get())
@@ -465,9 +476,19 @@ def gui(home, *, root_factory=None, on_state=None):
             profile.configure(state='disabled' if locked else 'readonly')
             provider_box.configure(state='disabled' if busy or account else 'readonly')
             server_box.configure(state='disabled' if busy or account else 'normal')
-            token_box.configure(state='disabled' if locked or legacy else 'normal')
+            gogs = provider.get().lower() == 'gogs'
+            password_mode = gogs and auth_mode.get() == '密码'
+            legacy_block = legacy and not password_mode
+            token_box.configure(state='disabled' if locked or legacy_block else 'normal')
+            mode_box.configure(state='disabled' if locked or legacy else 'readonly')
+            username_box.configure(state='disabled' if locked or legacy else 'normal')
+            for widget in (mode_label, mode_box):
+                widget.grid() if gogs and not confirmed else widget.grid_remove()
+            for widget in (username_label, username_box):
+                widget.grid() if password_mode and not confirmed else widget.grid_remove()
+            token_label.configure(text='密码' if password_mode else '访问令牌')
             address = valid_address()
-            can_save = not locked and not legacy and address and valid_token()
+            can_save = not locked and not legacy_block and address and valid_token() and (not password_mode or bool(username.get().strip()))
             save_button.configure(state='normal' if can_save else 'disabled')
             github = provider.get().lower() == 'github' and address == GITHUB_ORIGIN
             browser_button.configure(state='normal' if github and not locked else 'disabled',
@@ -485,8 +506,10 @@ def gui(home, *, root_factory=None, on_state=None):
                 hint = '凭据仅保存在本机，已加密。'
             elif busy:
                 hint = '请等待本次操作完成，无需重复点击。'
-            elif legacy:
+            elif legacy_block:
                 hint = '请在插件导入器中更新这个账号。'
+            elif password_mode:
+                hint = '输入用户名和密码。登录时会创建或恢复个人访问令牌并加密保存；令牌拥有账号的 API 权限。'
             elif token.get() and not valid_token():
                 hint = '访问令牌不能含空格或换行，请修改后重试。'
             elif can_save:
@@ -532,11 +555,13 @@ def gui(home, *, root_factory=None, on_state=None):
                 return
             account = profiles.get(selection.get())
             token.set('')
+            username.set(account['login'] if account and account['provider'] == 'gogs' else '')
+            auth_mode.set('密码' if account and account['provider'] == 'gogs' else '令牌')
             if account:
                 provider.set(platforms[account['provider']])
                 server.set(account['origin'])
                 if account.get('credential_source') == 'plugin-importer-gogs':
-                    message('该共享 Gogs 密码由插件导入器登录窗管理。')
+                    message('输入该账号密码，创建单独的加密 API 令牌；原共享登录保持不变。')
                 else:
                     message('将验证并更新该账号的令牌。')
             else:
@@ -549,6 +574,8 @@ def gui(home, *, root_factory=None, on_state=None):
                 return
             token.set('')
             github = provider.get().lower() == 'github'
+            username.set('')
+            auth_mode.set('密码' if provider.get().lower() == 'gogs' else '令牌')
             server.set(GITHUB_ORIGIN if github else '')
             message(github_hint if github else token_hint)
             update_controls()
@@ -558,7 +585,7 @@ def gui(home, *, root_factory=None, on_state=None):
             if busy or confirmed:
                 return
             account = profiles.get(selection.get())
-            if account and account.get('credential_source') == 'plugin-importer-gogs':
+            if account and account.get('credential_source') == 'plugin-importer-gogs' and not (provider.get().lower() == 'gogs' and auth_mode.get() == '密码'):
                 return
             expected = account['login'] if account else None
             if method != 'token':
@@ -574,10 +601,19 @@ def gui(home, *, root_factory=None, on_state=None):
             else:
                 p, s, t = provider.get().lower(), server.get(), token.get()
                 if not valid_address() or not valid_token():
-                    error('请填写有效的 HTTPS 地址及个人访问令牌。')
+                    error('请填写有效的 HTTPS 地址及登录凭据。')
                     return
-                operation = lambda commit: save_login(home, p, s, t, expected, select=False, commit=commit)
-            if attempt.begin(operation, wait_on_cancel=method == 'browser'):
+                if p == 'gogs' and auth_mode.get() == '密码':
+                    from .gogs_login import password_login
+                    user = username.get().strip()
+                    if not user or (expected and expected != user):
+                        error('请填写与所选账号一致的 Gogs 用户名。')
+                        return
+                    operation = lambda commit: password_login(home, s, user, t, commit=commit)
+                    method = 'gogs_password'
+                else:
+                    operation = lambda commit: save_login(home, p, s, t, expected, select=False, commit=commit)
+            if attempt.begin(operation, wait_on_cancel=method in ('browser', 'gogs_password'), irreversible=method == 'gogs_password'):
                 busy = True
                 message('正在请求打开 GitHub 授权页面，请留意默认浏览器…'
                         if method == 'browser' else '正在验证账号，请稍候…')
@@ -623,6 +659,7 @@ def gui(home, *, root_factory=None, on_state=None):
                 'AUTHENTICATION_REJECTED': '平台未接受当前登录，请核对所选账号或访问令牌后重试。',
                 'AUTHENTICATION_CHECK_UNAVAILABLE': '暂时无法验证账号，请稍后重试。已保存的账号不受影响。',
                 'CREDENTIAL_SAVE_FAILED': '加密保存失败，原有账号已保留，请重试。',
+                'GOGS_TOKEN_OUTCOME_UNKNOWN': '令牌创建结果未确认。请勿重复创建；重试会先核对原请求。',
                 'GITHUB_BROWSER_UNAVAILABLE': '找不到 Git Credential Manager，请使用个人访问令牌。',
                 GCM_ERROR: 'GitHub 浏览器授权或凭据交接失败，请检查浏览器中的授权结果后重试。',
                 'GITHUB_BROWSER_TIMEOUT': '等待 GitHub 浏览器授权超时，原有账号已保留，可重新打开授权页面。',
@@ -696,7 +733,9 @@ def gui(home, *, root_factory=None, on_state=None):
         close_button.grid(row=1, column=1, sticky='ew', padx=(6, 0))
         profile.bind('<<ComboboxSelected>>', choose_profile)
         provider_box.bind('<<ComboboxSelected>>', choose_provider)
+        mode_box.bind('<<ComboboxSelected>>', lambda event: (token.set(''), update_controls()))
         server.trace_add('write', address_changed)
+        username.trace_add('write', update_controls)
         token.trace_add('write', update_controls)
         token_box.bind('<Return>', lambda event: start() if valid_token() else None)
         root.bind('<Escape>', close)

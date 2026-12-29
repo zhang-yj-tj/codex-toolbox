@@ -1,4 +1,10 @@
 {
+  "release_0_3_10": {
+    "version": "0.3.10",
+    "gogs_password_login": "Masked local password; official token API; encrypted receipt and account storage; no browser.",
+    "tests": "Synthetic password window, rejected password, unknown token response recovery, duplicate prevention and existing login regression.",
+    "live_login": "Pending actual installed-window verification; no real token was created during tests."
+  },
   "release_0_3_9": {
     "version": "0.3.9",
     "issue": 57,

@@ -17,6 +17,8 @@ description: Independently publish projects to GitHub and custom Gogs/Gitea serv
 
 首次安装由工具库管理器调用本包 `login` 实际检查已有身份，没有任何可用账号时通过已核验的入口启动本机轻量多平台登录窗。首次授权业务尚需认证时也调用相应登录入口。已有有效账号直接复用。`login(add_account=true)` 用于用户明确要求增加账号时打开同一窗口。添加新账号保留同服务器既有默认账号和已确认的发布平台清单。密码、令牌和 Cookie 不进聊天、MCP 参数、源码、命令参数或登录回执。仅 manifest 声明 onboardingSkill 或包已准备不能证明真实窗口已显示。
 
+Gogs 在本机窗口选择“密码”，填写 HTTPS 地址、用户名和遮罩密码；不打开浏览器。插件使用 Gogs 官方接口创建或恢复该账号的个人访问令牌，验证实际身份后通过 Windows DPAPI 加密保存，密码不落盘。令牌具备该服务器赋予账号的 API 权限；已有令牌模式仍可用，旧账号与默认选择保留。网络中断或响应未知时先按已保存的请求标识核对同一令牌，不能盲目再创建；无法核实则报告结果未知。撤销令牌通过 Gogs 官方账号设置完成。
+
 GitHub.com 登录窗提供「在浏览器授权 GitHub」。点击后，本包从 PATH 或 Git for Windows 实际安装目录查找 Git Credential Manager，调用其官方浏览器 OAuth 流程。用户在默认浏览器检查 GitHub 账号和权限后授权。GCM v2.9.1 申请 `repo`、`gist` 和 `workflow`。本包从该次授权专用的临时 Windows DPAPI 库读回实际账号，通过 GitHub `/user` 验证身份，更新已有账号时还须匹配所选账号。原子加密保存并回读成功后，窗口显示验证通过的账号。若在本机保存前取消，临时凭据随本次尝试清理。已在浏览器确认的授权由 GitHub 的已授权 OAuth 应用设置管理。登录失败后可重试，成功后可继续添加账号或完成。缺少 GCM 时，可在遮罩字段输入个人访问令牌，或复用本机 GitHub CLI 已登录身份。GitHub Enterprise、Gogs 和 Gitea 继续通过 HTTPS 地址与令牌登录。
 
 accounts(probe=true) 核对实际身份；同一服务器可存多个账号，默认账号按服务器分别记录。普通状态查询不会弹窗。授权的发布、搜索、Issue 等业务明确缺少所需账号或 Token 认证返回401时，入口返回 `authentication_required`、原目标身份引用和实际登录互动状态。通知用户选择原目标账号；补充/更新登录后重新验证这个账号，不将另一平台成功登录视作本次操作已完成。共享 Gogs 密码缺失或 Basic 认证明确拒绝时走已安装核验的导入器密码窗，Token-only 接口的401返回 API_TOKEN_REQUIRED，不误报共享密码过期，可以在 Git 登录窗添加所需个人访问令牌，但新凭据不静默切换固定引用。固定市场的 list_issues/read_issue 自动走本插件原生 Gogs HTTP；其他 Issue 读取及未适配的认证 API 明确说明 Token 要求，不静默创建 Token。403 检查权限，网络/重定向/DPAPI/服务错误不清凭据、不反复索要密码。仅用户明确要求时 switch_account 或 logout；退出只处理指定账号，不注销其他平台，也不宣称撤销服务器令牌。已有项目切换账号时传 project，保持原仓库 owner/name，不把切号当迁仓。用户明确要求该平台今后使用新发布账号时，先通过既有切号确认身份，在同一明确请求范围内更新长期平台清单对应 account_id，再按需要调整已绑定项目身份；普通登录或默认账号变化不自动变更长期清单。
