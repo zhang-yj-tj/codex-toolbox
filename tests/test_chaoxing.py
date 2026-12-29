@@ -311,6 +311,48 @@ exports.chromium={async connectOverCDP(endpoint,options) {
             capture_output=True,encoding="utf-8",timeout=20,creationflags=subprocess.CREATE_NO_WINDOW if os.name=="nt" else 0)
         self.assertEqual(run.returncode,0,run.stderr)
 
+    def test_direct_roster_timeout_only_reports_fixed_bridge_phases(self):
+        browser=browser_module.Browser(self.temp.name)
+        request={"role":"teacher","operation":"browse","endpoint":"http://127.0.0.1:1",
+                 "args":{"view":"review_roster_readonly","roster_only":True,"roster_page":2}}
+        with patch.object(browser,"package",return_value="mock"), patch.object(browser,"node",return_value="node"), \
+                patch.object(browser_module.subprocess,"run") as run:
+            for change,stderr,want in (
+                    ({},b"CX_ROSTER_STAGE=CONNECT\nCX_ROSTER_STAGE=PAGE_BODY\r\nprivate", "PAGE_BODY"),
+                    ({},'CX_ROSTER_STAGE=FIRST_CLOSE\nCX_ROSTER_STAGE=PAGE_GET?private\n',"FIRST_CLOSE"),
+                    ({},b"CX_ROSTER_STAGE=private\r\n","NO_MARKER"),({},None,"NO_MARKER"),
+                    ({"operation":"execute"},b"CX_ROSTER_STAGE=CONNECT\n",None),
+                    ({"role":"student"},b"CX_ROSTER_STAGE=CONNECT\n",None),
+                    ({"args":{"view":"review_native_grade"}},b"CX_ROSTER_STAGE=PAGE_GET\n",None)):
+                run.reset_mock()
+                run.side_effect=subprocess.TimeoutExpired(["fake"],125,output=b"private",stderr=stderr)
+                with self.subTest(want=want,change=change),browser_module.bridge_budget("browse"):
+                    with self.assertRaisesRegex(ValueError,"BROWSER_TIMEOUT") as raised:
+                        browser._bridge({**request,**change})
+                self.assertEqual(run.call_count,1)
+                self.assertNotIn("private",str(raised.exception))
+                if want is None:
+                    self.assertNotIn("stage=",str(raised.exception))
+                else:
+                    self.assertIn("stage="+want,str(raised.exception))
+
+    def test_roster_phase_marker_has_no_endpoint_and_never_appears_for_grading(self):
+        browser=browser_module.Browser(self.temp.name)
+        adapter=Path(self.temp.name)/"owned-test-only.cjs"
+        adapter.write_text("exports.chromium={connectOverCDP:async()=>({contexts:()=>[{pages:()=>[]}]})};",encoding="utf-8")
+        for op,view,marker in [("browse","review_roster_readonly",True),("browse","review_native_grade",False),("execute","review_roster_readonly",False)]:
+            req={"role":"teacher","operation":op,"slow_read":True,"endpoint":"http://127.0.0.1:1",
+                 "args":{"view":view,"page_id":"b"*32,"assignment_list_id":"a"*64,"assignment_id":"f"*64,
+                         "assignment_title":"synthetic","class_name":"untrusted","course_name":"private",
+                         "roster_only":True}}
+            process=subprocess.run([browser.node(),str(SERVICE/"bridge.cjs"),str(adapter)],input=json.dumps(req),
+                capture_output=True,encoding="utf-8",timeout=12,creationflags=subprocess.CREATE_NO_WINDOW if os.name=="nt" else 0)
+            self.assertEqual(process.returncode,1)
+            expected=["CX_ROSTER_STAGE=CONNECT","CX_ROSTER_STAGE=SELECT_PAGE"] if marker else []
+            self.assertEqual(process.stderr.splitlines(),expected)
+            self.assertNotIn("private",process.stdout+process.stderr)
+            if marker:self.assertEqual(json.loads(process.stdout)["code"],"PAGE_NOT_FOUND")
+
     def test_bridge_failure_retains_safe_category_even_with_nonzero_exit(self):
         browser = browser_module.Browser(self.temp.name)
         for code in ("NAVIGATION_NOT_FOUND","PAGE_REQUIRED","PAGE_RECOVERY_FAILED","BROWSER_CONNECTION_FAILED",

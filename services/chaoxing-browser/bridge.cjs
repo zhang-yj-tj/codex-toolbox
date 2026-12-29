@@ -3806,6 +3806,8 @@ function rosterRequests(href,traffic,mainFrameId,initial=null) {
 // tab. Consume the paused response in memory and display an empty document.
 // No credential, storage state, URL or free-form network field is exported.
 async function receiveRoster(context,nativeURL,referrer,identity,guard,probe) {
+  const phase=probe.number>1?'PAGE':'FIRST';
+  rosterStage(phase+'_NEW');
   const tab=await context.newPage();
   let allowed=false,body='',blocked=false;
   let transportStage='OPEN',failure='NONE';
@@ -3820,6 +3822,7 @@ async function receiveRoster(context,nativeURL,referrer,identity,guard,probe) {
       /ERR_BLOCKED_BY/.test(cause)?'BLOCKED':/ERR_ABORTED/.test(cause)?'ABORTED':'OTHER';
   });
   try {
+    rosterStage(phase+'_ATTACH');
     const cdp=await context.newCDPSession(tab);
     await cdp.send('Network.enable');
     await cdp.send('Network.setBypassServiceWorker',{bypass:true});
@@ -3865,6 +3868,7 @@ async function receiveRoster(context,nativeURL,referrer,identity,guard,probe) {
           return await cdp.send('Fetch.failRequest',{requestId,errorReason:'BlockedByClient'});
         }
         transportStage='WAIT_BODY';
+        rosterStage(phase+'_BODY');
         const raw=await cdp.send('Fetch.getResponseBody',{requestId});
         body=raw.base64Encoded?Buffer.from(raw.body,'base64').toString('utf8'):raw.body;
         transportStage='INERT_REPLY';
@@ -3881,6 +3885,7 @@ async function receiveRoster(context,nativeURL,referrer,identity,guard,probe) {
     await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Response'}]});
     await guard();
     probe.gate='REQUEST';
+    rosterStage(phase+'_NAV');
     const response=await tab.goto(nativeURL,{referer:referrer,waitUntil:'domcontentloaded',timeout:15000});
     if (blocked || !response || response.status()!==200 || tab.url()!==nativeURL ||
         await session(context,tab)!==identity) throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Roster read lost its account or destination');
@@ -3907,6 +3912,7 @@ async function receiveRoster(context,nativeURL,referrer,identity,guard,probe) {
     }
     return null;
   } finally {
+    rosterStage(phase+'_CLOSE');
     await tab.close({runBeforeUnload:false}).catch(()=>{});
     probe.closed=Number(tab.isClosed());
     if (!probe.closed) throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Roster response tab could not close');
@@ -6079,6 +6085,7 @@ function reviewSelectionRefusal(step) {
   return error;
 }
 async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false) {
+  rosterStage('CLASS_BIND');
   const matches=list.candidates.filter(row=>row.assignment_id===args.assignment_id);
   if (matches.length!==1) throw reviewSelectionRefusal('ROW');
   if (matches[0].title!==args.assignment_title) throw reviewSelectionRefusal('TITLE');
@@ -6137,6 +6144,7 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
     }
   };
   await bound();
+  rosterStage('SHELL_NEW');
   const tab=await context.newPage();
   let sent=false,denied=false,received=false,shellEvidence,frozen=false,reviewWorld,optionEvidence,sourceBody;
   const candidateScripts=[];
@@ -6152,6 +6160,7 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
   try {
     // Ignore service workers and cache. Only the exact native top-level GET
     // and declared static assets may leave this tab. Never follow redirects.
+    rosterStage('SHELL_ATTACH');
     const cdp=await context.newCDPSession(tab);
     let probeFrame='';
     if (dynamic) {
@@ -6287,8 +6296,10 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
     await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Response'}]});
     stage='SOURCE';
     await bound();
+    rosterStage('SHELL_GET');
     stage='GET_GATE';
     const response=await tab.goto(row.href,{waitUntil:'domcontentloaded',timeout:12000,referer:list.source.href});
+    rosterStage('SHELL_DOCUMENT');
     stage='DOCUMENT';
     if (!sent || !received || denied || !response || response.status()!==200 || tab.url()!==row.href) {
       throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Native read could not be confirmed');
@@ -6593,6 +6604,7 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
     }
     if (landing) {
       let answerEvidence,answerPage,capturedPage,keepGuard;
+      rosterStage('FREEZE');
       stage='ROSTER_FREEZE';
       frozen=true;
       await cdp.send('Network.setBlockedURLs',{urls:['*']});
@@ -6696,8 +6708,10 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
             }
           }
           stage='ROSTER_SESSION';
+          rosterStage('FIRST_GET');
           const fragment=await receiveRoster(context,observed,row.href,list.identity,guard,bootstrap.result);
           if (fragment) {
+            rosterStage('FIRST_BIND');
             stage='ROSTER_EVALUATE';
             receipt=await readBoundRoster(cdp,reviewWorld,sourceBody,row.href,args,list.identity,selectedSource,fragment,candidateScripts);
             // Only the observed, script-declared, initially captured GET is
@@ -6711,9 +6725,11 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
                   !/&pages=1&size=[1-9]\d{0,2}$/.test(observed)) throw missingPage();
               const actual=observed.replace(/&pages=1&size=/,'&pages='+rosterPage+'&size=');
               const proof=bootstrap.result.requested_page={number:rosterPage,read_get:0,closed:0,verified:0};
+              rosterStage('PAGE_GET');
               stage='ROSTER_PAGE_GET';
               const part=await receiveRoster(context,actual,row.href,list.identity,guard,proof);
               if (!part) throw missingPage();
+              rosterStage('PAGE_BIND');
               stage='ROSTER_PAGE_SCOPE';
               const selected=await readBoundRoster(cdp,reviewWorld,sourceBody,row.href,args,list.identity,selectedSource,
                 part,candidateScripts,rosterPage);
@@ -6761,6 +6777,7 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
                   marking_filter:bootstrap.result.marking_filter}};
             }
             if (!receipt.failure && receipt.boundControl) {
+              rosterStage('ANSWER');
               const observedAnswer=await observeNativeAnswer(cdp,tab,row.href,receipt,candidateScripts,guard);
               const proof=nativeTab?teacherRowProof(list.identity,args,observedAnswer,receipt):null;
               let baseline;
@@ -6802,6 +6819,7 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
       if (args.read_only_row && !receipt.failure && !receipt.boundControl) {
         throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','The selected answer is no longer on the native list');
       }
+      rosterStage('SOURCE_RECHECK');
       stage='ROSTER_SOURCE';
       await bound();
       stage='ROSTER_SESSION';
@@ -6862,6 +6880,7 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
       new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Isolated review read failed or was blocked');
     throw failed;
   } finally {
+    rosterStage('SHELL_CLOSE');
     if (!tab.isClosed()) await tab.close({runBeforeUnload:false}).catch(()=>{});
     probe.closed=Number(tab.isClosed());
     if (dynamic && !probe.closed) {
@@ -6879,6 +6898,7 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
   }
 }
 async function openAssignment(page,args,mode,proofOnly=false) {
+  rosterStage('LIST_BIND');
   const list=await checkedList(page,args);
   if (args.view==='assignment_class_filter') return filterAssignmentClass(page,list,args,mode);
   if (['review_readonly','review_dynamic_readonly','review_class_readonly','review_class_option_readonly','review_roster_readonly','review_native_answer','review_native_grade'].includes(args.view)) return readNativeReview(page,list,args,mode,null,proofOnly);
@@ -9966,6 +9986,9 @@ async function runBoundAction(page, context, role, plan,trace) {
   }
   return {...await verify(page, context, role, nativeReview?{...plan,native_submit_acknowledged:true}:plan),...(nativeReview?{native_submit_acknowledged:true,platform_returned:!!acknowledgement.returned}:{})};
 }
+// One fixed bridge invocation per subprocess. The parent can recover a
+// last completed phase marker even if a CDP command never resolves.
+let rosterStage=()=>{};
 async function main() {
   const request = JSON.parse(fs.readFileSync(0,'utf8'));
   if (!['teacher','student'].includes(request.role) || !/^http:\/\/127\.0\.0\.1:\d+$/.test(request.endpoint)) throw new Error('Invalid bridge request');
@@ -9975,6 +9998,9 @@ async function main() {
   const slowRead = request.slow_read===true &&
     ['account_status','list_pages','inspect','browse','screenshot','read_resource'].includes(request.operation);
   let browser;
+  if (slowRead && request.role==='teacher' && request.operation==='browse' && request.args?.view==='review_roster_readonly')
+    rosterStage=phase=>process.stderr.write('CX_ROSTER_STAGE='+phase+'\n');
+  rosterStage('CONNECT');
   const started = performance.now();
   try { browser = await chromium.connectOverCDP(request.endpoint, {timeout:slowRead ? 60000 : 15000}); }
   catch (cause) {
@@ -10106,7 +10132,9 @@ async function main() {
     const selected=await selectPage(pages,context);
     process.stdout.write(JSON.stringify({ok:true,result:await readers.listPages(pages,selected.page)}));process.exit(0);
   }
+  rosterStage('SELECT_PAGE');
   const page = await navigationPage(context,pages,request);
+  rosterStage('CHECK_LOGIN');
   const created = !pages.includes(page);
   if (!created && request.operation !== 'screenshot' && await humanAuthentication(page,false)) {
     throw new BridgeError('LOGIN_REQUIRED', 'Complete authentication in the shared login window');
@@ -10151,6 +10179,7 @@ async function main() {
   else if (request.operation === 'screenshot') result = await readers.capture(page);
   else if (request.operation === 'read_resource') result = await readers.readResource(page,request.role,request.args.resource_id);
   else throw new Error('Unknown fixed operation');
+  rosterStage('SERIALIZE');
   process.stdout.write(JSON.stringify({ok:true,result}));
   // Do not close the owned browser: the user may be completing login in it.
   process.exit(0);

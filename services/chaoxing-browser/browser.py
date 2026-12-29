@@ -916,7 +916,19 @@ class Browser:
             process = subprocess.run([self.node(), str(ROOT / "bridge.cjs"), str(self.package())],
                 input=json.dumps(request), env=env, capture_output=True, encoding="utf-8", timeout=125 if slow_read else 80,
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
+            if (slow_read and request.get("role")=="teacher" and request.get("operation")=="browse"
+                    and request.get("args",{}).get("view")=="review_roster_readonly"):
+                # subprocess.TimeoutExpired may carry bytes even in text mode.
+                stream=exc.stderr or b""
+                if isinstance(stream,bytes):
+                    stream=stream.decode("ascii","replace")
+                phases=re.findall(
+                    r"(?m)^CX_ROSTER_STAGE=(CONNECT|SELECT_PAGE|CHECK_LOGIN|LIST_BIND|CLASS_BIND|SHELL_NEW|"
+                    r"SHELL_ATTACH|SHELL_GET|SHELL_DOCUMENT|FREEZE|(?:FIRST|PAGE)_(?:GET|NEW|ATTACH|NAV|BODY|CLOSE|BIND)|"
+                    r"ANSWER|SOURCE_RECHECK|SHELL_CLOSE|SERIALIZE)\r?$",stream)
+                stage=phases[-1] if phases else "NO_MARKER"
+                raise ValueError(f"BROWSER_TIMEOUT: roster stage={stage}; inspect current state before retrying") from None
             raise ValueError("BROWSER_TIMEOUT: bridge timed out; inspect actual state before retrying, login expiry is not assumed") from None
         try:
             result = json.loads(process.stdout)
