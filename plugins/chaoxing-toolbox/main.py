@@ -7,7 +7,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VERSION = "0.4.149"
+VERSION = "0.4.150"
 VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 
 
@@ -149,7 +149,7 @@ def tools(role):
         tool("browse","Open a recognized read-page URL or click a native course section. Returns chapters, homework, links and material text.",
              {"page_id":STRING,"url":STRING,
               **({"course_link_digest":{"type":"string","pattern":"^[a-f0-9]{64}$","description":"Background redirect evidence only. With new_page=true and the source teacher portal page_id, pass SHA-256 of the exact visible course anchor href (absolute UTF-8), omitting url. Default behavior blocks the destination."},
-                  "course_shell_only":{"type":"boolean","enum":[True],"description":"Teacher-only explicit shell read. With course_link_digest, source page_id and new_page=true only. Inspect at most one bound direct teacher redirect, no scripts, interactions, provider tab reuse or write access. Returns fixed evidence and closes its temporary tab."}} if role=="teacher" else {}),
+                  "course_shell_only":{"type":"boolean","enum":[True],"description":"Teacher-only explicit shell read. With course_link_digest, source page_id and new_page=true only. Read only one HTML shell from the bound teacher card, with at most one further directly bound native teacher landing redirect, no scripts, interactions, provider tab reuse or write access. Returns fixed evidence and closes its temporary tab."}} if role=="teacher" else {}),
               "new_page":{"type":"boolean","enum":[True],"description":"Background only. Pass only new_page=true and an observed /course/isNewCourse URL, the complete native teacher /mooc2-ans/mycourse/tch URL or the teacher i-host /base?t=course&folder=0 portal. Recheck course and class before reusing the returned page_id."},
               "view":{"type":"string","enum":["chapters","assignments"] + (["taught_courses","classes","submissions","assignment_page","assignment_class_filter","review_readonly","review_dynamic_readonly","review_class_readonly","review_class_option_readonly","review_roster_readonly","review_native_answer","review_native_grade"] if role == "teacher" else [])},
               **({"assignment_list_id":{"type":"string","description":"Use assignment_list.list_id and page_id from the same teacher list read. Omit url."},

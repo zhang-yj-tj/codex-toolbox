@@ -6,6 +6,7 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
 (async()=>{
   const fs=require('node:fs'),path=require('node:path'),sandbox=path.dirname(process.argv[4]),hits=[];
   let course,portal,shell,destination,scenario='OK',other=0;
+  let teacher,observedLanding;
   const type='text/html; charset=utf-8';
   const server=require('node:https').createServer({key:fs.readFileSync(path.join(sandbox,'key')),cert:fs.readFileSync(path.join(sandbox,'cert'))},(req,res)=>{
     const url='https://'+req.headers.host+req.url;
@@ -17,13 +18,29 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
         'function inertWrite(){post({deleteCourseSetting:true})}');
     }
     if(url===shell){res.setHeader('Content-Type','text/html; charset=utf-8');return res.end('<div class=active>我教的课</div><li><span>教</span><a href="'+course+'">Fixture</a></li><script src="/proof-fixture.js"></script>');}
+    if(url===teacher){
+      hits.push('TEACHER');
+      if(scenario==='LANDING_TWICE'){res.writeHead(302,{location:'/blocked-next'});return res.end();}
+      if(scenario==='LANDING_ACCOUNT')res.setHeader('Set-Cookie','_uid=changed-fixture; Secure; Path=/; Domain=.xuexitong.com');
+      res.setHeader('Content-Type',scenario==='LANDING_MIME'?'application/json':type);
+      return res.end('<!doctype html><title>'+(scenario==='LANDING_TITLE'?'Other':'Fixture')+'</title>'+
+        '<input type=hidden id="courseId" value="'+(scenario==='LANDING_ID'?'200':'100')+'"><input type=hidden id="cpi" value="345">'+
+        '<a href="/mooc2-ans/work/list?courseid=100&cpi='+(scenario==='LANDING_WRONG_ROW'?'999':'345')+'">Private</a>'+
+        '<script src="/blocked-script"></script><img src="/blocked-image"><iframe src="/blocked-frame"></iframe>'+
+        '<form method=POST action="/blocked-submit"></form><script>window.open("/popup");document.forms[0].submit()</script>');
+    }
     if(url!==destination){other++;res.writeHead(403);return res.end();}
     hits.push('LANDED');
-    if(scenario==='SAME' || scenario==='EXTERNAL' || scenario==='LANDING'){
+    if(scenario.startsWith('LANDING')){
+      if(scenario==='LANDING_REPEAT'){
+        res.writeHead(302,['Location',observedLanding,'Location',observedLanding]);return res.end();
+      }
+      if(scenario==='LANDING_BEFORE_ACCOUNT')res.setHeader('Set-Cookie','_uid=changed-fixture; Secure; Path=/; Domain=.xuexitong.com');
+      res.writeHead(302,{location:observedLanding,...(scenario==='LANDING_REFRESH'?{refresh:'0;url=/blocked-next'}:{})});return res.end();
+    }
+    if(scenario==='SAME' || scenario==='EXTERNAL'){
       const local='/mooc-ans/mycourse/teachercourse?private=private';
-      const landing='https://mooc2-ans.xuexitong.com/mooc2-ans/mycourse/tch?courseid=100&clazzid=123456789&cpi=345&enc='+
-        'd'.repeat(32)+'&t=1000000000000&pageHeader=-1&v=2&hideHead=0&perspectiveType=';
-      res.writeHead(302,{location:scenario==='SAME'?local:scenario==='LANDING'?landing:'https://external.invalid/private'});
+      res.writeHead(302,{location:scenario==='SAME'?local:'https://external.invalid/private'});
       return res.end();
     }
     if(scenario==='MULTIPLE'){
@@ -280,7 +297,45 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
       await assertShape('ERROR',false,{http_class:4,status:403,type:'TEXT'});
       await assertShape('SAME',false,{status:302,http_class:3,location:'ONE',same_origin:true,teacher_shell:true,teacher_landing:false});
       await assertShape('EXTERNAL',false,{status:302,location:'ONE',same_origin:false,teacher_landing:false});
-      await assertShape('LANDING',false,{status:302,location:'ONE',same_origin:false,teacher_landing:true,landing_bound:true});
+      teacher='https://mooc2-ans.xuexitong.com/mooc2-ans/mycourse/tch?courseid=100&clazzid=123456789&cpi=345&enc='+
+        'd'.repeat(32)+'&t=1000000000000&pageHeader=-1&v=2&hideHead=0&perspectiveType=';
+      observedLanding=teacher;
+      scenario='LANDING';
+      const verified=await run();
+      assert.equal(verified.stage,'SHELL_READ',JSON.stringify(verified));
+      assert.equal(verified.title,'MATCH');assert.equal(verified.assignments,'NATIVE');
+      assert.equal(verified.landing_get,1);assert.equal(verified.landing_probe.status,200);
+      assert.deepEqual(hits,['ENTRY','LANDED','TEACHER']);
+      assert.equal(verified.response_probe.landing_bound,true);
+      assert.doesNotMatch(JSON.stringify(verified),/https:|enc=|d{16}|private|fixture-only|345/i);
+      for(const bad of [teacher.replace('mooc2-ans.','cross.'),teacher.replace('xuexitong.com','chaoxing.com'),
+          teacher.replace('courseid=100','courseid=101'),teacher.replace('cpi=345','cpi=999'),
+          teacher.replace('clazzid=123456789','clazzid=1234'),teacher.replace('enc=','enc=broken'),
+          teacher.replace('courseid=100','courseid=100&courseid=100'),teacher+'&save=1',teacher+'&',
+          teacher.replace('/mycourse/','/alias/../mycourse/'),teacher.replace('/tch?','/stu?'),
+          teacher.replace('mooc2-ans.','MOOC2-ANS.'),teacher.replace('.com/','.com:443/'),teacher.replace('https://','http://')]){
+        observedLanding=bad;
+        const held=await run();
+        assert.equal(held.landing_get,0);
+        assert.deepEqual(hits,['ENTRY','LANDED']);
+      }
+      observedLanding=teacher;
+      for(scenario of ['LANDING_REFRESH','LANDING_REPEAT']){
+        const held=await run();
+        assert.equal(held.landing_get,0);
+        assert.deepEqual(hits,['ENTRY','LANDED']);
+      }
+      for(scenario of ['LANDING_TWICE','LANDING_MIME','LANDING_TITLE','LANDING_ID','LANDING_WRONG_ROW','LANDING_ACCOUNT']){
+        const held=await run();
+        assert.notEqual(held.stage,'SHELL_READ');
+        assert.deepEqual(hits,['ENTRY','LANDED','TEACHER']);
+      }
+      await context.addCookies([{name:'_uid',value:'fixture-only',domain:'.xuexitong.com',path:'/',secure:true}]);
+      scenario='LANDING_BEFORE_ACCOUNT';
+      const changed=await run();
+      assert.equal(changed.landing_get,0);
+      assert.deepEqual(hits,['ENTRY','LANDED']);
+      await context.addCookies([{name:'_uid',value:'fixture-only',domain:'.xuexitong.com',path:'/',secure:true}]);
       await assertShape('MULTIPLE',false,{type:'MULTIPLE',refresh:'MULTIPLE',disposition:'ONE'});
       for(scenario of ['MORE','MIME','MISMATCH','ACCOUNT']){
         const result=await run();

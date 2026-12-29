@@ -7523,11 +7523,22 @@ function shellResponseShape(status,header,entry,target){
   }
   return report;
 }
+// The only optional second hop is a provider 302 to the existing strict
+// native teacher template. The browser supplies the request; never reconstruct
+// a target out of course metadata, normalize an alias or call a script URL.
+function shellLandingLocation(raw,entry){
+  if(typeof raw!=='string' || raw.length>1600 || /[%#\\\s;\u0000-\u001f]/.test(raw) ||
+     !raw.startsWith('https://mooc2-ans.'+familyOf(entry.href)+'/mooc2-ans/mycourse/tch?'))return false;
+  let url;try {url=new URL(raw);} catch {return false;}
+  return !url.username && !url.password && !url.hash && !url.port && url.href===raw &&
+    url.search==='?'+url.searchParams.toString() && !raw.includes('&&') &&
+    teacherLanding(url) && courseDestination(raw,entry,'teacher');
+}
 async function readBoundShell(page,bound,entry,identity) {
   const context=page.context(),cdp=await context.newCDPSession(page);
-  const counts={entry_get:0,shell_get:0,html:0,closed:false};
+  const counts={entry_get:0,shell_get:0,landing_get:0,html:0,closed:false};
   const result=stage=>({course_shell:{stage,...counts},read_only:true,write_enabled:false});
-  let stage='SETUP',first=null,target=null,next=null,raw=null,done;
+  let stage='SETUP',first=null,target=null,next=null,landing=null,finalId=null,raw=null,done;
   const completed=new Promise(resolve=>{done=resolve;});
   const current=async()=>!bound.source.isClosed() && bound.source.context()===context &&
     await session(context,bound.source)===identity && bound.identity===identity &&
@@ -7601,6 +7612,31 @@ async function readBoundShell(page,bound,entry,identity) {
       }
       if(status && id===next && stage==='SHELL_SENT' && r.url===target){
         counts.response_probe=shellResponseShape(status,header,entry,target);
+        if(status===302){
+          const locations=header('location');
+          if(locations.length!==1 || !shellLandingLocation(locations[0],entry) ||
+             header('refresh').length || header('content-disposition').length || !await current())return refuse(id,'RESPONSE');
+          landing=locations[0];stage='LANDING_HOP';
+          return cdp.send('Fetch.continueResponse',{requestId:id});
+        }
+      }
+      if(!status && stage==='LANDING_HOP' && !finalId && e.redirectedRequestId===next && r.url===landing &&
+         shellLandingLocation(r.url,entry)){
+        stage='LANDING_CHECK';
+        const proof=redirectShape(target,entry,true);
+        proof.shellMode=true;
+        await bounded(courseSourceProof([bound.source],context,entry,target,proof,identity),3500,'COURSE_REQUEST_UNCONFIRMED');
+        if(stage!=='LANDING_CHECK' || proof?.sourceProof?.frame!=='UNIQUE' || !proof.sourceProof.selected || !proof.sourceProof.card ||
+           !proof.sourceProof.slots.every(v=>!v.some(k=>['ACTION','SECRET','WRITE_NEAR'].includes(k))) ||
+           !Array.isArray(bound.labels) || !bound.labels.length || JSON.stringify(bound.labels)!==JSON.stringify(proof.labels) ||
+           !await current())return refuse(id,'LANDING_SCOPE');
+        finalId=id;stage='LANDING_SENT';counts.landing_get++;
+        return cdp.send('Fetch.continueRequest',{requestId:id,interceptResponse:true});
+      }
+      const original=status && stage==='SHELL_SENT' && id===next && r.url===target;
+      const landed=status && stage==='LANDING_SENT' && id===finalId && r.url===landing;
+      if(original || landed){
+        if(landed)counts.landing_probe=shellResponseShape(status,header,entry,landing);
         const types=header('content-type'),length=header('content-length');
         if(status!==200 || types.length!==1 || !/^text\/html(?:\s*;\s*charset\s*=\s*["']?utf-8["']?)?$/i.test(types[0]) ||
            header('location').length || header('refresh').length || header('content-disposition').length ||
@@ -7632,9 +7668,12 @@ async function readBoundShell(page,bound,entry,identity) {
     const parsed=await cdp.send('Runtime.callFunctionOn',{executionContextId,returnByValue:true,
       functionDeclaration:shellDocument.toString(),arguments:[{value:raw},{value:{
         course:entry.searchParams.get('courseId'),cpi:entry.searchParams.get('cpi'),labels:bound.labels,
-        origin:entry.origin,sibling:'https://mooc2-ans.'+familyOf(entry.href)}}]});
+        origin:landing?new URL(landing).origin:entry.origin,sibling:'https://mooc2-ans.'+familyOf(entry.href)}}]});
     if(parsed.exceptionDetails || !parsed.result?.value || !await current())return result('PARSE_REFUSED');
-    return {course_shell:{...parsed.result.value,...counts},read_only:true,write_enabled:false};
+    const report=parsed.result.value;
+    if(landing && report.stage==='SHELL_READ' && (report.title!=='MATCH' ||
+        report.assignments!=='NATIVE' || report.identity!=='BOUND_CONTROL'))report.stage='LANDING_UNCONFIRMED';
+    return {course_shell:{...report,...counts},read_only:true,write_enabled:false};
   } catch {return result('NETWORK_UNCONFIRMED');}
   finally {
     raw=null;
