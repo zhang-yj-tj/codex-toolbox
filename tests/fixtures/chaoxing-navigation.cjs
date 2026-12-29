@@ -1919,6 +1919,44 @@ async function checkResponseReplay(context) {
     assert.equal(contradiction.roster.marking_filter.list_shape.body.classification,'ROW_MARKUP');
     assert.deepEqual(requestsOut.slice(beforeFilter),Array(12).fill('GET'));
     filteredBody.body=compactFragment;
+    // The provider's completed filter shows submission state (column
+    // six), a numeric prior grade (nine), then View and Return (ten).
+    const sourceGraded=(label='已提交',score='97.7')=>completedItem('测试甲',score)
+      .replace('已批阅',label).replace('>批阅</a>','>查看</a>');
+    filteredBody.body=compactFragment.replace(gradedCard,sourceGraded());
+    const oldGrades=requestsOut.length;
+    const sourceProof=await navigate({...filteredArgs,roster_filter:'graded'});
+    assert.equal(sourceProof.roster.visible_graded.length,1,JSON.stringify(sourceProof.roster.marking_filter));
+    assert.equal(sourceProof.roster.visible_graded[0].roster_score,'97.7');
+    assert.equal(sourceProof.roster.visible_graded[0].graded_source,'FILTER_AND_SCORE_VIEW');
+    assert.equal(sourceProof.roster.visible_graded[0].status,'已提交');
+    assert.deepEqual(sourceProof.roster.visible_pending,[]);
+    assert.equal(sourceProof.answer_preview,undefined);
+    assert.equal(sourceProof.page_id,undefined);
+    const selectedCompleted={...filteredArgs,roster_filter:'graded',read_only_row:sourceProof.roster.visible_graded[0].read_only_row};
+    const readMethods=[];
+    await context.route(nativeDestination,request=>{
+      readMethods.push(request.request().method());
+      return request.fulfill({contentType:'text/html;charset=utf-8',body:gradedHtml('97.7')});
+    });
+    const oneAnswer=await navigate(selectedCompleted);
+    assert.equal(oneAnswer.answer_preview.graded_readback.score_confirmed,true);
+    assert.equal(oneAnswer.answer_preview.write_enabled,false);
+    assert.deepEqual(readMethods,['GET']);
+    await assert.rejects(navigate({...selectedCompleted,view:'review_native_grade'}));
+    await assert.rejects(navigate({...selectedCompleted,view:'review_native_answer'}));
+    assert.deepEqual(readMethods,['GET']);
+    for(const stale of [sourceGraded('未提交'),sourceGraded('待批阅'),sourceGraded('已退回'),sourceGraded('已提交',''),
+        sourceGraded('已提交','98.7'),sourceGraded('已提交','NaN'),sourceGraded().repeat(2),
+        sourceGraded().replace('>退回</a>','>查看</a>'),sourceGraded().replace('saveGrade(this)','toMarkWork(this)'),
+        sourceGraded().replace('name="score"','name="score" hidden'),sourceGraded().replace('name="score"','name="score"><input type="text"'),
+        sourceGraded().replace('clazzid=76543219','clazzid=76543211')]){
+      filteredBody.body=compactFragment.replace(gradedCard,stale);
+      await assert.rejects(navigate(selectedCompleted));
+      assert.deepEqual(readMethods,['GET']);
+    }
+    assert.deepEqual(requestsOut.slice(oldGrades),Array(14).fill('GET'));
+    await context.unroute(nativeDestination);
     filterShell='';filterJS='';filteredBody=null;
     customRows=pairItem('测试甲',4111151,nativeDestination);
     const otherDestination=nativeDestination.replace('4111151','4111152');

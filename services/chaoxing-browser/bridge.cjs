@@ -3249,11 +3249,32 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
       const gradedLabel=/^(?:查看|查看详情|查看批阅|查看批阅详情|查看批改|查看评分|查看答题|查看批改详情|查看答卷|查阅|已批阅|已批改|已评阅)$/;
       const gradedState=/^(?:已批阅|已批改|已评阅)$/;
       const nativeReader=el=>/^(?:return\s+)?toMarkWork\s*\(\s*this\s*\)\s*;?$/.test(el.getAttribute('onclick')?.trim()||'');
+      // On the completed filter the sixth column can describe submission
+      // alone. Its caption cannot independently prove this row has a grade.
+      const submittedState=/^(?:已交|已提交|已完成)$/;
+      const observedCompletedShape=a=>{
+        const group=a.closest('ul'),columns=group?[...group.children]:[];
+        if(!marked || !fragment || !group || !shown(group) || columns.length!==10 ||
+           !columns.every(cell=>cell.tagName==='LI' && shown(cell)) || !submittedState.test(columns[5].innerText.trim()) ||
+           !a.matches('a[data][onclick]') || !a.closest('p') || !columns[9].contains(a) ||
+           !nativeReader(a) || !gradedLabel.test(a.innerText.replace(/\s+/g,'')) || columns[0].querySelectorAll('input[type=checkbox]').length!==1 ||
+           group.querySelectorAll('input[type=checkbox]').length!==1 || group.closest('form,table,[role=grid],[role=table],[contenteditable]'))return null;
+        const links=[...columns[9].querySelectorAll('a,button,[role=button],input[type=button]')];
+        if(links.length!==2 || links[0]!==a || !links.every(el=>shown(el) && el.matches('a[onclick]') && el.closest('p')?.closest('li')===columns[9]) ||
+           !/^(?:退回|打回|发回重做)$/.test(links[1].innerText.replace(/\s+/g,'')) || links[1].hasAttribute('data') ||
+           nativeReader(links[1]) || [...group.querySelectorAll('[onclick]')].filter(nativeReader).length!==1)return null;
+        const controls=[...columns[8].querySelectorAll('input:not([type=hidden]),select,textarea,[contenteditable]')];
+        const score=controls[0];
+        if(controls.length!==1 || !score.matches('input[type=text],input[type=number],input[name=score]') ||
+           !['text','number'].includes(score.type) || !shown(score) || columns[8].innerText.trim() ||
+           !/^(?:0|[1-9]\d{0,3})(?:\.\d{1,3})?$/.test(score.value.trim()))return null;
+        return score.value.trim();
+      };
       const gradedControl=a=>{
-        if(!marked || !fragment || !a.matches('a[data][onclick]') || !gradedLabel.test(a.innerText.trim()) || !nativeReader(a))return false;
+        if(!marked || !fragment || !a.matches('a[data][onclick]') || !gradedLabel.test(a.innerText.replace(/\s+/g,'')) || !nativeReader(a))return false;
         const g=a.closest('ul'),cells=g?[...g.children]:[];
         return cells.length===10 && cells.every(n=>n.tagName==='LI' && shown(n)) && cells[9].contains(a) &&
-          gradedState.test(cells[5].innerText.trim()) && !g.closest('table,form,[role=table],[role=grid],[contenteditable]');
+          (gradedState.test(cells[5].innerText.trim()) || observedCompletedShape(a)!==null) && !g.closest('table,form,[role=table],[role=grid],[contenteditable]');
       };
       const controls=[...root.querySelectorAll('a,button,[role=button]')].slice(0,1500)
         .filter(a=>shown(a) && (review.test(a.innerText.trim()) || gradedControl(a)) && !a.closest('textarea,[contenteditable]'));
@@ -3734,7 +3755,11 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
             /^[A-Za-z0-9_. -]{1,140}$/.test(a.value)).map(a=>[a.name,a.value]);
           const tag=allowed.includes(el.tagName)?el.tagName:'SPAN';
           if (tag==='INPUT' && !['checkbox','hidden'].includes(el.type)) return ['SPAN',[],[]];
-          return [tag,attributes,[...el.children].slice(0,32).map(inertClone),Number(el===a)];
+          // Remove every sibling action from the detached structural copy.
+          // The return control never becomes part of the provider invocation.
+          const children=[...el.children].filter(child=>!marked || !liCells[9].contains(el) ||
+            child===a || child.contains(a) || a.contains(child));
+          return [tag,attributes,children.slice(0,32).map(inertClone),Number(el===a)];
         };
         if (nativeTarget && (!link.same || link.action || link.duplicates ||
             (nativeTarget.searchParams.has('courseid') && !link.course) ||
@@ -3743,17 +3768,18 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
             (nativeTarget.searchParams.has('workid') && !link.work))) {facts.conflict++;continue;}
         // Completed rows never become writable controls. Bind their separate
         // read-only key to both the exact native row and its displayed score.
+        const submittedScore=marked && exactColumns && row===a.closest('ul') ? observedCompletedShape(a) : null;
         const graded=!!(exactColumns && gateFacts.status_slot && states.size===1 && status===statusCell &&
-          /^(?:已批阅|已批改|已评阅)$/.test(status) && identity && nativeTarget && link.same && link.path==='LIBRARY_REVIEW' &&
+          (gradedState.test(status) || submittedScore!==null) && identity && nativeTarget && link.same && link.path==='LIBRARY_REVIEW' &&
           link.course && link.group && link.work && (link.answer_equal || link.row_equal || link.attr_equal) && !link.action && !link.duplicates);
         const scores=graded?[...liCells[8].querySelectorAll('input[name=score],input.score,input[type=text]')]:[];
-        const original=graded && scores.length===1 && shown(scores[0]) && !liCells[8].innerText.trim() ? scores[0].value.trim() :
-          graded && !liCells[8].children.length?liCells[8].innerText.trim():'';
+        const original=submittedScore??(graded && scores.length===1 && shown(scores[0]) && !liCells[8].innerText.trim() ? scores[0].value.trim() :
+          graded && !liCells[8].children.length?liCells[8].innerText.trim():'');
         const scoredValue=graded && /^(?:0|[1-9]\d{0,3})(?:\.\d{1,3})?$/.test(original)?original:null;
         const trusted=exactColumns && status && (graded || /^(?:待批|待批阅|待批改|未批阅|未批改|待评阅)$/.test(status)) &&
           (identity || checkbox || sourceId) && !code.write && code.source===1;
         matches.push({name:[...nameSet][0],status,identity,person,checkbox,sourceId,rawTarget:exactColumns?nativeTarget?.href:null,control:Number(!!exactColumns),
-          graded,prior:scoredValue,mirror:trusted ? inertClone(row):null,
+          graded,prior:scoredValue,graded_source:graded?(submittedScore!==null?'FILTER_AND_SCORE_VIEW':'EXPLICIT_STATE'):null,mirror:trusted ? inertClone(row):null,
           answer_entry:!!(identity && code.review && code.source && !code.write),binding:[identity,person,checkbox,sourceId]});
       }
       for (const item of matches) {
@@ -3907,11 +3933,12 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
   // activate a completed answer. Never substitute a row by display name.
   receipt.roster.visible_graded=nativeRows.flatMap((item,i)=>{
     const row=result.value.records[i];
-    return row.graded && row.mirror ? [{...item,roster_score:row.prior}]:[];
+    return row.graded && row.mirror ? [{...item,roster_score:row.prior,graded_source:row.graded_source}]:[];
   });
   // A stale or completed row is never replaced by the first pending student.
   // A digest belongs to this account, native work, class and observed identity.
   const eligible=nativeRows.filter((item,i)=>result.value.records[i].mirror &&
+    (!args.roster_filter || result.value.records[i].graded) &&
     (!result.value.records[i].graded || (args.view==='review_roster_readonly' && args.read_only_row)) &&
     (!args.read_only_row || item.read_only_row===args.read_only_row));
   if (args.read_only_row && fragment && requestedPage===(args.roster_page||1) && eligible.length!==1) return {failure:'ROSTER_ROW_CHANGED',evidence:result.value.evidence};
@@ -5534,8 +5561,18 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
             if(args.roster_filter && !receipt.failure){
               const filter=bootstrap.result.marking_filter;
               const paging=receipt.roster.pagination?.declared;
+              const rows=receipt.roster.native_rows,gradedIds=new Set(receipt.roster.visible_graded.map(r=>r.read_only_row));
+              const shape=receipt.roster.binding.fragment_shape;
+              const scopeMatch=rows.length===gradedIds.size && rows.every(item=>gradedIds.has(item.read_only_row)) &&
+                !receipt.roster.visible_pending.length && shape?.classification==='ROW_MARKUP' && !!shape.scopes &&
+                shape.visible===rows.length && shape.actions.native===rows.length &&
+                !receipt.roster.binding.native_rows?.duplicate && !receipt.roster.binding.native_rows?.conflict &&
+                (paging?.total==null || rows.length<=paging.total);
+              filter.confirmed_rows=Number(scopeMatch && rows.length>0);
               filter.list_shape={seen:receipt.roster.native_rows.length,pending:receipt.roster.visible_pending.length,
-                graded:receipt.roster.visible_graded.length,other:receipt.roster.native_rows.filter(x=>
+                graded:receipt.roster.visible_graded.length,
+                by_filter:receipt.roster.visible_graded.filter(x=>x.graded_source==='FILTER_AND_SCORE_VIEW').length,
+                other:receipt.roster.native_rows.filter(x=>!gradedIds.has(x.read_only_row) &&
                   !/^(?:待批|待批阅|待批改|未批阅|未批改|待评阅|已批阅|已批改|已评阅)$/.test(x.status||'')).length,
                 controls:receipt.roster.binding.native_rows?.rows||0,declared:paging||null,
                 body:receipt.roster.binding.fragment_shape,grid:receipt.roster.binding.grid?.live||0,
@@ -5543,8 +5580,7 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
                 refused:{conflict:receipt.roster.binding.native_rows?.conflict||0,ambiguous:receipt.roster.binding.native_rows?.ambiguous||0,
                   duplicate:receipt.roster.binding.native_rows?.duplicate||0,blocked:receipt.roster.binding.native_rows?.blocked||0}};
             }
-            if(args.roster_filter && (receipt.failure || !receipt.roster.native_rows.length ||
-              receipt.roster.native_rows.some(r=>!/^(?:已批阅|已批改|已评阅)$/.test(r.status)))){
+            if(args.roster_filter && (receipt.failure || !bootstrap.result.marking_filter?.confirmed_rows)){
               if(args.read_only_row)throw reviewSelectionRefusal('GRADED_STATUS');
               const detail=bootstrap.result.marking_filter.list_shape;
               const empty=detail?.body?.classification==='DECLARED_EMPTY' && !receipt.failure && !detail.seen &&
