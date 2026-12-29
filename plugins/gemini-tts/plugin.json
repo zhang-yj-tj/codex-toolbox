@@ -1,0 +1,24 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "gemini-tts",
+  "version": "0.2.0",
+  "description": "按中英文筛选音色、试听 Google 公开样本，使用 Gemini API 生成并校验 WAV，按业务编号读回回执。",
+  "author": {
+    "name": "zhang-yj"
+  },
+  "repository": "https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox",
+  "license": "MIT",
+  "extensions": {
+    "com.openai": {
+      "requires_local_executor": true,
+      "onboardingSkill": "./skills/gemini-tts/SKILL.md",
+      "interface": {
+        "displayName": "Gemini TTS · 语音创作（实验版）",
+        "shortDescription": "浏览官方音库并用 Gemini API 生成配音，费用取决于项目",
+        "developerName": "zhang-yj",
+        "category": "Productivity",
+        "capabilities": ["Read", "Write"]
+      }
+    }
+  }
+}

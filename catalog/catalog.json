@@ -5,6 +5,18 @@
   "marketplace_source": "https://git.home.zhangyjfile.top:8088/zhang-yj/codex-toolbox.git",
   "plugins": [
     {
+      "id": "gemini-tts",
+      "version": "0.2.0",
+      "title": "Gemini TTS · 语音创作（实验版）",
+      "description": "查询 Google 官方音库、试听样本并通过 Gemini API 合成与校验语音；账号和赠金按项目实际状态。",
+      "path": "plugins/gemini-tts",
+      "sha256": "f7d58c807067f0f09d6c800f2c0eb20fe076b2fd810eff59c63f3786eb3e9c6d",
+      "platforms": [
+        "windows"
+      ],
+      "services": []
+    },
+    {
       "id": "colab-compute",
       "version": "0.1.6",
       "title": "Colab 算力助手",

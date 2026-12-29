@@ -5,6 +5,12 @@
   },
   "plugins": [
     {
+      "name": "gemini-tts",
+      "source": {"source": "local", "path": "./plugins/gemini-tts"},
+      "policy": {"installation": "AVAILABLE", "authentication": "ON_USE"},
+      "category": "Productivity"
+    },
+    {
       "name": "colab-compute",
       "source": {"source": "local", "path": "./plugins/colab-compute"},
       "policy": {"installation": "AVAILABLE", "authentication": "ON_USE"},
