@@ -55,6 +55,15 @@ CONTINUE_CONSENT = re.compile(
     r'(?:[，,][ \t]*继续(?:排查|检查|处理|修复)吧?)?|'
     r'(?:继续沿用|沿用|继续使用)(?:刚才|刚刚|之前|上面|原来)的授权(?:就行|即可|吧)?)[。！!]?'
 )
+REPAIR_PLUGIN = re.compile(
+    r'(?:你)?(?:看看|检查|排查)(?:授权核验)?失败原因[，,][ \t]*'
+    r'(?:并)?修复插件(?:到不会再出现类似问题)?[。！!]?'
+)
+RETRY_APPROVAL = re.compile(
+    r'(?:授权核验失败(?:后)?(?:请)?重试(?:[，,][ \t]*不必停止)?|'
+    r'(?:修复|恢复)授权核验后(?:请)?重试原连接)[。！!]?'
+)
+RELEASE_AND_DEBUG = re.compile(r'你(?:自己|自行)更新[、，, \t]*发布(?:与|并|、)调试[。！!]?')
 CONSENT_STYLE = re.compile(
     r'(?:授权|许可)(?:表达|措辞|的说法|方式)?(?:可以|能|用|可以用|说得)?'
     r'(?:很|比较|稍微)?(?:模糊|宽松|随意|口语化|口语|自然|随便)(?:一点|点)?(?:就好|就行|即可)?'
@@ -229,6 +238,7 @@ class ChatReader(ActivityReader):
         self.instructions = {}
         self.latest = self.last = None
         self.question = None
+        self.retry_candidate = self.retry_confirmed = None
 
     def _message(self, record):
         stamp = super()._message(record)
@@ -240,6 +250,7 @@ class ChatReader(ActivityReader):
                 self.instructions.clear()
                 self.latest = None
                 self.question = None
+                self.retry_candidate = self.retry_confirmed = None
             self.last = stamp
         if record.get('type') != 'event_msg' or payload.get('type') != 'item_completed':
             if record.get('type') == 'response_item' and payload.get('type') != 'message':
@@ -254,6 +265,8 @@ class ChatReader(ActivityReader):
         previous = self.latest
         if user:
             self.latest = None
+            retry_candidate, retry_confirmed = self.retry_candidate, self.retry_confirmed
+            self.retry_candidate = self.retry_confirmed = None
         ids = [self.thread_id, payload.get('turn_id'), item.get('id')]
         parts = item.get('content')
         if (stamp is None or not all(isinstance(v, str) and v.strip() for v in ids)
@@ -271,18 +284,34 @@ class ChatReader(ActivityReader):
                     self.question = Instruction(None, {selected['quoted'] or selected['plain']})
                 elif candidate := DEVICE_CANDIDATE_QUESTION.fullmatch(text):
                     self.question = Instruction(None, {candidate['name']}, device_id=candidate['device_id'])
+                if self.question:
+                    self.retry_candidate = self.retry_confirmed = None
             return stamp
         if (set(part) - {'type', 'text', 'text_elements'} or part.get('type') != 'text'
                 or part.get('text_elements', []) != [] or not isinstance(part.get('text'), str)):
             return stamp
-        if previous and not question and _continues_consent(part['text']):
-            self.latest = previous
-            return stamp
-        instruction = _instruction(part['text'], question)
+        text = part['text'].strip()
+        if not question:
+            if previous and _continues_consent(text):
+                self.latest = previous
+                return stamp
+            if retry_candidate and retry_candidate == previous and REPAIR_PLUGIN.fullmatch(text):
+                # Repair alone pauses the unused instruction. The user must request the retry separately.
+                self.retry_candidate = retry_candidate
+                return stamp
+            if retry_candidate and RETRY_APPROVAL.fullmatch(text):
+                self.latest = self.retry_confirmed = retry_candidate
+                return stamp
+            if retry_confirmed and retry_confirmed == previous and RELEASE_AND_DEBUG.fullmatch(text):
+                self.latest = previous
+                return stamp
+        instruction = _instruction(text, question)
         if instruction:
             key = hashlib.sha256(json.dumps(ids).encode()).hexdigest()
             self.latest = key
             self.instructions[key] = (stamp, instruction)
+            if instruction.device_id is not None and instruction.mode == 'ssh':
+                self.retry_candidate = key
         return stamp
 
     def check(self):
