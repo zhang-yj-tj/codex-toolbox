@@ -264,11 +264,11 @@
     },
     {
       "id": "isolated-browser",
-      "version": "0.1.13",
+      "version": "0.1.14",
       "title": "我的隔离浏览器",
       "description": "普通网页导航、阅读、填表和截图优先入口；多聊天隔离、选定登录复用、网络调试、视频流及指定扩展脚本。",
       "path": "plugins/isolated-browser",
-      "sha256": "0b5ec7897b204ca2262386aacf7ca3c895e36da597fa11d61234e16800f7a870",
+      "sha256": "b304ea127432868cc5420e2a063465dd5fc8f257e895c6bf99cf01fda3cb2b89",
       "platforms": [
         "windows"
       ],

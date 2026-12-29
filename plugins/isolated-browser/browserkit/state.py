@@ -105,11 +105,30 @@ def fingerprint(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()).hexdigest()
 
 
+_SENSITIVE_NAME = (
+    r'(?:authorization|proxy-authorization|cookies?|set-cookie|password|secret|(?:x[-_])?api[-_]?key|'
+    r'(?:[a-z0-9_-]+[-_]|jwt|auth|csrf|xsrf|access|refresh|id)?token)'
+)
+_SENSITIVE_FIELD = re.compile(_SENSITIVE_NAME, re.I)
+_SENSITIVE_HEADER = re.compile(r'^[ \t]*' + _SENSITIVE_NAME + r'[ \t]*:[^\r\n]*', re.I | re.M)
+_SENSITIVE_TEXT = re.compile(
+    r'Bearer\s+\S+|(?:authorization|cookies?|password|secret|token|api[-_]?key|auth[-_]?key|signature|sig|key)=[^\s&]+', re.I
+)
+
+
 def redact(value):
     if isinstance(value, dict):
-        return {k: '[REDACTED]' if re.search(r'^(authorization|proxy-authorization|cookie|set-cookie|password|access_token|refresh_token|secret)$', k, re.I) else redact(v) for k, v in value.items()}
+        name = value.get('name')
+        sensitive_pair = isinstance(name, str) and _SENSITIVE_FIELD.fullmatch(name)
+        return {k: '[REDACTED]' if _SENSITIVE_FIELD.fullmatch(k) or (sensitive_pair and k == 'value')
+                else redact(v) for k, v in value.items()}
     if isinstance(value, list):
         return [redact(v) for v in value]
     if isinstance(value, str):
-        return re.sub(r'(?i)(Bearer\s+\S+|(?:access_token|refresh_token|password|secret)=)[^\s&]*', '[REDACTED]', value)
+        if value.lstrip().startswith(('{', '[')):
+            try:
+                return json.dumps(redact(json.loads(value)), ensure_ascii=False)
+            except (ValueError, RecursionError):
+                pass
+        return _SENSITIVE_TEXT.sub('[REDACTED]', _SENSITIVE_HEADER.sub('[REDACTED HEADER]', value))
     return value

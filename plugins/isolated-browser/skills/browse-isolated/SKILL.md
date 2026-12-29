@@ -9,6 +9,8 @@ description: "Use for ordinary website UI tasks too: open, read, navigate, fill 
 
 先 `health` 并读取其中的 `onboarding` 状态。首次安装后尚未执行引导时，按 [manage-browser-auth](../manage-browser-auth/SKILL.md) 在对话中告知接入状态、选择一个或多个浏览器，准备用户选定的浏览器并给出实际持久扩展目录。用户安装后扩展自动登记来源，无需手工填写连接资料，插件自动逐来源验证新 Cookie 导入并报告结果。若当前只是访问公开页面，可直接 prepare_session → new_session，不提供 source_id 即全新登录状态，无需等待扩展或登录。需要复用登录时用 `auth_sources` 选择已授权来源，未接入时继续对话中的安装引导，已接入来源同步和导入无需逐次批准。不要解密个人浏览器数据库或扫描其他 Windows 用户。当前 MCP 未暴露但插件已安装且启用时，先按实际安装入口使用同一实现的 stdio MCP，不猜缓存、不自动安装/注册/更新，无法使用才正常回退。
 
+用户要求访问自己的课程、账号内容或其他可能需要登录的页面时，首次导航前先检查 `auth_sources`，对已选定且有权使用的来源创建带 `source_id` 的会话，让 `new_session` 取得新快照并导入 Cookie，再访问目标；不要先用空会话失败就要求用户重新登录。每个会话只使用一个来源，不混合账号；来源不明确时可在各自独立会话中只读核验，身份仍不能确定时不执行依赖特定账号的写入。检查导入回执、目标主域的 `cookie_scope` 和实际页面结果；导入成功或域匹配不等于网站已登录，登录仍失败时区分来源离线、Cookie 范围、站点存储与 SSO 等可能原因，按站点实际提供的正常认证入口尝试初始化会话，避免未经请求的注销或换号，不能仅凭隔离会话失败断言用户原浏览器未登录。公开页面仍可使用空会话；用户明确指定来源或要求全新状态时遵从其要求。
+
 检查 `health.state`、`runtime_assets.available` 和 `session_creation_available`。遇到 `reload_required` 或 `BROWSER_RUNTIME_RELOAD_REQUIRED`，当前 MCP 引用的必要运行文件已不存在或不可读。仍存活的原 worker 可处理已有会话状态、关闭及同一票据与请求已成功创建的回执。新建会话需要新聊天加载当前已核验的安装包，或通过其实际 `mcp.json` 声明建立本聊天专属持久 `python -B main.py --stdio` 连接；不复制缓存或跨进程借用旧票据。
 
 ## 每个对话自己的会话

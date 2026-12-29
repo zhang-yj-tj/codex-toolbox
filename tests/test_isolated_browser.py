@@ -342,6 +342,22 @@ if(readCount!==1)throw Error('cookies were read for a non-loopback pairing');con
                 validate_cookies([bad])
         self.assertNotIn('fixture-secret', json.dumps(redact({'Cookie': 'fixture-secret', 'authorization': 'Bearer fixture-secret'})))
 
+    def test_token_redaction_in_headers_har_and_text(self):
+        marker = 'synthetic-header-credential'
+        for key in ('jwt-token', 'JWT_TOKEN', 'jwtToken', 'X-Jwt-Token', 'X-Auth-Token', 'X-API-Key'):
+            with self.subTest(key=key):
+                row = {'headers': {key: marker, 'content-type': 'text/plain'},
+                       'har': [{'name': key, 'value': marker, 'metadata': {'Cookie': marker}}],
+                       'text': f'Other: ok\r\n  {key}: {marker}\r\nNext: ok',
+                       'json': '  ' + json.dumps({key: marker}),
+                       'url': f'https://example.test/?{key}={marker}&page=2'}
+                clean = redact(row)
+                self.assertNotIn(marker, json.dumps(clean))
+                self.assertEqual(clean['headers']['content-type'], 'text/plain')
+                self.assertIn('Next: ok', clean['text'])
+                self.assertIn('&page=2', clean['url'])
+                self.assertEqual(row['har'][0]['value'], marker)
+
     def test_dash_template_timeline_ranges_and_entity_rejection(self):
         text='''<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT4S"><Period><AdaptationSet mimeType="video/mp4"><SegmentTemplate timescale="10" initialization="init-$RepresentationID$.mp4" media="part-$Time$-$Number%03d$.m4s"><SegmentTimeline><S t="20" d="10" r="-1"/></SegmentTimeline></SegmentTemplate><Representation id="v1" bandwidth="1200"/></AdaptationSet></Period></MPD>'''
         result=mpd_plan(text,'https://example.test/path/stream.mpd',10)
@@ -496,6 +512,8 @@ class IsolatedBrowserTests(unittest.TestCase):
                     cls.counts['file'] += 1;self.respond(cls.payload, 'application/octet-stream')
                 elif self.path == '/cookie-response':
                     self.respond(b'ok','text/plain',{'Set-Cookie':'transient=synthetic-response-secret; HttpOnly; Path=/'})
+                elif self.path == '/token-response':
+                    self.respond(b'ok', 'text/plain', {'JWT-Token': 'synthetic-response-token'})
                 elif self.path == '/browser-file':
                     cls.counts['browser_file'] += 1;self.respond(cls.payload, 'application/octet-stream', {'Content-Disposition': 'attachment; filename="fixture-package.exe"'})
                 elif self.path == '/redirect':
@@ -744,10 +762,23 @@ class IsolatedBrowserTests(unittest.TestCase):
             time.sleep(.05)
         self.assertIn('hello', (Path(s['output_dir']) / 'websockets.jsonl').read_text())
         self.assertIn('event fixture', (Path(s['output_dir']) / 'eventsource.jsonl').read_text())
-        self.call('evaluate',s,request_id='response-cookie-headers',expression="fetch('/cookie-response').then(r=>r.text())")
-        self.call('export_capture',s,request_id='redacted-response-headers')
-        for file in Path(s['output_dir']).glob('*.jsonl'):
-            self.assertNotIn('synthetic-response-secret',file.read_text(),file.name)
+        self.call('evaluate',s,request_id='response-cookie-headers',expression="""
+            console.log('JWT-Token: synthetic-console-token');
+            fetch('/cookie-response').then(() =>
+                fetch('/token-response', {headers: {'Jwt-Token': 'synthetic-request-token'}})).then(r=>r.text())
+        """)
+        export = self.call('export_capture',s,request_id='redacted-response-headers')
+        headers = next(r for r in self.call('network', s)['requests'] if r['url'].endswith('/token-response'))
+        self.assertEqual(headers['headers']['jwt-token'], '[REDACTED]')
+        self.assertEqual(headers['response_headers']['jwt-token'], '[REDACTED]')
+        raw = self.call('network', s, network_id=headers['id'], raw=True)
+        original = json.loads(seal(Path(raw['encrypted_capture_path']).read_bytes(), raw['encryption_label'], True))
+        self.assertEqual(original['headers']['jwt-token'], 'synthetic-request-token')
+        self.assertEqual(original['response_headers']['jwt-token'], 'synthetic-response-token')
+        for file in [*Path(s['output_dir']).glob('*.jsonl'), Path(export['path']), Path(export['har_path'])]:
+            contents = file.read_text(encoding='utf-8')
+            for marker in ('synthetic-response-secret', 'synthetic-request-token', 'synthetic-response-token', 'synthetic-console-token'):
+                self.assertNotIn(marker, contents, file.name)
 
     def test_duplicate_submit_and_download_do_not_repeat_effects(self):
         s = self.session();self.navigate(s)

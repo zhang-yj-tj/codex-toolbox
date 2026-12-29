@@ -22,14 +22,20 @@ let suffixRules;
 let pendingCreates=0;
 const id = () => crypto.randomBytes(16).toString('hex');
 const hash = v => crypto.createHash('sha256').update(JSON.stringify(v)).digest('hex');
+const sensitiveName = /(?:authorization|proxy-authorization|cookies?|set-cookie|password|secret|(?:x[-_])?api[-_]?key|(?:[a-z0-9_-]+[-_]|jwt|auth|csrf|xsrf|access|refresh|id)?token)/;
+const sensitiveField = new RegExp('^' + sensitiveName.source + '$', 'i');
+const sensitiveHeader = new RegExp('^[ \\t]*' + sensitiveName.source + '[ \\t]*:.*$', 'gmi');
 const redact = value => {
   if (Array.isArray(value)) return value.map(redact);
   if (value && typeof value === 'object') {
-    if(typeof value.name==='string'&&/^(authorization|proxy-authorization|cookie|set-cookie|password|access_token|refresh_token|secret|token|api[-_]?key|x-api-key|x-auth-token|x-csrf-token|csrf[-_]?token)$/i.test(value.name))return {...value,value:'[REDACTED]'};
-    return Object.fromEntries(Object.entries(value).map(([k,v]) => [k, /^(authorization|proxy-authorization|cookies?|set-cookie|password|access_token|refresh_token|secret|token|api[-_]?key|x-api-key|x-auth-token|x-csrf-token|csrf[-_]?token)$/i.test(k) ? '[REDACTED]' : redact(v)]));
+    const sensitivePair = typeof value.name === 'string' && sensitiveField.test(value.name);
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => {
+      const hidden = sensitiveField.test(key) || (sensitivePair && key === 'value');
+      return [key, hidden ? '[REDACTED]' : redact(item)];
+    }));
   }
-  if(typeof value==='string' && /^[\[{]/.test(value)) {try{return JSON.stringify(redact(JSON.parse(value)));}catch{}}
-  return typeof value === 'string' ? value.replace(/^(?:Cookie|Set-Cookie|Authorization|Proxy-Authorization|X-Api-Key|X-Auth-Token|X-Csrf-Token)\s*:.*$/gmi,'[REDACTED HEADER]').replace(/(Bearer\s+\S+|(?:access_token|refresh_token|password|secret|token|api[-_]?key|auth[-_]?key|signature|sig|key)=[^\s&]+)/gi,'[REDACTED]') : value;
+  if(typeof value==='string' && /^\s*[\[{]/.test(value)) {try{return JSON.stringify(redact(JSON.parse(value)));}catch{}}
+  return typeof value === 'string' ? value.replace(sensitiveHeader,'[REDACTED HEADER]').replace(/(Bearer\s+\S+|(?:access_token|refresh_token|password|secret|token|api[-_]?key|auth[-_]?key|signature|sig|key)=[^\s&]+)/gi,'[REDACTED]') : value;
 };
 function atomic(file, value) { const tmp=file+'.'+id()+'.tmp';fs.writeFileSync(tmp,JSON.stringify(value));fs.renameSync(tmp,file); }
 function filename(value) {
