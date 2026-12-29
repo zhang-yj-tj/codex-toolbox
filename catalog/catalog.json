@@ -6,7 +6,7 @@
   "plugins": [
     {
       "id": "colab-compute",
-      "version": "0.1.5",
+      "version": "0.1.6",
       "title": "Colab 算力助手",
       "description": "使用官方 Google 授权运行 Colab 任务，下载结果并核对专用实例关闭状态。",
       "path": "plugins/colab-compute",
