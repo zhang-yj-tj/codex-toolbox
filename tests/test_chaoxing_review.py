@@ -197,6 +197,18 @@ class PreinputTests(unittest.TestCase):
   with self.assertRaisesRegex(ValueError,'Reopen the grade page'):prepare(self.engine,'83')
   self.assertEqual(self.engine._review_tabs,{})
   self.assertEqual(self.browser.writes,1)
+ def test_local_blank_readback_is_never_an_unwritten_claim(self):
+  for phase in ['BEFORE','AFTER','SETTLED']:
+   trace={'stage':'BLANK_READBACK','field':'f0:o11','changed':2,'grade_click':0,'provider_posts':0,'receipt':0,
+          'blank':{'when':phase,'first':['TARGET_SCORE_VALUE'],'settled':[]}}
+   failure=dict(self.fail,execution_trace=trace)
+   self.assertFalse(core.stopped_before_input(failure))
+   with self.engine.db() as db:
+    db.execute('UPDATE operations SET result=? WHERE id=?',(core.encode(failure),self.first))
+   self.assertEqual(self.engine.execute('teacher',{'operation_id':self.first})['state'],'unknown')
+   restarted=core.Engine(self.engine.path.parent,self.browser)
+   with self.assertRaisesRegex(ValueError,'Reopen the grade page'):prepare(restarted,'83')
+   self.assertEqual(self.browser.writes,1)
  def test_only_exact_original_preinput_trace_is_eligible(self):
   self.assertTrue(core.stopped_before_input(self.fail))
   for k,v in [('stage','CONTROL_BINDING'),('field','f0:c0'),('changed',1),('grade_click',1),('receipt',1),
