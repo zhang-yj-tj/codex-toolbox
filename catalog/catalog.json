@@ -10,7 +10,7 @@
       "title": "Colab 算力助手",
       "description": "使用官方 Google 授权运行 Colab 任务，下载结果并核对专用实例关闭状态。",
       "path": "plugins/colab-compute",
-      "sha256": "cbf5f6d64c2ab003ef5c7de03e65e2d3609d8f070b4d9e9035c9cff678c27619",
+      "sha256": "3b0ea5507cbd25d38fbd3686c19f8f346994f4328ec3a91f9095a2a65ea05e98",
       "platforms": [
         "windows"
       ],
