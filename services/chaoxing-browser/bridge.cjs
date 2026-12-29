@@ -4304,6 +4304,40 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
           status_slots:stamp.length,links:possible.length,callbacks:callbacks.slice(0,4),declared:Number(!!declaration),
           form:count('form#form1'),stay:exam.teacher_layout.submit_stay,score_fields:exam.teacher_layout.native_scores};
       }
+      // Original scores come only from the inert provider response.
+      // Never use a model answer, a student's text, the callback maximum,
+      // a placeholder or the difference from the total as a grade.
+      const gradeField=(item,cap)=>{
+        const excluded='.mark_name,.stu_Answer,.stuAnswer,.stuAnswerArea,.student-answer,.studentAnswer,.student-answer-text,.teacher-comment,dd,textarea,pre,code,[contenteditable],.answer-analysis';
+        const full=[...item.querySelectorAll('.totalScore input[type=text]')];
+        const owned=full.filter(x=>!x.closest(excluded) && x.closest(sections)===item &&
+          x.closest('.mark_answer_score')?.closest(sections)===item && x.closest('.totalScore').querySelectorAll('input[type=text]').length===1);
+        const subjective=owned.filter(x=>x.matches('.questionScore') && !x.closest('.mark_answer'));
+        const objective=owned.filter(x=>!x.matches('.questionScore') && x.readOnly &&
+          x.closest('.mark_answer')===item.querySelector('.mark_answer'));
+        const fields=subjective.length?subjective:objective;
+        const candidates=[...item.querySelectorAll('.mark_answer_score input.questionScore')].filter(x=>
+          !x.closest(excluded+',.mark_answer') && x.closest(sections)===item);
+        const legacy=!full.length && candidates.length===1 && candidates[0].type==='text';
+        const field=legacy?candidates[0]:full.length===1 && owned.length===1 && fields.length===1 &&
+          candidates.length===subjective.length?fields[0]:null;
+        const role=legacy?'SINGLE_REVIEW':!field?'UNBOUND':subjective.length?'SUBJECTIVE':'OBJECTIVE';
+        const raw=field?.getAttribute('value')?.trim()??'',live=field?.value.trim()||'';
+        const kind=v=>!v?'EMPTY':/^(?:0|[1-9]\d{0,3})(?:\.\d{1,3}0*)?$/.test(v)?'DECIMAL':
+          /^(?:0|[1-9]\d{0,3})\.\d{4,18}$/.test(v)?'EXCESS_PRECISION':'OTHER';
+        const digits=raw.replace(/(\.\d{3})0+$/,'$1');
+        const format=kind(raw),max=field?.getAttribute('onblur')?.match(/^\s*markScoreItem\s*\(\s*this\s*,\s*([0-9]+(?:\.\d+)?)\s*\)\s*;?\s*$/)?.[1];
+        const validCap=cap!=null && Number.isFinite(cap) && Number(digits)<=cap &&
+          (!max||Number(max)===cap);
+        const valid=field && raw===live && format==='DECIMAL' && validCap;
+        return {value:valid?digits:null,evidence:{role,terms:Math.min(3,full.length),owned:Math.min(3,owned.length),
+          subjective:Math.min(3,subjective.length),objective:Math.min(3,objective.length),subject_slots:Math.min(3,candidates.length),
+          raw:format,property:kind(live),equal:Number(!!field && raw===live),value_attr:Number(!!field?.hasAttribute('value')),
+          capped:Number(!!validCap),handler:Number(!!max),native:Number(!!field?.matches('input.questionScore')),
+          item_key:Number(!!field?.id && !!field.name && /^score_?\d+$/i.test(field.id) && /^score_?\d+$/i.test(field.name)),
+          disabled:Number(!!field?.disabled),readonly:Number(!!field?.readOnly),
+          cohort_slots:Math.min(3,[...item.querySelectorAll('input.questionScore')].length)}};
+      };
       const numbers='input:not([type=hidden])';
       const rawControls=[...root.querySelectorAll(numbers)].slice(0,120);
       const scored=rawControls.filter(el=>el.closest('.mark_answer_score')||el.matches('.questionScore'));
@@ -4599,11 +4633,9 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
           patterns.push({id:patterns.length+1,nodes:shape.nodes,truncated:shape.truncated});
         }
         if (bodyKind==='UNRESOLVED' || response.length===12000 || prompt.length===12000 || !correct) missing++;
-        const ownScore=graded?[...section.querySelectorAll('.mark_answer_score input.questionScore')]
-          .filter(x=>!x.closest('.mark_answer,.mark_name,dd,pre,code,[contenteditable]') && x.closest(sections)===section):[];
-        const scoreValue=ownScore.length===1?ownScore[0].value.trim():'';
+        const score=graded?gradeField(section,max_score):null;
         list.push({number,prompt:safePrompt,response,answer_source:bodyKind,question_type,max_score,options:choices,
-          ...(graded?{original_score:/^(?:0|[1-9]\d{0,3})(?:\.\d{1,3})?$/.test(scoreValue)?scoreValue:null}:{}),
+          ...(graded?{original_score:score.value,score_evidence:score.evidence}:{}),
           reference_answer:correct,structure:shapes.get(sig)||null,unclassified_visible:residual,
           ...((nativeReplies.length || index>=13 || section.querySelector('dl dd img'))?{material_binding:{replies:nativeReplies.length,student_term:studentSlots.length,reference_term:referenceSlots.length,
             exact:Number(!!providerCell),bound:Number(!!reply),guards:{...ownership,reference_free:Number(!!referenceFree)},source_images:Math.min(99,mine?.querySelectorAll('img.ans_img').length||0),
@@ -4635,8 +4667,14 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
     const original=exam.graded_controls?.score;
     const equal=captured.prior!==null && original!=null && Number(original)===Number(captured.prior);
     if(captured.prior!==null && original!=null && !equal){check.stage='GRADED_SCORE_CHANGED';return {check};}
+    const terms=questions.map(q=>q.original_score);
+    const complete=questions.length>0 && questions.length===exam.paired && questions.length===exam.teacher_layout?.objective &&
+      terms.every((v,i)=>v!==null && questions[i].score_evidence?.terms===1);
+    const thousandths=n=>Math.round(Number(n)*1000);
+    const totalAgrees=complete && equal && terms.reduce((sum,v)=>sum+thousandths(v),0)===thousandths(original);
     preview.graded_readback={row_status:'GRADED',original_score:original??null,score_confirmed:equal,
-      read_only_row:args.read_only_row,change_enabled:false};
+      read_only_row:args.read_only_row,change_enabled:false,
+      read_items:terms.filter(v=>v!=null).length,all_terms:complete,score_sum_confirmed:!!totalAgrees};
   }
   if (['review_native_answer','review_native_grade'].includes(args.view)){
     const fingerprint=hash([identity,args.assignment_id,args.class_name,answer,name,questions,resources.map(

@@ -1746,6 +1746,52 @@ async function checkResponseReplay(context) {
     assert.equal(alteredScore.answer_preview,undefined);
     assert.equal(alteredScore.roster.answer_probe.stage,'GRADED_SCORE_CHANGED');
     assert.deepEqual(gradedHits,['GET','GET']);
+    // Only the native answer's own total terms can establish item scores.
+    const priorPage=gradedHtml('94');
+    const gradedFixture=priorPage.slice(0,priorPage.indexOf('<div class="mark_item">')) +
+      Array.from({length:15},(_,pos)=>{
+        const n=pos+1,max=n<=5?'6.60':'6.70';
+        const term=n===15?'5.70':n===14?'1.70':max;
+        const heading='<div class="mark_item"><h3 class="mark_name">'+n+'（'+(n<=13?'单选题':'编程题')+'，'+max+'分）边界</h3>';
+        const student='<div class="mark_answer"><dl><dt>学生答案：</dt><dd class="stu_Answer">x &gt; 4000</dd></dl>'+
+          '<dl><dt>正确答案：</dt><dd>示例</dd></dl>';
+        const field='<div class="mark_answer_score"><div class="totalScore">'+
+          '<input type="hidden" value="684224"><input type="text" id="score'+n+'" name="score'+n+'" value="'+term+'" '+
+          (n<=13?'readonly': 'class="questionScore" onblur="markScoreItem(this,6.70)"')+'></div></div>';
+        return heading+student+(n<=13?field+'</div>':'</div><div class="mark_answer_mark">'+field+'</div>')+'</div>';
+      }).join('');
+    let priorBody=gradedFixture;
+    await context.route(nativeDestination,r=>{
+      assert.equal(r.request().method(),'GET');
+      return r.fulfill({contentType:'text/html; charset=utf-8',body:priorBody});
+    });
+    const gradedTerms=await navigate(probeGraded);
+    assert.deepEqual(gradedTerms.answer_preview.questions.slice(13).map(q=>q.original_score),['1.70','5.70']);
+    assert.equal(gradedTerms.answer_preview.graded_readback.read_items,15);
+    assert.equal(gradedTerms.answer_preview.graded_readback.score_sum_confirmed,true);
+    assert.equal(gradedTerms.answer_preview.graded_readback.change_enabled,false);
+    assert.equal(gradedTerms.answer_preview.questions[0].score_evidence.role,'OBJECTIVE');
+    assert.equal(gradedTerms.answer_preview.questions[14].score_evidence.role,'SUBJECTIVE');
+    for(const value of ['', '6.71', '5.70<script>', '1e1', '-0.2', '5.7028845']){
+      priorBody=gradedFixture.replace('value="5.70"','value="'+value.replace('<','&lt;')+'"');
+      const refused=await navigate(probeGraded);
+      assert.equal(refused.answer_preview.questions[14].original_score,null);
+      assert.equal(refused.answer_preview.graded_readback.score_sum_confirmed,false);
+      assert.equal(refused.answer_preview.change_enabled,undefined);
+    }
+    priorBody=gradedFixture.replace('value="5.70"','value="5.7000000"');
+    const padded=await navigate(probeGraded);
+    assert.equal(padded.answer_preview.questions[14].original_score,'5.700');
+    assert.equal(padded.answer_preview.graded_readback.score_sum_confirmed,true);
+    priorBody=gradedFixture.replace('value="5.70"','value="5.70"><input type="text" class="questionScore" value="5.7"');
+    const repeated=await navigate(probeGraded);
+    assert.equal(repeated.answer_preview.questions[14].original_score,null);
+    assert.equal(repeated.answer_preview.graded_readback.score_sum_confirmed,false);
+    priorBody=gradedFixture.replace('value="5.70"','value="" placeholder="5.70"');
+    const placeholder=await navigate(probeGraded);
+    assert.equal(placeholder.answer_preview.questions[14].original_score,null);
+    assert.equal(placeholder.answer_preview.questions[14].score_evidence.raw,'EMPTY');
+    assert.equal(placeholder.answer_preview.write_enabled,false);
     await context.unroute(nativeDestination);
     customRows=pairItem('测试甲',4111151,nativeDestination);
     // The provider filter, not a guessed status number, emits this GET.
