@@ -919,10 +919,19 @@ class Browser:
                                          "COMMON_DIV","COMMON_UL","COMMON_OL","COMMON_SECTION","COMMON_BODY","COMMON_LI","COMMON_ARTICLE","COMMON_OTHER")):
                         extra+=" card_shape="+card
                         gate=result.get("card_gate")
-                        if gate in ("TEMPLATE","BODY_CHILD","LINK_DEPTH","OUTER_CONTEXT","NESTED_CARD","FORM_CONTROL",
+                        if gate in ("TEMPLATE","BODY_CHILD","LINK_DEPTH","WRAPPER","OUTER_CONTEXT","NESTED_CARD","FORM_CONTROL",
                                     "EMBED","INTERACTIVE","SHADOW","EMPTY_ANCHOR","OTHER_HREF","ANCHOR_CONTEXT",
                                     "ANCHOR_LAYOUT","BADGE_CONTEXT","BADGE_DEPTH"):
                             extra+=" card_gate="+gate
+                        audit=result.get("card_audit")
+                        tests=("LAYOUT","CONTEXT","TEMPLATE","BODY_CHILD","LINK_DEPTH","WRAPPER","OUTER_CONTEXT",
+                               "NESTED_CARD","FORM_CONTROL","EMBED","INTERACTIVE","SHADOW","EMPTY_ANCHOR","OTHER_HREF",
+                               "ANCHOR_CONTEXT","ANCHOR_LAYOUT","CARD_LAYOUT","ONE_BADGE","BADGE_CONTEXT","BADGE_DEPTH")
+                        if (isinstance(audit,list) and len(audit)==2
+                                and audit[0] in ("ZERO","ONE","TWO","THREE","FOUR","FIVE","SIX","SEVEN","EIGHT","OVER_EIGHT")
+                                and isinstance(audit[1],list) and 0<len(audit[1])<=len(tests)
+                                and audit[1]==[key for key in tests if key in audit[1]]):
+                            extra+=" max_depth="+audit[0]+" failed="+"+".join(audit[1])
                         common=result.get("card_common")
                         if (isinstance(common,list) and len(common)==5
                                 and common[0] in ("DIV","UL","OL","SECTION","BODY","LI","ARTICLE","MAIN","SPAN","TABLE","TR","TD","OTHER")
