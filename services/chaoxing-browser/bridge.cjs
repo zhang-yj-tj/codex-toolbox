@@ -7434,12 +7434,18 @@ function nativeShellTarget(entry,raw) {
      pairs.length!==10 || new Set(pairs.map(([k])=>k.toLowerCase())).size!==10 ||
      !['moocId','clazzid','edit','v','cpi','pageHeader',null,null,null,'perspectiveType'].every((k,i)=>!k || pairs[i][0]===k) ||
      !/^[1-9]\d{0,19}$/.test(pairs[1][1]) || !/^[01]$/.test(pairs[9][1]))return false;
-  // Provider-added options must be boolean digits in their observed slots.
-  // Their spelling never reaches a receipt or creates a reusable URL grant.
+  // Exact provider spelling and order, never a rule exception for other
+  // approval-like fields. No generic boolean-option template authorizes a GET.
+  // The last slot's business semantics are undocumented. Only the literal
+  // all-off tuple observed on this bound native read can proceed to role checks.
   const extra=pairs.slice(6,9);
-  if(!extra.every(([key],index)=>shellOptionShape(key,index)))return false;
-  return extra.every(([key,value])=>/^[01]$/.test(value) &&
-    !shellDeniedName.test(key));
+  if(!extra.every(([key],index)=>shellOptionShape(key,index)) ||
+      dest.search!=='?'+dest.searchParams.toString() ||
+      !['needVirtualApproved','mooc2HideHead','m'].every((key,i)=>extra[i][0]===key && extra[i][1]==='0'))
+    return false;
+  const hits=shellRuleHits(extra[0][0]);
+  return hits.length===1 && hits[0][0]==='APPROVE' && hits[0][1]==='PREFIX' &&
+    extra.slice(1).every(([key])=>!shellDeniedName.test(key));
 }
 // Called only with a detached HTML document in the isolated read world.
 // Return a closed vocabulary. Provider HTML, URLs, IDs and text stay local.

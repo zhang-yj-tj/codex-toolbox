@@ -40,6 +40,11 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
       shell='https://mooc2-ans.xuexitong.com/visit/interaction';
       const pattern='/mooc-ans/mycourse/teachercourse';
         destination=new URL(course).origin+pattern+'?moocId=100&clazzid=678&edit=true&v=2&cpi=345&pageHeader=-1&sampleDisplayOption=1&test_flag_123=1&x=1&perspectiveType=0';
+      const synthetic=destination;
+      const observed=synthetic.replace('sampleDisplayOption=1&test_flag_123=1&x=1',
+        'needVirtualApproved=0&mooc2HideHead=0&m=0');
+      assert.notEqual(synthetic,observed);
+      destination=observed;
       await source.goto(portal);
       const sourceId=(await bridge.inspect(source,context,'teacher')).page_id;
       const digest=require('node:crypto').createHash('sha256').update(course,'utf8').digest('hex');
@@ -55,7 +60,7 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
       });
       assert.deepEqual(hits,['ENTRY']);
       await probe.close();
-      const original=destination;
+      const original=synthetic;
       const request={...pinned,course_shell_only:true};
       const open=(args=request,role='teacher')=>bridge.navigationPage(context,[source],
         {role,browser_mode:'background',operation:'browse',args});
@@ -81,6 +86,28 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
       assert.equal((await run()).stage,'SHELL_READ');
       assert.deepEqual(hits,['ENTRY','LANDED']);
       scenario='OK';
+      const refused=async link=>{
+        destination=link;
+        const report=await run();
+        assert.equal(report.shell_get,0);
+        assert.deepEqual(hits,['ENTRY']);
+        assert.doesNotMatch(JSON.stringify(report),/needVirtualApproved|mooc2HideHead|https:|fixture-only|private|sampleDisplayOption/);
+      };
+      for(const link of [synthetic,
+        observed.replace('needVirtualApproved=0','needVirtualApproved=1'),
+        observed.replace('mooc2HideHead=0','mooc2HideHead=1'),
+        observed.replace('m=0','m=1'),observed.replace('m=0','x=0'),
+        observed.replace('m=0','M=0'),observed.replace('m=0','m=0&m=0'),
+        observed.replace('needVirtualApproved=0&mooc2HideHead=0','mooc2HideHead=0&needVirtualApproved=0'),
+        observed.replace('mooc2HideHead=0&m=0','m=0&mooc2HideHead=0'),
+        observed.replace('mooc2HideHead','mooc2HideHelp'),observed.replace('needVirtualApproved','needVirtualApprovez'),
+        observed.replace('m=0','m=00'),observed.replace('m=0','m=false'),observed.replace('m=0','%6d=0'),
+        observed.replace('m=0','m=0&'),observed+'&',observed+'&save=1',
+        observed.replace('test_flag_123','post_flag_123').replace('mooc2HideHead','post_flag_123'),
+        observed.replace('needVirtualApproved','deleteCourseSetting'),observed.replace('edit=true','edit=false'),
+        observed.replace('cpi=345','cpi=123'),observed.replace('moocId=100','moocId=999'),observed.replace('clazzid=678','clazzid=0'),
+        observed.replace('/mycourse/','/alias/../mycourse/'),observed.replace('mooc1.','other.'),observed.replace('teachercourse','deletecourse'),
+        observed.replace('perspectiveType=0','perspectiveType=2')])await refused(link);
       const diagnostic=async (url,test)=>{
         destination=url;
         const report=await run();
@@ -105,8 +132,7 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
         assert.ok(checks.positions.every(Boolean) && checks.course && checks.cpi && checks.origin && checks.options && checks.account);
       });
       await diagnostic(original.replace('test_flag_123','tokenCase_123'),checks=>assert.equal(checks.extra[1].secret,true));
-      // The public pair alone must never approve a still-unknown third
-      // flag. Report literal equality only under the authenticated source.
+      // The documented pair with another third key still fails before the shell.
       const pair=original.replace('sampleDisplayOption=1','needVirtualApproved=0').replace('test_flag_123=1','mooc2HideHead=0');
       const pairProbe=async (value,expected)=>{
         destination=value;
@@ -133,6 +159,7 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
       const selected=source.frames().find(f=>f.url()===shell);
       await selected.locator('.active').evaluate(el=>el.classList.remove('active'));
       await pairProbe(pair,undefined);
+      await refused(observed);
       await selected.locator('div').first().evaluate(el=>el.classList.add('active'));
       const refusedName='approvedPanelNumber';
       const withName=original.replace('sampleDisplayOption',refusedName);
@@ -199,7 +226,7 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
         assert.equal(r.shell_get,0);
         assert.deepEqual(hits,['ENTRY']);
       }
-      destination=original;
+      destination=observed;
       for(scenario of ['MORE','MIME','MISMATCH','ACCOUNT']){
         const result=await run();
         assert.notEqual(result.stage,'SHELL_READ');
