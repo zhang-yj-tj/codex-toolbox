@@ -38,6 +38,9 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
       assert.equal(req.method,'GET');assert.equal(req.headers.cookie,undefined);assert.equal(req.headers.authorization,undefined);
       if(scenario==='STRUCTURE_PROBE_REDIRECT'){res.writeHead(302,{location:'/blocked-redirect'});return res.end();}
       res.setHeader('Content-Type',scenario==='STRUCTURE_PROBE_BAD'?'text/html':'application/javascript');
+      if(scenario==='STRUCTURE_PROBE_ENCODED')
+        return res.end("document.querySelector('nav').addEventListener('click',function(){const u=document.querySelector('a').getAttribute('data-url');"+
+          "const iframe=document.createElement('iframe'); document.body.append(iframe);iframe.src=u+'?courseid=100&cpi=345&clazzid=123456789&enc=sensitive-marker%2Fprivate&sourceDummy=private';});");
       if(scenario==='STRUCTURE_PROBE_STORAGE')
         return res.end("if(document.cookie || localStorage.length || sessionStorage.length) throw Error('fixture-private');"+
           "localStorage.setItem('selected','fixture-only');sessionStorage.setItem('menu','local');document['coo'+'kie']=['temp','synthetic'].join('=');"+
@@ -77,7 +80,7 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
           '<script src="https://bad.invalid/evil.js"></script><script>fetch("/blocked-script")</script>';
         const cases=['WRONG','UNKNOWN','SITE','DUPLICATE'];
         const replayCases=Object.fromEntries(cases.map(key=>['STRUCTURE_PROBE_REPLAY_'+key,probeDoc]));
-        const layouts={...replayCases,STRUCTURE_PROBE_STORAGE:probeDoc,STRUCTURE_PROBE_EXCEPTION:probeDoc,STRUCTURE_PROBE:probeDoc,STRUCTURE_PROBE_REDIRECT:probeDoc,STRUCTURE_PROBE_BAD:probeDoc,
+        const layouts={...replayCases,STRUCTURE_PROBE_ENCODED:probeDoc,STRUCTURE_PROBE_STORAGE:probeDoc,STRUCTURE_PROBE_EXCEPTION:probeDoc,STRUCTURE_PROBE:probeDoc,STRUCTURE_PROBE_REDIRECT:probeDoc,STRUCTURE_PROBE_BAD:probeDoc,
           STRUCTURE_PROBE_DUP:probeDoc+probeDoc,STRUCTURE_PROBE_MISMATCH:probeDoc.replace('work/list','work/delete'),
           STRUCTURE_PROBE_INERT:probeDoc.replace('javascript:void(0)','javascript:;'),
           STRUCTURE_PROBE_HIDDEN:probeDoc.replace('<nav>','<nav aria-hidden=true>'),
@@ -516,6 +519,29 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
       assert.equal(other,0);
       assert.deepEqual(hits,['ENTRY','LANDED','TEACHER','ASSET']);
       assert.doesNotMatch(JSON.stringify(replay.menu_probe),/sensitive-marker|https?:|fixture-only|345|enc=/i);
+      const nativeFrame=replay.menu_probe.observation.attempts.find(x=>x.source==='NAV');
+      assert.equal(nativeFrame.reason,'SCRIPT');
+      assert.equal(nativeFrame.route,'WORK_LIST');
+      assert.equal(nativeFrame.frame,'CHILD');
+      assert.equal(nativeFrame.scope.course,'MATCH');
+      assert.equal(nativeFrame.scope.cpi,'MATCH');
+      assert.equal(nativeFrame.scope.group,'ABSENT');
+      scenario='STRUCTURE_PROBE_ENCODED';
+      const attempt=(await run()).menu_probe.observation;
+      const top=attempt.attempts.find(x=>x.source==='NAV');
+      assert.ok(top,JSON.stringify(attempt));assert.equal(top.frame,'CHILD',JSON.stringify(attempt));
+      assert.equal(top.route,'WORK_LIST');
+      assert.equal(top.scope.group,'MATCH');
+      assert.equal(top.origin,'SAME');
+      assert.equal(top.reason,'SCRIPT');
+      assert.deepEqual(top.flags,['QUERY_ENCODING']);
+      assert.equal(top.fields.at(-2)[0],'PROTECTED');
+      assert.equal(top.fields.at(-1)[0],'OTHER');
+      assert.equal(attempt.eligible,false);
+      assert.equal(attempt.closed,true);
+      assert.equal(other,0);
+      assert.deepEqual(hits,['ENTRY','LANDED','TEACHER','ASSET']);
+      assert.doesNotMatch(JSON.stringify(attempt),/private|sensitive|https?:|fixture-only|345|123456789|sourceDummy|enc=/i);
       await source.evaluate(()=>{localStorage.setItem('private-marker','source-only');});
       const sharedState=await context.cookies();
       scenario='STRUCTURE_PROBE_STORAGE';

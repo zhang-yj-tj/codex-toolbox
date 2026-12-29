@@ -7846,6 +7846,55 @@ async function offlineCourseMenu(browser,plan,bodies,origin,scope,current){
     const code=phase+'_'+kind;
     outcome.exception_types[code]=(outcome.exception_types[code]||0)+1;
   };
+  // These are blocked attempts, never addresses to reuse. Correlate request
+  // metadata by browser frame only in memory; output a closed vocabulary.
+  const attempts=[],network=new Map();
+  const note=(source,raw,frame,reason='',method='',type='')=>{
+    if(attempts.length>=12){outcome.truncated=true;return;}
+    const row={source,phase:live?'CLICK':'INIT',frame:!main || !frame?'UNKNOWN':frame===main?'TOP':'CHILD',
+      reason:({scriptInitiated:'SCRIPT',anchorClick:'ANCHOR',formSubmissionGet:'FORM_GET',formSubmissionPost:'FORM_POST',
+        metaTagRefresh:'REFRESH',httpHeaderRefresh:'REFRESH',reload:'RELOAD'})[reason]||'OTHER',
+      method:!method?'UNOBSERVED':method==='GET'?'GET':method==='POST'?'POST':'OTHER',
+      kind:['Document','XHR','Fetch','Script','Image','Stylesheet','Ping','WebSocket'].includes(type)?type.toUpperCase():'OTHER',
+      origin:'INVALID',route:'UNKNOWN',scope:{},flags:[],fields:[],misc:0};
+    attempts.push(row);
+    try{
+      const u=new URL(raw);
+      row.origin=u.origin===origin?'SAME':u.protocol==='https:'?'EXTERNAL':'OTHER';
+      row.route=u.pathname==='/mooc2-ans/work/list'?'WORK_LIST':
+        u.pathname==='/mooc2-ans/mycourse/tch'?'TEACHER':
+        /^\/mooc2-ans\/work\//.test(u.pathname)?'WORK_OTHER':u.pathname==='/'?'ROOT':'OTHER';
+      for(const [name,flag] of [['CREDENTIAL',!!u.username||!!u.password],['HASH',raw.includes('#')],
+          ['PATH_ENCODING',/%/.test(raw.split(/[?#]/,1)[0])],['QUERY_ENCODING',/%/.test(u.search)],
+          ['SPACE_OR_SLASH',/[\s\\]/.test(raw)],['SEPARATOR',/;/.test(raw)],['TRAILING',/[?&]$/.test(raw)]]){
+        if(flag)row.flags.push(name);
+      }
+      const seen=new Set();
+      const all=[...u.searchParams];
+      for(const [key,rule] of [['course',/^(?:courseid|moocid)$/i],['cpi',/^cpi$/i],['group',/^(?:clazzid|classid)$/i]]){
+        const matches=all.filter(([k])=>rule.test(k));
+        row.scope[key]=matches.length>1?'DUPLICATE':!matches.length?'ABSENT':
+          !scope[key]?'UNBOUND':matches[0][1]===scope[key]?'MATCH':'CONFLICT';
+      }
+      for(const [name,value] of all.slice(0,20)){
+        const k=name.toLowerCase();
+        const category=/^(?:courseid|moocid)$/.test(k)?'COURSE':k==='cpi'?'CPI':/^(?:clazzid|classid)$/.test(k)?'GROUP':
+          /^(?:topicid|selectclassid|pages|size|search|status|sort|order|recycle|perspectivetype|v|t|ut)$/.test(k)?k.toUpperCase():
+          /^(?:uid|userid|user|teacherid|studentid|accountid)$/i.test(k)?'IDENTITY':
+          /enc|token|auth|key|signature|ticket|session|sign|credential|cookie|secret|nonce|password/i.test(k)?'PROTECTED':
+          /post|submit|delete|create|remove|insert|update|send|edit|write|save|grade|logout|publish|commit|action|upload|redirect|returnurl/i.test(k)?'ACTION':'OTHER';
+        if(category==='OTHER')row.misc++;
+        const shape=!value?'EMPTY':/^\d+$/.test(value)?'NUMBER':/^(true|false)$/i.test(value)?'BOOLEAN':
+          /^[A-Za-z0-9_.-]+$/.test(value)?'SIMPLE_TEXT':'OTHER';
+        row.fields.push([category,shape,seen.has(k)?'REPEAT':'SINGLE']);
+        seen.add(k);
+      }
+      row.limited=all.length>20;
+    }catch{}
+    return row;
+  };
+  outcome.attempts=attempts;
+  outcome.truncated=false;
   if(!plan.replica){outcome.stage='NO_TEMPLATE';return outcome;}
   const isolated=await browser.newContext({serviceWorkers:'block',acceptDownloads:false,offline:true});
   // A top-level synthetic response has no parent with site privileges.
@@ -7879,7 +7928,9 @@ async function offlineCourseMenu(browser,plan,bodies,origin,scope,current){
           'Content-Security-Policy':policy,'Cache-Control':'no-store','Referrer-Policy':'no-referrer',
           'X-DNS-Prefetch-Control':'off','X-Content-Type-Options':'nosniff'}});
       }
-      outcome.other++;await route.abort().catch(()=>{});
+      outcome.other++;
+      note('ROUTE',r.url(),null,'',r.method(),r.resourceType()==='document'?'Document':'Other');
+      await route.abort().catch(()=>{});
     });
     // No script receives the original URL, signatures or authenticated page.
     tab.on('pageerror',error=>classify(error,live?'CLICK':'LOAD'));
@@ -7889,8 +7940,18 @@ async function offlineCourseMenu(browser,plan,bodies,origin,scope,current){
     await client.send('Network.setCacheDisabled',{cacheDisabled:true});
     await isolated.setOffline(true);
     await client.send('Network.emulateNetworkConditions',{offline:true,latency:0,downloadThroughput:0,uploadThroughput:0});
+    client.on('Network.requestWillBeSent',e=>{
+      if(!once || e.request.url===origin+'/' && !main || !e.request.url.startsWith('http'))return;
+      const row=note('REQUEST',e.request.url,e.frameId,'',e.request.method,e.type);
+      if(row && network.size<12)network.set(e.requestId,row);
+    });
+    client.on('Network.loadingFailed',e=>{
+      const row=network.get(e.requestId);
+      if(row)row.outcome=e.blockedReason==='inspector'?'INSPECTOR':e.blockedReason==='csp'?'CSP':'DENIED';
+    });
     client.on('Page.frameRequestedNavigation',e=>{
       if(!live || !e.url || e.url==='about:blank')return;
+      note('NAV',e.url,e.frameId,e.reason,'','Document');
       if(e.frameId===main || e.reason!=='scriptInitiated'){outcome.other++;return;}
       try{
         const u=new URL(e.url);
@@ -7971,7 +8032,7 @@ async function offlineCourseMenu(browser,plan,bodies,origin,scope,current){
     await isolated.close();
     outcome.closed=true;
     if(!outcome.cleared){
-      outcome.stage='CLEANUP_REFUSED';
+      outcome.stage='CLEANUP_REFUSED';outcome.attempts=[];
       for(const k of ['course','cpi','group','frames'])outcome[k]=0;
     }
   }
