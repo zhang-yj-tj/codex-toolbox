@@ -63,15 +63,27 @@ class CorrectionTests(unittest.TestCase):
   frame['controls'][0].update(binding=self.field,max='6.7',value='5.7')
   frame['actions'][0]['native']['after_submit']='stay'
   self.engine.open_native_review('teacher',self.source)
- def test_exact_change_preview_only(self):
+ def test_exact_change_one_claim_and_preserve_verified_parent(self):
   plan=prepare(self.engine,'6.7')
   self.assertEqual(plan['preview']['review_policy']['final_score'],'95.0')
   self.assertEqual(len(plan['preview']['expected']),1)
   self.assertEqual(self.browser.writes,0)
   op={'operation_id':plan['operation_id']}
-  with self.assertRaisesRegex(ValueError,'preview only'):
-   self.engine.execute('teacher',op)
-  self.assertEqual(self.browser.writes,0)
+  self.assertEqual(self.engine.execute('teacher',op)['state'],'completed')
+  self.assertTrue(self.engine.execute('teacher',op)['replayed'])
+  self.assertEqual(self.browser.writes,1)
+  with self.engine.db() as db:
+   self.assertEqual(db.execute("SELECT operation_id FROM native_review_claims").fetchone()[0],self.parent)
+   self.assertEqual(db.execute("SELECT parent_id,operation_id FROM native_correction_claims").fetchone(),(self.parent,op['operation_id']))
+ def test_unknown_blocks_even_a_new_snapshot(self):
+  op=prepare(self.engine,'6.7')['operation_id']
+  self.receive={'verified':False,'receipt_state':'UNKNOWN'}
+  self.assertEqual(self.engine.execute('teacher',{'operation_id':op})['state'],'unknown')
+  self.browser.snapshot['fingerprint']='fresh'
+  another=prepare(self.engine,'6.7')['operation_id']
+  with self.assertRaisesRegex(ValueError,'correction attempt'):
+   self.engine.execute('teacher',{'operation_id':another})
+  self.assertEqual(self.browser.writes,1)
  def test_prior_identity_and_all_controls_required(self):
   for value in ('5.7','6','7','6.699'):
    with self.assertRaises(ValueError):prepare(self.engine,value)

@@ -6762,6 +6762,10 @@ async function verify(page, context, role, plan) {
     phase='READBACK_DOCUMENT';
     if(await nativeReviewStamp(inert)!==scope.document)return reject();
     phase='READBACK_FIELDS';
+    if(scope.correction){
+      phase='CORRECTION_READBACK';
+      await correctionDocument(inert,{...scope.correction,comments:null},true);
+    }
     const result=await verifyPlatform(inert,context,role,plan,data);
     phase=result.verified?'VERIFIED':!data.acknowledged?'ACK_MISSING':
       data.official_total===false?'TOTAL_MISMATCH':'FIELD_MISMATCH';
@@ -6849,22 +6853,50 @@ function providerReceipt(value,ok,scoped) {
         /^(?:saved|draft|saved_only|已保存|暂存成功|保存成功)$/i.test(String(value.state||value.message||value.msg||'').trim()));
   return {accepted:!savedOnly && ok&&(value.status===true||value.status===1),returned:value.backWork===true,savedOnly};
 }
+function correctionRoute(page,action,trace) {
+  // Browser invocations can be independent processes. Re-establish a single
+  // attempt firewall here instead of depending on the browse process route.
+  let admitted=0,denied=0;
+  const guard=async route=>{
+    const req=route.request();
+    try{
+      const dest=new URL(req.url());
+      if(!admitted && !denied && trace.grade_click===1 && ['SUBMIT_CONTROL','SUBMIT_RECEIPT'].includes(trace.stage) && req.frame()===page.mainFrame() &&
+         !req.redirectedFrom() && req.method()==='POST' && !req.isNavigationRequest() &&
+         ['xhr','fetch'].includes(req.resourceType()) && dest.origin===action.submit_origin && dest.pathname===action.submit_path &&
+         !dest.username && !dest.password && !dest.hash && !dest.search && req.postData()){
+        admitted++;
+        return route.fallback();
+      }
+    }catch{}
+    denied++;trace.correction_blocked=1;
+    return route.abort();
+  };
+  return {guard,single:()=>admitted===1 && denied===0};
+}
+
 async function execute(page, context, role, plan) {
   if(!plan.native_scope)return runBoundAction(page,context,role,plan,{});
   const trace={stage:'BINDING',field:null,changed:0,grade_click:0,provider_posts:0,receipt:0};
+  const correction=plan.native_scope.correction && correctionRoute(page,plan.action.native,trace);
   // These fields contain fixed stage names and opaque plan control keys only.
   // No browser exception message, URL, student text or answer identifier exits.
   try{
+    if(correction)await page.route('**/*',correction.guard);
     const result=await runBoundAction(page,context,role,plan,trace);
+    if(correction && result.verified && !correction.single())return {...result,verified:false,execution_trace:trace,receipt_state:'UNKNOWN',
+      reason:'Unexpected correction traffic; reconcile without retrying'};
     return {...result,execution_trace:trace};
   }catch{
     return {verified:false,receipt_state:trace.receipt?'ACKNOWLEDGED_UNVERIFIED':'UNKNOWN',
       native_submit_acknowledged:!!trace.receipt,execution_trace:trace,
       reason:'Native grading stopped; read the original document and reconcile without resubmitting'};
+  }finally{
+    if(correction)await page.unroute('**/*',correction.guard).catch(()=>{});
   }
 }
 async function runBoundAction(page, context, role, plan,trace) {
-  if(plan.native_scope?.correction || plan.correction_of)throw new Error('Correction preview only');
+  if(plan.native_scope?.correction && plan.correction_protocol!=='BOUND_SINGLE_TERM_V1')throw Error('Inspect a new correction plan');
   if (await frozenTeacherPage(page)) throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','This isolated official read is not a grading tab');
   if(!plan.native_scope && role==='teacher' && await page.evaluate(()=>window.name==='teacher-live-native-grade'))
     throw new Error('Missing registered source receipt');
@@ -6879,6 +6911,14 @@ async function runBoundAction(page, context, role, plan,trace) {
   if (current.fingerprint !== plan.fingerprint || current.session !== plan.session || current.url !== plan.url) throw new Error('Stale page');
   if(plan.native_scope && (plan.page_id!==plan.native_scope.page_id || hash(page.url())!==plan.native_scope.destination ||
       await nativeReviewStamp(page)!==plan.native_scope.document))throw new Error('Native scope changed before filling');
+  if(plan.native_scope?.correction){
+    const base=plan.native_scope.correction,change=plan.expected[0];
+    if(plan.expected.length!==1 || plan.changes.length!==1 || change.binding?.id!==base.field.id ||
+       change.binding?.name!==base.field.name || change.purpose!=='score' || !/^6\.70{0,2}$/.test(change.after) ||
+       plan.changes[0].value!==change.after || plan.changes[0].control_id!==change.control_id ||
+       plan.review_policy.allow_return || plan.review_policy.return_possible)throw Error('Correction selection changed');
+    await correctionDocument(page,base);
+  }
   await setFields(page, plan,trace);
   trace.stage="AFTER_FIELDS";
   const ready = await inspect(page,context,role);
@@ -6910,6 +6950,7 @@ async function runBoundAction(page, context, role, plan,trace) {
     if(Number(limits.total_score)===0&&!policy.allow_zero||Number(limits.total_score)<Number(limits.passing_score)&&!policy.allow_return)throw Error('Native grading effect lacks explicit authorization');
   }
   if(plan.native_scope){
+    if(plan.native_scope.correction)await correctionDocument(page,plan.native_scope.correction,true);
     trace.stage='BEFORE_SUBMIT_DOCUMENT';
     const documentCheck={};
     const actualStamp=await nativeReviewStamp(page,documentCheck);
@@ -6919,6 +6960,7 @@ async function runBoundAction(page, context, role, plan,trace) {
     }
     trace.stage='BEFORE_SUBMIT_BINDING';
     await assertNativeReview(page,context,plan.native_scope);
+    if(plan.native_scope.correction)await correctionDocument(page,plan.native_scope.correction,true);
   }
   if(plan.native_scope && (page.url()!==plan.url || ready.page_id!==plan.native_scope.page_id ||
       await nativeReviewStamp(page)!==plan.native_scope.document || await session(context,page)!==plan.native_scope.account))throw new Error('Native scope changed before submit');
@@ -6950,14 +6992,22 @@ async function runBoundAction(page, context, role, plan,trace) {
   if(plan.native_scope)page.on('request',observeRequest);
   if(nativeReview)page.on('response',responseHandler);
   try {
+    if(plan.native_scope?.correction){
+      await correctionDocument(page,plan.native_scope.correction,true);
+      if(await session(context,page)!==plan.native_scope.account)throw Error('Correction identity changed');
+    }
+    if(trace.correction_blocked)throw Error('Pre-submission provider request denied');
     trace.stage='SUBMIT_CONTROL';
     trace.grade_click=1;
-    await frame.evaluate(n => {
+    await frame.evaluate(({n,correcting}) => {
       const visible = el => !!el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
       const el = [...document.querySelectorAll('button,input[type="button"],input[type="submit"],a')].filter(visible)[n];
       if (!el) throw new Error('Native action disappeared');
+      if(correcting && (el.disabled || el.closest('[disabled],.mark_item,.mark_item1,.mark_answer') ||
+         (el.innerText||el.value||'').trim()!=='提交' || !/^\s*(?:return\s+)?markAction\s*\(\s*1\s*\)\s*;?\s*$/.test(el.getAttribute('onclick')||'')))
+        throw Error('The provider stay action changed');
       el.click();
-    }, Number(m[2]));
+    }, {n:Number(m[2]),correcting:!!plan.native_scope?.correction});
     if(nativeReview){
       trace.stage="SUBMIT_RECEIPT";
       const deadline=Date.now()+18000,seen=[];
@@ -7178,5 +7228,5 @@ function failure(error) {
   if (transientFrame(error)) return {ok:false,code:'PAGE_NOT_READY',error:'A frame navigated while being read; no automatic write retry'};
   return {ok:false,code:'UNSUPPORTED_PAGE',error:'The browser operation failed on the current page; inspect the template and role browser'};
 }
-module.exports = {correctionDocument,reviewReceiptFields,providerReceipt,assertNativeReview,rosterRequests,reviewAssetResponse,reviewReplay,allowed,readURL,inspect,browse,setFields,verify,execute,failure,readViewReady,selectPage,navigationPage,accountDetails,inactivePage};
+module.exports = {correctionRoute,correctionDocument,reviewReceiptFields,providerReceipt,assertNativeReview,rosterRequests,reviewAssetResponse,reviewReplay,allowed,readURL,inspect,browse,setFields,verify,execute,failure,readViewReady,selectPage,navigationPage,accountDetails,inactivePage};
 if (require.main === module) main().catch(error => { process.stdout.write(JSON.stringify(failure(error)));process.exit(1); });

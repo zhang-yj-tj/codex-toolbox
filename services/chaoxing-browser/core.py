@@ -9,7 +9,7 @@ import threading
 import time
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
-VERSION = "0.4.121"
+VERSION = "0.4.122"
 KINDS = {"teacher": {"grade", "return"}, "student": {"draft", "submit"}}
 
 
@@ -170,6 +170,8 @@ class Engine:
             db.execute("CREATE TABLE IF NOT EXISTS snapshots (id TEXT PRIMARY KEY, role TEXT, body TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS operations (id TEXT PRIMARY KEY, role TEXT, plan TEXT, state TEXT, result TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS native_review_claims (answer_scope TEXT PRIMARY KEY, operation_id TEXT UNIQUE)")
+            db.execute("""CREATE TABLE IF NOT EXISTS native_correction_claims (
+                answer_scope TEXT PRIMARY KEY, parent_id TEXT UNIQUE NOT NULL, operation_id TEXT UNIQUE NOT NULL)""")
             # A process may have died after the platform accepted a click. Never retry it.
             db.execute("UPDATE operations SET state='unknown' WHERE state='executing'")
 
@@ -365,6 +367,7 @@ class Engine:
                 if binding.get('correction'):
                     correction_policy(binding,snap['frames'][0],plan)
                     plan['correction_of']=correction_parent(db,binding,plan['account_generation'])
+                    plan['correction_protocol']='BOUND_SINGLE_TERM_V1'
                     parent=None
                 else:
                     parent=preinput_owner(db,plan)
@@ -430,7 +433,9 @@ class Engine:
             if current["url"] != plan["url"] or current["session"] != plan["session"] or current["fingerprint"] != plan["fingerprint"]:
                 raise ValueError("Stale page/session; inspect and prepare a fresh plan")
             parent=plan.get('preinput_parent')
-            if plan.get('correction_of'):
+            if plan.get('native_scope',{}).get('correction') or plan.get('correction_of'):
+                if not plan.get('correction_of') or plan.get('correction_protocol')!='BOUND_SINGLE_TERM_V1' or parent:
+                    raise ValueError('Inspect and prepare a fresh approved correction')
                 correction_policy(plan['native_scope'],current['frames'][0],execution_plan)
             if parent:
                 with self.db() as db:
@@ -444,8 +449,17 @@ class Engine:
                 if plan['account_generation']!=self.browser.account_generation():
                     raise ValueError('Account changed during initial-state readback')
             with self.db() as db:
-                if plan.get('correction_of') or plan.get('native_scope',{}).get('correction'):
-                    raise ValueError('Correction preview only; execution is disabled')
+                if plan.get('correction_of'):
+                    db.execute('BEGIN IMMEDIATE')
+                    scoped=plan['native_scope']
+                    if correction_parent(db,scoped,plan['account_generation'])!=plan['correction_of']:
+                        raise ValueError('The original grading claim changed')
+                    db.execute('INSERT OR IGNORE INTO native_correction_claims VALUES (?,?,?)',
+                               (scoped['answer_scope'],plan['correction_of'],op))
+                    owner=db.execute('SELECT operation_id FROM native_correction_claims WHERE answer_scope=?',
+                                     (scoped['answer_scope'],)).fetchone()
+                    if not owner or owner[0]!=op:
+                        raise ValueError('This answer already has a correction attempt; reconcile without retrying')
                 elif parent:
                     db.execute('BEGIN IMMEDIATE')
                     if parent!=preinput_owner(db,plan):

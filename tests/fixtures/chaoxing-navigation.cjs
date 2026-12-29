@@ -1812,11 +1812,21 @@ async function checkResponseReplay(context) {
     // A confirmed graded correction is a different source. Its exact row
     // and all fifteen fields must remain stable on every independent read.
     const fixSource={...filteredArgs,read_only_row:filteredGraded.roster.visible_graded[0].read_only_row,roster_filter:"graded",view:'review_native_grade',correction_of:'b'.repeat(64)};
+    let correctedHTML='',providerAttempts=0;
+    const sandboxSave=new URL(nativeDestination).origin+'/work/save';
+    await context.route(sandboxSave,req=>{
+      assert.equal(req.request().method(),'POST');
+      assert.equal(req.request().postData(),'mockAnswer=4111151&score15=6.7');
+      providerAttempts++;
+      priorBody=correctedHTML;
+      return req.fulfill({contentType:'application/json',body:'{"status":true}'});
+    });
     const correctingJS=new URL(nativeDestination).origin+'/mooc2-ans/work/js/teacherCorrection.js';
     await context.route(correctingJS,r=>r.fulfill({contentType:'application/javascript',body:
-      'window.UE={instants:{pending:{isReady:false,getContent(){throw Error("Editor must remain inert")}}}};function markScoreItem(){document.getElementById("tmpscore").value="95"}function markAction(){throw Error("no synthetic submit")}'}));
+      'window.UE={instants:{pending:{isReady:false,getContent(){throw Error("Editor must remain inert")}}}};'+
+      'function markScoreItem(){document.getElementById("tmpscore").value="95"}function markAction(stay){if(stay!==1)throw Error("non-stay");fetch("/work/save",{method:"POST",body:"mockAnswer=4111151&score15="+document.getElementById("score15").value})}'}));
     const editable=gradedFixture.replace('<form','<script src="'+correctingJS+'"></script><form')
-      .replace('修改成绩','提交').replace('</form>','<input id="fullScore" type="hidden" value="100"><input id="passingStandard" type="hidden" value="60"><textarea id="commentDemo">保留原评语</textarea><div class="kark_comment_text">保留原评语</div>')+'</form>';
+      .replace('<button onclick=','<button type="button" onclick=').replace('修改成绩','提交').replace('</form>','<input id="fullScore" type="hidden" value="100"><input id="passingStandard" type="hidden" value="60"><textarea id="commentDemo">保留原评语</textarea><div class="kark_comment_text">保留原评语</div>')+'</form>';
     await context.route(nativeDestination,r=>{
       assert.equal(r.request().method(),'GET');
       return r.fulfill({contentType:'text/html; charset=utf-8',body:priorBody});
@@ -1832,11 +1842,84 @@ async function checkResponseReplay(context) {
     priorBody=editable.replace('value="5.70"','value="5.60"').replace('value="1.70"','value="1.80"');
     await assert.rejects(bridge.assertNativeReview(correctionTab,context,oldGrade));
     priorBody=editable;
-    assert.ok(oldGrade.correction.persisted_notes);
+    const boundScore=oldGrade.correction;
+    const gradeDoc=after=>bridge.correctionDocument(correctionTab,boundScore,after);
+    assert.equal(oldGrade.correction.persisted_notes.length,64);
     await correctionTab.evaluate(()=>document.querySelector('#commentDemo').value='changed');
-    await assert.rejects(bridge.correctionDocument(correctionTab,oldGrade.correction));
+    await assert.rejects(gradeDoc(false));
+    await correctionTab.evaluate(()=>document.querySelector('#commentDemo').value=document.querySelector('#commentDemo').defaultValue);
+    await correctionTab.evaluate(()=>document.querySelector('.kark_comment_text').textContent='different');
+    await assert.rejects(gradeDoc(false));
+    await correctionTab.evaluate(()=>document.querySelector('.kark_comment_text').textContent=document.querySelector('#commentDemo').defaultValue);
+    await gradeDoc(false);
+    await correctionTab.evaluate(()=>{
+      document.querySelector('#score15').value='6.7';
+      document.querySelector('#tmpscore').value='95';
+    });
+    await gradeDoc(true);
+    await assert.rejects(gradeDoc(false));
+    await correctionTab.evaluate(()=>document.querySelector('#score7').value='0');
+    await assert.rejects(gradeDoc(true));
+    await correctionTab.evaluate(()=>{
+      document.querySelector('#score7').value='6.7';
+      document.body.append(document.createElement('textarea'));
+    });
+    await assert.rejects(gradeDoc(true));
+    // Mock routes only. One native XHR may leave the stay control. No
+    // preview/autosave, duplicate, redirect, foreign frame or return route.
+    const action={submit_origin:new URL(nativeDestination).origin,submit_path:'/work/save'};
+    const requestGuard=phase=>bridge.correctionRoute(correctionTab,action,{grade_click:Number(phase==='SUBMIT_CONTROL'),stage:phase});
+    const fakeRoute=async (policy,override={})=>{
+      const request={url:()=>action.submit_origin+action.submit_path,method:()=>'POST',resourceType:()=>'xhr',
+        postData:()=>'fixture',frame:()=>correctionTab.mainFrame(),isNavigationRequest:()=>false,redirectedFrom:()=>null,...override};
+      return policy.guard({request:()=>request,abort:()=>false,fallback:()=>true});
+    };
+    const once=requestGuard('SUBMIT_CONTROL');
+    assert.equal(await fakeRoute(once),true);
+    assert.equal(once.single(),true);
+    assert.equal(await fakeRoute(once),false);
+    assert.equal(once.single(),false);
+    assert.equal(await fakeRoute(requestGuard('AFTER_FIELDS')),false);
+    for(const bad of [{url:()=>action.submit_origin+'/work/return'},{url:()=>action.submit_origin+action.submit_path+'?return=1'},
+        {url:()=>'https://else.invalid/work/save'},{isNavigationRequest:()=>true},{redirectedFrom:()=>({})},
+        {frame:()=>null},{method:()=>'GET'},{postData:()=>null}]){
+      const attempt=requestGuard('SUBMIT_CONTROL');
+      assert.equal(await fakeRoute(attempt,bad),false);
+      assert.equal(await fakeRoute(attempt),false);
+    }
     await correctionTab.close();
+    // Only locally intercepted fixtures and a synthetic teacher page. No real
+    // account, provider endpoint or live student data is used by this test.
+    const boundCopy=await navigate(fixSource);
+    assert.ok(boundCopy.source_binding?.correction,JSON.stringify(boundCopy.control_probe));
+    const freshTab=context.pages().find(x=>x.url()===nativeDestination);
+    // Simulate the production service's clean CDP invocation. Keep the
+    // context-wide loopback stubs while discarding only this mock tab's
+    // browse-phase GET firewall. Execute installs its own constrained route.
+    await freshTab.unroute('**/*');
+    const previewSource=await bridge.inspect(freshTab,context,'teacher');
+    const providerAction=previewSource.frames[0].actions.find(x=>x.native?.mode===1);
+    const edit=previewSource.frames[0].controls.find(x=>x.binding?.id==='score15');
+    assert.ok(providerAction && edit);
+    const attempt={kind:'grade',native_scope:boundCopy.source_binding,session:previewSource.session,
+      context:boundCopy.source_binding.source_context,review_policy:{final_score:'95',passing_score:'60',allow_zero:false,allow_return:false},
+      fingerprint:previewSource.fingerprint,page_id:previewSource.page_id,url:previewSource.url,action:providerAction,correction_protocol:'BOUND_SINGLE_TERM_V1',
+      expected:[{purpose:'score',binding:edit.binding,control_id:edit.key,before:'5.70',after:'6.7'}],
+      changes:[{control_id:edit.key,value:'6.7'}]};
+    correctedHTML=editable.replace('value="5.70"','value="6.7"').replace('id="tmpscore" value="94"','id="tmpscore" value="95"');
+    const refusedUpdate=await bridge.execute(freshTab,context,'teacher',{...attempt,changes:[{control_id:edit.key,value:'5.8'}]});
+    assert.equal(refusedUpdate.execution_trace.grade_click,0);
+    assert.equal(providerAttempts,0);
+    const acceptedUpdate=await bridge.execute(freshTab,context,'teacher',attempt);
+    assert.equal(acceptedUpdate.verified,true,JSON.stringify({acceptedUpdate,providerAttempts}));
+    assert.equal(providerAttempts,1);
+    assert.equal(acceptedUpdate.receipt_state,'SUBMITTED_VERIFIED');
+    assert.equal(acceptedUpdate.execution_trace.grade_click,1);
+    assert.equal(acceptedUpdate.receipt_probe.readback_get,1);
+    await freshTab.close();
+    await context.unroute(sandboxSave);
     await context.unroute(correctingJS);
+    assert.deepEqual(requestsOut.splice(beforeFilter+1),Array(7).fill('GET'));
     await context.unroute(nativeDestination);
     for (const [dest,op] of [[providerFilter.replace('clazzid=76543219','clazzid=76543211'),'GET'],
         [providerFilter.replace('status=8','status=7'),'GET'],[providerFilter,'POST'],
