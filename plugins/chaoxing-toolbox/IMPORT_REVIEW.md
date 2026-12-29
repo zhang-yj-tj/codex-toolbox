@@ -641,3 +641,5 @@ chaoxing-teacher 与 chaoxing-student 均为本项目新增工作流，agents/op
 - 0.4.168: Retain privacy-preserving first-list provenance across bridge processes, with fresh account, loader and frame verification. Grading locks unchanged. Root AGENTS.md and templates reviewed; no rule change required.
 
 - 0.4.169: Bind the unique direct list frame while permitting inert descendant frames; retain loader and account checks. Root AGENTS.md and templates reviewed; no rule change required.
+
+- 0.4.170: Restore source-bound native class selection and pagination via isolated control replay and verified read-only GETs. Existing grading locks retained. Root AGENTS.md and distribution templates reviewed; no rule change required.

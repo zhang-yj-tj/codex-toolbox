@@ -1237,6 +1237,196 @@ function compactClassRequest(r,source,q,menu) {
 // The browser service launches a fresh bridge per call. Keep only a
 // generation-scoped hash of both browser-assigned document loaders and their
 // exact tab, owner, source and shell. A reload, clone or account change fails.
+// Replay provider controls in an anonymous, offline context. Only scripts
+// declared by this exact inert list and fetched as anonymous assets are
+// fulfilled. Nothing this replica requests is ever forwarded.
+async function teacherListControl(page,frame,source,action={}){
+  const browser=page.context().browser(),origin=source.origin;
+  const report={stage:'TEMPLATE',declared:0,eligible:0,loaded:0,errors:0,events:0,closed:false};
+  const result={report};
+  const dom=await frame.evaluate(()=>{
+    const copy=document.documentElement.cloneNode(true);
+    for(const node of copy.querySelectorAll('iframe,object,embed,meta[http-equiv],link,audio,video,source'))node.remove();
+    for(const node of copy.querySelectorAll('*')){
+      const ui=node.closest('.banji_select_box');
+      for(const attr of [...node.attributes])if(/^on/i.test(attr.name) && (!ui || attr.name!=='onclick'))node.removeAttribute(attr.name);
+      if(node.tagName==='SCRIPT' && node.closest('li,table,template,[contenteditable]'))node.remove();
+    }
+    return {html:copy.outerHTML,
+    assets:[...document.querySelectorAll('script[src]')].map(n=>n.src),inline:document.scripts.length,
+    frames:document.querySelectorAll('iframe').length,base:!!document.querySelector('base,object,embed')};});
+  if(!browser || dom.html.length>2097152 || dom.assets.length>30 || dom.inline>44 || dom.base)return result;
+  const urls=[...new Set(dom.assets.filter(url=>reviewAssetPolicy(url,'script',origin)==='permitted'))];
+  report.declared=dom.assets.length;report.eligible=urls.length;
+  const scripts=new Map();
+  let index=0,budget=3600000;
+  const worker=async()=>{
+    while(index<urls.length && budget>0){
+      const url=urls[index++];
+      const resource=await menuScriptBytes(browser,url).catch(()=>null);
+      if(resource?.body && (budget-=Buffer.byteLength(resource.body))>=0)scripts.set(url,resource.body);
+    }
+  };
+  await Promise.all(Array.from({length:Math.min(5,urls.length)},worker));
+  report.loaded=scripts.size;
+  if(budget<0)return result;
+  const sandbox=await browser.newContext({serviceWorkers:'block',acceptDownloads:false,offline:true});
+  try{
+    const tab=await sandbox.newPage();
+    let boot=false,live=false,tainted=false;
+    const attempts=[];
+    sandbox.on('page',other=>{if(other!==tab){tainted=true;other.close().catch(()=>{});}});
+    tab.on('pageerror',()=>{report.errors=Math.min(50,report.errors+1);});
+    await sandbox.routeWebSocket('**/*',ws=>ws.close());
+    await sandbox.route('**/*',async route=>{
+      const r=route.request(),url=r.url(),kind=r.resourceType();
+      if(!boot && url===source.href && r.method()==='GET' && r.isNavigationRequest() && r.frame()===tab.mainFrame()){
+        boot=true;
+        return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html>'+dom.html,
+          headers:{'Content-Security-Policy':"default-src 'none'; script-src 'self' 'unsafe-inline'; "+
+            "style-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; base-uri 'none'; worker-src 'none'; "+
+            "sandbox allow-scripts allow-same-origin",'Referrer-Policy':'no-referrer','Cache-Control':'no-store','X-DNS-Prefetch-Control':'off'}});
+      }
+      if(!live && kind==='script' && r.method()==='GET' && scripts.has(url) && r.frame()===tab.mainFrame()){
+        return route.fulfill({contentType:'text/javascript; charset=utf-8',body:scripts.get(url)});
+      }
+      if(live && ['document','xhr','fetch'].includes(kind)){
+        if(attempts.length || r.method()!=='GET' || r.postData() || r.redirectedFrom() ||
+           r.frame()!==tab.mainFrame())tainted=true;
+        if(!attempts.length)attempts.push({url,kind});
+        report.events=Math.min(20,report.events+1);
+        if(kind==='document')return route.fulfill({status:204,headers:{'Cache-Control':'no-store'}});
+      }
+      return route.abort();
+    });
+    await tab.goto(source.href,{waitUntil:'domcontentloaded',timeout:4000});
+    await tab.waitForTimeout(330);
+    if(!boot || tainted || tab.url()!==source.href || sandbox.pages().length!==1)return result;
+    const native=readers.frameData(await tab.evaluate(readAssignmentDOM),v=>Array.isArray(v.rows)&&Array.isArray(v.pages));
+    const original=readers.frameData(await frame.evaluate(readAssignmentDOM),v=>Array.isArray(v.rows));
+    if(hash(native.rows)!==hash(original.rows) || native.source!==original.source){report.stage='ROWS';return result;}
+    const n=native.current;
+    if(!Number.isSafeInteger(n) || n<1 || n>10000 ||
+       n!==Number(source.searchParams.get('pages')||'1')){report.stage='PAGER';return result;}
+    result.pager={current:n,pages:native.pages};
+    report.stage='READY';
+    if(!action.group && !action.number)return result;
+    let chosen;
+    if(action.group){
+      const inspect=phase=>tab.evaluate(assignmentClassMenu,{group:action.group,phase});
+      const header=await inspect('open');
+      if(!['OPENED','READY'].includes(header.reason)){report.stage='HEADER';return result;}
+      await tab.waitForTimeout(300);
+      chosen=await inspect('verify');
+      if(chosen.reason!=='READY'||chosen.header!=='ALL'||!chosen.scope || (action.scope!=='0' && chosen.scope!==action.scope)){
+        report.stage='OPTION';return result;
+      }
+      live=true;
+      const selected=await inspect('select').catch(()=>null);
+      if(selected && (selected.reason!=='READY'||selected.scope!==chosen.scope))tainted=true;
+    }else{
+      if(!native.pages.includes(action.number)){report.stage='PAGE';return result;}
+      result.facts=await frame.evaluate(()=>[...document.querySelectorAll('input[type=hidden]')].slice(0,120)
+        .filter(el=>!el.closest('li,table') && /^-?\d{0,20}$/.test(el.value)).map(el=>[el.name||el.id,el.value]));
+      live=true;
+      const clicked=await tab.evaluate(number=>{
+        const shown=n=>n.getClientRects().length>0 && getComputedStyle(n).visibility==='visible' &&
+          !n.matches('.xl-disabled,[disabled],[aria-disabled="true"],[onclick],:has(a[href],button,input,[onclick])');
+        const items=[...document.querySelectorAll('div.pageDiv > ul > li')].filter(shown);
+        const hit=items.filter(el=>el.innerText.trim()===String(number));
+        const active=items.filter(el=>el.matches('.xl-active'));
+        if(active.length!==1)return false;
+        const controls=hit.length?hit:items.filter(el=>el.classList.contains('xl-nextPage') && Number(active[0].innerText.trim())+1===number);
+        if(controls.length!==1 || controls[0].parentElement!==active[0].parentElement)return false;
+        HTMLElement.prototype.click.call(controls[0]);return true;
+      },action.number).catch(()=>false);
+      if(!clicked)tainted=true;
+    }
+    await tab.waitForTimeout(340);
+    if(tainted || attempts.length!==1 || report.events!==1 || sandbox.pages().length!==1 ||
+       tab.url()!==source.href){report.stage='EVENT';return result;}
+    const hit=attempts[0];
+    result.href=hit.url;result.kind=hit.kind;result.menu=chosen;report.stage='OBSERVED';
+    return result;
+  }finally{
+    await sandbox.close();
+    report.closed=true;
+  }
+}
+
+function authenticatedControlURL(observation,list,action){
+  const {source}=list;
+  if(!observation.href || !observation.report.closed || observation.report.stage!=='OBSERVED'||
+     !['document','xhr','fetch'].includes(observation.kind))return false;
+  const next=new URL(observation.href),q=next.searchParams,from=source.searchParams;
+  if(next.href!==observation.href || next.username || next.password || next.hash ||
+     next.origin!==source.origin || next.pathname!==source.pathname ||
+     !/^[a-zA-Z0-9]+=[-0-9]*(?:&[a-zA-Z0-9]+=[-0-9]*){5,19}$/.test(next.search.slice(1)) ||
+     ![...q].every(([k])=>q.getAll(k).length===1) ||
+     !['courseid','cpi'].every(k=>from.getAll(k).length===1 && q.get(k)===from.get(k)))return false;
+  if(action.group){
+    const menu=observation.menu,f=menu?.facts;
+    if(!compactClassList(q) || !menu?.scope || q.get('selectClassid')!==menu.scope || (action.scope!=='0' && menu.scope!==action.scope) ||
+       !f || f.numeric.length!==1 || f.numeric[0]!==menu.scope ||
+       menu.items.length!==1 || menu.items[0][0]?.tag!=='LI' || menu.items[0][0]?.handler!=='CLASS' ||
+       menu.items[0][0]?.title!=='TARGET' || menu.items[0][0]?.label!=='TARGET')return false;
+    return ['courseid','cpi','status','v','topicid'].every(k=>{
+      const fields=f.fields.filter(([name,id])=>name===k || id===k);
+      return fields.length===1 && fields[0][2]===q.get(k) && (!from.has(k)||from.get(k)===q.get(k));
+    });
+  }
+  const fixed=['courseid','clazzid','cpi','recycle','pid','status','pages','size','selectClassid','search','v','topicid','perspectiveType'];
+  if(q.size!==fixed.length || !fixed.every(k=>q.has(k)) || q.get('pages')!==String(action.number) ||
+     !['0',from.get('clazzid')].includes(q.get('clazzid')) ||
+     q.get('selectClassid')!==(from.get('selectClassid')||'0') ||
+     !/^[1-9]\d{0,2}$/.test(q.get('size')) || Number(q.get('size'))>100 ||
+     q.get('search')!=='' || !['pid','v','status','topicid','perspectiveType','recycle'].every(k=>/^-?\d{1,20}$/.test(q.get(k))))return false;
+  // Every newly introduced paging control is read from a unique native input.
+  return fixed.every(k=>k==='pages'||(from.has(k)?from.getAll(k).length===1&&from.get(k)===q.get(k):
+    observation.facts?.filter(([n])=>n===k).length===1 && observation.facts.find(([n])=>n===k)[1]===q.get(k)));
+}
+async function replayTeacherList(page,list,args){
+  const {source,identity,frame,summary}=list,filter=args.view==='assignment_class_filter';
+  const shell=page.url(),outer=new URL(shell);
+  const current=async()=>page.url()===shell && !page.isClosed() && await session(page.context(),page)===identity;
+  const refused=stage=>{throw new BridgeError('ASSIGNMENT_PAGE_INVALID','Native teacher control denied at '+stage);};
+  if(!await current() || !await resumedTeacherList(page,frame,source,outer,identity))return refused('SCOPE');
+  const action=filter?{group:args.class_name,scope:list.candidates.find(r=>r.assignment_id===args.assignment_id)?.key[1]}:{number:args.page_number};
+  if(filter && !/^(?:0|[1-9]\d{0,19})$/.test(action.scope||''))return refused('UNBOUND_CLASS');
+  const capture=await teacherListControl(page,frame,source,action);
+  const refusedEvent=(stage)=>filter?{page_id:list.page_id,class_filter:{status:stage,certified:false,activated:!!capture.report.events,
+    list_get:0,offline:capture.report}}:refused(stage);
+  if(!capture.href || !capture.report.closed)return refusedEvent(capture.report.stage);
+  if(!authenticatedControlURL(capture,list,action))return refusedEvent('NATIVE_FIELDS');
+  if(filter)action.scope=capture.menu.scope;
+  const previous=await checkedList(page,args);
+  if(previous.frame!==frame || previous.identity!==identity || !await current() ||
+     !await resumedTeacherList(page,frame,source,outer,identity))return refused('SOURCE_CHANGED');
+  const client=await page.context().newCDPSession(page);
+  try{
+    await client.send('Network.enable');
+    await client.send('Network.setBlockedURLs',{urls:['*']});
+    const response=await nativeMenuList(page,client,shell,capture.href,current,identity,null,frame);
+    if(response.stage!=='LIST_BOUND' || !await current())return refused('READBACK_'+response.stage);
+    const now=await assignmentList(page,frame),q=now.source.searchParams;
+    if(now.identity!==identity || now.source.href!==capture.href || !await current() ||
+       now.summary.list_id===summary.list_id || !now.visibleKeys.length ||
+       now.summary.current_page!==(action.number||1) ||
+       !await resumedTeacherList(page,frame,now.source,outer,identity))return refused('READBACK_SCOPE');
+    if(filter){
+      const header=await frame.evaluate(assignmentClassMenu,{group:action.group,phase:'readback'});
+      if(header.header!=='TARGET' || q.get('selectClassid')!==action.scope ||
+         now.candidates.some(r=>r.key[1]!==action.scope || r.classes[0]!==action.group))return refused('READBACK_CLASS');
+    }
+    const snapshot=await inspect(page,page.context(),'teacher');
+    if(!snapshot.frames.some(f=>f.assignment_list?.list_id===now.summary.list_id) || !await current())return refused('FINAL');
+    return filter?{...snapshot,class_filter:{status:'SELECTED',certified:true,list_get:1,activated:true,
+      class_bound:now.candidates.length,matched_work:now.candidates.filter(r=>r.title===args.assignment_title &&
+        r.key[0]===list.candidates.find(v=>v.assignment_id===args.assignment_id).key[0]).length}}:snapshot;
+  }finally{await client.detach().catch(()=>{});}
+}
+
+const loadedListPagers=new WeakMap();
 const initialTeacherLists=new WeakMap();
 const listStore=process.env.CHAOXING_MENU_RECEIPT_DIR;
 async function listDocumentProof(page,frame,source,outer,identity){
@@ -1261,12 +1451,23 @@ async function rememberTeacherList(page,frame,source,outer,identity){
   const proof=await listDocumentProof(page,frame,source,outer,identity);
   if(!proof)throw new Error('No stable assignment document');
   await fs.promises.mkdir(listStore,{recursive:true,mode:0o700});
-  await fs.promises.writeFile(proof.file,proof.digest,{flag:'wx',mode:0o600});
+  const pager=loadedListPagers.get(frame)||null;
+  const tmp=proof.file+'.'+crypto.randomUUID();
+  try{
+    await fs.promises.writeFile(tmp,JSON.stringify({binding:hash([proof.digest,pager]),pager}),{flag:'wx',mode:0o600});
+    await fs.promises.rename(tmp,proof.file);
+  }finally{await fs.promises.unlink(tmp).catch(()=>{});}
 }
 async function resumedTeacherList(page,frame,source,outer,identity){
   try{
     const proof=await listDocumentProof(page,frame,source,outer,identity);
-    return !!proof && (await fs.promises.readFile(proof.file,'utf8'))===proof.digest;
+    if(!proof)return false;
+    const wire=await fs.promises.readFile(proof.file,'utf8');
+    if(wire===proof.digest)return true;
+    const receipt=JSON.parse(wire);
+    if(receipt.binding!==hash([proof.digest,receipt.pager]))return false;
+    loadedListPagers.set(frame,receipt.pager);
+    return true;
   }catch{return false;}
 }
 async function boundInitialTeacherList(page,frame,source,outer,identity){
@@ -1355,6 +1556,21 @@ async function assignmentList(page,frame) {
   const page_id=await readers.pageId(page), identity=await session(page.context(),page);
   const {stages,controlSlots,extraSlots,pagerLayout,assets,pagerOnly,...evidence}=raw;
   const initial=!!identity && await boundInitialTeacherList(page,frame,source,outer,identity);
+  const controlled=initial || !!identity && await resumedTeacherList(page,frame,source,outer,identity);
+  // Existing receipts certify this exact document too. Discover the
+  // provider pager on first inspect after updating the bridge.
+  if(controlled && !raw.current && !loadedListPagers.has(frame)){
+    const rendered=await teacherListControl(page,frame,source).catch(()=>null);
+    if(rendered?.report.closed && rendered.pager && await session(page.context(),page)===identity &&
+       await resumedTeacherList(page,frame,source,outer,identity)){
+      loadedListPagers.set(frame,rendered.pager);
+      await rememberTeacherList(page,frame,source,outer,identity);
+    }
+  }
+  const pager=controlled && loadedListPagers.get(frame);
+  if(!raw.current && pager){
+    raw.current=evidence.current=pager.current;raw.pages=evidence.pages=pager.pages;
+  }
   const list_id=hash([page_id,identity,outer.href,evidence,initial]);
   const diagnostics={dom:stages,account_bound:!!identity,outer_same_origin:outer.origin===source.origin,
     outer_teacher_path:outer.pathname==='/mooc2-ans/mycourse/tch',links:{parsed:0,extra_keys:0},bindings:{},value_shapes:{},
@@ -1418,7 +1634,7 @@ async function assignmentList(page,frame) {
       title,classes,pending,assignment_id,class_scope:classBinding,class_id_bound:key[1]!=='0'})),
     no_visible_rows_confirmed:noRows,
     rows:rows.map(({title,classes,assignment_id})=>({title,classes,assignment_id}))};
-  return {frame,source,identity,page_id,summary,rows,visibleKeys,candidates};
+  return {frame,source,identity,page_id,summary,rows,visibleKeys,candidates,controlled};
 }
 async function checkedList(page,args) {
   const frames=page.frames().filter(frame=>teacherWorkList(page,frame));
@@ -1625,6 +1841,10 @@ async function filterAssignmentClass(page,list,args,mode) {
     r.classes.length===1 && r.classes[0]===args.class_name);
   const course=()=>page.evaluate(name=>document.title.trim()===name ||
     document.body?.innerText.split(/\r?\n/).some(s=>s.trim()===name),args.course_name);
+  if(list.controlled && mode==='background' && row.length===1 && summary.current_page && await course() &&
+     (!source.searchParams.has('selectClassid') || source.searchParams.get('selectClassid')==='0')){
+    return replayTeacherList(page,list,args);
+  }
   if (mode!=='background' || row.length!==1 || !summary.current_page || !await course() ||
       source.searchParams.getAll('selectClassid').length!==1 || source.searchParams.get('selectClassid')!=='0' ||
       ['courseid','cpi'].some(k=>source.searchParams.getAll(k).length!==1 ||
@@ -6534,6 +6754,11 @@ async function openAssignment(page,args,mode,proofOnly=false) {
   if (args.view==='assignment_class_filter') return filterAssignmentClass(page,list,args,mode);
   if (['review_readonly','review_dynamic_readonly','review_class_readonly','review_class_option_readonly','review_roster_readonly','review_native_answer','review_native_grade'].includes(args.view)) return readNativeReview(page,list,args,mode,null,proofOnly);
   if (args.view==='assignment_page') {
+    if(list.controlled){
+      if(mode!=='background'||!list.summary.available_pages.includes(args.page_number))
+        throw new BridgeError('ASSIGNMENT_PAGE_INVALID','Choose an available provider page');
+      return replayTeacherList(page,list,args);
+    }
     const id=await turnAssignmentPage(page,list,args.page_number);
     const snapshot=await inspect(page,page.context(),'teacher');
     if (!snapshot.frames.some(f=>f.assignment_list?.list_id===id &&
@@ -8593,7 +8818,7 @@ function nativeListShape(){
     login:/登录超星|扫码登录|账号登录|请先登录/.test(text),denied:/无权限|没有权限|无权访问|权限不足/.test(text),
     loading:/正在加载|请稍候|加载中/.test(text),native,limited:document.scripts.length>32||entries.length===1000||controls.length===1200};
 }
-async function nativeMenuList(tab,client,landing,target,current,identity,raw){
+async function nativeMenuList(tab,client,landing,target,current,identity,raw,replacing=null){
   const proof={stage:'BINDING',list_get:0,closed:false,read_only:true,write_enabled:false};
   const context=tab.context();
   let initial=false,sent=false,held=false,denied=false;
@@ -8603,7 +8828,7 @@ async function nativeMenuList(tab,client,landing,target,current,identity,raw){
     'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-DNS-Prefetch-Control':'off'});
   try{
     if(!await current())return proof;
-    await client.send('Fetch.disable');
+    if(!replacing)await client.send('Fetch.disable');
     // Use the existing isolated target only. The original shell is already
     // intercepted; its parent response is memory-only and contains no JS.
     const shell=new URL(landing);
@@ -8664,27 +8889,47 @@ async function nativeMenuList(tab,client,landing,target,current,identity,raw){
       transport.on('Fetch.requestPaused',event=>guard(event).catch(()=>{denied=true;proof.stage='GUARD';return stop(event.requestId);}));
       await transport.send('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Request'}]});
       await client.send('Network.setBlockedURLs',{urls:[]});
-      proof.stage='SHELL';
-      await tab.goto(landing,{waitUntil:'domcontentloaded',timeout:2400});
-      if(!initial || denied || !await current() || tab.url()!==landing)return proof;
-      held=true;
-      const {frameTree:root}=await transport.send('Page.getFrameTree');
-      const {executionContextId}=await transport.send('Page.createIsolatedWorld',{frameId:root.frame.id});
-      const mounted=await transport.send('Runtime.callFunctionOn',{executionContextId,returnByValue:true,
-        functionDeclaration:function(href){
-          const frame=document.createElement('iframe');frame.width='1350';frame.height='1200';
-          frame.setAttribute('sandbox','allow-same-origin');frame.referrerPolicy='no-referrer';
-          frame.src=href;document.body.replaceChildren(frame);return true;
-        }.toString(),arguments:[{value:target}]});
-      if(!mounted.result?.value)return proof;
-      await tab.waitForURL(landing,{timeout:1000,waitUntil:'commit'});
+      if(replacing){
+        const {frameTree:tree}=await transport.send('Page.getFrameTree');
+        if(tree.frame.url!==landing || tree.childFrames?.length!==1 ||
+           tree.childFrames[0].frame.url!==replacing.url() || !await current())return proof;
+        initial=true;held=true;proof.stage='TRANSITION';
+        // Only this exact authenticated child. The shell and every other
+        // tab retain their URL and original browser-assigned identity.
+        await replacing.goto(target,{waitUntil:'domcontentloaded',timeout:5800});
+      }else{
+        proof.stage='SHELL';
+        await tab.goto(landing,{waitUntil:'domcontentloaded',timeout:2400});
+        if(!initial || denied || !await current() || tab.url()!==landing)return proof;
+        held=true;
+        const {frameTree:root}=await transport.send('Page.getFrameTree');
+        const {executionContextId}=await transport.send('Page.createIsolatedWorld',{frameId:root.frame.id});
+        const mounted=await transport.send('Runtime.callFunctionOn',{executionContextId,returnByValue:true,
+          functionDeclaration:function(href){
+            const frame=document.createElement('iframe');frame.width='1350';frame.height='1200';
+            frame.setAttribute('sandbox','allow-same-origin');frame.referrerPolicy='no-referrer';
+            frame.src=href;document.body.replaceChildren(frame);return true;
+          }.toString(),arguments:[{value:target}]});
+        if(!mounted.result?.value)return proof;
+        await tab.waitForURL(landing,{timeout:1000,waitUntil:'commit'});
+      }
       const ready=tab.frames().find(f=>f.parentFrame()===tab.mainFrame() && f.url()===target) || await tab.waitForEvent('framenavigated',{predicate:f=>f.parentFrame()===tab.mainFrame() && f.url()===target,timeout:4900})
         .catch(()=>tab.frames().find(f=>f.parentFrame()===tab.mainFrame() && f.url()===target));
-      if(!ready || proof.stage!=='HTML' || denied)return proof;
+      if(!ready || proof.stage!=='HTML' || denied || replacing && ready!==replacing)return proof;
       await ready.waitForLoadState('domcontentloaded',{timeout:1800});
       await transport.send('Network.setBlockedURLs',{urls:['*']});
       proof.structure=await ready.evaluate(nativeListShape);
-      initialTeacherLists.set(tab,{frame:ready,source:target,outer:landing,owner:identity,current});
+      if(proof.structure.paging && proof.structure.pager_init && !proof.structure.page_items){
+        loadedListPagers.set(ready,null);
+        const rendered=await teacherListControl(tab,ready,source).catch(()=>({report:{stage:'OFFLINE_FAILED'}}));
+        proof.controls=rendered.report;
+        if(rendered.report.closed && rendered.pager)loadedListPagers.set(ready,rendered.pager);
+      }
+      if(!replacing)initialTeacherLists.set(tab,{frame:ready,source:target,outer:landing,owner:identity,current});
+      else{
+        initialTeacherLists.delete(tab);
+        await rememberTeacherList(tab,ready,source,shell,identity);
+      }
       const list=await assignmentList(tab,ready);
       const summary=list.summary,diagnostics=summary.diagnostics;
       proof.readback={account:list.identity===identity,session:await current() && await session(context,tab)===identity,

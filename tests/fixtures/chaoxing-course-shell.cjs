@@ -131,16 +131,35 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
         if(mode==='LOADER')return res.end('<div class=pageDiv></div><script>fetch("/mooc2-ans/work/list")</script>');
         const topic=mode==='DIFFERENT'?'88':'51';
         const rowCourse=mode==='WRONG'?'900':'100';
-        return res.end('<input type=hidden id=topicid value="'+topic+'"><input type=hidden id=perspectiveType value="2">'+
+        const selected=new URL(url).searchParams.has('selectClassid');
+        const number=Number(new URL(url).searchParams.get('pages')||'1');
+        const controls=mode==='GOOD'||mode==='FOREIGN'||mode==='DOUBLE'||mode==='WRITE'?
+          '<input type=hidden id=courseid value="100"><input type=hidden id=cpi value="345">'+
+          '<input type=hidden id=status value="-1"><input type=hidden id=v value="2">'+
+          '<input type=hidden id=selectClassid value="'+(selected?'123456789':'0')+'">'+
+          '<div class=banji_select_box><a class=banji_select_name onclick="showClass(this)"><span class=banji_select_name_text>'+
+          (selected?'合成班级':'全部班级')+'</span></a><ul style="display:none"><li data-classid="123456789" title="合成班级" onclick="chooseClass(123456789)">合成班级</li></ul></div>'+
+          '<div class=pageDiv></div><script>'+
+          'function showClass(n){n.nextElementSibling.style.display="block"} '+
+          'function chooseClass(n){const u="/mooc2-ans/work/list?courseid='+(mode==='FOREIGN'?'200':'100')+'&selectClassid="+n+"&cpi=345&status=-1&v=2&topicid=51";'+
+          (mode==='DOUBLE'?'fetch(u);fetch(u);':mode==='WRITE'?'fetch(u,{method:"POST"});':'location.href=u;')+'}'+
+          'document.querySelector(".pageDiv").innerHTML="<ul><li '+(number===1?'class=xl-active':'')+'>1</li><li '+(number===2?'class=xl-active':'')+'>2</li></ul>";'+
+          'document.querySelector(".pageDiv").onclick=e=>location.href="/mooc2-ans/work/list?courseid=100&clazzid=0&cpi=345&recycle=0&pid=0&status=-1&pages="+e.target.innerText+"&size=12&selectClassid=123456789&search=&v=2&topicid=51&perspectiveType=2";'+
+          '</script><input type=hidden id=clazzid value=0><input type=hidden id=recycle value=0><input type=hidden id=pid value=0>'+
+          '<input type=hidden id=size value=12><input type=hidden id=search value="">':
+          '<script>fetch("/blocked-action",{method:"POST"})</script><img src="/blocked-image">';
+        const scope=selected?'123456789':'0';
+        const payload='<input type=hidden id=topicid value="'+topic+'"><input type=hidden id=perspectiveType value="2">'+
           (mode==='DUP'?'<input type=hidden name=perspectiveType value="2">':'')+
           '<ul><li id=taskX><div class=list_li_content><p>临时示例待批作业</p><p>合成班级</p><span>4 待批</span></div>'+
-          '<div><a class="jb_btn piyueBtn" href="/mooc2-ans/work/mark?courseid='+rowCourse+'&clazzid=123456789&id=777&cpi=345&evaluation=1&from=&v=2&prePageNum=1&topicid=51&perspectiveType=2&sampleScope=9">批阅</a></div></li></ul>'+
+          '<div><a class="jb_btn piyueBtn" href="/mooc2-ans/work/mark?courseid='+rowCourse+'&clazzid='+scope+'&id=777&cpi=345&evaluation=1&from=&v=2&prePageNum=1&topicid=51&perspectiveType=2&sampleScope=9">批阅</a></div></li></ul>'+
           (mode==='GOOD'?'<iframe src="/blocked-preview"></iframe>':'')+
-          '<script>fetch("/blocked-action",{method:"POST"})</script><img src="/blocked-image">');
+          controls;
+        return res.end(payload);
       }
       res.setHeader('Content-Type','text/html; charset=utf-8');
       return res.end('<ul><li id=q15><div class=list_li_content><p>特定题目</p><p>合成班级</p><span>4 待批</span></div>'+
-        '<div><a class="jb_btn piyueBtn" href="/mooc2-ans/work/mark?courseid=100&clazzid=123456789&id=777&cpi=345&evaluation=1&from=&v=2&prePageNum=1">批阅</a></div></li></ul>'+
+        '<div><a class="jb_btn piyueBtn" href="/mooc2-ans/work/mark?courseid=100&clazzid='+scope+'&id=777&cpi=345&evaluation=1&from=&v=2&prePageNum=1">批阅</a></div></li></ul>'+
         '<script>fetch("/blocked-action",{method:"POST"})</script><img src="/blocked-image">');
     }
     if(url===teacher){
@@ -161,7 +180,7 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
           '<input type=hidden id="t" value="1716000000012"><input type=hidden id="ut" value="1">'+
           '<input type=hidden id="userId" value="900000123"><input type=hidden id="enc2" value="nativeFixture0003">';
         const scopes={STRUCTURE_PROBE_NATIVE_OK:probeDoc+witnesses,
-          ...Object.fromEntries(['GOOD','DIFFERENT','DUP','WRONG','LOADER'].map(mode=>['STRUCTURE_PROBE_NATIVE_ROW_'+mode,probeDoc+witnesses])),
+          ...Object.fromEntries(['GOOD','DIFFERENT','DUP','WRONG','LOADER','FOREIGN','DOUBLE','WRITE'].map(mode=>['STRUCTURE_PROBE_NATIVE_ROW_'+mode,probeDoc+witnesses])),
           STRUCTURE_PROBE_NATIVE_REDIRECT:probeDoc+witnesses,STRUCTURE_PROBE_NATIVE_WRONG_TYPE:probeDoc+witnesses,
           STRUCTURE_PROBE_NATIVE_HTML:probeDoc+witnesses,
           STRUCTURE_PROBE_NATIVE_UID:probeDoc+witnesses.replace('900000123','900000999'),
@@ -734,17 +753,17 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
         }
         assert.equal(other,0);
       }
-      for(const mode of ['GOOD','DIFFERENT','DUP','WRONG','LOADER']){
+      for(const mode of ['GOOD','DIFFERENT','DUP','WRONG','LOADER','FOREIGN','DOUBLE','WRITE']){
         scenario='STRUCTURE_PROBE_NATIVE_ROW_'+mode;
         hits.length=0;
         const nativePage=await open();
         const report=(await bridge.browse(nativePage,'teacher',request,'background')).course_shell;
         const proof=report.menu_probe.list;
-        assert.equal(proof.list_get,1,JSON.stringify(report.menu_probe));
+        assert.ok(proof,mode+JSON.stringify(report.menu_probe));assert.equal(proof.list_get,1,JSON.stringify(report.menu_probe));
         assert.equal(proof.readback.menu_response,true);
         assert.doesNotMatch(JSON.stringify(proof),/nativeFixture|https?:|900000123|enc=|1716000000012|合成班级|临时示例|sampleScope/);
         assert.deepEqual(hits,['ENTRY','LANDED','TEACHER','ASSET','LIST']);assert.equal(other,0);
-        if(mode==='GOOD'){
+        if(['GOOD','FOREIGN','DOUBLE','WRITE'].includes(mode)){
           assert.equal(proof.stage,'LIST_BOUND',JSON.stringify(proof));
           assert.equal(report.assignment_list.read_only_rows.length,1);
           assert.equal(report.assignment_list.rows.length,0);
@@ -755,21 +774,59 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
             delete require.cache[path];return require(path);
           };
           const read=async()=> (await freshBridge().inspect(nativePage,context,'teacher')).frames.find(f=>f.assignment_list).assignment_list;
+          if(mode==='GOOD'){
+            // A 0.4.169 receipt contained only the CDP document digest.
+            const cdp=await context.newCDPSession(nativePage);
+            const {frameTree:tree}=await cdp.send('Page.getFrameTree');
+            await cdp.detach();
+            const root=tree.frame,child=tree.childFrames[0].frame;
+            const sha=v=>require('node:crypto').createHash('sha256').update(JSON.stringify(v)).digest('hex');
+            const filename=sha(['teacher-list',report.page_id]);
+            const digest=sha([report.page_id,sha(['xuexitong.com',['900000123']]),root.id,root.loaderId,
+              child.id,child.loaderId,root.url,child.url]);
+            fs.writeFileSync(path.join(process.env.CHAOXING_MENU_RECEIPT_DIR,filename),digest);
+          }
           const restored=await read();
           assert.equal(restored.list_id,report.assignment_list.list_id);
           assert.equal(restored.read_only_rows[0].assignment_id,report.assignment_list.read_only_rows[0].assignment_id);
+          assert.equal(restored.current_page,1,JSON.stringify(proof.controls));
+          assert.equal(restored.read_only_rows[0].class_id_bound,false);
+          assert.deepEqual(restored.available_pages,[2]);
+          const item=restored.read_only_rows[0];
+          const choice={view:'assignment_class_filter',page_id:report.page_id,assignment_list_id:restored.list_id,
+            assignment_id:item.assignment_id,assignment_title:item.title,course_name:'Fixture',class_name:item.classes[0]};
+          const selected=await freshBridge().browse(nativePage,'teacher',choice,'background');
+          if(mode==='GOOD'){
+            assert.equal(selected.class_filter.certified,true,JSON.stringify(selected.class_filter));
+            assert.equal(selected.class_filter.matched_work,1);
+            const filtered=await read();
+            assert.equal(filtered.read_only_rows.length,1);
+            const next=await freshBridge().browse(nativePage,'teacher',{view:'assignment_page',page_id:report.page_id,
+              assignment_list_id:filtered.list_id,page_number:2},'background');
+            assert.equal(next.frames.find(f=>f.assignment_list).assignment_list.current_page,2);
+            assert.equal((await read()).current_page,2);
+            assert.equal((await read()).read_only_rows[0].class_scope.filter,'match');
+            assert.equal(hits.filter(n=>n==='LIST').length,3);
+          }else{
+            assert.equal(selected.class_filter.list_get,0);
+            assert.equal(selected.class_filter.certified,false);
+            assert.equal(hits.filter(n=>n==='LIST').length,1);
+            assert.equal((await read()).list_id,restored.list_id);
+          }
+          assert.equal(other,0);
+          const settled=(await read()).list_id;
           const oldDir=process.env.CHAOXING_MENU_RECEIPT_DIR;
           process.env.CHAOXING_MENU_RECEIPT_DIR=oldDir+'-other';
-          assert.equal((await read()).read_only_rows.length,0);
+          assert.equal((await read()).diagnostics.menu_response,undefined);
           process.env.CHAOXING_MENU_RECEIPT_DIR=oldDir;
           const child=nativePage.frames().find(f=>f.parentFrame()===nativePage.mainFrame());
           assert.ok(child);
           const extra=await nativePage.evaluateHandle(()=>{
             const x=document.createElement('iframe');document.body.appendChild(x);return x;
           });
-          assert.equal((await read()).read_only_rows.length,0);
+          assert.equal((await read()).diagnostics.menu_response,undefined);
           await extra.evaluate(el=>el.remove());
-          assert.equal((await read()).list_id,restored.list_id);
+          assert.equal((await read()).list_id,settled);
           await nativePage.route('**/*',r=>r.fulfill({contentType:'text/html',body:'<!DOCTYPE html><body>Reload</body>'}));
           await child.goto(child.url());
           assert.equal((await read()).diagnostics.menu_response,undefined);
