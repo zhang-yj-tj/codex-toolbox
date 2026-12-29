@@ -1776,6 +1776,28 @@ async function checkResponseReplay(context) {
     const ambiguousFilter=await navigate({...filteredArgs,roster_filter:'graded'});
     assert.equal(ambiguousFilter.roster.marking_filter.activated,0);
     assert.deepEqual(requestsOut.slice(beforeFilter),['GET']);
+    // Native four-state menu. The unrelated fourth caption does not
+    // authorize any variant of the selected row, key, script or request.
+    const providerMenu='<ul><li data="-1">全部</li><li data="0">待批阅</li>'+
+      '<li data="8" onclick="pickGrade(this)"><span>已批阅</span></li><li data="6">已退回</li></ul>';
+    filterShell=providerMenu;
+    filterJS='function pickGrade(el){const x=new XMLHttpRequest();x.open("GET","'+providerFilter+'");x.send()}';
+    const fourWay=await navigate({...filteredArgs,roster_filter:'graded'});
+    const fourProof=fourWay.dynamic_evidence?.bootstrap?.marking_filter;
+    assert.equal(fourProof?.exact_get,1,JSON.stringify(fourWay.roster.marking_filter));
+    assert.deepEqual(fourProof.live.shape[0].labels,['ALL','PENDING','GRADED','OTHER']);
+    assert.equal(fourProof.live.shape[0].extra,'RETURNED');
+    assert.deepEqual(fourProof.delta.changed,[5]);
+    assert.deepEqual(fourWay.roster.visible_graded.map(x=>x.display_name),['测试甲']);
+    assert.deepEqual(requestsOut.slice(beforeFilter),['GET','GET']);
+    assert.doesNotMatch(JSON.stringify(fourProof),/pickGrade|76543219|4111151|https:|测试甲|已退回/);
+    for(const changed of [providerMenu.replace('data="6"','data="8"'),providerMenu.replace('已退回','已批阅'),
+        providerMenu.replace('pickGrade(this)','deleteWork(this)'),providerMenu.replace('已退回','<a href="/write">已退回</a>')]){
+      filterShell=changed;
+      const rejected=await navigate({...filteredArgs,roster_filter:'graded'});
+      assert.equal(rejected.roster.marking_filter.activated,0);
+      assert.deepEqual(requestsOut.slice(beforeFilter),['GET','GET']);
+    }
     filterShell='';filterJS='';filteredBody=null;
     customRows=pairItem('测试甲',4111151,nativeDestination);
     const otherDestination=nativeDestination.replace('4111151','4111152');

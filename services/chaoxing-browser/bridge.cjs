@@ -2998,16 +2998,33 @@ async function inspectRosterFilter(cdp,world,source,doc,activate){
           const click=trigger.getAttribute(select?'onchange':'onclick')||'';
           if(click)result.handler++;
           if(wire!==null)result.authored_value++;
-          const safe=states.every(x=>x!=='OTHER') && new Set(states).size===states.length &&
-            (select||/^(?:UL|OL|DIV)$/.test(group.tagName)&&item.contains(trigger)) &&
-            !group.querySelector('button,input,textarea,[download],[formaction],a[target],img,iframe,script') &&
-            [...group.querySelectorAll('a[href]')].every(a=>/^(?:#|javascript:\s*(?:void\(0\))?;?|)$/.test(a.getAttribute('href').trim())) &&
-            !/submit|publish|save|update|delete|changeScore|gradeScore|dispatch|logout|location|window\.open|\bpost\b|\.send\(/i.test(click) &&
-            !trigger.closest('[contenteditable],[disabled],form,[data-action]');
+          // The provider has a fourth sibling beside All/Pending/Graded.
+          // Its label is not a grant: only the unique graded LI may activate.
+          const extra=members[states.indexOf('OTHER')];
+          const four=!select && group.matches('ul,ol') && members.length===4 &&
+            states.join(',')==='ALL,PENDING,GRADED,OTHER' && members.every(el=>el.tagName==='LI') &&
+            !!key(extra) && key(extra).length<=24 && !/批阅|批改|评阅|批分|已批|待批|未批/.test(key(extra)) &&
+            item===trigger && !!click && !!raw.length;
+          const controls='button,input,textarea,[download],[formaction],a[target],img,iframe,script';
+          const checks={
+            labels:Number((four || !states.includes('OTHER')) && new Set(states).size===states.length),
+            containment:Number(select||/^(?:UL|OL|DIV)$/.test(group.tagName)&&item.contains(trigger)),
+            inert:Number(!group.querySelector(controls)),
+            href:Number([...group.querySelectorAll('a[href]')].every(a=>/^(?:#|javascript:\s*(?:void\(0\))?;?|)$/.test(a.getAttribute('href').trim()))),
+            handler:Number(!/submit|publish|save|update|delete|changeScore|gradeScore|dispatch|logout|location|window\.open|\bpost\b|\.send\(/i.test(click)),
+            ancestry:Number(!trigger.closest('[contenteditable],[disabled],form,[data-action]')),
+            unique_value:Number(wire!==null && members.filter(el=>raw.some(k=>el.getAttribute(k)===wire)).length===1),
+            single_control:Number(!item.querySelector('a[onclick],button,[role=button],[role=menuitem],[role=option]') &&
+              item.querySelectorAll('[onclick]').length===Number(!select && trigger!==item))
+          };
+          const safe=Object.values(checks).every(Boolean);
           result.shape.push({kind:select?'SELECT':item.matches('li')?'LI':item.matches('a')?'A':'OTHER',
-            labels:states.slice(0,8),value:Number(wire!==null),safe:Number(safe),
+            labels:states.slice(0,8),value:Number(wire!==null),safe:Number(safe),checks,
+            form:raw.length===1?raw[0].toUpperCase().replace('-','_'):'MULTIPLE_OR_NONE',
+            extra:!extra?'NONE':/^(?:已退回|退回|已打回|打回|已退回重做)$/.test(key(extra))?'RETURNED':
+              /^(?:已交|未交|未提交|未完成|未交作业|已提交)$/.test(key(extra))?'SUBMISSION':'OTHER',
             inline:Number(!!click),menu_trigger:Number(trigger!==item),disabled:Number(item.disabled||item.matches('[aria-disabled=true]'))});
-          if(safe && !item.disabled && !item.matches('[aria-disabled=true]') && wire!==null)candidates.push({group,item,trigger,select,wire});
+          if(safe && !item.disabled && !item.matches('[aria-disabled=true]') && wire!==null)candidates.push({group,item,trigger,select,wire,click});
         }
         result.fields=[...root.querySelectorAll('input[type=hidden],select')].filter(el=>
           !el.closest(outside) && /^(?:status|markstatus|workstatus|reviewstatus|markstate)$/i.test(el.name||el.id)).length;
@@ -3020,7 +3037,7 @@ async function inspectRosterFilter(cdp,world,source,doc,activate){
         return {proof:{...proof,gate:'AMBIGUOUS_OR_UNSUPPORTED'}};
       const original=raw.candidates[0],chosen=live.candidates[0];
       const {group,item,trigger,select,wire}=chosen;
-      if(original.wire!==wire||original.select!==select ||
+      if(original.wire!==wire||original.select!==select ||original.click!==chosen.click ||
         JSON.stringify(raw.result.shape)!==JSON.stringify(live.result.shape) || !group.isConnected || !trigger.isConnected ||
         group.querySelectorAll('option').length>12 || live.result.state==='GRADED')return {proof:{...proof,gate:'CHANGED_OR_ALREADY_ACTIVE'}};
       if(select){
@@ -5257,6 +5274,13 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
               proof.attempts=second.result.attempts;
               proof.network_denied=second.result.wire_block;
               proof.capture=second.result.gate;
+              if(filtered){
+                const before=new URL(observed),after=new URL(filtered);
+                const initial=before.search.slice(1).split('&'),next=after.search.slice(1).split('&');
+                proof.delta={route:Number(before.pathname===after.pathname),keys:Number(initial.length===next.length),
+                  selected:Number(after.searchParams.get('status')===wire),
+                  changed:initial.flatMap((k,i)=>k!==next[i]?[i+1]:[]).slice(0,16)};
+              }
               proof.exact_get=Number(sameRosterFilter(observed,filtered,wire));
               if(!proof.exact_get) {
                 if(args.read_only_row || rosterPage>1)throw reviewSelectionRefusal('GRADED_FILTER');
