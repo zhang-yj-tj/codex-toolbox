@@ -370,15 +370,19 @@ async function checkResponseReplay(context) {
       // Attribute evidence is descriptive only. Reuse a loaded official script
       // without making a new request, invoking its function or opening its URL.
       const source=await context.newPage();
-      const shell='https://mooc1.xuexitong.com/visit/interaction';
+      const shell='https://mooc2-ans.xuexitong.com/visit/interaction';
       const counters={assets:0,entries:0,extra:0};
+      const outsideScript=new URL(course).origin+'/outside.js';
+      const content='<div class="active">我教的课</div><div>我学的课</div><a href="/archive">归档</a>'+
+        '<ul id="panel"><li><span>教</span><a href="'+course+'">Fixture</a></li></ul>'+
+        '<input type=hidden name="sampleDisplay" value="1"><script src="/fixture.js"></script>'+
+        '<script src="'+outsideScript+'"></script>';
+      let frameURL=shell;
       await source.route('**/*',r=>{
-        if(r.request().url()===portal) return r.fulfill({contentType:'text/html',body:'<iframe src="'+shell+'"></iframe>'});
-        if(r.request().url()===shell) return r.fulfill({contentType:'text/html; charset=utf-8',
-          body:'<div class="active">我教的课</div><div>我学的课</div><a href="/archive">归档</a>'+
-            '<ul id="panel"><li><span>教</span><a href="'+course+'">Fixture</a></li></ul>'+
-            '<input type=hidden name="sampleDisplay" value="1"><script src="/fixture.js"></script>'});
-        if(r.request().url()===new URL(course).origin+'/fixture.js') {
+        if(r.request().url()===portal) return r.fulfill({contentType:'text/html',body:'<iframe src="'+frameURL+'"></iframe>'});
+        if(r.request().url()===frameURL) return r.fulfill({contentType:'text/html; charset=utf-8',body:content});
+        if(r.request().url()===outsideScript) return r.fulfill({contentType:'application/javascript',body:'function forged(){params.get("saveAction")}'});
+        if(r.request().url()===new URL(shell).origin+'/fixture.js') {
           counters.assets++;
           return r.fulfill({contentType:'application/javascript',body:'function neverCalled(){params.get("sampleDisplay");fetch("/action?testFlag=");xhr.send(saveAction)}'});
         }
@@ -387,12 +391,12 @@ async function checkResponseReplay(context) {
       });
       await source.goto(portal);
       const testFrame=source.frames().find(f=>f.url()===shell);
-      const examine=async()=>{
+      const examine=async(role='teacher',owners=[source])=>{
         destination=new URL(course).origin+pattern+'?moocId=100&clazzid=678&edit=true&v=2&cpi=345&pageHeader=-1&sampleDisplay=1&testFlag=1&saveAction=1&perspectiveType=0';
         await context.route(course,route=>{counters.entries++;return redirect(route);},{times:1});
-        const blocked=await bridge.navigationPage(context,[source],{role:'teacher',browser_mode:'background',operation:'browse',args:fresh});
+        const blocked=await bridge.navigationPage(context,owners,{role,browser_mode:'background',operation:'browse',args:fresh});
         try {
-          await assert.rejects(bridge.browse(blocked,'teacher',fresh,'background'),e=>{
+          await assert.rejects(bridge.browse(blocked,role,fresh,'background'),e=>{
             const report=bridge.failure(e);
             assert.equal(report.code,'COURSE_REDIRECT_REFUSED');
             assert.doesNotMatch(JSON.stringify(report),/sampleDisplay|testFlag|saveAction|fixture.js|https:|678|345/);
@@ -411,6 +415,18 @@ async function checkResponseReplay(context) {
       await testFrame.locator('li').evaluate(el=>el.after(el.cloneNode(true)));
       assert.equal((await examine()).frame,'AMBIGUOUS');
       assert.deepEqual(counters,{entries:3,assets:1,extra:0});
+      for (frameURL of [shell.replace('mooc2-ans.','other.'),shell.replace('xuexitong.com','chaoxing.com'),
+          shell.replace('/interaction','/interaction/more'),shell.replace('.com/','.com:444/')]) {
+        await source.goto(portal);
+        assert.equal((await examine()).frame,'ABSENT');
+      }
+      frameURL=shell;
+      await source.goto(portal);
+      assert.equal((await examine('teacher',[])).frame,'ABSENT');
+      assert.equal(await examine('student'),undefined);
+      assert.deepEqual(counters,{entries:9,assets:3,extra:3});
+      await source.frames().find(f=>f.url()===shell).locator('a[href*="isNewCourse"]').evaluate(el=>el.remove());
+      assert.equal((await examine()).frame,'NO_LINK');
       await source.close();
 
       // Only literal template tokens, parameter shapes and equality flags can
@@ -599,6 +615,25 @@ async function checkResponseReplay(context) {
     });
     assert.equal(await teaching(),false);
     assert.equal(teachingState.binding,'none');
+    assert.equal(teachingState.unbound.teacher_marks,2);
+    await portal.setContent(`
+      <ul><li id="sensitiveStudent">我学的课</li><li class="active" id="sensitiveTeacher"><span>我教的课</span></li></ul>
+      <section hidden><li><i>学</i><a href="/mycourse/studentcourse">Hidden</a></li></section>
+      <section><ul><li><i>教</i><a href="/course/isNewCourse?courseId=99">SensitiveTitle</a></li></ul>
+      <a href="/untrusted">已删除课程</a></section>`);
+    assert.equal(await teaching(),false);
+    assert.equal(teachingState.binding,'none');
+    assert.equal(teachingState.unbound.same_card,true);
+    assert.equal(teachingState.unbound.teacher_marks,1);
+    assert.equal(teachingState.unbound.student_marks,0);
+    assert.equal(teachingState.unbound.archive_entries,1);
+    assert.equal(teachingState.unbound.tab_relation,'sibling');
+    assert.equal(teachingState.unbound.archive_in_scope,true);
+    assert.equal(teachingState.unbound.native_links,1);
+    assert.doesNotMatch(JSON.stringify(teachingState),/sensitive|courseId|https:|已删除课程|untrusted/i);
+    await portal.evaluate(()=>document.querySelector('section').hidden=false);
+    assert.equal(await teaching(),false);
+    assert.equal(teachingState.unbound.student_marks,1);
     await page.frames()[1].evaluate(()=>document.body.insertAdjacentHTML('beforeend','<span>我教的课</span>'));
     await assert.rejects(bridge.browse(page,'teacher',{view:'taught_courses'}),e=>e.code==='NAVIGATION_AMBIGUOUS');
     await page.goto('https://mooc1.chaoxing.com/mycourse/teacher-fixture');
