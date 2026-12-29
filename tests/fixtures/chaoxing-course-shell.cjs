@@ -76,6 +76,37 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
       assert.equal((await run()).stage,'SHELL_READ');
       assert.deepEqual(hits,['ENTRY','LANDED']);
       scenario='OK';
+      const diagnostic=async (url,test)=>{
+        destination=url;
+        const report=await run();
+        assert.deepEqual(hits,['ENTRY']);
+        assert.equal(report.stage,'TARGET');
+        assert.equal(report.shell_get,0);
+        const checks=report.target_checks;
+        assert.ok(checks);
+        assert.equal(checks.extra.length,3);
+        assert.equal(checks.positions.length,10);
+        assert.ok(Object.values(checks).flatMap(v=>Array.isArray(v)?v:[v])
+          .every(v=>typeof v==='boolean' || (v!==null && typeof v==='object' && Object.values(v).every(x=>typeof x==='boolean'))));
+        assert.doesNotMatch(JSON.stringify(checks),/saveAction|deleteCourseSetting|test_flag|private|tokenCase|https:|345/);
+        test(checks);
+      };
+      await diagnostic(original.replace('x=1','x=3'),checks=>{
+        assert.equal(checks.extra[2].other_digit,true);assert.equal(checks.extra[2].boolean,false);
+        assert.ok(checks.extra.every(k=>k.shape && k.digit));
+        assert.ok(checks.positions.every(Boolean) && checks.course && checks.cpi && checks.origin && checks.options && checks.account);
+      });
+      await diagnostic(original.replace('test_flag_123','tokenCase_123'),checks=>assert.equal(checks.extra[1].secret,true));
+      await diagnostic(original.replace('sampleDisplayOption','deleteCourseSetting'),checks=>assert.equal(checks.extra[0].action,true));
+      await diagnostic(original.replace('test_flag_123','test-flag-123'),checks=>{assert.equal(checks.extra[1].shape,false);assert.ok(checks.extra[1].length_match && checks.extra[1].hyphen && checks.extra[1].number_in_key)});
+      await diagnostic(original.replace('perspectiveType=0','perspectiveType=3'),checks=>assert.equal(checks.perspective_other_digit,true));
+      await diagnostic(original.replace('clazzid=678','clazzid=0'),checks=>assert.equal(checks.class_positive,false));
+      await diagnostic(original.replace('edit=true','edit=false'),checks=>assert.equal(checks.options,false));
+      await diagnostic(original.replace('moocId=100','moocId=101'),checks=>assert.equal(checks.course,false));
+      await diagnostic(original.replace('cpi=345','cpi=567'),checks=>assert.equal(checks.cpi,false));
+      await diagnostic(original.replace('/mycourse/','/mycourse/./'),checks=>assert.equal(checks.location_exact,false));
+      await diagnostic(original.replace('x=1','v=1'),checks=>assert.equal(checks.unique,false));
+      await diagnostic(original+'&more=1',checks=>assert.equal(checks.count,false));
       for(const value of [original.replace('/mycourse/','/alias/../mycourse/'),
         original.replace('/mycourse/','/mycourse/./'),original.replace('mooc1.','MOOC1.'),
         original.replace('.com/','.com:443/'),original.replace('sampleDisplayOption','deleteCourseSetting'),original.replace('cpi=345','cpi=123'),

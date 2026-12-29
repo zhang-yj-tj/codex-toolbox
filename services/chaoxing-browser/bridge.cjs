@@ -7278,6 +7278,55 @@ async function waitReadView(page, view) {
 // The optional shell read is independent from normal navigation. The only
 // destination is Chromium's actual direct 302 hop from the pinned anchor.
 // Nothing on the rejected or inspected page becomes a grading capability.
+const shellDeniedName=/save|submit|delete|update|remove|publish|send|insert|commit|write|drop|grant|change|logout|action|redirect|callback|return|token|auth|cookie|ticket|password|session|signature|secret|nonce|credential|post|create|modify|reset|enroll|join|grade|score|transfer|approve|revoke|sync|execute|forward|target|^url|^do[A-Z]|invite|enable|disable|switch|payment|buy|add|bind|sign|access|command|method/i;
+function shellOptionShape(key,index){
+  if(index===0)return /^[a-z][A-Za-z]{18}$/.test(key) && /[A-Z]/.test(key);
+  if(index===1)return /^[A-Za-z_][A-Za-z0-9_]{12}$/.test(key);
+  return index===2 && /^[a-z]$/.test(key);
+}
+// Report only fixed booleans about an already refused first hop. These
+// observations never supply a URL, a navigation permission or a retry.
+function shellTargetEvidence(entry,target,location,account) {
+  const dest=new URL(target),params=[...dest.searchParams],shape=redirectShape(target,entry,true);
+  const fixed=['moocId','clazzid','edit','v','cpi','pageHeader',null,null,null,'perspectiveType'];
+  const extra=[6,7,8].map(i=>{
+    const [key='',value='']=params[i]||[];
+    const mutation=/save|submit|delete|update|remove|publish|send|insert|commit|write|drop|grant|change|logout|post|create|modify|reset|enroll|join|grade|score|transfer|approve|revoke|sync|execute|invite|enable|disable|switch|payment|buy|add|bind/i.test(key);
+    const dispatch=/action|redirect|callback|return|forward|target|^url|^do[A-Z]|command|method/i.test(key);
+    return {present:!!params[i],shape:shellOptionShape(key,i-6),digit:/^\d$/.test(value),
+      length_match:key.length===[19,13,1][i-6],ascii_identifier:/^[A-Za-z_][A-Za-z0-9_]*$/.test(key),
+      lowercase:/^[a-z]+$/.test(key),capital:/[A-Z]/.test(key),underscore:/_/.test(key),
+      hyphen:/-/.test(key),number_in_key:/\d/.test(key),blank:value==='',mutation,dispatch,
+      boolean:/^[01]$/.test(value),other_digit:/^[2-9]$/.test(value),
+      action:mutation || dispatch,
+      secret:/token|auth|cookie|ticket|password|session|signature|secret|nonce|credential|sign|access/i.test(key),
+      denied:shellDeniedName.test(key)};
+  });
+  const perspective=params[9]?.[1]||'';
+  const keys=params.map(([name])=>name.toLowerCase());
+  return {
+    location_exact:location===target || location===target.slice(entry.origin.length),
+    location_absolute:location===target,
+    entry_host:entry.origin==='https://mooc1.xuexitong.com',
+    entry_template:entry.pathname==='/course/isNewCourse' && courseEntry(entry.href,'teacher'),
+    entry_cpi:/^[1-9]\d{0,19}$/.test(entry.searchParams.get('cpi')||''),
+    https:dest.protocol==='https:',origin:shape?.sameOrigin===true,
+    path:dest.pathname==='/mooc-ans/mycourse/teachercourse',
+    prefix:target.startsWith(entry.origin+'/mooc-ans/mycourse/teachercourse?'),
+    wire:dest.href===target && target.length<=1800 && !/[%#\\\s;\u0000-\u001f]/.test(target),
+    no_credentials:!dest.username && !dest.password,
+    count:params.length===10,unique:new Set(keys).size===keys.length,
+    edit:dest.searchParams.get('edit')===entry.searchParams.get('edit'),
+    version:dest.searchParams.get('v')===entry.searchParams.get('v'),
+    header:dest.searchParams.get('pageHeader')===entry.searchParams.get('pageHeader'),
+    perspective_digit:/^\d$/.test(perspective),template:shape?.teacherTemplate==='EXACT',direct:shape?.directHop===true,
+    positions:fixed.map((key,i)=>!key?!!params[i]:params[i]?.[0]===key),
+    course:shape?.moocCourseMatch===true,cpi:shape?.cpi==='match',options:shape?.optionsAligned===true,
+    class_positive:/^[1-9]\d{0,19}$/.test(params[1]?.[1]||''),
+    perspective_boolean:/^[01]$/.test(perspective),perspective_other_digit:/^[2-9]$/.test(perspective),
+    account:account===true,extra
+  };
+}
 function nativeShellTarget(entry,raw) {
   if(entry.origin!=='https://mooc1.xuexitong.com' || entry.pathname!=='/course/isNewCourse' ||
      !courseEntry(entry.href,'teacher') || !/^[1-9]\d{0,19}$/.test(entry.searchParams.get('cpi')||'') ||
@@ -7293,10 +7342,9 @@ function nativeShellTarget(entry,raw) {
   // Provider-added options must be boolean digits in their observed slots.
   // Their spelling never reaches a receipt or creates a reusable URL grant.
   const extra=pairs.slice(6,9);
-  if(!/^[a-z][A-Za-z]{18}$/.test(extra[0][0]) || !/[A-Z]/.test(extra[0][0]) ||
-     !/^[A-Za-z_][A-Za-z0-9_]{12}$/.test(extra[1][0]) || !/^[a-z]$/.test(extra[2][0]))return false;
+  if(!extra.every(([key],index)=>shellOptionShape(key,index)))return false;
   return extra.every(([key,value])=>/^[01]$/.test(value) &&
-    !/save|submit|delete|update|remove|publish|send|insert|commit|write|drop|grant|change|logout|action|redirect|callback|return|token|auth|cookie|ticket|password|session|signature|secret|nonce|credential|post|create|modify|reset|enroll|join|grade|score|transfer|approve|revoke|sync|execute|forward|target|^url|^do[A-Z]|invite|enable|disable|switch|payment|buy|add|bind|sign|access|command|method/i.test(key));
+    !shellDeniedName.test(key));
 }
 // Called only with a detached HTML document in the isolated read world.
 // Return a closed vocabulary. Provider HTML, URLs, IDs and text stay local.
@@ -7371,8 +7419,13 @@ async function readBoundShell(page,bound,entry,identity) {
         target=new URL(locations[0],entry).href;
         // A normalized path is never a substitute for the actual provider
         // Location. Accept only its exact absolute or root-relative spelling.
-        if((locations[0]!==target && locations[0]!==target.slice(entry.origin.length)) ||
-            !nativeShellTarget(entry,target) || !await current())return refuse(id,'TARGET');
+        const exact=locations[0]===target || locations[0]===target.slice(entry.origin.length);
+        const accepted=exact && nativeShellTarget(entry,target);
+        const account=await current();
+        if(!accepted || !account){
+          counts.target_checks=shellTargetEvidence(entry,target,locations[0],account);
+          return refuse(id,'TARGET');
+        }
         stage='HOP';
         return cdp.send('Fetch.continueResponse',{requestId:id});
       }
