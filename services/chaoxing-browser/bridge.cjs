@@ -4310,32 +4310,38 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
       const gradeField=(item,cap)=>{
         const excluded='.mark_name,.stu_Answer,.stuAnswer,.stuAnswerArea,.student-answer,.studentAnswer,.student-answer-text,.teacher-comment,dd,textarea,pre,code,[contenteditable],.answer-analysis';
         const full=[...item.querySelectorAll('.totalScore input[type=text]')];
+        const response=item.querySelector('.mark_answer');
+        // The native essay score panel lives inside mark_answer on reviewed
+        // work. Only its own direct score slot can carry an original grade.
         const owned=full.filter(x=>!x.closest(excluded) && x.closest(sections)===item &&
-          x.closest('.mark_answer_score')?.closest(sections)===item && x.closest('.totalScore').querySelectorAll('input[type=text]').length===1);
-        const subjective=owned.filter(x=>x.matches('.questionScore') && !x.closest('.mark_answer'));
-        const objective=owned.filter(x=>!x.matches('.questionScore') && x.readOnly &&
-          x.closest('.mark_answer')===item.querySelector('.mark_answer'));
+          x.parentElement.matches('.totalScore') && x.parentElement.querySelectorAll('input[type=text]').length===1 &&
+          x.parentElement.parentElement?.matches('.mark_answer_score,.mark_score'));
+        const subjective=owned.filter(x=>x.matches('.questionScore') && x.parentElement.parentElement.matches('.mark_answer_score') &&
+          (!x.closest('.mark_answer') || x.parentElement.parentElement.parentElement===response));
+        const objective=owned.filter(x=>!x.matches('.questionScore') && x.readOnly && x.closest('.mark_answer')===response);
         const fields=subjective.length?subjective:objective;
         const candidates=[...item.querySelectorAll('.mark_answer_score input.questionScore')].filter(x=>
-          !x.closest(excluded+',.mark_answer') && x.closest(sections)===item);
-        const legacy=!full.length && candidates.length===1 && candidates[0].type==='text';
+          !x.closest(excluded) && x.closest(sections)===item &&
+          (!x.closest('.mark_answer') || x.closest('.mark_answer_score').parentElement===response));
+        const legacy=!full.length && candidates.length===1 && candidates[0].type==='text' && !candidates[0].closest('.mark_answer');
         const field=legacy?candidates[0]:full.length===1 && owned.length===1 && fields.length===1 &&
           candidates.length===subjective.length?fields[0]:null;
         const role=legacy?'SINGLE_REVIEW':!field?'UNBOUND':subjective.length?'SUBJECTIVE':'OBJECTIVE';
-        const raw=field?.getAttribute('value')?.trim()??'',live=field?.value.trim()||'';
+        const observed=field || (full.length===1?full[0]:null);
+        const raw=observed?.getAttribute('value')?.trim()??'',live=observed?.value.trim()||'';
         const kind=v=>!v?'EMPTY':/^(?:0|[1-9]\d{0,3})(?:\.\d{1,3}0*)?$/.test(v)?'DECIMAL':
           /^(?:0|[1-9]\d{0,3})\.\d{4,18}$/.test(v)?'EXCESS_PRECISION':'OTHER';
         const digits=raw.replace(/(\.\d{3})0+$/,'$1');
-        const format=kind(raw),max=field?.getAttribute('onblur')?.match(/^\s*markScoreItem\s*\(\s*this\s*,\s*([0-9]+(?:\.\d+)?)\s*\)\s*;?\s*$/)?.[1];
-        const validCap=cap!=null && Number.isFinite(cap) && Number(digits)<=cap &&
+        const format=kind(raw),max=observed?.getAttribute('onblur')?.match(/^\s*markScoreItem\s*\(\s*this\s*,\s*([0-9]+(?:\.\d+)?)\s*\)\s*;?\s*$/)?.[1];
+        const validCap=kind(raw)==='DECIMAL' && cap!=null && Number.isFinite(cap) && Number(digits)<=cap &&
           (!max||Number(max)===cap);
         const valid=field && raw===live && format==='DECIMAL' && validCap;
         return {value:valid?digits:null,evidence:{role,terms:Math.min(3,full.length),owned:Math.min(3,owned.length),
           subjective:Math.min(3,subjective.length),objective:Math.min(3,objective.length),subject_slots:Math.min(3,candidates.length),
-          raw:format,property:kind(live),equal:Number(!!field && raw===live),value_attr:Number(!!field?.hasAttribute('value')),
-          capped:Number(!!validCap),handler:Number(!!max),native:Number(!!field?.matches('input.questionScore')),
-          item_key:Number(!!field?.id && !!field.name && /^score_?\d+$/i.test(field.id) && /^score_?\d+$/i.test(field.name)),
-          disabled:Number(!!field?.disabled),readonly:Number(!!field?.readOnly),
+          raw:format,property:kind(live),equal:Number(!!observed && raw===live),value_attr:Number(!!observed?.hasAttribute('value')),
+          capped:Number(!!validCap),handler:Number(!!max),native:Number(!!observed?.matches('input.questionScore')),
+          item_key:Number(!!observed?.id && !!observed.name && /^score_?\d+$/i.test(observed.id) && /^score_?\d+$/i.test(observed.name)),
+          disabled:Number(!!observed?.disabled),readonly:Number(!!observed?.readOnly),
           cohort_slots:Math.min(3,[...item.querySelectorAll('input.questionScore')].length)}};
       };
       const numbers='input:not([type=hidden])';

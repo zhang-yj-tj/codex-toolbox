@@ -1755,10 +1755,10 @@ async function checkResponseReplay(context) {
         const heading='<div class="mark_item"><h3 class="mark_name">'+n+'（'+(n<=13?'单选题':'编程题')+'，'+max+'分）边界</h3>';
         const student='<div class="mark_answer"><dl><dt>学生答案：</dt><dd class="stu_Answer">x &gt; 4000</dd></dl>'+
           '<dl><dt>正确答案：</dt><dd>示例</dd></dl>';
-        const field='<div class="mark_answer_score"><div class="totalScore">'+
+        const field='<div class="'+(n<=13?'mark_score':'mark_answer_score')+'"><div class="totalScore">'+
           '<input type="hidden" value="684224"><input type="text" id="score'+n+'" name="score'+n+'" value="'+term+'" '+
           (n<=13?'readonly': 'class="questionScore" onblur="markScoreItem(this,6.70)"')+'></div></div>';
-        return heading+student+(n<=13?field+'</div>':'</div><div class="mark_answer_mark">'+field+'</div>')+'</div>';
+        return heading+student+field+'</div></div>';
       }).join('');
     let priorBody=gradedFixture;
     await context.route(nativeDestination,r=>{
