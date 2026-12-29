@@ -105,6 +105,35 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
         assert.ok(checks.positions.every(Boolean) && checks.course && checks.cpi && checks.origin && checks.options && checks.account);
       });
       await diagnostic(original.replace('test_flag_123','tokenCase_123'),checks=>assert.equal(checks.extra[1].secret,true));
+      // The public pair alone must never approve a still-unknown third
+      // flag. Report literal equality only under the authenticated source.
+      const pair=original.replace('sampleDisplayOption=1','needVirtualApproved=0').replace('test_flag_123=1','mooc2HideHead=0');
+      const pairProbe=async (value,expected)=>{
+        destination=value;
+        const receipt=await run();
+        assert.equal(receipt.stage,'TARGET');
+        assert.equal(receipt.shell_get,0);
+        assert.deepEqual(hits,['ENTRY']);
+        assert.deepEqual(receipt.target_checks.public_pair,expected);
+        assert.equal(receipt.target_checks.option_label,undefined);
+        assert.doesNotMatch(JSON.stringify(receipt),/needVirtualApproved|mooc2HideHead|needVirtualApprovez|mooc2HideHelp|courseId=|https:|345/i);
+      };
+      const linked={first_name:true,second_name:true,first_off:true,second_off:true,third_documented:false};
+      await pairProbe(pair,{...linked,third_key:'x',third_zero:false,third_one:true});
+      await pairProbe(pair.replace('x=1','q=0'),{...linked,third_key:'q',third_zero:true,third_one:false});
+      for(const malformed of ['X=0','xx=1','x=1&x=0','X=1&x=0','x=2','x=','x=01','x=private','7=1','x=1&other=0'])
+        await pairProbe(pair.replace('x=1',malformed),undefined);
+      await pairProbe(pair.replace('needVirtualApproved=0','needVirtualApproved=1'),{...linked,first_off:false});
+      await pairProbe(pair.replace('mooc2HideHead=0','mooc2HideHead=1'),{...linked,second_off:false});
+      await pairProbe(pair.replace('needVirtualApproved','needVirtualApprovez'),{...linked,first_name:false,first_off:false});
+      await pairProbe(pair.replace('mooc2HideHead','mooc2HideHelp'),{...linked,second_name:false,second_off:false});
+      for(const bad of [pair.replace('cpi=345','cpi=123'),pair.replace('moocId=100','moocId=123'),pair+'&extra=0',
+          pair.replace('x=1','x=8'),pair.replace('edit=true','edit=false'),pair.replace('perspectiveType=0','perspectiveType=2')])
+        await pairProbe(bad,undefined);
+      const selected=source.frames().find(f=>f.url()===shell);
+      await selected.locator('.active').evaluate(el=>el.classList.remove('active'));
+      await pairProbe(pair,undefined);
+      await selected.locator('div').first().evaluate(el=>el.classList.add('active'));
       const refusedName='approvedPanelNumber';
       const withName=original.replace('sampleDisplayOption',refusedName);
       await diagnostic(withName,checks=>{

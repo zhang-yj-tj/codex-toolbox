@@ -7396,6 +7396,32 @@ function refusedShellOption(target,checks,proof){
      /token|auth|cookie|ticket|password|session|signature|secret|nonce|credential|sign|access|key|pwd|pass|cred|private|csrf|xsrf|bearer|oauth|jwt|sso|code|salt|hash|hmac|cipher|crypt|encrypt|decrypt|uid|login|user|account|openid|email|name|phone|mobile|seed|pin|otp|cert|saml|proof|digest|principal|device|api|data|payload|security|captcha|client|grant|verify|enc/i.test(key))return;
   return key;
 }
+// Public teaching-resource links document these two literal options.
+// They do not document the live third slot or the server-side semantics.
+// This comparison is refusal evidence only; never supply a target or persist provider data.
+function publicCoursePair(target,checks,proof){
+  const source=proof?.sourceProof;
+  if(source?.frame!=='UNIQUE' || !source.selected || !source.card ||
+     !checks.entry_host || !checks.entry_template || !checks.entry_cpi || !checks.account ||
+     !checks.https || !checks.origin || !checks.path || !checks.prefix || !checks.template ||
+     !checks.direct || !checks.location_exact || !checks.wire || !checks.no_credentials ||
+     !checks.count || !checks.unique || !checks.positions.every(Boolean) || !checks.course || !checks.cpi ||
+     !checks.options || !checks.class_positive || !checks.perspective_boolean ||
+     !checks.extra.every(k=>k.shape && k.boolean && !k.secret))return;
+  const fields=[...new URL(target).searchParams];
+  const first=fields[6][0]==='needVirtualApproved',second=fields[7][0]==='mooc2HideHead';
+  const comparison={first_name:first,second_name:second,first_off:first && fields[6][1]==='0',
+    second_off:second && fields[7][1]==='0',third_documented:false};
+  // The sole literal permitted here is this one-letter option label, solely
+  // on the known pair's refusal. Do not return the query or a reusable link.
+  const [letter,bit]=fields[8];
+  if(comparison.first_off && comparison.second_off && /^[a-z]$/.test(letter) && /^[01]$/.test(bit)){
+    comparison.third_key=letter;
+    comparison.third_zero=bit==='0';
+    comparison.third_one=bit==='1';
+  }
+  return comparison;
+}
 function nativeShellTarget(entry,raw) {
   if(entry.origin!=='https://mooc1.xuexitong.com' || entry.pathname!=='/course/isNewCourse' ||
      !courseEntry(entry.href,'teacher') || !/^[1-9]\d{0,19}$/.test(entry.searchParams.get('cpi')||'') ||
@@ -7504,6 +7530,8 @@ async function readBoundShell(page,bound,entry,identity) {
               3500,'COURSE_REQUEST_UNCONFIRMED').catch(()=>{});
             if(proof.shellSources && await current()){
               checks.sources=proof.shellSources;
+              const pair=publicCoursePair(target,checks,proof);
+              if(pair)checks.public_pair=pair;
               const label=refusedShellOption(target,checks,proof);
               if(label)checks.option_label=label;
             }
