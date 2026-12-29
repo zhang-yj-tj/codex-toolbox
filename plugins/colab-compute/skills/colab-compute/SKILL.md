@@ -11,6 +11,10 @@ description: Run user-authorized Python tasks using a dedicated Google Colab run
 
 运行前使用 `runtime_specs` 核对当前可用规格，根据任务需求、模型大小、显存和资格按需选择 CPU 或 GPU；轻量任务优先 CPU，不擅自购买或升级。确认输入文件和需要下载的输出路径。为每个新任务生成 32 位小写 UUID 十六进制 `request_id`；`run` 是后台任务，使用相同 ID 通过 `job_status` 读取结果，不因未知回执换 ID 重发。最多 16 个输入文件、每个 32 MiB，最多 16 个输出文件、每个 256 MiB；远程路径限于 `/content/`，输出不覆盖已有文件。必要时解释资源可用性和使用配额以当前 Google 状态为准。
 
+### 管理本机结束通知
+
+安装、更新、核查会话收尾或移除该插件时先查宿主已加载挂钩。原生插件已提供 SessionEnd 时沿用一份。若宿主忽略便携包的挂钩，按用户授权使用已经验证的安装包 `python -B main.py session-hook install`，用 `session-hook status` 核对本机登记、脚本摘要及宿主 Hooks 列表。插件更新登记沿用已启用的同一兼容入口。重复安装按精确命令去重，脚本仅标记对应聊天的收尾。主机的信任审查由用户在 /hooks 或桌面设置的 Hooks 中完成。只读检查不等同信任，不能替用户伪造信任。明确卸载插件或移除钩子时先收尾当前任务，再从已核验的原包运行 `python -B main.py session-hook remove`，核对原命令消失，保留其他设置和备份。只在插件维护时管理挂钩，普通计算不改用户配置。
+
 ### 同一对话任务分次计算
 
 先合并考虑整项工作。已知多步用 `run_batch`。后续代码要根据前一步结果决定时，用 `task_start(request_id, thread_id, spec, items)`，保留本任务的 request_id 和 MCP 连接。thread_id 必须取自当前宿主 CODEX_THREAD_ID，勿从其他聊天或待清理列表推断。若宿主缺少标识或不一致，动态入口会返回 thread_unavailable_or_mismatch，未启动时可把已知步骤合并成一个批次。已经启动但回执未知时只查原 ID。各任务独占实例，同一对话内需要兼容算力的后续计算尽量沿用该任务，不跨聊天借用会话。

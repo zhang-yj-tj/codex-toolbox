@@ -1,3 +1,9 @@
+## 0.1.8 会话结束挂钩管理
+
+支持标准插件挂钩的宿主可直接审阅安装包内 SessionEnd。部分本地客户端能列出 MCP，仍会忽略便携清单内的挂钩。先通过 /hooks 或桌面设置中的 Hooks 核对。在确有需要且已授权时，使用已安装插件目录中的 `python -B main.py session-hook install` 注册当前 Windows 用户的兼容命令。入口独立保存在本机插件数据目录，匹配校验摘要，更新不依赖旧版本缓存。更新注册时仅修复已选择的相同入口。用 `session-hook status` 检查文件和登记，宿主的信任状态须在 Hooks 界面另查。用户审阅并信任后才能由宿主运行。
+
+如不再需要或准备卸载本插件，先结束所有活动动态任务，并运行 `python -B main.py session-hook remove`。只移除精确匹配的本插件命令和未改动的专属脚本。兼容配置写入前备份已存在的 hooks.json，只保留与本操作有关的更改。配置冲突或入口被修改时保留原件，禁止覆写信任设置。
+
 ## 0.1.7 按任务追加计算
 
 同一聊天先用 task_start，再按 job_status 已保存的 completed 位置 task_append，最后一组指定 finish=true 或调用 task_finish。每步核对结果后继续，复用同一会话。仅原 MCP 进程和匹配的宿主线程标识可追加和收尾。运行前用 runtime_specs 按估计峰值显存和主机内存筛选可用规格。已知步骤可直接 run_batch。

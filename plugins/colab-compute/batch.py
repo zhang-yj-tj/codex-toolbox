@@ -10,6 +10,7 @@ import uuid
 import auth
 import colab
 import transfer
+from session_end import end_session, thread_folder
 
 
 def fingerprint(spec, items):
@@ -112,24 +113,6 @@ def checkpoint(client, runtime, step, progress, save, *, timeout=300):
             pass
         time.sleep(max(0, min(5, deadline - time.monotonic())))
     return False
-
-
-def thread_folder(home, thread_id):
-    return home / 'leases' / hashlib.sha256(thread_id.encode('utf-8')).hexdigest()
-
-
-def end_session(home, event):
-    # SessionEnd has a three-second command budget. Signal only this host's leases.
-    ident = event.get('session_id')
-    if event.get('hook_event_name') != 'SessionEnd' or not isinstance(ident, str) or not ident:
-        return
-    for lease in thread_folder(home, ident).glob('*.active'):
-        if not re.fullmatch('[a-f0-9]{32}', lease.stem):
-            continue
-        try:
-            lease.replace(lease.with_suffix('.ended'))
-        except FileNotFoundError:
-            continue
 
 
 def extend(folder, lock, items, offset, finish):

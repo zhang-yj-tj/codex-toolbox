@@ -354,7 +354,7 @@ def serve():
         try:
             value = json.loads(line.decode('utf-8')); ident = value.get('id'); method = value.get('method')
             if ident is None: continue
-            if method == 'initialize': result = {'protocolVersion': '2025-03-26', 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'colab-compute', 'version': '0.1.7'}}
+            if method == 'initialize': result = {'protocolVersion': '2025-03-26', 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'colab-compute', 'version': '0.1.8'}}
             elif method == 'ping': result = {}
             elif method == 'tools/list': result = {'tools': schemas()}
             elif method == 'tools/call':
@@ -412,6 +412,9 @@ if __name__ == '__main__':
                 continue
     elif len(sys.argv) == 2 and sys.argv[1] == 'recover-worker':
         recover_worker()
+    elif len(sys.argv) == 3 and sys.argv[1] == 'session-hook':
+        import hook_admin
+        print(json.dumps(hook_admin.manage(sys.argv[2], HOME, Path.home() / '.codex')))
     elif len(sys.argv) > 1 and sys.argv[1] in ('login', 'setup', 'settings'):
         import argparse
         parser = argparse.ArgumentParser()
@@ -421,6 +424,14 @@ if __name__ == '__main__':
         parsed = parser.parse_args()
         if parsed.home:
             HOME = parsed.home.absolute()
-        print(json.dumps(setup(parsed.request_id, reconnect=parsed.command == 'settings'), ensure_ascii=False))
+        reply = setup(parsed.request_id, reconnect=parsed.command == 'settings')
+        if parsed.command == 'login' and not parsed.home and not os.environ.get('COLAB_COMPUTE_HOME'):
+            # Manager registration may repair a missing copy only after explicit opt-in.
+            import hook_admin
+            try:
+                reply['session_hook'] = hook_admin.manage('sync', HOME, Path.home() / '.codex')
+            except (OSError, ValueError, TypeError, AttributeError):
+                reply['session_hook'] = {'state': 'check_required'}
+        print(json.dumps(reply, ensure_ascii=False))
     else:
         mcp()
