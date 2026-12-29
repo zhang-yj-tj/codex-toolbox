@@ -11,7 +11,12 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     const url='https://'+req.headers.host+req.url;
     if(url===course){hits.push('ENTRY');res.writeHead(302,{location:scenario==='RELATIVE'?destination.slice(new URL(course).origin.length):destination});return res.end();}
     if(url===portal){res.setHeader('Content-Type','text/html');return res.end('<iframe src="'+shell+'"></iframe>');}
-    if(url===shell){res.setHeader('Content-Type','text/html; charset=utf-8');return res.end('<div class=active>我教的课</div><li><span>教</span><a href="'+course+'">Fixture</a></li>');}
+    if(url===new URL(shell).origin+'/proof-fixture.js'){
+      res.setHeader('Content-Type','text/javascript');
+      return res.end('function inert(){const x=params.get("samplePaddingChoice");if(x) view.toggleClass("private");}'+
+        'function inertWrite(){post({deleteCourseSetting:true})}');
+    }
+    if(url===shell){res.setHeader('Content-Type','text/html; charset=utf-8');return res.end('<div class=active>我教的课</div><li><span>教</span><a href="'+course+'">Fixture</a></li><script src="/proof-fixture.js"></script>');}
     if(url!==destination){other++;res.writeHead(403);return res.end();}
     hits.push('LANDED');
     if(scenario==='MORE'){res.writeHead(302,{location:'/blocked-next'});return res.end();}
@@ -86,7 +91,9 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
         assert.ok(checks);
         assert.equal(checks.extra.length,3);
         assert.equal(checks.positions.length,10);
-        assert.ok(Object.values(checks).flatMap(v=>Array.isArray(v)?v:[v])
+        const {sources,...shape}=checks;
+        shape.extra=checks.extra.map(({rule_hits,...remaining})=>remaining);
+        assert.ok(Object.values(shape).flatMap(v=>Array.isArray(v)?v:[v])
           .every(v=>typeof v==='boolean' || (v!==null && typeof v==='object' && Object.values(v).every(x=>typeof x==='boolean'))));
         assert.doesNotMatch(JSON.stringify(checks),/saveAction|deleteCourseSetting|test_flag|private|tokenCase|https:|345/);
         test(checks);
@@ -97,7 +104,25 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
         assert.ok(checks.positions.every(Boolean) && checks.course && checks.cpi && checks.origin && checks.options && checks.account);
       });
       await diagnostic(original.replace('test_flag_123','tokenCase_123'),checks=>assert.equal(checks.extra[1].secret,true));
-      await diagnostic(original.replace('sampleDisplayOption','deleteCourseSetting'),checks=>assert.equal(checks.extra[0].action,true));
+      await diagnostic(original.replace('sampleDisplayOption','deleteCourseSetting'),checks=>{
+        assert.equal(checks.extra[0].action,true);
+        assert.deepEqual(checks.extra[0].rule_hits,[['DELETE','WORD']]);
+        assert.equal(checks.sources.same_origin_script,true);
+        assert.ok(checks.sources.loaded.includes('WRITE_NEAR'));
+      });
+      await diagnostic(original.replace('sampleDisplayOption','samplePaddingChoice'),checks=>{
+        assert.deepEqual(checks.extra[0].rule_hits,[['ADD','INSIDE']]);
+        assert.equal(checks.sources.same_origin_script,true);
+        assert.ok(checks.sources.loaded.includes('PARAM_READ'));
+        assert.ok(!checks.sources.loaded.includes('WRITE_NEAR'));
+        assert.doesNotMatch(JSON.stringify(checks),/samplePaddingChoice|proof-fixture|toggleClass|inertWrite/);
+      });
+      await diagnostic(original.replace('sampleDisplayOption','saveCourseTokenCase'),checks=>{
+        assert.equal(checks.sources,undefined);
+        assert.equal(checks.extra[0].secret,true);
+      });
+      await diagnostic(original.replace('sampleDisplayOption','samplePaddingChoice').replace('cpi=345','cpi=123'),
+        checks=>assert.equal(checks.sources,undefined));
       await diagnostic(original.replace('test_flag_123','test-flag-123'),checks=>{assert.equal(checks.extra[1].shape,false);assert.ok(checks.extra[1].length_match && checks.extra[1].hyphen && checks.extra[1].number_in_key)});
       await diagnostic(original.replace('perspectiveType=0','perspectiveType=3'),checks=>assert.equal(checks.perspective_other_digit,true));
       await diagnostic(original.replace('clazzid=678','clazzid=0'),checks=>assert.equal(checks.class_positive,false));
