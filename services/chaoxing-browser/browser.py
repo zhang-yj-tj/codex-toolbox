@@ -918,6 +918,11 @@ class Browser:
                             and card in ("LAYOUT","CONTEXT","MULTIPLE_CARDS","CARD_LAYOUT","OTHER_URL","NO_BADGE","MANY_BADGES",
                                          "COMMON_DIV","COMMON_UL","COMMON_OL","COMMON_SECTION","COMMON_BODY","COMMON_LI","COMMON_ARTICLE","COMMON_OTHER")):
                         extra+=" card_shape="+card
+                        gate=result.get("card_gate")
+                        if gate in ("TEMPLATE","BODY_CHILD","LINK_DEPTH","OUTER_CONTEXT","NESTED_CARD","FORM_CONTROL",
+                                    "EMBED","INTERACTIVE","SHADOW","EMPTY_ANCHOR","OTHER_HREF","ANCHOR_CONTEXT",
+                                    "ANCHOR_LAYOUT","BADGE_CONTEXT","BADGE_DEPTH"):
+                            extra+=" card_gate="+gate
                         common=result.get("card_common")
                         if (isinstance(common,list) and len(common)==5
                                 and common[0] in ("DIV","UL","OL","SECTION","BODY","LI","ARTICLE","MAIN","SPAN","TABLE","TR","TD","OTHER")

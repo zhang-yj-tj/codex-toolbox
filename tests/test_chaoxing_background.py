@@ -154,14 +154,18 @@ class BackgroundTests(unittest.TestCase):
         self.assertLess(len(receipt_long),500)
 
     def test_bound_course_diagnostic_is_enumerated_and_scoped(self):
-        def run(stage,role="teacher",args=None,counts=None,card=None,common=None):
-            payload={"ok":False,"error":"private","code":"COURSE_LINK_UNCONFIRMED","course_stage":stage,"anchor_counts":counts,"card_shape":card,"card_common":common}
+        def run(stage,role="teacher",args=None,counts=None,card=None,common=None,gate=None):
+            payload={"ok":False,"error":"private","code":"COURSE_LINK_UNCONFIRMED","course_stage":stage,"anchor_counts":counts,"card_shape":card,"card_common":common,"card_gate":gate}
             with patch.object(self.browser,"package",return_value="fixture"),patch.object(self.browser,"node",return_value="node"), \
                  patch.object(subprocess,"run",return_value=SimpleNamespace(returncode=1,stdout=json.dumps(payload))):
                 with self.assertRaises(ValueError) as error:
                     self.browser._bridge({"operation":"browse","role":role,"args":{"course_link_digest":"a"*64} if args is None else args})
             self.assertNotIn("private",str(error.exception))
             return str(error.exception)
+        self.assertIn("card_gate=BADGE_CONTEXT",run("SOURCE_DUPLICATE",card="COMMON_DIV",gate="BADGE_CONTEXT"))
+        for bad in ("private","OTHER_HREF=private",["NESTED_CARD"],None,False):
+            self.assertNotIn("card_gate=",run("SOURCE_DUPLICATE",card="COMMON_DIV",gate=bad))
+        self.assertNotIn("card_gate=",run("SOURCE_DIGEST",card="COMMON_DIV",gate="FORM_CONTROL"))
         self.assertIn("ancestor=DIV depth=TWO courses=ONE badges=ONE cards=ZERO",
                       run("SOURCE_DUPLICATE",card="COMMON_DIV",common=["DIV","TWO","ONE","ONE","ZERO"]))
         self.assertNotIn("ancestor=",run("SOURCE_DUPLICATE",card="COMMON_DIV",common=["private","TWO","ONE","ONE","ZERO"]))

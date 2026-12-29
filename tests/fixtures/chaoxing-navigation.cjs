@@ -615,6 +615,38 @@ async function checkResponseReplay(context) {
       await confirmedDiv(); // Depth one.
       await reset();
       await confirmedDiv(); // Observed one-course DIV, depth two.
+      const failsGate=async gate=>assert.rejects(useSource(),e=>{
+        const result=bridge.failure(e);
+        assert.equal(result.course_stage,'SOURCE_DUPLICATE');
+        assert.equal(result.card_shape,'COMMON_DIV');
+        assert.equal(result.card_gate,gate);
+        assert.doesNotMatch(JSON.stringify(result),/courseId=|private|https:|sampleDisplay|fixture-only/);
+        return true;
+      });
+      for(const [snippet,gate] of [['<a>Private</a>','EMPTY_ANCHOR'],['<a href="#">Private</a>','OTHER_HREF'],
+          ['<input type=hidden>','FORM_CONTROL'],['<div role="button"></div>','INTERACTIVE'],
+          ['<article></article>','NESTED_CARD'],['<object></object>','EMBED']]){
+        await reset();
+        await div.evaluate((el,html)=>el.insertAdjacentHTML('beforeend',html),snippet);
+        await failsGate(gate);
+      }
+      await reset();
+      await div.evaluate(el=>el.querySelector('a').setAttribute('ping','/private'));
+      await failsGate('ANCHOR_CONTEXT');
+      await reset();
+      await div.evaluate(el=>el.querySelector('a').prepend(el.querySelector('span')));
+      await failsGate('BADGE_CONTEXT');
+      await reset();
+      await div.evaluate(el=>{const wrap=document.createElement('section');
+        wrap.innerHTML='<section></section>';el.append(wrap);wrap.firstChild.append(el.querySelector('span'));});
+      await failsGate('BADGE_DEPTH');
+      await reset();
+      await div.evaluate(el=>el.setAttribute('role','grid'));
+      await failsGate('OUTER_CONTEXT');
+      await div.evaluate(el=>el.removeAttribute('role'));
+      await reset();
+      await div.evaluate(el=>{const node=document.createElement('div');el.append(node);node.attachShadow({mode:'open'});});
+      await failsGate('SHADOW');
       for(const html of ['<input type=hidden>', '<textarea></textarea>', '<button>Fixture</button>',
           '<form></form>', '<article></article>','<a href="/different">Another</a>',
           '<div><span>教</span></div>']){
@@ -636,6 +668,7 @@ async function checkResponseReplay(context) {
       await assert.rejects(useSource(),e=>{
         const report=bridge.failure(e);
         assert.equal(report.card_shape,'COMMON_DIV');
+        assert.equal(report.card_gate,'LINK_DEPTH');
         assert.deepEqual(report.card_common,['DIV','THREE','ONE','ONE','ZERO']);
         return true;
       });
