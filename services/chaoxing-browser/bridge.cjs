@@ -1240,7 +1240,10 @@ function compactClassRequest(r,source,q,menu) {
 const initialTeacherLists=new WeakMap();
 const listStore=process.env.CHAOXING_MENU_RECEIPT_DIR;
 async function listDocumentProof(page,frame,source,outer,identity){
-  if(!listStore || page.frames().length!==2 || frame.parentFrame()!==page.mainFrame())return null;
+  // A provider list may contain inert nested preview frames. The CSP
+  // forbids their document loads. Only the unique direct child is certified.
+  if(!listStore || !frame || frame.parentFrame()!==page.mainFrame() ||
+     page.frames().filter(child=>child.parentFrame()===page.mainFrame()).length!==1)return null;
   const cdp=await page.context().newCDPSession(page);
   try{
     const {frameTree:tree}=await cdp.send('Page.getFrameTree');
@@ -8867,7 +8870,10 @@ async function readBoundShell(page,bound,entry,identity,menuProbe=false,replay=f
           if(list && probe.read_gate==='READY' && await current()){
             const listResult=await nativeMenuList(page,cdp,landing,scope.target,current,identity,raw);
             if(listResult.stage==='LIST_BOUND' && await current() && await session(context,page)===identity){
-              await rememberTeacherList(page,page.frames().find(f=>f.url()===scope.target),new URL(scope.target),new URL(landing),identity);
+              const ready=page.frames().find(f=>f.parentFrame()===page.mainFrame() && f.url()===scope.target);
+              stage='LIST_RECEIPT';
+              await rememberTeacherList(page,ready,new URL(scope.target),new URL(landing),identity);
+              stage='LIST_ACCOUNT';
               if(!await current() || await session(context,page)!==identity)throw new Error('Teacher source changed');
               keep=true;
               report.assignment_list=listResult.assignment_list;
@@ -8882,7 +8888,7 @@ async function readBoundShell(page,bound,entry,identity,menuProbe=false,replay=f
       }
     }
     return {course_shell:{...report,...counts},read_only:true,write_enabled:false};
-  } catch {return result('NETWORK_UNCONFIRMED');}
+  } catch {return result(['LIST_RECEIPT','LIST_ACCOUNT'].includes(stage)?stage:'NETWORK_UNCONFIRMED');}
   finally {
     raw=null;
     if(!keep){initialTeacherLists.delete(page);await page.close({runBeforeUnload:false}).catch(()=>{});}

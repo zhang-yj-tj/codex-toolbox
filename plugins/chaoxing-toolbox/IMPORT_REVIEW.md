@@ -639,3 +639,5 @@ chaoxing-teacher 与 chaoxing-student 均为本项目新增工作流，agents/op
 - 0.4.167: Bind native first-list row filters to the verified shell and classify incomplete list responses; close unsuccessful temporary pages. Existing grading protections retained. Root AGENTS.md and templates reviewed; no rule change required.
 
 - 0.4.168: Retain privacy-preserving first-list provenance across bridge processes, with fresh account, loader and frame verification. Grading locks unchanged. Root AGENTS.md and templates reviewed; no rule change required.
+
+- 0.4.169: Bind the unique direct list frame while permitting inert descendant frames; retain loader and account checks. Root AGENTS.md and templates reviewed; no rule change required.

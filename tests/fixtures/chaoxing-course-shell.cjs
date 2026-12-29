@@ -135,6 +135,7 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
           (mode==='DUP'?'<input type=hidden name=perspectiveType value="2">':'')+
           '<ul><li id=taskX><div class=list_li_content><p>临时示例待批作业</p><p>合成班级</p><span>4 待批</span></div>'+
           '<div><a class="jb_btn piyueBtn" href="/mooc2-ans/work/mark?courseid='+rowCourse+'&clazzid=123456789&id=777&cpi=345&evaluation=1&from=&v=2&prePageNum=1&topicid=51&perspectiveType=2&sampleScope=9">批阅</a></div></li></ul>'+
+          (mode==='GOOD'?'<iframe src="/blocked-preview"></iframe>':'')+
           '<script>fetch("/blocked-action",{method:"POST"})</script><img src="/blocked-image">');
       }
       res.setHeader('Content-Type','text/html; charset=utf-8');
@@ -761,7 +762,14 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
           process.env.CHAOXING_MENU_RECEIPT_DIR=oldDir+'-other';
           assert.equal((await read()).read_only_rows.length,0);
           process.env.CHAOXING_MENU_RECEIPT_DIR=oldDir;
-          const child=nativePage.frames()[1];
+          const child=nativePage.frames().find(f=>f.parentFrame()===nativePage.mainFrame());
+          assert.ok(child);
+          const extra=await nativePage.evaluateHandle(()=>{
+            const x=document.createElement('iframe');document.body.appendChild(x);return x;
+          });
+          assert.equal((await read()).read_only_rows.length,0);
+          await extra.evaluate(el=>el.remove());
+          assert.equal((await read()).list_id,restored.list_id);
           await nativePage.route('**/*',r=>r.fulfill({contentType:'text/html',body:'<!DOCTYPE html><body>Reload</body>'}));
           await child.goto(child.url());
           assert.equal((await read()).diagnostics.menu_response,undefined);
