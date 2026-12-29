@@ -16,7 +16,13 @@ LOCAL_LINE_LIMIT = 6 * SSH_INPUT_LIMIT + 1024
 
 HOST_CHECK = r"""
 $ErrorActionPreference='Stop'
-$shell=Get-CimInstance Win32_Process -Filter ('ProcessId='+$env:LHD_CALLER)
+try {
+    $shell=Get-CimInstance Win32_Process -Filter ('ProcessId='+$env:LHD_CALLER)
+} catch {
+    # CIM access may be restricted by the host. Never infer a parent from an environment variable.
+    if ($_.CategoryInfo.Category -eq [System.Management.Automation.ErrorCategory]::PermissionDenied) {exit 5}
+    exit 1
+}
 if ($shell.Name -notin @('pwsh.exe','powershell.exe')) {exit 2}
 $hostProc=Get-Process -Id $shell.ParentProcessId
 if ($hostProc.Name -ne 'codex' -or $hostProc.Path -ne $env:CODEX_APP_RUNTIME_CLI_PATH -or
@@ -37,6 +43,8 @@ def verify_host():
     env = dict(os.environ, LHD_CALLER=str(os.getppid()), PSModulePath=str(ps.parent / 'Modules'))
     proc = subprocess.run([str(ps), '-NoProfile', '-NonInteractive', '-Command', HOST_CHECK],
                           capture_output=True, timeout=25, env=env, creationflags=subprocess.CREATE_NO_WINDOW)
+    if proc.returncode == 5:
+        raise RuntimeError('LOCAL_HOST_QUERY_DENIED')
     if proc.returncode or not proc.stdout.strip().isdigit():
         raise RuntimeError('LOCAL_HOST_UNVERIFIED')
     pid = int(proc.stdout)

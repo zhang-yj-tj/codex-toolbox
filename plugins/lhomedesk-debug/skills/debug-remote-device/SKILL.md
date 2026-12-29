@@ -21,7 +21,9 @@ description: Debug a user-selected LHomeDesk device via SSH or read-only screen 
 
 ### 当前聊天没有 MCP 工具时
 
-排查工具缺失时，可在当前聊天用已登记版本的 `python -B <插件根>/main.py --local-check` 检查本机入口。`local_session_check=verified` 表示本机宿主及活动源核验通过。`local_connect_declared` 只表示本机声明，原聊天暴露情况仍须实际核验。诊断不访问设备。宿主或活动源检查失败时停止，禁止覆盖环境变量或借用其他聊天。
+排查工具缺失时，可在当前聊天用已登记版本的 `python -B <插件根>/main.py --local-check` 检查本机入口。若已知当前受限环境禁止查询宿主进程，优先通过原聊天的正常宿主权限审核运行该只读检查，避免重复触发已知限制。`local_session_check=verified` 表示本机宿主及活动源核验通过。`local_connect_declared` 只表示本机声明，原聊天暴露情况仍须实际核验。诊断不访问设备。宿主或活动源检查失败时停止，禁止覆盖环境变量或借用其他聊天。
+
+若 `--local-check` 返回 `LOCAL_HOST_QUERY_DENIED`，当前执行环境拒绝读取 PowerShell 的父进程。停止本次尝试。原聊天支持宿主权限审核时，可按正常审核流程单独申请重跑同一条只读检查。审核拒绝或再次失败就停止，禁止修改系统权限、跳过核验或借用其他进程。检查通过只适用于本次诊断，实际会话仍须独立通过宿主审核及全部身份和授权核验。
 
 在当前聊天的 Codex PowerShell 直接运行已登记版本的 `python -B -u <插件根>/main.py --local-session <精确设备名或九位编号> --request-id <唯一请求号>`，保持同一标准输入通道。此入口仅支持 SSH，重新核验签名宿主、聊天事件和设备目录，使用与 MCP 相同的聊天授权。无需打开窗口或安装桌面组件。
 

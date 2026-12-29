@@ -1,4 +1,13 @@
 {
+  "candidate_0_1_18": {
+    "version": "0.1.18",
+    "scope": "Distinguish CIM permission denial from other host verification failures and retain all identity checks.",
+    "restricted_host_check_exit_code": 5,
+    "original_chat_local_check_restricted": "LOCAL_HOST_QUERY_DENIED",
+    "original_chat_local_check_after_host_review": "verified",
+    "local_session_unit_tests_passed": 7,
+    "actual_remote_device_tested": false
+  },
   "candidate_0_1_17": {
     "version": "0.1.17",
     "scope": "Bound escaped local requests and distinguish invalid, incomplete and oversized input from dispatched SSH operations.",

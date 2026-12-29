@@ -7,7 +7,7 @@ import sys
 import threading
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 PLUGIN = Path(__file__).resolve().parents[1] / 'plugins/lhomedesk-debug'
 sys.path.insert(0, str(PLUGIN))
@@ -15,6 +15,22 @@ from remotedebug import local_session as local
 
 
 class LocalSessionTests(unittest.TestCase):
+    def test_host_query_denied_and_untrusted_parents_fail_before_activity_or_dispatch(self):
+        thread = '12345678-1234-1234-1234-123456789000'
+        env = {'CODEX_THREAD_ID': thread, 'CODEX_SESSION_ID': thread,
+               'CODEX_TOOL_CALL_ID': 'fixture', 'SystemRoot': 'C:/Windows'}
+        with patch.dict(os.environ, env), patch.object(sys, 'platform', 'win32'), \
+                patch.object(local.subprocess, 'CREATE_NO_WINDOW', 0, create=True), \
+                patch.object(local.subprocess, 'run') as run, patch.object(local, 'ActivityReader') as reader:
+            engine = Mock()
+            for status in (1, 2, 3, 4, 5):
+                run.return_value = SimpleNamespace(returncode=status, stdout=b'123')
+                code = 'LOCAL_HOST_QUERY_DENIED' if status == 5 else 'LOCAL_HOST_UNVERIFIED'
+                with self.subTest(status=status), self.assertRaisesRegex(RuntimeError, '^' + code + '$'):
+                    local.run_local(engine, None, 'fixture', 'one', str)
+            reader.assert_not_called()
+            engine.assert_not_called()
+
     def test_no_thread_override_or_approval_action(self):
         for payload in [{'name': 'connect'}, {'name': 'approve'}, {'name': 'read_ssh', 'session': 'other'},
                         {'name': 'disconnect', 'approved': True}, {'name': 'connection_status', '_meta': {}},
