@@ -615,3 +615,5 @@ chaoxing-teacher 与 chaoxing-student 均为本项目新增工作流，agents/op
 - 0.4.155: Bind the exact same-control work label with inert numeric badges; reject conflicting labels and nested actions. Source, network and grading gates remain unchanged. Root AGENTS.md and distribution templates reviewed; no rule change needed.
 
 - 0.4.156: Isolate each anonymous declared-script request and return redacted rejection categories. No script execution, credentials, business GET or grading access added. Root AGENTS.md and distribution templates reviewed; no rule change required.
+
+- 0.4.157: Isolate upstream static response cookies within per-resource anonymous contexts; clear and verify storage before returning the read-only result. No credentials, business GET, script execution or grading access added. Root AGENTS.md and templates reviewed; no rule change required.
