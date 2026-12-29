@@ -20,12 +20,35 @@ QUESTION = re.compile(r'允许我(通过[ \t]*(?i:SSH)[ \t]*连接|只读查看)
 CONSENT = {'允许', '同意', '可以', '授权', '可以的', '没问题', '好的', '行', '同意了'}
 NATURAL_ACTION = re.compile(
     r'(?:(?:我)?(?:授权|允许|同意|可以|没问题|好的)[ \t]*[,，][ \t]*(?:请你?|你|帮我)?|'
-    r'(?:我希望|麻烦)?(?:请你?|你|帮我|我允许|我同意|授权|允许|同意))'
-    r'(?:[ \t]|帮我|再|先|直接|去|为我|可以|(?P<ssh>(?:(?:通过|使用)[ \t]*)?(?i:SSH)))*'
-    r'(?:重新)?(?P<action>连接|连上|接入|登录|登陆|远程查看|只读查看|只读观看)'
+    r'(?:我希望|麻烦)?(?:请你?|你|帮我|(?:我)?(?:允许|同意|授权)你?|可以))'
+    r'(?:[ \t]|帮我|再|先|直接|去|为我|可以|(?P<ssh>(?:(?:通过|使用|用)[ \t]*)?(?i:SSH)))*'
+    r'(?:重新)?(?P<action>连接|连上|接入|登录|登陆|远程查看|只读查看|只读观看|连(?!接|上))'
 )
 NATURAL_DENY = re.compile(r'(?:不要|不许|不准|不能|不可以|不可|不需要|不必|不再|禁止|拒绝|暂不|暂时不|先不连|先不操作|先别|别(?:再)?(?:连|操作|开始)|无需|无须|不用|撤销|取消|等我|待我|稍后|以后|先问|先确认|确认后|先请示|先征求|经我同意|获得授权|尚未|没说|假如|如果|假设|例如|比如|解释|示例|演示|模拟|怎么|如何|能否|是否|[?？“”‘’"\r\n])')
-# A single named antecedent followed by an explicit SSH instruction in the same message.
+# A reply without a device can only answer the immediately preceding scoped question.
+REPLY = re.compile(
+    r'(?:行啊|好啊|好呀|行吧|可以啊|可以呀|行的|准了|没问题|你来吧|交给你了|'
+    r'(?:(?:可以|好的|行|没问题)[，,]?[ \t]*)?(?:就这台[，,]?[ \t]*)?'
+    r'(?:你)?(?:直接)?(?P<action>连吧|连上吧|连上看看|连接吧|只读看吧|只读查看吧|操作吧|开始吧|用吧|用就行)|'
+    r'(?:允许|授权|可以|同意|好的|行)[，,][ \t]*继续(?:排查|检查|诊断|处理|修复)(?:问题|吧)?)'
+    r'[。！!]?'
+)
+# A clarification can retain a pending instruction, never create one or search past another turn.
+CONTINUE_CONSENT = re.compile(
+    r'(?:(?:刚才|刚刚|之前|上面|前面|原来)的授权(?:仍然|依然|继续|还|照常)?(?:有效|算数|生效)'
+    r'(?:[，,][ \t]*继续(?:排查|检查|处理|修复)吧?)?|'
+    r'(?:继续沿用|沿用|继续使用)(?:刚才|刚刚|之前|上面|原来)的授权(?:就行|即可|吧)?)[。！!]?'
+)
+CONSENT_STYLE = re.compile(
+    r'(?:授权|许可)(?:表达|措辞|的说法|方式)?(?:可以|能|用|可以用|说得)?'
+    r'(?:很|比较|稍微)?(?:模糊|宽松|随意|口语化|口语|自然|随便)(?:一点|点)?(?:就好|就行|即可)?'
+)
+CONSENT_MEANING = re.compile(
+    r'(?:只要)?(?:能|你能)?(?:确认|看出|知道|理解|听懂|明白)?'
+    r'(?:大致|大概|我的|授权的?)?(?:意思|意图|含义)'
+    r'(?:清楚|明确|说清楚|是(?:允许|同意|授权)你(?:使用|连接|操作))'
+    r'(?:就可以|就行|即可|就好)'
+)
 NAMED_SSH = re.compile(
     r'就是[ \t]*「(?P<device>[^「」，,。！？?!\r\n]+)」[ \t]*[,，][ \t]*'
     r'你[ \t]*通过[ \t]*(?i:SSH)[ \t]*连接这台(?:电脑|设备)'
@@ -34,7 +57,7 @@ NAMED_SSH = re.compile(
 NATURAL_WATCH = re.compile(r'(?:只读|观看|远程查看)')
 DEVICE_LABEL = re.compile(r'(?:笔记本(?:电脑)?|台式(?:机|电脑)|主机|电脑|设备)[ \t]+')
 AFTER_DEVICE = re.compile(
-    r'(?:[。！!]*$|(?:[,，][ \t]*)?'
+    r'(?:[。！!]*$|(?:吧|就行|就好)[。！!]*$|(?:[,，][ \t]*)?'
     r'(?:(?:然后|接着|继续|进行|帮我|为我)[ \t]*)*'
     r'(?:检查|查看|看看|排查|调试|诊断|读取|修复|核对|验证|处理|测试|解决|分析|只读查看|只读观看))'
 )
@@ -64,9 +87,23 @@ def _names_direct_device(phrase, value, mode):
             if candidate.startswith(name):
                 rest = candidate[len(name):].lstrip(' \t')
                 if (AFTER_DEVICE.match(rest) and not MORE_CONNECTIONS.search(rest)
+                        and not re.search(r'另一台|其他设备|再连|等到|引用|转述|原话|暂缓|暂停|停止|确认|要是|别|先别', rest)
                         and (mode == 'watch' or not NATURAL_WATCH.search(rest))):
                     return True
     return False
+
+
+def _continues_consent(text):
+    text = text.strip()
+    text = re.sub(r'^(?:我说了|我已经说过了|我再说一遍|再说明一下|补充一下|我的意思是)[，,][ \t]*', '', text)
+    if CONTINUE_CONSENT.fullmatch(text):
+        return True
+    clauses = re.split(r'[,，。][ \t]*', text.rstrip('。！!'))
+    if len(clauses) != 2:
+        return False
+    first, second = clauses
+    return ((CONSENT_STYLE.fullmatch(first) and CONSENT_MEANING.fullmatch(second))
+            or (CONSENT_MEANING.fullmatch(first) and CONSENT_STYLE.fullmatch(second)))
 
 
 def _instruction(text, question):
@@ -76,6 +113,14 @@ def _instruction(text, question):
     natural = text.strip()
     if NATURAL_DENY.search(natural):
         return
+    reply = REPLY.fullmatch(natural)
+    if question and reply:
+        action = reply['action']
+        if action and action not in ('开始吧', '用吧', '用就行'):
+            requested = 'watch' if '只读' in action else 'ssh'
+            if requested != question[0]:
+                return
+        return question
     named = NAMED_SSH.fullmatch(natural)
     if named:
         task = named['task'] or ''
@@ -180,6 +225,7 @@ class ChatReader(ActivityReader):
         if payload.get('thread_id') != self.thread_id or item['type'] not in ('UserMessage', 'AgentMessage'):
             return stamp
         user = item['type'] == 'UserMessage'
+        previous = self.latest
         if user:
             self.latest = None
         ids = [self.thread_id, payload.get('turn_id'), item.get('id')]
@@ -197,6 +243,9 @@ class ChatReader(ActivityReader):
             return stamp
         if (set(part) - {'type', 'text', 'text_elements'} or part.get('type') != 'text'
                 or part.get('text_elements', []) != [] or not isinstance(part.get('text'), str)):
+            return stamp
+        if previous and not question and _continues_consent(part['text']):
+            self.latest = previous
             return stamp
         instruction = _instruction(part['text'], question)
         if instruction:

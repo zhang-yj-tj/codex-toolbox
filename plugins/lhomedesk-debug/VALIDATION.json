@@ -1,4 +1,10 @@
 {
+  "candidate_0_1_20": {
+    "version": "0.1.20",
+    "scope": "Direct device actions, scoped informal replies and explicit continuation of the immediately pending instruction.",
+    "device_connection_tested": false,
+    "synthetic_chat_tests_passed": 27
+  },
   "candidate_0_1_19": {
     "version": "0.1.19",
     "scope": "Explicit single-device antecedent for SSH and signed read-only local device listing.",

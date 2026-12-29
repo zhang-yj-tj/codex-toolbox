@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "lhomedesk-debug",
-  "version": "0.1.19",
+  "version": "0.1.20",
   "description": "LAN-first LHomeDesk SSH debugging with approved screenshot and coordinate clicks, or separate read-only viewing.",
   "author": {
     "name": "zhang-yj"

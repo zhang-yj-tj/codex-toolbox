@@ -243,6 +243,98 @@ class ChatApprovalTests(unittest.TestCase):
         self.write(directive)
         self.assertFalse(self.consume())
 
+    def test_direct_ssh_consent_with_task_resolves_only_the_named_device(self):
+        self.rows.append({'name': '备用机', 'target': '987654321'})
+        directive = '允许你通过 SSH 连接「测试机001」，继续排查 Codex 为什么没有自动拉取仓库最新版。'
+        for text in (directive, '我同意你使用 ssh 连接「123456789」，检查更新。'):
+            self.write(text)
+            self.assertFalse(self.consume('watch'))
+            self.assertFalse(self.consume(target='987654321'))
+            self.assertTrue(self.consume())
+            self.write('撤销远控授权')
+            self.assertFalse(self.consume())
+        for text in ('不' + directive, '如果' + directive, '他说：' + directive, '“' + directive + '”',
+                     directive.replace('测试机001', '测试机0012'),
+                     directive.replace('SSH', '只读'),
+                     directive.replace('排查 Codex', '排查备用机上的 Codex'),
+                     directive.replace('排查 Codex', '排查后再连接另一台 Codex'),
+                     directive.replace('排查 Codex', '排查前等我确认 Codex'),
+                     directive.replace('排查 Codex', '排查只读查看 Codex'),
+                     directive.replace('测试机001', '测试机001」和「备用机')):
+            self.write(text)
+            for row in self.rows:
+                for mode in ('ssh', 'watch'):
+                    self.assertFalse(self.consume(mode, row['target']), (text, mode))
+        self.rows[1]['name'] = '测试机001'
+        self.write(directive)
+        self.assertFalse(self.consume())
+
+    def test_informal_scope_and_continuation(self):
+        for text in ('允许你通过 SSH 连接测试机001，继续排查更新问题。',
+                     '麻烦你直接连上测试机001看看', '你可以连测试机001吧',
+                     '我授权你用 SSH 连接「测试机001」，检查更新'):
+            self.write(text)
+            self.assertFalse(self.consume('watch'))
+            self.assertTrue(self.consume(), text)
+            self.write('撤销远控授权')
+        for reply in ('行啊', '可以呀', '就这台，连上看看', '你连吧', '可以，继续排查'):
+            self.write(reply)
+            self.assertFalse(self.consume(), reply)
+            self.ask()
+            self.write(reply)
+            self.assertFalse(self.consume('watch'))
+            self.assertTrue(self.consume(), reply)
+            self.write('撤销远控授权')
+        self.ask('允许我只读查看「测试机001」吗？')
+        self.write('你连吧')
+        self.assertFalse(self.consume())
+        self.assertFalse(self.consume('watch'))
+        self.ask('允许我只读查看「测试机001」吗？')
+        self.write('好啊')
+        self.assertFalse(self.consume())
+        self.assertTrue(self.consume('watch'))
+
+    def test_policy_clarification_can_only_retain_the_pending_instruction(self):
+        followup = '授权可以很模糊，只要确认大致意思是授权你使用就可以'
+        self.write(followup)
+        self.assertFalse(self.consume())
+        for text in ('换个话题', '不要再连接', '等我确认', '改为只读', '换成备用机', '如果' + followup):
+            self.write()
+            self.write(text)
+            self.write(followup)
+            self.assertFalse(self.consume(), text)
+        self.write()
+        self.clock.advance(IDLE_SECONDS)
+        self.write(followup)
+        self.assertFalse(self.consume())
+        for text in (followup, '我说了，授权可以很模糊，只要确认大致意思是授权你使用就可以',
+                     '补充一下，刚才的授权照常有效', '授权表达可以宽松一点，只要能看出大概意思是允许你操作就行。',
+                     '授权用口语就好，意思清楚就行', '只要意图明确即可，授权措辞可以随意一点。',
+                     '刚才的授权照常有效', '刚才的授权还有效，继续排查吧', '沿用之前的授权即可'):
+            self.write('允许你通过 SSH 连接「测试机001」，继续排查更新问题。')
+            self.write(text)
+            self.assertFalse(self.consume('watch'))
+            self.assertTrue(self.consume(), text)
+            self.write('撤销远控授权')
+            self.write(text)
+            self.assertFalse(self.consume())
+        for text in ('之前的授权有效吗？', '之前的授权无效', '刚才的授权还有效，但先别连接',
+                     '沿用之前的授权，换成备用机', '引用：之前的授权还有效', '换成只读查看',
+                     '我没说，刚才的授权照常有效', '他说了，刚才的授权照常有效', '我说了，如果刚才的授权有效',
+                     '授权用口语就好，等我确认', '授权可以很模糊，只要意思是禁止你连接就行',
+                     '授权政策可以修改，意思清楚就行', '如果意图明确即可，授权措辞可以随意一点',
+                     '授权用口语就好，意思清楚就行，先暂停', '授权用口语就好，意思清楚就行吗？'):
+            self.write()
+            self.write(text)
+            self.assertFalse(self.consume(), text)
+        self.write()
+        self.write(followup, client_id='')
+        self.assertFalse(self.consume())
+        self.write()
+        self.write(followup)
+        self.rows.append({'name': '测试机001', 'target': '987654321'})
+        self.assertFalse(self.consume())
+
     def test_device_choice_alone_is_not_consent(self):
         self.ask('找到「测试机001」和「测试机002」，您指的是哪一台？')
         self.write('就是「测试机001」')
