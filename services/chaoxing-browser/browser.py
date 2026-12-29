@@ -908,7 +908,12 @@ class Browser:
                        "LINK_CONTEXT","DOWNLOAD","FRAME_CHANGED","SESSION_CHANGED")
                 if (stage in ("BINDING_EXPIRED","ENTRY_UNSEEN","ENTRY_REPEATED","ENTRY_NO_REDIRECT","ENTRY_HTTP_ERROR","ENTRY_FAILED")
                         or any(stage==phase+"_"+gate for phase in ("SOURCE","RECHECK") for gate in gates)):
-                    raise ValueError(code + ": stage=" + stage)
+                    counts=result.get("anchor_counts")
+                    extra=""
+                    if (stage in ("SOURCE_DUPLICATE","RECHECK_DUPLICATE") and isinstance(counts,list)
+                            and len(counts)==3 and all(v in ("ZERO","ONE","MANY") for v in counts)):
+                        extra=f" visible={counts[0]} hidden={counts[1]} uncertain={counts[2]}"
+                    raise ValueError(code + ": stage=" + stage + extra)
             if code == "COURSE_REDIRECT_REFUSED":
                 detail = redirect_summary(result.get("redirect_shape"))
                 if detail:

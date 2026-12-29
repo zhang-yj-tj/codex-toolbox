@@ -154,14 +154,18 @@ class BackgroundTests(unittest.TestCase):
         self.assertLess(len(receipt_long),500)
 
     def test_bound_course_diagnostic_is_enumerated_and_scoped(self):
-        def run(stage,role="teacher",args=None):
-            payload={"ok":False,"error":"private","code":"COURSE_LINK_UNCONFIRMED","course_stage":stage}
+        def run(stage,role="teacher",args=None,counts=None):
+            payload={"ok":False,"error":"private","code":"COURSE_LINK_UNCONFIRMED","course_stage":stage,"anchor_counts":counts}
             with patch.object(self.browser,"package",return_value="fixture"),patch.object(self.browser,"node",return_value="node"), \
                  patch.object(subprocess,"run",return_value=SimpleNamespace(returncode=1,stdout=json.dumps(payload))):
                 with self.assertRaises(ValueError) as error:
                     self.browser._bridge({"operation":"browse","role":role,"args":{"course_link_digest":"a"*64} if args is None else args})
             self.assertNotIn("private",str(error.exception))
             return str(error.exception)
+        self.assertIn("visible=ONE hidden=MANY uncertain=ZERO",run("SOURCE_DUPLICATE",counts=["ONE","MANY","ZERO"]))
+        for bad in (["private","ZERO","ZERO"],["MANY"],None,["ONE",1,"MANY"]):
+            self.assertNotIn("visible=",run("SOURCE_DUPLICATE",counts=bad))
+        self.assertNotIn("visible=",run("SOURCE_DIGEST",counts=["ONE","MANY","ZERO"]))
         for stage in ("SOURCE_LINK_HIDDEN","SOURCE_DIGEST","RECHECK_DUPLICATE","ENTRY_NO_REDIRECT","ENTRY_HTTP_ERROR"):
             self.assertEqual(run(stage),"COURSE_LINK_UNCONFIRMED: stage="+stage)
         for stage in ("SOURCE_private","private",1,["SOURCE_DIGEST"],None):

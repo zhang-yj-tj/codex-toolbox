@@ -353,6 +353,49 @@ function courseLinkRefusal(stage) {
   error.course_stage=stage;
   return error;
 }
+// One synchronous DOM read for both the initial binding and redirect
+// evidence. A missing rectangle alone cannot exclude a display:contents
+// anchor, nor can a hidden parent rule out a visible child override.
+function coursePortalSnapshot({expected,entryOrigin,href}) {
+  const absent=gate=>href?{frame:'ABSENT'}:gate;
+  if(location.origin!==expected || window.origin!==expected)return absent('FRAME_ORIGIN');
+  const links=[...document.querySelectorAll('a[href]')].filter(a=>a.origin===entryOrigin && a.pathname==='/course/isNewCourse');
+  if(links.length>500)return absent('LINK_LIMIT');
+  const visible=n=>n.getClientRects().length>0 && getComputedStyle(n).visibility==='visible';
+  const state=a=>{
+    const style=getComputedStyle(a),rects=[...a.getClientRects()];
+    if(style.visibility==='visible' && rects.some(r=>r.width>0 && r.height>0))return 'VISIBLE';
+    let removed=false;
+    for(let n=a;n;n=n.parentElement)if(getComputedStyle(n).display==='none'){removed=true;break;}
+    if(!removed && !['hidden','collapse'].includes(style.visibility))return 'UNCERTAIN';
+    if(a.shadowRoot || [...a.querySelectorAll('*')].some(n=>n.shadowRoot || visible(n)))return 'UNCERTAIN';
+    return 'HIDDEN';
+  };
+  const records=links.filter(a=>!href || a.href===href).map(a=>[a,state(a),
+    !!a.closest('form,[aria-hidden=true],[inert],[aria-disabled=true],[contenteditable=true],[disabled]'),a.hasAttribute('download')]);
+  if(!href)return records.map(([a,...rest])=>[a.href,...rest]);
+  const candidates=records.filter(([,kind])=>kind!=='HIDDEN');
+  if(candidates.length!==1 || candidates[0][1]!=='VISIBLE' || records.some(m=>m[2] || m[3]))
+    return {frame:records.length?'AMBIGUOUS':'NO_LINK'};
+  const link=candidates[0][0],hidden=new Set(records.filter(([,kind])=>kind==='HIDDEN').map(m=>m[0]));
+  const tabs=[...document.querySelectorAll('[aria-selected="true"],[aria-current="page"],.active,.current,.cur,.on,.selected')]
+    .filter(el=>visible(el) && /^我教的课(?:\s*[（(]?\d+[）)]?)?$/.test(el.innerText.trim()));
+  const panel=tabs.length===1 && document.getElementById(tabs[0].getAttribute('aria-controls')||'');
+  const card=link.closest('li,article,[class*="courseItem"],[class*="course-item"],[class*="course_item"]');
+  const controls=[...document.querySelectorAll('input[name],select[name]')].slice(0,256)
+    .filter(el=>el.name.length<=40 && /^[0-9]$/.test(el.value)).map(el=>[el.name,el.value,el.type==='hidden']);
+  const scripts=[...document.scripts].filter(el=>el.src && !el.hasAttribute('data-src')).map(el=>el.src).slice(0,40);
+  const inline=[...document.scripts].filter(el=>!el.src && /^(?:|text\/javascript|application\/javascript|module)$/i.test(el.type))
+    .slice(0,24).map(s=>s.textContent.slice(0,65536));
+  return {frame:'UNIQUE',selected:tabs.length===1,
+    panel:!!panel && visible(panel) && panel.contains(link) && !panel.closest('[aria-busy=true]') &&
+      !/加载中|正在加载/.test(panel.innerText) && document.querySelectorAll('[id]').length<10000 &&
+      [...document.querySelectorAll('[id]')].filter(el=>el.id===panel.id).length===1,
+    card:!!card && [...card.querySelectorAll('a[href*="/course/isNewCourse"]')].every(a=>a===link || (a.href===href && hidden.has(a))) &&
+      [...card.querySelectorAll('span,i,b,em,div')].some(el=>visible(el) && el.innerText.trim()==='教'),
+    archive:[...document.links].some(a=>visible(a) && /归档/.test(a.innerText) && a.origin===location.origin),
+    controls,scripts,inline};
+}
 async function boundCourseEntry(context,source,digest,phase) {
   const refuse=gate=>{throw courseLinkRefusal(phase+'_'+gate);};
   if(source.isClosed() || source.context()!==context || !allowed(source.url()))return refuse('SOURCE');
@@ -364,27 +407,29 @@ async function boundCourseEntry(context,source,digest,phase) {
   const identity=await session(context,source);
   if(!identity)return refuse('ACCOUNT');
   if(!await (await frame.frameElement()).isVisible())return refuse('FRAME_HIDDEN');
-  const anchors=await frame.evaluate(({expected,entryOrigin})=>{
-    if(location.origin!==expected || window.origin!==expected)return 'FRAME_ORIGIN';
-    const links=[...document.querySelectorAll('a[href]')].filter(a=>a.origin===entryOrigin && a.pathname==='/course/isNewCourse');
-    if(links.length>500)return 'LINK_LIMIT';
-    return links.map(a=>[a.href,a.getClientRects().length>0 && getComputedStyle(a).visibility==='visible',
-      !!a.closest('form,[aria-hidden=true],[inert],[aria-disabled=true],[contenteditable=true]'),a.hasAttribute('download')]);
-  },{expected:new URL(before).origin,entryOrigin:origin});
+  const anchors=await frame.evaluate(coursePortalSnapshot,{expected:new URL(before).origin,entryOrigin:origin});
   if(anchors==='FRAME_ORIGIN' || anchors==='LINK_LIMIT')return refuse(anchors);
   if(!Array.isArray(anchors) || !anchors.length)return refuse('NO_ANCHORS');
   const matches=anchors.filter(([href])=>typeof href==='string' &&
     crypto.createHash('sha256').update(href,'utf8').digest('hex')===digest);
   if(!matches.length)return refuse(anchors.some(([href])=>courseEntry(href,'teacher'))?'DIGEST':'NO_TEMPLATE');
   if(!matches.every(([href])=>courseEntry(href,'teacher')))return refuse('ENTRY_TEMPLATE');
-  if(matches.length!==1)return refuse('DUPLICATE');
-  if(!matches[0][1])return refuse('LINK_HIDDEN');
-  if(matches[0][2])return refuse('LINK_CONTEXT');
-  if(matches[0][3])return refuse('DOWNLOAD');
+  const candidates=matches.filter(m=>m[1]!=='HIDDEN');
+  if(matches.length>1 && (candidates.length!==1 || candidates[0][1]!=='VISIBLE' || matches.some(m=>m[2] || m[3]))){
+    const error=courseLinkRefusal(phase+'_DUPLICATE');
+    error.anchor_counts=['VISIBLE','HIDDEN','UNCERTAIN'].map(kind=>{
+      const count=matches.filter(m=>m[1]===kind).length;
+      return count===0?'ZERO':count===1?'ONE':'MANY';
+    });
+    throw error;
+  }
+  if(candidates.length!==1 || candidates[0][1]!=='VISIBLE')return refuse('LINK_HIDDEN');
+  if(candidates[0][2])return refuse('LINK_CONTEXT');
+  if(candidates[0][3])return refuse('DOWNLOAD');
   if(source.url()!==outer || frame.url()!==before ||
       !courseProofFrames([source],family,origin).includes(frame))return refuse('FRAME_CHANGED');
   if(await session(context,source)!==identity)return refuse('SESSION_CHANGED');
-  return {source,frame,identity,href:matches[0][0]};
+  return {source,frame,identity,href:candidates[0][0]};
 }
 // Passive diagnostics for a refused native teacher redirect. No route here
 // authorizes navigation or fetches a missing script, document or resource.
@@ -400,31 +445,8 @@ async function courseSourceProof(pages,context,entry,target,shape,sessionId) {
   shape.sourceProof=proof;
   if (frames.length!==1) { if(frames.length) proof.frame='AMBIGUOUS'; return; }
   const frame=frames[0],page=frame.page(),before=frame.url(),frameOrigin=new URL(before).origin;
-  if (await session(context,page)!==sessionId) return;
-  const local=await frame.evaluate(({href,frameOrigin})=>{
-    if(location.origin!==frameOrigin || window.origin!==frameOrigin)return {frame:'ABSENT'};
-    const visible=n=>n.getClientRects().length>0 && getComputedStyle(n).visibility==='visible';
-    const anchors=[...document.querySelectorAll('a[href]')].filter(a=>a.href===href);
-    if (anchors.length!==1 || !visible(anchors[0])) return {frame:anchors.length?'AMBIGUOUS':'NO_LINK'};
-    const link=anchors[0];
-    const tabs=[...document.querySelectorAll('[aria-selected="true"],[aria-current="page"],.active,.current,.cur,.on,.selected')]
-      .filter(el=>visible(el) && /^我教的课(?:\s*[（(]?\d+[）)]?)?$/.test(el.innerText.trim()));
-    const panel=tabs.length===1 && document.getElementById(tabs[0].getAttribute('aria-controls')||'');
-    const card=link.closest('li,article,[class*="courseItem"],[class*="course-item"],[class*="course_item"]');
-    const controls=[...document.querySelectorAll('input[name],select[name]')].slice(0,256)
-      .filter(el=>el.name.length<=40 && /^[0-9]$/.test(el.value)).map(el=>[el.name,el.value,el.type==='hidden']);
-    const scripts=[...document.scripts].filter(el=>el.src && !el.hasAttribute('data-src')).map(el=>el.src).slice(0,40);
-    const inline=[...document.scripts].filter(el=>!el.src && /^(?:|text\/javascript|application\/javascript|module)$/i.test(el.type))
-      .slice(0,24).map(s=>s.textContent.slice(0,65536));
-    return {frame:'UNIQUE',selected:tabs.length===1,
-      panel:!!panel && visible(panel) && panel.contains(link) && !panel.closest('[aria-busy=true]') &&
-        !/加载中|正在加载/.test(panel.innerText) && document.querySelectorAll('[id]').length<10000 &&
-        [...document.querySelectorAll('[id]')].filter(el=>el.id===panel.id).length===1,
-      card:!!card && card.querySelectorAll('a[href*="/course/isNewCourse"]').length===1 &&
-        [...card.querySelectorAll('span,i,b,em,div')].some(el=>visible(el) && el.innerText.trim()==='教'),
-      archive:[...document.links].some(a=>visible(a) && /归档/.test(a.innerText) && a.origin===location.origin),
-      controls,scripts,inline};
-  },{href:entry.href,frameOrigin});
+  if (await session(context,page)!==sessionId || !await (await frame.frameElement()).isVisible()) return;
+  const local=await frame.evaluate(coursePortalSnapshot,{href:entry.href,expected:frameOrigin,entryOrigin:entry.origin});
   if(local.frame!=='UNIQUE'){proof.frame=local.frame;return;}
   const official=new Set(local.scripts.filter(raw=>{
     try {
@@ -7845,7 +7867,9 @@ async function main() {
 }
 function failure(error) {
   if (error instanceof BridgeError && error.code==='COURSE_LINK_UNCONFIRMED' && error.course_stage)
-    return {ok:false,code:error.code,error:'Native course selection was refused',course_stage:error.course_stage};
+    return {ok:false,code:error.code,error:'Native course selection was refused',course_stage:error.course_stage,
+      ...(['SOURCE_DUPLICATE','RECHECK_DUPLICATE'].includes(error.course_stage) && error.anchor_counts ?
+        {anchor_counts:error.anchor_counts}:{})};
   if (error instanceof BridgeError && error.code==='ASSIGNMENT_SELECTION_REQUIRED' && error.selection_stage) {
     return {ok:false,code:error.code,error:'Native row selection refused',selection_stage:error.selection_stage};
   }

@@ -489,13 +489,62 @@ async function checkResponseReplay(context) {
       await assert.rejects(bridge.browse(stale,'teacher',pinned,'background'),rejected('RECHECK_DUPLICATE'));
       await stale.close();
       await assert.rejects(useSource(),rejected('SOURCE_DUPLICATE'));
-      await frame.locator('li').last().evaluate(el=>el.remove());
+      const copies=frame.locator('li'),second=copies.last();
+      const restoreNodes=async()=>copies.evaluateAll(nodes=>nodes.forEach(el=>{
+        el.hidden=false;el.removeAttribute('style');
+        const link=el.querySelector('a');
+        link.removeAttribute('style');
+        link.removeAttribute('download');
+        link.removeAttribute('aria-disabled');
+        link.textContent='Fixture';
+      }));
+      const rejectCopies=async counts=>assert.rejects(useSource(),error=>{
+        const report=bridge.failure(error);
+        assert.equal(report.course_stage,'SOURCE_DUPLICATE');
+        assert.deepEqual(report.anchor_counts,counts);
+        assert.doesNotMatch(JSON.stringify(report),/https:|fixture-only|courseId=|sampleDisplay/);
+        return true;
+      });
+      await rejectCopies(['MANY','ZERO','ZERO']);
+      await copies.evaluateAll(nodes=>nodes.forEach(el=>el.hidden=true));
+      await rejectCopies(['ZERO','MANY','ZERO']);
+      await restoreNodes();
+      await second.evaluate(el=>el.style.display='none');
+      // One layout-hidden copy is ignorable only while both reads agree.
+      const hiddenProbe=await useSource();
+      await context.route(course,r=>{counters.entries++;return redirect(r);},{times:1});
+      await assert.rejects(bridge.browse(hiddenProbe,'teacher',pinned,'background'),e=>{
+        const report=bridge.failure(e);
+        assert.equal(report.code,'COURSE_REDIRECT_REFUSED');
+        assert.deepEqual(report.redirect_shape.sourceProof,seen);
+        return true;
+      });
+      await hiddenProbe.close();
+      await second.evaluate(el=>el.style.display='');
+      await second.evaluate(el=>el.style.visibility='hidden');
+      const transientProbe=await useSource();
+      await second.evaluate(el=>{el.querySelector('a').innerHTML='<span style="visibility:visible">Fixture</span>';});
+      await assert.rejects(bridge.browse(transientProbe,'teacher',pinned,'background'),rejected('RECHECK_DUPLICATE'));
+      await transientProbe.close();
+      await rejectCopies(['ONE','ZERO','ONE']);
+      await restoreNodes();
+      await second.evaluate(el=>el.querySelector('a').style.display='contents');
+      await rejectCopies(['ONE','ZERO','ONE']);
+      await restoreNodes();
+      for(const attr of ['aria-disabled','download']){
+        await second.evaluate((el,key)=>el.querySelector('a').setAttribute(key,'true'),attr);
+        await rejectCopies(['MANY','ZERO','ZERO']);
+        await restoreNodes();
+      }
+      await second.evaluate(el=>{const f=document.createElement('form');el.before(f);f.appendChild(el);});
+      await rejectCopies(['MANY','ZERO','ZERO']);
+      await second.evaluate(el=>el.closest('form').remove());
       const changed=await useSource();
       await context.addCookies([{name:'_uid',value:'another-fixture',domain:'.xuexitong.com',path:'/',secure:true}]);
       await assert.rejects(bridge.browse(changed,'teacher',pinned,'background'),e=>e.code==='COURSE_BINDING_CHANGED');
       await changed.close();
       await context.addCookies([{name:'_uid',value:'fixture-only',domain:'.xuexitong.com',path:'/',secure:true}]);
-      assert.equal(counters.entries,entries+1);
+      assert.equal(counters.entries,entries+2);
       // An unexpected HTML entry cannot run scripts, submit forms or load assets.
       const isolatedProbe=await useSource();
       let outgoing=0;
