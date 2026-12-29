@@ -4739,33 +4739,46 @@ function correctionBaseline(answer) {
 
 // Bind the provider's exact numbered edit slot and ordered terms independently
 // of visible-control indexing. No student-supplied text is a grade or a button.
-async function correctionDocument(tab,baseline,after=false) {
+async function correctionDocument(tab,baseline,after=false,probe={}) {
   const state=await tab.evaluate(()=>{
-    const items=[...document.querySelectorAll('.mark_item,.mark_item1')].filter(e=>e.querySelector('.mark_name') &&
+    const sections='.mark_item,.mark_item1';
+    const items=[...document.querySelectorAll(sections)].filter(e=>e.querySelector('.mark_name') &&
       e.querySelectorAll('.mark_answer').length===1);
     const terms=[...document.querySelectorAll('.totalScore input[type=text]')];
     const slots=items.map(item=>item.querySelectorAll('.totalScore input[type=text]'));
-    if(items.length!==15 || terms.length!==15 || slots.some((set,i)=>set.length!==1 || set[0]!==terms[i]))return null;
-    const el=terms[14],panel=el.closest('.mark_answer_score');
-    if(!panel || panel.parentElement!==items[14].querySelector('.mark_answer') || !el.matches('input.questionScore') ||
-       el.closest('dd,pre,code,textarea,[contenteditable],.mark_name,.stu_Answer,.stuAnswer,.student-answer,.studentAnswer') ||
-       el.form!==document.getElementById('form1') || document.getElementById('form1')?.tagName!=='FORM' ||
-       !el.id || !el.name || document.querySelectorAll('#'+CSS.escape(el.id)).length!==1 || el.disabled || el.readOnly ||
-       !/^\s*markScoreItem\s*\(\s*this\s*,\s*6\.70*\s*\)\s*;?\s*$/.test(el.getAttribute('onblur')||''))return null;
+    const el=terms[14],panel=el?.closest('.mark_answer_score'),form=document.querySelector('form#form1');
+    const scores=[...document.querySelectorAll('input.questionScore')];
+    const checks={
+      counts:Number(items.length===15 && terms.length===15),
+      ordered:Number(slots.every((set,i)=>set.length===1 && set[0]===terms[i])),
+      provider:Number(!!panel && panel.parentElement===items[14]?.querySelector('.mark_answer') && el.matches('input.questionScore')),
+      outside_student:Number(!!el && !el.closest('dd,pre,code,textarea,[contenteditable],.mark_name,.stu_Answer,.stuAnswer,.student-answer,.studentAnswer')),
+      form_owner: !form?'ABSENT':!el?'NO_FIELD':el.form===form?'NATIVE':el.form?'FOREIGN':'OUTSIDE',
+      pair:Number(scores.length===2 && scores[0]===terms[13] && scores[1]===el),
+      unique:Number(!!el?.id && !!el.name && document.querySelectorAll('#'+CSS.escape(el.id)).length===1),
+      enabled:Number(!!el && !el.disabled && !el.readOnly),
+      callback:Number(/^\s*markScoreItem\s*\(\s*this\s*,\s*6\.70*\s*\)\s*;?\s*$/.test(el?.getAttribute('onblur')||'')),
+      total_unique:Number(document.querySelectorAll('#tmpscore').length===1)};
     const notes=[...document.querySelectorAll('textarea')].map(n=>[n.id,n.name,n.value]);
-    for(const ed of Object.values(window.UE?.instants||{})){
-      if (!ed.isReady || !ed.getContent) return null;
-      notes.push([ed.key,ed.getContent()]);
-    }
-    return {terms:terms.map(e=>e.value),persisted:[...document.querySelectorAll('textarea')].map(n=>[n.id,n.name,n.defaultValue]),originals:terms.map(e=>e.getAttribute('value')),notes,
-      field:{id:el.id,name:el.name},total:document.querySelector('#tmpscore')?.value};
+    const editors=Object.values(window.UE?.instants||{});
+    checks.editors=Math.min(12,editors.length);
+    checks.initialized=Number(editors.every(ed=>!!ed.isReady && typeof ed.getContent==='function'));
+    if(checks.initialized)for(const ed of editors)notes.push([ed.key,ed.getContent()]);
+    return {checks,terms:terms.map(e=>e.value),persisted:[...document.querySelectorAll('textarea')].map(n=>[n.id,n.name,n.defaultValue]),
+      originals:terms.map(e=>e.getAttribute('value')),notes,field:{id:el?.id,name:el?.name},total:document.querySelector('#tmpscore')?.value};
   });
   const equal=(a,b)=>typeof a==='string' && /^(?:0|[1-9]\d{0,3})(?:\.\d{1,3}0*)?$/.test(a.trim()) && Number(a)===Number(b);
-  if(!state || !equal(state.total,Number(baseline.original)+Number(after)) ||
-     !state.terms.every((v,i)=>equal(v,after && i===14?'6.7':baseline.terms[i])) ||
-     (!after && !state.originals.every((v,i)=>equal(v,baseline.terms[i]))) ||
-     (baseline.field && (state.field.id!==baseline.field.id || state.field.name!==baseline.field.name)) ||
-     (baseline.comments && baseline.comments!==hash(state.notes)))throw reviewSelectionRefusal('CORRECTION_DOCUMENT');
+  const {checks}=state;
+  checks.total=Number(equal(state.total,Number(baseline.original)+Number(after)));
+  checks.values=state.terms.map((v,i)=>Number(equal(v,after && i===14?'6.7':baseline.terms[i]))).slice(0,15).join('');
+  checks.attributes=state.originals.map((v,i)=>Number(equal(v,baseline.terms[i]))).slice(0,15).join('');
+  checks.binding=Number(!baseline.field || (state.field.id===baseline.field.id && state.field.name===baseline.field.name));
+  checks.notes=Number(!baseline.comments || baseline.comments===hash(state.notes));
+  probe.correction_guards=checks;
+  if(!checks.counts || !checks.ordered || !checks.provider || !checks.outside_student || checks.form_owner!=='NATIVE' ||
+     !checks.pair || !checks.unique || !checks.enabled || !checks.callback || !checks.total_unique || !checks.initialized ||
+     !checks.total || checks.values!=='1'.repeat(15) || (!after && checks.attributes!=='1'.repeat(15)) ||
+     !checks.binding || !checks.notes)throw reviewSelectionRefusal('CORRECTION_DOCUMENT');
   if(baseline.persisted_notes && baseline.persisted_notes!==hash(state.persisted))throw reviewSelectionRefusal('CORRECTION_NOTES');
   return {field:state.field,comments:hash(state.notes),persisted_notes:hash(state.persisted)};
 }
@@ -4985,7 +4998,11 @@ async function openNativeAnswer(context,bound,identity,args,guard) {
           visibleHandlers.item_events!==visibleHandlers.question_fields)){phase='SCORE_CALLBACK';throw mismatch();}
       await guard();
       if (navigationFailure || tab.url()!==target || await session(context,tab)!==identity || await nativeReviewStamp(tab)!==stamp)throw mismatch();
-      if(proof.correction){phase='CORRECTION_DOCUMENT';Object.assign(proof.correction,await correctionDocument(tab,proof.correction));}
+      if(proof.correction){
+        phase='CORRECTION_DOCUMENT';
+        await tab.waitForFunction(()=>Object.values(window.UE?.instants||{}).every(x=>x.isReady),null,{timeout:2200}).catch(()=>{});
+        Object.assign(proof.correction,await correctionDocument(tab,proof.correction,false,fixed));
+      }
       await tab.evaluate(()=>{window.name='teacher-live-native-grade';});
       kept=true;
       return {page_id,inspect_required:true,prepared:false,submitted:false,control_count:doc.controls.length,
