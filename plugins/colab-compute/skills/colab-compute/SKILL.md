@@ -11,6 +11,16 @@ description: Run user-authorized Python tasks using a dedicated Google Colab run
 
 运行前使用 `runtime_specs` 核对当前可用规格，根据任务需求、模型大小、显存和资格按需选择 CPU 或 GPU；轻量任务优先 CPU，不擅自购买或升级。确认输入文件和需要下载的输出路径。为每个新任务生成 32 位小写 UUID 十六进制 `request_id`；`run` 是后台任务，使用相同 ID 通过 `job_status` 读取结果，不因未知回执换 ID 重发。最多 16 个输入文件、每个 32 MiB，最多 16 个输出文件、每个 256 MiB；远程路径限于 `/content/`，输出不覆盖已有文件。必要时解释资源可用性和使用配额以当前 Google 状态为准。
 
+### 多文件任务共用一个独占运行时
+
+同一已授权任务连续处理 1–128 项时优先考虑 `run_batch(request_id, spec, items)`。每项为 `{code, inputs: [{local,remote}], outputs: [{local,remote}]}`。按原顺序增量传输，每项 0–16 个输入、1–16 个输出，每个文件沿用原大小限制。本地使用绝对路径，远端限定 /content/。本地输出及远端输出均须在批次内唯一，不能覆盖旧结果；同批次可以复用一个上传输入位置。每项 Python 代码末尾自动发出独立原子清单，各项共享 session，可在首项载入模型并在后续项复用。环境一次初始化，首项应包含自己的实际输出。
+
+使用同一个 32 位小写十六进制 request_id 查 `job_status`。completed 是已核验并保存的前缀数量，current 是从 0 开始的当前项，total 是总项数。只有 state=completed、completed=total 且 cleanup=closed 时才能声称全部完成并已关闭。每项清单、字节数及 SHA-256 通过后先下载并原子发布到指定目标，再写加密进度，才允许下一项。断连时只读检查原标记和声明文件；若回执未知且缺少有效清单，立即停止后续派发并保留已核实文件。不能改请求 ID 重发未知操作，不能把已保存的前缀当成整批完成。
+
+每个批次有独立账本和当前用户文件租约。MCP 重启后仍存活的后台进程继续持有本批次；已中断工作由 `batch_reconcile(request_id)` 按原 ID 只读检查中断项清单、核验本地文件、关闭并核对此批次独占实例。活动批次会返回 BUSY，不允许抢占。此入口及启动恢复不创建新实例、不运行下一项。清理未确认时保留原 ID，检查状态并续接回收。用户指定等待恢复后仅使用一个实例时，遵守其范围；明确拒绝后也不自动高频重试。资源恢复的判断要区分规格资格、实际分配和运行完成。
+
+旧任务可用 `job_status(request_id, diagnose_creation=true)` 只读查证已经明确未创建的 operation。仅在全部分页中有唯一、已终止、同实例且拒绝类型相符的记录时，才附加白名单 `creation_reason=NO_RUNTIMES`。它表示服务当次没有分配实例，不能据此确定恢复时间、具体配额、容量或购买需要。未核实的 reason 不返回，凭据和服务原始元数据不进入回执。
+
 首次创建明确返回 `FAILED_PRECONDITION` 或 `RESOURCE_EXHAUSTED` 时，回执为 `creation_failed`，`cleanup=not_created` 表示服务明确拒绝创建，代码尚未执行。前者请核对可用规格、配额和已有实例，后者需退避后再安排任务。只有服务明确返回 `DEADLINE_EXCEEDED` 才会按原参数和原请求 ID 续等一次。遇到 `creation_unresolved` 时继续核对原任务，单次空列表无法确认创建已经终止。
 
 长任务每次服务端等待上限为 600 秒。只有 execute_code 明确返回 DEADLINE_EXCEEDED 或 UNAVAILABLE 时，插件才会在同一后台进程内以完全相同的会话、代码和执行 ID 续接，最多两次。成功拿到执行回执后先下载指定文件再清理。execution_reattachments 表示续接次数，execution_error 只报告已脱敏的错误类别。若执行仍为 outcome_unknown，查看 unsaved_outputs 和 cleanup，不要再次发送代码。

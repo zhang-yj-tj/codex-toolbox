@@ -1,3 +1,9 @@
+## 0.1.6 批次独占实例与原始拒绝分类
+
+复核 plugin.json、mcp.json、Skill、main.py 入口与租约、batch.py 批次顺序和进度、colab.py 创建、执行与所有权校验、transfer.py 清单下载及 auth.py 加密。保留 COLAB-AUTH-01、COLAB-AUTH-02 两项官方授权入口、COLAB-RUN-01 配额和自有实例回收、COLAB-RECOVERY-01 未知回执先核对。共四项，无新增、删除或未决人工断点。沿用所有者授权的上传、保存、独占实例核验与任务结束清理。本次只处理同一批次内已声明步骤，原单次 run 和其他聊天的持有权保留，未引入依赖。复核仓库 AGENTS.md 及 docs/templates/AGENTS.md，现有“多步可在最后关闭”和未知写操作保护已覆盖，规则与全局文件均无需改动。
+
+官方 [create_runtime](https://developers.google.com/colab/api/reference/mcp/tools_list/create_runtime) 建议复用运行时，[execute_code](https://developers.google.com/colab/api/reference/mcp/tools_list/execute_code) 允许同一 session 复用，成功后同一 ID 也可能重跑。故逐项派发，HTTP 502 不重发，只有官方续接状态才按原 executionId 续接；未知时只读原清单。原拒绝诊断仅白名单提取经核验的 ErrorInfo.reason。真实历史只读联查与本地模拟租约、崩溃、断线和校验均须分别报告，不用合成测试声称真实资源已分配。
+
 ## 0.1.5 普通文件任务断线回收与创建核对
 
 复核 plugin.json、允许自动调用的 Skill、mcp.json、main.py 的请求去重和后台入口、colab.py 的创建与清理路径、transfer.py 的原子清单和下载。保留 COLAB-AUTH-01、COLAB-AUTH-02 的官方登录与自选重新授权，COLAB-RUN-01 的独占运行时下载和清理，COLAB-RECOVERY-01 的未知写入保护。共保留四项，无新增、删除或待决审批。沿用所有者对必要文件传递、原请求核对、保存和清理的授权。补齐 MCP 清单的 schema，原 stdio 入口、依赖和登录程序沿用原包。

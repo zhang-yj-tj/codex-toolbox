@@ -13,6 +13,7 @@ from contextlib import contextmanager
 
 import auth
 import colab
+import batch
 
 ROOT = Path(__file__).resolve().parent
 HOME = Path(os.environ.get('COLAB_COMPUTE_HOME') or Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'CodexToolbox' / 'colab-compute')
@@ -21,9 +22,10 @@ _AUTO = object()
 
 
 @contextmanager
-def operation_lock(wait=False):
-    HOME.mkdir(parents=True, exist_ok=True)
-    with (HOME / 'operations.lock').open('a+b', buffering=0) as stream:
+def operation_lock(wait=False, *, folder=None):
+    folder = folder or HOME
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / 'operations.lock').open('a+b', buffering=0) as stream:
         while True:
             stream.seek(0)
             try:
@@ -81,9 +83,6 @@ def start_job(request_id, spec, code, inputs=None, outputs=None, recover_on_disc
         raise ValueError('request_id must be 32 lowercase hexadecimal characters')
     if not (HOME / 'account.dpapi').is_file():
         return {'state': 'login_required', 'request_id': request_id}
-    jobs = HOME / 'requests'
-    jobs.mkdir(parents=True, exist_ok=True)
-    marker = jobs / (request_id + '.claim')
     payload = {'spec': spec, 'code': code, 'inputs': inputs or [], 'outputs': outputs or []}
     if recover_on_disconnect is not _AUTO and not isinstance(recover_on_disconnect, bool):
         raise ValueError('INVALID_RECOVERY_OPTION')
@@ -98,6 +97,13 @@ def start_job(request_id, spec, code, inputs=None, outputs=None, recover_on_disc
         payload['code'] = colab.transfer.append_completion(code, request_id, payload['outputs'])
         if len(payload['code'].encode('utf-8')) > 1024 * 1024:
             raise ValueError('CODE_WITH_COMPLETION_TOO_LARGE')
+    return claim_job(request_id, payload, fingerprint, 'job-worker')
+
+
+def claim_job(request_id, payload, fingerprint, worker):
+    jobs = HOME / 'requests'
+    jobs.mkdir(parents=True, exist_ok=True)
+    marker = jobs / (request_id + '.claim')
     try:
         with marker.open('xb') as f:
             f.write(fingerprint)
@@ -109,28 +115,47 @@ def start_job(request_id, spec, code, inputs=None, outputs=None, recover_on_disc
         return job_status(request_id)
     try:
         auth.save(jobs / (request_id + '.payload'), payload)
-        spawn(['job-worker', request_id])
+        spawn([worker, request_id])
     except Exception:
         return {'state': 'startup_unknown', 'request_id': request_id}
     return {'state': 'started_unverified', 'request_id': request_id}
 
 
-def job_status(request_id):
+def job_status(request_id, diagnose_creation=False):
     if not ID.fullmatch(request_id):
         raise ValueError('INVALID_REQUEST_ID')
     jobs = HOME / 'requests'
     result = jobs / (request_id + '.result')
-    if result.exists():
+    folder = HOME / 'batches' / request_id
+    if (folder / 'progress.dpapi').is_file():
+        receipt = batch.status(HOME, request_id)
+    elif result.exists():
+        folder = HOME
         receipt = {'request_id': request_id, **auth.load(result)}
         if receipt.get('cleanup') == 'creation_unresolved' and ID.fullmatch(receipt.get('id') or ''):
             evidence = colab.Journal(HOME).rejection_evidence(receipt['id'])
             if evidence:
                 # Overlay later, verified evidence. Preserve the original encrypted receipt.
                 receipt.update(state='creation_failed', cleanup='not_created', **evidence)
-        return receipt
-    if (jobs / (request_id + '.claim')).exists():
+    elif (jobs / (request_id + '.claim')).exists():
         return {'state': 'running_or_unknown', 'request_id': request_id}
-    return {'state': 'unknown_request', 'request_id': request_id}
+    else:
+        return {'state': 'unknown_request', 'request_id': request_id}
+    if (diagnose_creation is True and receipt.get('state') == 'creation_failed'
+            and receipt.get('cleanup') == 'not_created' and not receipt.get('creation_reason')
+            and ID.fullmatch(receipt.get('id') or '')):
+        # Historical receipts are immutable. Overlay only unique evidence for this owned runtime.
+        try:
+            record = colab.Journal(folder).get(receipt['id'])
+            if record['state'] == 'not_created' and record['runtime'] == 'runtimes/codex-' + receipt['id']:
+                proof = colab.Client(HOME / 'account.dpapi').creation_rejection(record['runtime'])
+                if (proof and proof.get('creation_error') == receipt.get('creation_error')
+                        and proof.get('operation') == receipt.get('operation', proof.get('operation'))
+                        and proof.get('creation_reason') == 'NO_RUNTIMES'):
+                    receipt['creation_reason'] = 'NO_RUNTIMES'
+        except Exception as exc:
+            receipt['diagnostic_error'] = colab.error_category(exc)
+    return receipt
 
 
 def job_worker(request_id):
@@ -212,13 +237,20 @@ def schemas():
     file_pair = {'type': 'object', 'properties': {'local': string, 'remote': string}, 'required': ['local', 'remote'], 'additionalProperties': False}
     def tool(name, desc, props, required=()):
         return {'name': name, 'description': desc, 'inputSchema': {'type': 'object', 'properties': props, 'required': list(required), 'additionalProperties': False}}
+    step = {'type': 'object', 'properties': {'code': string, 'inputs': {'type': 'array', 'items': file_pair},
+                                              'outputs': {'type': 'array', 'minItems': 1, 'items': file_pair}},
+            'required': ['code', 'outputs'], 'additionalProperties': False}
     return [tool('login', '打开首次配置窗口，用户点击按钮后以默认浏览器进行 Google 官方授权。', {'request_id': string}),
             tool('account_settings', '打开本机账号窗口，由用户选择是否重新授权；不会自动切换 Google 账号。', {'request_id': string}),
             tool('status', '读取本地凭据存在状态及当前插件创建的待处理运行时。', {}),
             tool('runtime_specs', '查询当前账号可用运行时规格。', {}),
             tool('run', '按稳定 request_id 启动独占运行时任务；下载结果后关闭。超时或结果未知不得换 ID 重发。', {'request_id': string, 'spec': {'type': 'object'}, 'code': string, 'inputs': {'type': 'array', 'items': file_pair}, 'outputs': {'type': 'array', 'items': file_pair}, 'recover_on_disconnect': {
                 'type': 'boolean', 'description': '有 outputs 时默认在 Python 末尾自动写校验清单。true 使用代码自写清单，false 原样执行并关闭断线回收。'}}, ['request_id', 'spec', 'code']),
-            tool('job_status', '查询相同 request_id 的任务回执。', {'request_id': string}, ['request_id']),
+            tool('run_batch', '一次申请独占实例，同一会话按序逐项上传、执行并核验本地结果，结束或异常时关闭。未知任务只查原 ID。',
+                 {'request_id': string, 'spec': {'type': 'object'}, 'items': {'type': 'array', 'minItems': 1, 'maxItems': 128, 'items': step}},
+                 ['request_id', 'spec', 'items']),
+            tool('batch_reconcile', '仅核对已中断批次的文件与关闭状态；活跃批次拒绝，绝不重新运行代码。', {'request_id': string}, ['request_id']),
+            tool('job_status', '查询原任务或批次的进度。diagnose_creation 可只读核对原任务的创建拒绝原因。', {'request_id': string, 'diagnose_creation': {'type': 'boolean'}}, ['request_id']),
             tool('cleanup', '仅核对和关闭本插件拥有的指定实例；未保存结果可能丢失。', {'job': string}, ['job']),
             tool('recover_outputs', '仅在旧任务仍存在且有待保存结果时尝试恢复文件并关闭。', {'job': string}, ['job'])]
 
@@ -226,7 +258,19 @@ def schemas():
 def dispatch(name, args):
     if name == 'login': return setup(**args)
     if name == 'account_settings': return setup(reconnect=True, **args)
-    if name == 'status': return {'app_configured': (HOME / 'app.dpapi').exists(), 'credentials_saved': (HOME / 'account.dpapi').exists(), 'pending': colab.Journal(HOME).pending()}
+    if name == 'status': return {'app_configured': (HOME / 'app.dpapi').exists(), 'credentials_saved': (HOME / 'account.dpapi').exists(), 'pending': colab.Journal(HOME).pending() + batch.pending(HOME)}
+    if name == 'run_batch':
+        ident = args['request_id']
+        if not ID.fullmatch(ident):
+            raise ValueError('INVALID_REQUEST_ID')
+        if not (HOME / 'account.dpapi').is_file():
+            return {'state': 'login_required', 'request_id': ident}
+        fingerprint = batch.fingerprint(args['spec'], args['items'])
+        return claim_job(ident, {'spec': args['spec'], 'items': args['items']}, fingerprint, 'batch-worker')
+    if name == 'batch_reconcile':
+        if not ID.fullmatch(args['request_id']):
+            raise ValueError('INVALID_REQUEST_ID')
+        return batch.worker(HOME, args['request_id'], operation_lock, reconcile=True)
     if name == 'run': return start_job(**args)
     if name == 'job_status': return job_status(**args)
     client, journal = colab.Client(HOME / 'account.dpapi'), colab.Journal(HOME)
@@ -249,12 +293,17 @@ def mcp():
             spawn(['recover-worker'])
         except OSError:
             pass
+    if (HOME / 'batches').is_dir() and (HOME / 'account.dpapi').is_file():
+        try:
+            spawn(['batch-recover'])
+        except OSError:
+            pass
     for line in sys.stdin.buffer:
         ident = None
         try:
             value = json.loads(line.decode('utf-8')); ident = value.get('id'); method = value.get('method')
             if ident is None: continue
-            if method == 'initialize': result = {'protocolVersion': '2025-03-26', 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'colab-compute', 'version': '0.1.5'}}
+            if method == 'initialize': result = {'protocolVersion': '2025-03-26', 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'colab-compute', 'version': '0.1.6'}}
             elif method == 'ping': result = {}
             elif method == 'tools/list': result = {'tools': schemas()}
             elif method == 'tools/call':
@@ -273,6 +322,14 @@ def mcp():
 if __name__ == '__main__':
     if len(sys.argv) == 3 and sys.argv[1] == 'job-worker' and ID.fullmatch(sys.argv[2]):
         job_worker(sys.argv[2])
+    elif len(sys.argv) == 3 and sys.argv[1] == 'batch-worker' and ID.fullmatch(sys.argv[2]):
+        batch.worker(HOME, sys.argv[2], operation_lock)
+    elif len(sys.argv) == 2 and sys.argv[1] == 'batch-recover':
+        for row in batch.pending(HOME):
+            try:
+                batch.worker(HOME, row['request_id'], operation_lock, reconcile=True)
+            except Exception:
+                continue
     elif len(sys.argv) == 2 and sys.argv[1] == 'recover-worker':
         recover_worker()
     elif len(sys.argv) > 1 and sys.argv[1] in ('login', 'setup', 'settings'):

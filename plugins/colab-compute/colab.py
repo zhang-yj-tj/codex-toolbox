@@ -104,6 +104,12 @@ class Client:
                         or failure['code'] not in REJECTION_CODES):
                     return None
                 match = {'operation': item['name'], 'creation_error': REJECTION_CODES[failure['code']]}
+                # Never propagate arbitrary service text, domains or metadata.
+                details = failure.get('details')
+                if isinstance(details, list) and any(
+                        isinstance(detail, dict) and detail.get('@type') == 'type.googleapis.com/google.rpc.ErrorInfo'
+                        and detail.get('reason') == 'NO_RUNTIMES' for detail in details):
+                    match['creation_reason'] = 'NO_RUNTIMES'
             token = page.get('nextPageToken', '')
             if token == '':
                 return match
@@ -143,7 +149,7 @@ class Client:
 
     def open(self):
         self.rpc('initialize', {'protocolVersion': '2025-03-26', 'capabilities': {},
-                                'clientInfo': {'name': 'codex-colab-compute', 'version': '0.1.5'}})
+                                'clientInfo': {'name': 'codex-colab-compute', 'version': '0.1.6'}})
         body = json.dumps({'jsonrpc': '2.0', 'method': 'notifications/initialized'}).encode()
         headers = {'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream',
                    'x-goog-user-project': self.project}
@@ -335,6 +341,8 @@ def apply_cleanup(result, cleanup):
     result['cleanup'] = cleanup['state']
     if cleanup.get('operation'):
         result.update(state='creation_failed', creation_error=cleanup['creation_error'], operation=cleanup['operation'])
+        if cleanup.get('creation_reason') == 'NO_RUNTIMES':
+            result['creation_reason'] = 'NO_RUNTIMES'
     for key in ('runtime_observation', 'lookup_error', 'operation_lookup_error'):
         result.pop(key, None)
         if key in cleanup:
@@ -397,19 +405,17 @@ def recover_disconnected(client, journal, record, nonce, outputs, result):
         time.sleep(max(0, min(5, deadline - time.monotonic())))
 
 
-def execute_once(client, journal, spec, code, inputs=None, outputs=None, completion_id=None):
-    """Execute one code block on an exclusively owned runtime, then close it.
-
-    Attempt to download named files, then close even if execution or download fails.
-    """
+def check_spec(client, spec):
     available = client.call('list_runtime_specs', {})
     valid = any(item.get('eligible') is True and item.get('key') == spec
                 for item in available.get('runtimeSpecs', []))
     if not valid:
         raise ValueError('RUNTIME_SPEC_NOT_ELIGIBLE')
+
+
+def validate_step(code, inputs, outputs, completion_id):
     if not isinstance(code, str) or not code or len(code.encode('utf-8')) > 1024 * 1024:
         raise ValueError('INVALID_CODE')
-    inputs, outputs = inputs or [], outputs or []
     if len(inputs) > 16 or len(outputs) > 16:
         raise ValueError('TOO_MANY_FILES')
     for item in inputs:
@@ -429,45 +435,73 @@ def execute_once(client, journal, spec, code, inputs=None, outputs=None, complet
         if key in destinations:
             raise ValueError('DUPLICATE_OUTPUT_PATH')
         destinations.add(key)
+
+
+def provision(client, journal, record, spec, result):
+    arguments = {'runtime': {'runtimeSpec': spec}, 'runtimeId': record['runtime'].split('/')[1],
+                 'requestId': record['request_id']}
+    try:
+        client.call('create_runtime', arguments, timeout=610)
+    except CreateError as exc:
+        result['creation_error'] = str(exc)
+        if str(exc) in CREATE_REJECTIONS:
+            try:
+                proof = client.creation_rejection(record['runtime'])
+            except Exception:
+                proof = None
+            if proof and proof.get('creation_error') == str(exc):
+                result.update(proof)
+            else:
+                proof = None
+            journal.creation_rejected(record['id'], proof)
+            result['state'] = 'creation_failed'
+            return False
+        if str(exc) != 'DEADLINE_EXCEEDED':
+            raise
+        # Colab documents one identical call as waiting on the same create.
+        # A rejection of this continuation cannot rule out the first create.
+        client.call('create_runtime', arguments, timeout=610)
+        del result['creation_error']
+    journal.update(record['id'], 'running')
+    return True
+
+
+def run_cell(client, session, code, result):
+    arguments = {'code': code, 'session': session, 'executionId': str(uuid.uuid4())}
+    # Only an explicit Colab continuation status permits reattachment.
+    # After a successful response, even this same ID would run code again.
+    for attempt in range(3):
+        try:
+            execution = client.call('execute_code', arguments, timeout=610)
+            return execution
+        except ExecutionError as exc:
+            if str(exc) not in EXECUTE_CONTINUATIONS or attempt == 2:
+                raise
+            if str(exc) == 'UNAVAILABLE':
+                time.sleep(2 ** attempt)
+            result['execution_reattachments'] = attempt + 1
+
+
+def execute_once(client, journal, spec, code, inputs=None, outputs=None, completion_id=None):
+    """Execute one code block on an exclusively owned runtime, then close it.
+
+    Attempt to download named files, then close even if execution or download fails.
+    """
+    check_spec(client, spec)
+    inputs, outputs = inputs or [], outputs or []
+    validate_step(code, inputs, outputs, completion_id)
     record = journal.create(outputs)
     result = {'id': record['id'], 'state': 'unknown', 'cleanup': 'creation_unresolved'}
     execution_started = False
     execution_finished = False
     try:
-        arguments = {'runtime': {'runtimeSpec': spec}, 'runtimeId': record['runtime'].split('/')[1],
-                     'requestId': record['request_id']}
-        try:
-            client.call('create_runtime', arguments, timeout=610)
-        except CreateError as exc:
-            result['creation_error'] = str(exc)
-            if str(exc) in CREATE_REJECTIONS:
-                journal.creation_rejected(record['id'])
-                result['state'] = 'creation_failed'
-                return result
-            if str(exc) != 'DEADLINE_EXCEEDED':
-                raise
-            # Colab documents one identical call as waiting on the same create.
-            # A rejection of this continuation cannot rule out the first create.
-            client.call('create_runtime', arguments, timeout=610)
-            del result['creation_error']
-        journal.update(record['id'], 'running')
+        if not provision(client, journal, record, spec, result):
+            return result
         for item in inputs:
             transfer.upload(client, record['runtime'], item['local'], item['remote'])
         session = record['runtime'] + '/sessions/codex-' + record['id']
         execution_started = True
-        arguments = {'code': code, 'session': session, 'executionId': str(uuid.uuid4())}
-        # Only an explicit Colab continuation status permits reattachment.
-        # After a successful response, even this same ID would run code again.
-        for attempt in range(3):
-            try:
-                execution = client.call('execute_code', arguments, timeout=610)
-                break
-            except ExecutionError as exc:
-                if str(exc) not in EXECUTE_CONTINUATIONS or attempt == 2:
-                    raise
-                if str(exc) == 'UNAVAILABLE':
-                    time.sleep(2 ** attempt)
-                result['execution_reattachments'] = attempt + 1
+        execution = run_cell(client, session, code, result)
         execution_finished = True
         result['execution'] = {key: execution[key] for key in ('stdout', 'stderr', 'result', 'executionError', 'outputTruncated') if key in execution}
         result['state'] = 'completed' if 'executionError' not in execution else 'execution_failed'

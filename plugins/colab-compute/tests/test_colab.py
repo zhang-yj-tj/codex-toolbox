@@ -849,6 +849,12 @@ class TransportTests(unittest.TestCase):
         meta = {'@type': colab.CREATE_METADATA, 'runtime': runtime}
         item = {'name': 'operations/example', 'metadata': meta, 'done': True,
                 'error': {'code': 9, 'message': 'private'}}
+        for reason in ('NO_RUNTIMES', 'UNREVIEWED_VALUE'):
+            details = [{'@type': 'type.googleapis.com/google.rpc.ErrorInfo', 'reason': reason,
+                        'metadata': {'location': 'private'}}]
+            info, _ = self.lookup_operations([{'operations': [dict(item, error={'code': 9, 'details': details})]}])
+            self.assertEqual(info.get('creation_reason'), reason if reason == 'NO_RUNTIMES' else None)
+            self.assertNotIn('private', json.dumps(info))
         for code, status in ((9, 'FAILED_PRECONDITION'), (8, 'RESOURCE_EXHAUSTED')):
             proof, calls = self.lookup_operations([
                 {'operations': [dict(item, metadata=dict(meta, runtime=runtime + '-other'))], 'nextPageToken': 'a+b='},
