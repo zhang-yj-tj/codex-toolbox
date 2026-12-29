@@ -99,7 +99,7 @@ def main(argv=None):
                                  "official_site_families":["chaoxing.com","xuexitong.com"],
                                  "student_list_navigation":True,"teacher_course_navigation":True,"teacher_assignment_navigation":True,
                                  "assignment_menu_read":True,"assignment_menu_replay":True,"assignment_menu_evidence":True,"bound_course_shell":True,"bound_course_diagnostic":True,"independent_course_page":True,"native_teacher_course_page":True,"independent_teacher_portal":True,
-                                 "answer_snapshot_retirement":True,"answer_snapshot_audit":True,"native_review_readonly":True,"native_review_dynamic_readonly":True,"native_review_class_readonly":True,"native_review_class_option_readonly":True,"native_review_roster_readonly":True,"native_review_grade":True,"native_assignment_class_filter":True})
+                                 "answer_snapshot_retirement":True,"answer_snapshot_audit":True,"native_review_readonly":True,"native_review_dynamic_readonly":True,"native_review_class_readonly":True,"native_review_class_option_readonly":True,"native_review_roster_only":True,"native_review_roster_readonly":True,"native_review_grade":True,"native_assignment_class_filter":True})
 
         def do_POST(self):
             if not self.authorized():

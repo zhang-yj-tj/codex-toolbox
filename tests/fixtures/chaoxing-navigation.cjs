@@ -1826,7 +1826,9 @@ async function checkResponseReplay(context) {
         '<script src="'+scriptURL+'"></script>');
     };
     wireFailure=true;
+    const beforeFailedRead=directHits.length;
     const failedRead=await navigate(filteredArgs);
+    assert.deepEqual(directHits.slice(beforeFailedRead),['GET']);
     const failureProof=failedRead.dynamic_evidence.bootstrap;
     assert.equal(failureProof.gate,'READ_FAILED');
     assert.equal(failureProof.read_get,1);
@@ -2280,7 +2282,11 @@ async function checkResponseReplay(context) {
       emptyItem(7,'<iframe src="/wrong/grade"></iframe>','',unattended,stamped)+
       emptyItem(8,'<textarea name="studentAnswer">RAW_DEFERRED_CODE</textarea>')+
       emptyItem(9,'<script>fetch("/wrong/grade")</script>')+
-      emptyItem(10,'','',unattended,stamped).replace('0字','1字');
+      emptyItem(10,'','',unattended,stamped).replace('0字','1字')+
+      emptyItem(11,'<div class="editor"><iframe src="about:blank"></iframe></div>')+
+      emptyItem(12,'<script type="text/plain">SYNTHETIC_SOURCE</script>')+
+      emptyItem(13,'','<iframe srcdoc="OUTSIDE_CELL"></iframe>')+
+      emptyItem(14,'','',unattended,stamped).replace('参考源码','<iframe srcdoc="KEY_ONLY"></iframe>参考源码');
     await context.route(mixedCaseDestination,r=>r.fulfill({contentType:'text/html;charset=utf-8',body:
       '<input type="hidden" name="courseid" value="121"><input type="hidden" name="clazzid" value="76543219">'+gradedEmpty+paperSlots}));
     const emptyPage=(await navigate(filteredArgs)).answer_preview;
@@ -2299,6 +2305,19 @@ async function checkResponseReplay(context) {
     assert.equal(states[7].slots.input,1);
     assert.equal(states[8].raw_deferred,1);
     assert.equal(states[9].cell,'EMPTY_UNCONFIRMED');
+    const audit=emptyPage.questions.map(q=>q.material_binding.embedded);
+    assert.equal(audit[1].template,1);
+    assert.equal(audit[6].remote,1);
+    assert.equal(audit[8].script,1);
+    assert.equal(audit[10].editor,1);
+    assert.equal(audit[10].frame,1);
+    assert.equal(audit[10].remote,0);
+    assert.equal(audit[11].plain,1);
+    assert.equal(audit[12],undefined);
+    assert.equal(audit[13],undefined);
+    assert.equal(states[10].cell,'DEFERRED_OR_EMBEDDED');
+    assert.equal(states[11].cell,'DEFERRED_OR_EMBEDDED');
+    assert.doesNotMatch(JSON.stringify(audit),/SYNTHETIC_SOURCE|OUTSIDE_CELL|KEY_ONLY|about:blank|wrong/);
     assert.ok(emptyPage.questions.every(q=>!q.response && !q.image_count && !q.file_count));
     assert.ok(emptyPage.materials_incomplete);
     assert.equal((emptyPage.resources||[]).filter(r=>r.part==='response').length,0);
@@ -2307,7 +2326,10 @@ async function checkResponseReplay(context) {
     paperSlots='<input type="hidden" name="studentAttachmentIds" value="private_value">'+
       '<div class="submissionFile"><a download href="/unsafe/source.zip">下载附件</a></div>'+
       '<script>loadStudentFiles();fetch("/wrong/grade")</script>';
+    paperSlots+=emptyItem(15,'<div class="editor"><iframe src="about:blank"></iframe></div><img class="ans_img" src="/images/key.png">');
     const whole=(await navigate(filteredArgs)).answer_preview;
+    assert.equal(whole.questions[14].material_binding.embedded.editor,1);
+    assert.equal(whole.questions[14].image_count,1);
     const current=whole.questions[4].material_binding.submission_check;
     assert.equal(current.cell,'UNRESOLVED_ATTACHMENT_SCOPE');
     assert.ok(current.slots.document>=3);
@@ -2319,7 +2341,8 @@ async function checkResponseReplay(context) {
     assert.equal(context.pages().length,beforeNoResponse.size+2);
     for(const preview of [emptyPage,whole]){
       assert.ok(preview.page_id && preview.resources.length>0);
-      assert.ok(preview.resources.every(resource=>resource.part==='reference'));
+      assert.deepEqual(preview.resources.filter(r=>r.part!=='reference').map(r=>[r.number,r.part,r.kind]),
+        preview===whole?[[15,'response','image']]:[]);
       const inertReference=await readers.selectById(context.pages(),preview.page_id);
       assert.ok(!beforeNoResponse.has(inertReference));
       assert.ok(new URL(inertReference.url()).hash.startsWith('#review-snapshot-'));
@@ -2369,7 +2392,8 @@ async function checkResponseReplay(context) {
     await context.unroute('**/ananas/status/obj_sample_15');
     await context.unroute(mixedCaseDestination);
     // Class-bound roster and answer probes.
-    assert.deepEqual(directHits.slice(0),Array(54).fill('GET'));
+    // Includes the isolated failed-read probe above, which has its own single-GET assertion.
+    assert.deepEqual(directHits.slice(0),Array(55).fill('GET'));
     const beforeCompletedGrades=directHits.length;
     // A completed submission can be inspected by a new row key only. It
     // must not acquire the pending workflow's answer/grade capability.
@@ -2856,15 +2880,35 @@ async function checkResponseReplay(context) {
       'function pageDiv(pages,size){return pages+size;}'+
       'function toMarkWork(obj){window.open(obj.getAttribute("data"))}'+
       'function loadRoster(){var xhr=new XMLHttpRequest();xhr.open("GET","'+actual+'");xhr.send()}loadRoster();'}));
-    await context.route(otherDestination,r=>r.fulfill({contentType:'text/html;charset=utf-8',body:
+    let previewHits=0;
+    await context.route(otherDestination,r=>{previewHits++;return r.fulfill({contentType:'text/html;charset=utf-8',body:
       '<input type="hidden" name="courseid" value="121"><input type="hidden" name="clazzid" value="76543219">'+
-      '<div class="mark_item"><div class="mark_name">变量</div><div class="mark_answer">我的答案：B</div></div>'}));
+      '<div class="mark_item"><div class="mark_name">变量</div><div class="mark_answer">我的答案：B</div></div>'});});
+    const onlyArgs={...filteredArgs,roster_page:2,roster_only:true};
+    const only=await navigate(onlyArgs);
+    assert.equal(only.roster.pagination.declared.page,2);
+    assert.equal(only.dynamic_evidence.bootstrap.requested_page.verified,1);
+    assert.equal(only.roster.visible_pending.length,1);
+    assert.equal(only.roster.selected_row,undefined);
+    assert.equal(only.answer_preview,undefined);
+    assert.equal(previewHits,0);
+    assert.deepEqual(pagerReadLog,['GET:FIRST','GET:SECOND']);
+    const pendingRow=only.roster.visible_pending[0].read_only_row;
+    for(const bad of [{read_only_row:pendingRow},{view:'review_native_grade',read_only_row:pendingRow},
+        {view:'review_native_answer',read_only_row:pendingRow},{roster_only:false},{roster_only:'true'}]) {
+      await assert.rejects(navigate({...onlyArgs,...bad}),e=>e.code==='ASSIGNMENT_SELECTION_REQUIRED');
+    }
+    assert.equal(previewHits,0);
+    assert.deepEqual(pagerReadLog,['GET:FIRST','GET:SECOND']);
+    pagerReadLog.length=0;
     const pageTwoReceipt=await navigate({...filteredArgs,roster_page:2});
     assert.equal(pageTwoReceipt.roster.pagination.declared.page,2);
     assert.equal(pageTwoReceipt.answer_preview.display_name,'测试乙');
     assert.equal(pageTwoReceipt.dynamic_evidence.bootstrap.requested_page.verified,1);
     assert.equal(pageTwoReceipt.roster.native_rows.length,1);
     const rowTwo=pageTwoReceipt.roster.visible_pending[0].read_only_row;
+    assert.equal(rowTwo,pendingRow);
+    assert.equal(previewHits,1);
     assert.deepEqual(pagerReadLog,['GET:FIRST','GET:SECOND']);
     await assert.rejects(navigate({...filteredArgs,roster_page:5}),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
     assert.deepEqual(pagerReadLog,['GET:FIRST','GET:SECOND','GET:FIRST']);
@@ -3037,7 +3081,8 @@ async function checkResponseReplay(context) {
     const classTurn=(number,snapshot)=>navigate({view:'assignment_page',page_id:filteredArgs.page_id,
       assignment_list_id:snapshot.list_id,page_number:number});
     // Other pending-row and active form checks.
-    assert.deepEqual(directHits.slice(beforePendingControls),Array(13).fill('GET'));
+    // One additional roster document for the list-only read; no answer GET.
+    assert.deepEqual(directHits.slice(beforePendingControls),Array(14).fill('GET'));
     const beforeNativePaging=directHits.length;
     const beforeTurn=await returnArgs(pagedScope,scopedHTML);
     const pagerSecond=(await classTurn(2,beforeTurn)).frames[1].assignment_list;

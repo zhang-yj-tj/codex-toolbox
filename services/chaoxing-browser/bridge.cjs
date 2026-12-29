@@ -764,10 +764,13 @@ function validateBrowse(role, args) {
         throw new BridgeError('ASSIGNMENT_SELECTION_REQUIRED','Only the provider graded status is available for read-only inspection');
       fields.push('roster_filter');
     }
+    const rosterOnly=Object.hasOwn(args,'roster_only');
+    if (rosterOnly && (args.view!=='review_roster_readonly' || args.roster_only!==true || Object.hasOwn(args,'read_only_row')))
+      throw reviewSelectionRefusal('SELECTION_FIELDS');
     const paged=['review_roster_readonly','review_native_answer','review_native_grade'].includes(args.view) && Object.hasOwn(args,'roster_page');
     if (paged && (!Number.isInteger(args.roster_page) || args.roster_page<1 || args.roster_page>1000))
       throw new BridgeError('ASSIGNMENT_SELECTION_REQUIRED','Use a declared positive native roster page');
-    if (role!=='teacher' || !['assignment_class_filter','review_readonly','review_dynamic_readonly','review_class_readonly','review_class_option_readonly','review_roster_readonly','review_native_answer','review_native_grade'].includes(args.view) || Object.keys(args).length!==fields.length+Number(paged) ||
+    if (role!=='teacher' || !['assignment_class_filter','review_readonly','review_dynamic_readonly','review_class_readonly','review_class_option_readonly','review_roster_readonly','review_native_answer','review_native_grade'].includes(args.view) || Object.keys(args).length!==fields.length+Number(paged)+Number(rosterOnly) ||
         !fields.every(key=>typeof args[key]==='string' && args[key].trim()===args[key] && args[key] && args[key].length<=240)) {
       throw reviewSelectionRefusal('SELECTION_FIELDS');
     }
@@ -4844,7 +4847,9 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
     (!args.read_only_row || item.read_only_row===args.read_only_row));
   if (args.read_only_row && fragment && requestedPage===(args.roster_page||1) && eligible.length!==1) return {failure:'ROSTER_ROW_CHANGED',evidence:result.value.evidence};
   if(fragment) Object.defineProperty(receipt,'members',{value:new Set((result.value.records||[]).map(r=>r.identity||r.sourceId||r.checkbox).filter(Boolean))});
-  if (eligible.length && requestedPage===(args.roster_page||1)) {
+  // A list-only read still verifies every row and the native pager, but
+  // never binds an answer control or creates the first student's preview.
+  if (args.roster_only!==true && eligible.length && requestedPage===(args.roster_page||1)) {
     const item=eligible[0];
     receipt.roster.selected_row=item.read_only_row;
     Object.defineProperty(receipt,'boundControl',{value:result.value.records[item.position-1]});
@@ -5165,7 +5170,30 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
       // or data block is stripped. These nodes never become resource handles.
       const removed='script,style,template,object,iframe,frame,embed,noscript,link,meta,svg,math';
       const erased=[...root.querySelectorAll(removed)],hadPayload=new WeakSet();
+      // Compare inert editor scaffolding with populated replies before
+      // sanitization. Do not preserve payloads, identifiers or destinations.
+      const embeddedCells=new WeakMap();
       for(const node of erased){
+        const cell=node.closest('dd');
+        if(cell){
+          let facts=embeddedCells.get(cell);
+          if(!facts){
+            facts={editor:0,frame:0,inline:0,remote:0,script:0,plain:0,template:0,other:0};
+            embeddedCells.set(cell,facts);
+          }
+          const add=k=>facts[k]=Math.min(99,facts[k]+1);
+          if(node.closest('.editor,.edui-editor,.eduiEditor'))add('editor');
+          if(node.matches('iframe,frame')){
+            add('frame');
+            if(node.hasAttribute('srcdoc'))add('inline');
+            const src=node.getAttribute('src')?.trim();
+            if(src && src!=='about:blank')add('remote');
+          }else if(node.matches('script')){
+            add('script');
+            if(node.matches('script[type="text/plain"]:not([src])'))add('plain');
+          }else if(node.matches('template'))add('template');
+          else add('other');
+        }
         const group=node.closest('dl');
         if(group)hadPayload.add(group);
       }
@@ -5647,6 +5675,7 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
           ...((nativeReplies.length || index>=13 || section.querySelector('dl dd img'))?{material_binding:{replies:nativeReplies.length,student_term:studentSlots.length,reference_term:referenceSlots.length,
             exact:Number(!!providerCell),bound:Number(!!reply),guards:{...ownership,reference_free:Number(!!referenceFree)},source_images:Math.min(99,mine?.querySelectorAll('img.ans_img').length||0),
             attachment_nodes:Math.min(99,mine?.querySelectorAll(files).length||0),
+            ...(embeddedCells.has(mine)?{embedded:embeddedCells.get(mine)}:{}),
             ...(!response && !studentResources.length?{submission_check:submissionAudit(section,mine,reply,providerCell,key,outside,siblingFiles)}:{})}}:{}),
           ...(attachmentEvidence.length?{sibling_attachments:attachmentEvidence}:{}),
           image_count:studentResources.filter(r=>r.kind==='image').length,
@@ -7016,6 +7045,53 @@ function objectiveMenu({index,selection=null}) {
        !info.inline_ready || typeof script!=='function')return {info};
     return {info,option:mode,target:n,source:raw,max:match[5]};
   };
+  // Evidence only: scan existing, directly bound score markup and already
+  // resident native callbacks. No activation, evaluation of source, request,
+  // external asset load or value write. Static hints cannot grant a control.
+  function partialEvidence(section,owner,box){
+    const handlerSource=Function.prototype.toString;
+    const click=/^\s*(?:return\s+)?([A-Za-z_$]\w{0,50})\s*\(/;
+    const near=[...owner.querySelectorAll('input,button,a,select,textarea,[role=button],[onclick],[ondblclick]')]
+      .filter(n=>n!==box && n.closest('.mark_item,.mark_item1')===section &&
+        !n.closest('dd,dt,pre,code,.mark_name,.stu_Answer,.student-answer,[contenteditable],.mark_comment')).slice(0,36);
+    const textFields=near.filter(n=>n.matches('input[type=text],input[type=number],input:not([type]),textarea'));
+    const decimal=el=>/^(?:any|0\.\d{1,3})$/i.test(el.getAttribute('step')||'') || el.inputMode==='decimal';
+    const events=['onclick','ondblclick','onfocus','onblur','oninput','onchange','onkeyup','onkeydown'];
+    const entry=[box,...near].filter(n=>events.some(k=>n.hasAttribute(k)));
+    const names=new Set();
+    for(const node of entry)for(const key of events){
+      const name=click.exec(node.getAttribute(key)||'')?.[1];
+      if(name && /(?:score|point|markItem|objective|blank)/i.test(name))names.add(name);
+    }
+    // A function from the native grading world can be inspected passively by
+    // descriptor. Never dereference a window getter, call a handler, or send
+    // arbitrary identifiers, source literals, selectors or record data out.
+    const read=name=>{
+      const d=Object.getOwnPropertyDescriptor(window,name);
+      if(!d)return {state:'ABSENT'};
+      if(!('value' in d))return {state:'ACCESSOR'};
+      if(typeof d.value!=='function')return {state:'NON_FUNCTION'};
+      const body=handlerSource.call(d.value);
+      if(!body || body.length>100000 || /\[native code\]/.test(body))return {state:'OPAQUE'};
+      const bit=re=>Number(re.test(body));
+      return {state:'OBSERVED',
+        objective:bit(/(?:obj[_-]?score|objectiveScore|totalScore|obj[_-]?mark)\b/i),
+        subjective:bit(/(?:questionScore|markScoreItem)\b/i),
+        blank:bit(/(?:\bmodify_?blank\b|blank(?:state|score|status)|[.'"](?:dui|cuo|right|wrong)['"])/i),
+        editability:bit(/(?:\b(?:removeAttr|removeAttribute|attr|prop)\s*\(\s*['"](?:readonly|disabled)['"]|\.readOnly\s*=(?!=))/i),
+        edit_input:bit(/(?:<input\b|\bcreateElement\s*\(\s*['"]input['"]|\bprompt\s*\(|\.focus\s*\()/i),
+        decimal:bit(/\b(?:parseFloat|toFixed|Math\.round|toDecimal|numberFormat|roundNumber)\s*\(/i),
+        aggregate:bit(/\b(?:tmpscore|calculateScore|markScoreItem|calcTotalScore|sumScore|totalScore|updateTotalScore)\b/i),
+        side:bit(/\b(?:fetch|ajax|submit|submitForm|requestSubmit|post|saveScore|markAction|open|XMLHttpRequest|location|sendBeacon|eval|send)\b/i)};
+    };
+    const inline=[...names].slice(0,6).map(read);
+    return {entry_events:events.map(k=>Number(box.hasAttribute(k))),step:Number(!!decimal(box)),
+      peers:Math.min(12,textFields.length),writable:textFields.filter(n=>!n.disabled&&!n.readOnly&&n.form===box.form).length,
+      decimal_peers:textFields.filter(decimal).length,visible_peers:textFields.filter(visible).length,
+      routes:Math.min(12,entry.length),overflow:Number(near.length===36 || names.size>6),
+      local:inline,modify:read('modifyBlank'),alias:read('modify_blank'),update:read('updateObjectiveScore'),
+      update_alias:read('update_objective_score'),subject:read('markScoreItem')};
+  }
   const terms=[...document.querySelectorAll('.totalScore input[type="text"]')];
   const candidates=[...document.querySelectorAll('.mark_item,.mark_item1')].filter(el=>
     el.querySelectorAll('.mark_name').length===1 && el.querySelectorAll('.mark_answer').length===1);
@@ -7095,6 +7171,8 @@ function objectiveMenu({index,selection=null}) {
       operations.length===2 && operations[0].parentElement===operations[1].parentElement &&
       ['FULL','ZERO'].every(k=>pairs.filter(r=>r.option===k && Number(r.max)===Number(maximum)).length===1);
     diagnosis.push({question:i+1,menu:pairs.map(r=>r.info),enabled:Number(valid),blanks:blankFacts,
+      ...(!selection && trusted && blankGroup && distinctBinding && box.form===document.getElementById('form1')?
+        {partial_probe:partialEvidence(section,owner,box)}:{}),
       source_limits:{header_points:headers.length,declared:maximum||null,options:literalMax.map(compareScore),
         equal:Number(literalMax.length===2 && !!literalMax[0] && literalMax[0]===literalMax[1]),
         same_as_header:literalMax.map(v=>Number(!!v && declarations.includes(Number(v)))),

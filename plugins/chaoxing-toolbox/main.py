@@ -7,7 +7,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VERSION = "0.4.173"
+VERSION = "0.4.174"
 VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 
 
@@ -94,6 +94,11 @@ def call(home, role, operation, arguments):
         raise ValueError("Update and restart chaoxing-browser for the bound native teacher class filter")
     if operation=='browse' and arguments.get('view')=='review_native_grade' and health.get('native_review_grade') is not True:
         raise ValueError("Update and restart chaoxing-browser for provider-bound teacher grading")
+    if operation=="browse" and "roster_only" in arguments:
+        if role!="teacher" or arguments.get("view")!="review_roster_readonly" or arguments["roster_only"] is not True or "read_only_row" in arguments:
+            raise ValueError("List-only browsing requires the teacher roster without a selected row")
+        if health.get("native_review_roster_only") is not True:
+            raise ValueError("Update the companion before listing a roster without opening an answer")
     if operation == "browse" and arguments.get("view") in ("review_roster_readonly","review_native_answer","review_native_grade") and health.get("native_review_roster_readonly") is not True:
         raise ValueError("Update and restart chaoxing-browser for native review rosters")
     if operation == "browse" and arguments.get("view") == "review_class_option_readonly" and health.get("native_review_class_option_readonly") is not True:
@@ -166,6 +171,7 @@ def tools(role):
                   "assignment_id":{"type":"string","description":"For submissions select from rows. For assignment_class_filter, review_readonly, review_dynamic_readonly, review_class_readonly, review_class_option_readonly , review_roster_readonly, review_native_answer or review_native_grade use only read_only_rows, with exact assignment_title, class_name and course_name; review_native_grade requires the pending row plus a fresh inspect, prepare and execute before any write."},
                   "correction_of":{"type":"string","pattern":"^[0-9a-f]{64}$","description":"Teacher review_native_grade only, together with roster_filter=graded and the exact confirmed original operation ID. Binds an existing +1 correction to question 15 (5.7 to 6.7), with a separate journal claim."},
                   "roster_filter":{"type":"string","enum":["graded"],"description":"For review_roster_readonly or teacher review_native_grade with an explicit correction_of. Observe the native graded selector in a frozen background tab, verify the provider list GET and every returned graded row. The filter alone never grants grading controls."},
+                  "roster_only":{"type":"boolean","enum":[True],"description":"Teacher review_roster_readonly only. Read the scoped list and pagination without opening any response. Omit read_only_row."},
                   "roster_page":{"type":"integer","minimum":1,"maximum":1000,"description":"review_roster_readonly, review_native_answer or review_native_grade. Select within pagination.declared.pages, default 1. Recheck the native page declaration and returned rows."},
                   "read_only_row":{"type":"string","pattern":"^[a-f0-9]{64}$","description":"review_roster_readonly, review_native_answer or review_native_grade. Use the exact row from the same assignment, class and account. review_native_answer and review_native_grade require visible_pending; visible_graded requires review_roster_readonly or the explicit correction_of workflow. A graded preview cannot submit."},
                   "course_name":STRING,"assignment_title":STRING,"class_name":STRING} if role == "teacher" else {})}),

@@ -154,11 +154,52 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
     .replace(/<ul hidden>.*?<\/ul>/,'')
     .replace('function updateObjectiveScore(', 'function modifyBlank(node){window.touched++;node.closest("dd").querySelector("input").value=node.getAttribute("data");document.getElementById("score9941").value="6.7";}function updateObjectiveScore(');
   await extraPage.setContent(fillBody);
+  // Passive inspection must neither activate an editor nor expand a
+  // native full-only menu into numeric grade capability.
+  const passiveProbe=async body=>{
+    await extraPage.setContent(body);
+    const before=await extraPage.content(),writesBefore=writes;
+    const snapshot=(await bridge.inspect(extraPage,context,'teacher')).frames[0];
+    const probe=snapshot.objective_menus[0].partial_probe;
+    assert.equal(writes,writesBefore);
+    assert.equal(await extraPage.evaluate(()=>window.touched),0);
+    assert.equal(await extraPage.content(),before);
+    assert.doesNotMatch(JSON.stringify(probe),/9941|scoreF|opaqueSecretMarker|fixtureCode|https:|markScoreItem|modifyBlank|5\.4|1\.7/);
+    assert.equal(snapshot.controls.some(c=>c.platform_choices?.includes('1.7')),false);
+    return probe;
+  };
+  const inertBody=fillBody.replace('modifyBlank(node){','modifyBlank(node){/*opaqueSecretMarker*/');
+  const firstProbe=await passiveProbe(inertBody);
+  assert.equal(firstProbe.modify.state,'OBSERVED');
+  assert.equal(firstProbe.modify.editability,0);
+  assert.equal(firstProbe.modify.edit_input,0);
+  assert.equal(firstProbe.peers,0);
+  assert.equal(firstProbe.routes,0);
+  const inlineBody=inertBody.replace('class="totalScore">','class="totalScore"><button type="button" onclick="editScore(this)">修改得分</button>'+
+    '<input type=number step="0.1" disabled>')
+    .replace('function modifyBlank(node){','function editScore(el){window.touched++;let field=el.nextElementSibling;'+
+      'field.readOnly=false;field.focus();field.value=Number.parseFloat(field.value).toFixed(1);'+
+      'fetch("/fixtureCode",{method:"POST"})}function modifyBlank(node){');
+  const alternative=await passiveProbe(inlineBody);
+  assert.equal(alternative.routes,1);assert.equal(alternative.decimal_peers,1);
+  assert.equal(alternative.writable,0);
+  assert.equal(alternative.local[0].editability,1);
+  assert.equal(alternative.local[0].edit_input,1);
+  assert.equal(alternative.local[0].decimal,1);
+  assert.equal(alternative.local[0].side,1);
+  const disguised=await passiveProbe(inertBody.replace('<dd>','<dd><button onclick="fakeScore(this)">学生内容</button>')
+    .replace('function modifyBlank(node){','Object.defineProperty(window,"modify_blank",{configurable:true,get(){window.touched++;}});'+
+      'function fakeScore(el){window.touched++;el.readOnly=false}; function modifyBlank(node){'));
+  assert.equal(disguised.alias.state,'ACCESSOR');
+  assert.equal(disguised.routes,0);
+  assert.deepEqual(disguised.local,[]);
+  await extraPage.setContent(fillBody);
   const fillReceipt=(await bridge.inspect(extraPage,context,'teacher')).frames[0];
   const fillChoice=fillReceipt.controls.find(c=>c.binding?.objective_menu);
   assert.ok(fillChoice,JSON.stringify(fillReceipt.objective_menus));
   assert.equal(fillChoice.binding.blank_position,5);
   assert.deepEqual(fillChoice.platform_choices,['6.7']);
+  await assert.rejects(bridge.setFields(extraPage,scoreOnly(fillChoice,'1.7')));
   await assert.rejects(bridge.setFields(extraPage,scoreOnly(fillChoice,'0')));
   assert.equal(await extraPage.evaluate(()=>window.touched),0);
   await bridge.setFields(extraPage,scoreOnly(fillChoice));

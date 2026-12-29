@@ -29,6 +29,31 @@ class OfficialSiteClientTests(unittest.TestCase):
                         client.dispatch(home,'student','list_courses',{})
                     build.return_value.open.assert_called_once()
 
+    def test_teacher_roster_only_never_falls_back_to_implicit_preview(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home=Path(folder)
+            receipt=home/'run/chaoxing-browser/runtime.json'
+            receipt.parent.mkdir(parents=True)
+            receipt.write_text(json.dumps({'service':'chaoxing-browser','port':1234,'instance':'fixture','token':'synthetic'}))
+            health=dict(service='chaoxing-browser',instance='fixture',account_scope='shared',
+                background_browser=True,automatic_background=True,page_resources=True,source_images=True,
+                native_teacher_review=True,quiet_browser=True,empty_page_recovery=True,
+                official_site_families=['chaoxing.com','xuexitong.com'],native_review_roster_readonly=True)
+            request={'view':'review_roster_readonly','roster_page':2,'roster_only':True}
+            for role,change in [('teacher',{}),('teacher',{'roster_only':False}),('teacher',{'roster_only':1}),
+                                ('teacher',{'read_only_row':'a'*64}),('teacher',{'view':'review_native_grade'}),('student',{})]:
+                with self.subTest(role=role,change=change),patch.object(client.urllib.request,'build_opener') as build:
+                    build.return_value.open.return_value=io.BytesIO(json.dumps(health).encode())
+                    with self.assertRaises(ValueError):
+                        client.dispatch(home,role,'browse',{**request,**change})
+                    self.assertLessEqual(build.return_value.open.call_count,1)
+                health['native_review_roster_only']=True
+            with patch.object(client.urllib.request,'build_opener') as build:
+                build.return_value.open.side_effect=[io.BytesIO(json.dumps(health).encode()),io.BytesIO(b'{"result":{"ok":true}}')]
+                self.assertEqual(client.dispatch(home,'teacher','browse',request),{'ok':True})
+                self.assertEqual(json.loads(build.return_value.open.call_args.args[0].data)['arguments'],request)
+                self.assertEqual(build.return_value.open.call_count,2)
+
     def test_supported_companion_receives_unmodified_read_url(self):
         with tempfile.TemporaryDirectory() as folder:
             home=Path(folder);runtime=home/'run/chaoxing-browser/runtime.json'
