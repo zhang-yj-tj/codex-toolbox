@@ -8244,9 +8244,23 @@ async function runBoundAction(page, context, role, plan,trace) {
 async function main() {
   const request = JSON.parse(fs.readFileSync(0,'utf8'));
   if (!['teacher','student'].includes(request.role) || !/^http:\/\/127\.0\.0\.1:\d+$/.test(request.endpoint)) throw new Error('Invalid bridge request');
+  // Connect once, before selecting a page or dispatching any operation.
+  // The service marks direct read operations. An inspect nested inside a
+  // write must retain its original budget, even before the first interaction.
+  const slowRead = request.slow_read===true &&
+    ['account_status','list_pages','inspect','browse','screenshot','read_resource'].includes(request.operation);
   let browser;
-  try { browser = await chromium.connectOverCDP(request.endpoint, {timeout:15000}); }
-  catch { throw new BridgeError('BROWSER_CONNECTION_FAILED','The owned browser debugging connection could not be established'); }
+  const started = performance.now();
+  try { browser = await chromium.connectOverCDP(request.endpoint, {timeout:slowRead ? 60000 : 15000}); }
+  catch (cause) {
+    const elapsed = performance.now()-started;
+    const error = new BridgeError('BROWSER_CONNECTION_FAILED','The owned browser debugging connection could not be established');
+    error.connection = {
+      kind:cause?.name==='TimeoutError' ? 'timeout' : 'other',
+      elapsed:elapsed<1000 ? 'under_1s' : elapsed<15000 ? '1_to_15s' : elapsed<60000 ? '15_to_60s' : '60s_plus'
+    };
+    throw error;
+  }
   const context = browser.contexts()[0];
   if (!context) throw new BridgeError('BROWSER_CONTEXT_UNAVAILABLE','The owned browser has no accessible shared context');
   const pages = context.pages().filter(p => allowed(p.url()));
@@ -8417,6 +8431,8 @@ async function main() {
   process.exit(0);
 }
 function failure(error) {
+  if (error instanceof BridgeError && error.code==='BROWSER_CONNECTION_FAILED' && error.connection)
+    return {ok:false,code:error.code,error:'Owned browser connection failed',connection:error.connection};
   if (error instanceof BridgeError && error.code==='COURSE_LINK_UNCONFIRMED' && error.course_stage)
     return {ok:false,code:error.code,error:'Native course selection was refused',course_stage:error.course_stage,
       ...(['SOURCE_DUPLICATE','RECHECK_DUPLICATE','SOURCE_CARD','RECHECK_CARD'].includes(error.course_stage) &&

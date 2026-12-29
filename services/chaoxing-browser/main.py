@@ -9,7 +9,7 @@ import secrets
 import tempfile
 import threading
 
-from browser import Browser
+from browser import Browser, bridge_budget
 from core import Engine, VERSION
 
 SERVICE = "chaoxing-browser"
@@ -119,7 +119,7 @@ def main(argv=None):
                 if role not in {"teacher", "student"} or not isinstance(arguments, dict):
                     raise ValueError("Invalid role or arguments")
                 # Serialize both roles and account switching against every write.
-                with engine.lock:
+                with engine.lock, bridge_budget(operation):
                     if operation == "login":
                         result = engine.browser.login(role)
                     elif operation == "account_status":

@@ -7,7 +7,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VERSION = "0.4.144"
+VERSION = "0.4.145"
 VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 
 
@@ -32,7 +32,8 @@ def call(home, role, operation, arguments):
         req = urllib.request.Request(f"http://127.0.0.1:{runtime['port']}" + path,headers=headers,
             data=json.dumps(body).encode() if body is not None else None)
         try:
-            with opener.open(req,timeout=100) as response:
+            direct_read = path=="/call" and operation in ("account_status","list_pages","inspect","browse","screenshot","read_resource")
+            with opener.open(req,timeout=145 if direct_read else 100) as response:
                 return json.load(response)
         except urllib.error.HTTPError as exc:
             try:

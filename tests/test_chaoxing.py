@@ -190,6 +190,59 @@ class ChaoxingCoreTests(unittest.TestCase):
         self.assertTrue(result["empty_page_recovered"])
         self.assertEqual(result["writes"],0)
 
+    def test_cdp_connection_budget_and_sanitized_failures(self):
+        browser = browser_module.Browser(self.temp.name)
+        adapter = Path(self.temp.name) / "fake-cdp.cjs"
+        adapter.write_text("""
+let now=0, calls=0;
+Object.defineProperty(globalThis,'performance',{value:{now:()=>now}});
+exports.chromium={async connectOverCDP(endpoint,options) {
+  const scenario=new URL(endpoint).port;
+  const expected=scenario==='15001' ? 15000 : 60000;
+  if (++calls!==1 || options.timeout!==expected) process.exit(2);
+  now=Number(scenario);
+  if (scenario==='16500') return {contexts:()=>[{pages:()=>[]}]};
+  const failure=new Error('timeout ws://127.0.0.1:1/devtools/browser/private');
+  if (scenario==='60000') failure.name='TimeoutError';
+  throw failure;
+}};
+""",encoding="utf-8")
+        with patch.object(browser,"package",return_value=adapter), browser_module.bridge_budget("list_pages"):
+            def invoke(port):
+                return browser._bridge({"role":"teacher","operation":"list_pages","args":{},
+                                        "endpoint":f"http://127.0.0.1:{port}"})
+            self.assertEqual(invoke(16500)["pages"],[])
+            for port,kind,bucket in ((60000,"timeout","60s_plus"),(5,"other","under_1s"),
+                                     (1000,"other","1_to_15s"),(15000,"other","15_to_60s")):
+                with self.subTest(port=port), self.assertRaises(ValueError) as failure:
+                    invoke(port)
+                self.assertEqual(str(failure.exception),f"BROWSER_CONNECTION_FAILED: stage=connect kind={kind} elapsed={bucket}")
+        # A simulated connection error occurs before any business dispatch.
+        with patch.object(browser,"package",return_value=adapter):
+            for op in ("execute","verify","close_shared_browser","restore_session","inspect"):
+                with self.subTest(op=op), browser_module.bridge_budget("execute"):
+                    with self.assertRaisesRegex(ValueError,"stage=connect kind=other elapsed=15_to_60s"):
+                        browser._bridge({"role":"teacher","operation":op,"args":{},"endpoint":"http://127.0.0.1:15001"})
+        packet=json.dumps({"ok":True,"result":{}})
+        with patch.object(browser,"package",return_value=adapter), patch.object(browser,"node",return_value="node"), \
+                patch.object(browser_module.subprocess,"run",return_value=subprocess.CompletedProcess([],0,packet,"")) as run:
+            for outer,inner,timeout in (("inspect","inspect",125),("browse","browse",125),("account_status","account_status",125),
+                    ("execute","inspect",80),("execute","execute",80),("execute","verify",80),
+                    ("reconcile","verify",80),("login","account_status",80),("logout","close_shared_browser",80)):
+                with self.subTest(outer=outer,inner=inner), browser_module.bridge_budget(outer):
+                    browser._bridge({"operation":inner})
+                    self.assertEqual(run.call_args.kwargs["timeout"],timeout)
+                    self.assertEqual(json.loads(run.call_args.kwargs["input"])["slow_read"],timeout==125)
+            browser._bridge({"operation":"inspect"})
+            self.assertEqual(run.call_args.kwargs["timeout"],80)
+        for detail in ({"kind":"private","elapsed":"60s_plus"},{"kind":"other","elapsed":"private"}):
+            packet=json.dumps({"ok":False,"code":"BROWSER_CONNECTION_FAILED","connection":detail})
+            with patch.object(browser,"package",return_value=adapter), patch.object(browser,"node",return_value="node"), \
+                    patch.object(browser_module.subprocess,"run",return_value=subprocess.CompletedProcess([],1,packet,"private")):
+                with self.assertRaisesRegex(ValueError,"BROWSER_CONNECTION_FAILED") as failure:
+                    invoke(5)
+                self.assertNotIn("private",str(failure.exception))
+
     def test_bridge_failure_retains_safe_category_even_with_nonzero_exit(self):
         browser = browser_module.Browser(self.temp.name)
         for code in ("NAVIGATION_NOT_FOUND","PAGE_REQUIRED","PAGE_RECOVERY_FAILED","BROWSER_CONNECTION_FAILED",

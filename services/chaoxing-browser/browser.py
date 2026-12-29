@@ -1,4 +1,6 @@
 """Launch only owned profiles; extract a pinned dependency without running installers."""
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 import hashlib
 import json
@@ -286,6 +288,21 @@ def redirect_summary(shape):
                 return ""
             prefix+=f" slot{offset}="+("+".join(flags) or "NONE")
     return prefix+" fields="+",".join(labels)+f" omitted={omitted}"
+
+
+# A write can run an internal inspect before executing. Only direct reads
+# receive the extra connection budget, never a write's preflight or readback.
+_read_operation = ContextVar("chaoxing_direct_read",default=None)
+
+
+@contextmanager
+def bridge_budget(operation):
+    direct = operation if operation in ("account_status","list_pages","inspect","browse","screenshot","read_resource") else None
+    token = _read_operation.set(direct)
+    try:
+        yield
+    finally:
+        _read_operation.reset(token)
 
 
 class BrowserEndpoint(str):
@@ -831,9 +848,12 @@ class Browser:
         return result
 
     def _bridge(self, request):
+        direct = _read_operation.get()
+        slow_read = direct is not None and direct == request.get("operation")
+        request = {**request,"slow_read":slow_read}
         try:
             process = subprocess.run([self.node(), str(ROOT / "bridge.cjs"), str(self.package())],
-                input=json.dumps(request), capture_output=True, encoding="utf-8", timeout=80,
+                input=json.dumps(request), capture_output=True, encoding="utf-8", timeout=125 if slow_read else 80,
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
         except subprocess.TimeoutExpired:
             raise ValueError("BROWSER_TIMEOUT: bridge timed out; inspect actual state before retrying, login expiry is not assumed") from None
@@ -889,6 +909,11 @@ class Browser:
                 "UNSUPPORTED_PAGE":"Browser operation failed on the current page; inspect its template and role browser"
             }
             code = result.get("code") if result.get("code") in messages else "UNSUPPORTED_PAGE"
+            if code == "BROWSER_CONNECTION_FAILED" and isinstance(result.get("connection"),dict):
+                connection = result["connection"]
+                kind, elapsed = connection.get("kind"), connection.get("elapsed")
+                if kind in ("timeout","other") and elapsed in ("under_1s","1_to_15s","15_to_60s","60s_plus"):
+                    raise ValueError(f"{code}: stage=connect kind={kind} elapsed={elapsed}")
             if (code == "ASSIGNMENT_SELECTION_REQUIRED" and request.get("role") == "teacher"
                     and request.get("operation") == "browse" and request.get("args",{}).get("view")=="review_roster_readonly"
                     and result.get("selection_stage") in ("ROW","TITLE","LABEL","PAGER","HEADER_MISSING","HEADER_CONFLICT",
