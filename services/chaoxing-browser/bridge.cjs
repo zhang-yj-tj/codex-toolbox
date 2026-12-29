@@ -676,7 +676,7 @@ async function courseSourceProof(pages,context,entry,target,shape,sessionId) {
         /^\/[a-zA-Z0-9_./-]+\.js$/.test(u.pathname) && (!u.search || /^\?v=[a-zA-Z0-9_.-]{1,32}$/.test(u.search));
     } catch {return false;}
   }));
-  const sources=local.inline;
+  const sources=local.inline,inlineCount=sources.length;
   if (official.size) {
     const client=await context.newCDPSession(page);
     try {
@@ -702,6 +702,11 @@ async function courseSourceProof(pages,context,entry,target,shape,sessionId) {
   }
   if (frame.url()!==before || !courseProofFrames([page],family,entry.origin).includes(frame) ||
       await session(context,page)!==sessionId) return;
+  if(shape.shellEvidence){
+    const name=pairs[6][0],collect=set=>[...new Set(set.flatMap(body=>shellScriptContext(name,body)))].sort();
+    shape.shellSources={frame:local.frame==='UNIQUE',selected:!!local.selected,card:!!local.card,
+      same_origin_script:proof.script,inline:collect(sources.slice(0,inlineCount)),loaded:collect(sources.slice(inlineCount))};
+  }
   if(shape.shellMode)shape.labels=local.names;
   Object.assign(proof,{frame:'UNIQUE',card:local.card,archive:local.archive,selected:local.selected,panel:local.panel});
   proof.slots=pairs.slice(6,9).map(([name,value])=>{
@@ -7279,6 +7284,53 @@ async function waitReadView(page, view) {
 // destination is Chromium's actual direct 302 hop from the pinned anchor.
 // Nothing on the rejected or inspected page becomes a grading capability.
 const shellDeniedName=/save|submit|delete|update|remove|publish|send|insert|commit|write|drop|grant|change|logout|action|redirect|callback|return|token|auth|cookie|ticket|password|session|signature|secret|nonce|credential|post|create|modify|reset|enroll|join|grade|score|transfer|approve|revoke|sync|execute|forward|target|^url|^do[A-Z]|invite|enable|disable|switch|payment|buy|add|bind|sign|access|command|method/i;
+// Enumerate only words already present in the refusal rule. Do not emit
+// arbitrary spellings, complements, offsets, argument content or source text.
+const shellMutationWords='save submit delete update remove publish send insert commit write drop grant change logout post create modify reset enroll join grade score transfer approve revoke sync execute invite enable disable switch payment buy add bind'.split(' ');
+const shellDispatchWords='action redirect callback return forward target command method'.split(' ');
+function shellRuleHits(key) {
+  const letters=key.toLowerCase(),result=[];
+  // A capitalized suffix is not a boundary inside an all-caps run.
+  const boundary=i=>i===0 || i===key.length || !/[A-Za-z]/.test(key[i-1]) || !/[A-Za-z]/.test(key[i]) ||
+    /[A-Z]/.test(key[i]) && (/[a-z]/.test(key[i-1]) || /[a-z]/.test(key[i+1]||''));
+  for(const term of [...shellMutationWords,...shellDispatchWords,'url','do']){
+    const anchored=term==='url'||term==='do';
+    for(let i=letters.indexOf(term);i!==-1;i=letters.indexOf(term,i+1)){
+      if(anchored && (i!==0 || term==='do' && !/^[a-z]/i.test(key[2]||'')))break;
+      const left=boundary(i),right=boundary(i+term.length);
+      result.push([term==='do'?'DO_PREFIX':term==='url'?'URL_PREFIX':term.toUpperCase(),
+        left && right?'WORD':left?'PREFIX':right?'SUFFIX':'INSIDE']);
+    }
+  }
+  return result;
+}
+// Static proximity is descriptive only. A matching string, even inside a
+// display function, cannot prove a server-side GET harmless. Never execute
+// provider code or obtain additional assets for this evidence.
+function shellScriptContext(name,source){
+  const flags=new Set();
+  let offset=-1,seen=0;
+  while((offset=source.indexOf(name,offset+1))>=0){
+    if(++seen>24){flags.add('TRUNCATED');break;}
+    const end=offset+name.length;
+    if(/[A-Za-z0-9_$]/.test(source[offset-1]||'') || /[A-Za-z0-9_$]/.test(source[end]||'')){
+      flags.add('SUBSTRING');continue;
+    }
+    flags.add('TOKEN');
+    const lhs=source.slice(Math.max(0,offset-160),offset).split(/[;}]/).at(-1);
+    const rhs=source.slice(end,end+160).split(/[;}]/)[0];
+    const quoted=/['"]$/.test(lhs) && rhs[0]===lhs.at(-1);
+    if(quoted)flags.add('LITERAL');
+    if(quoted && /(?:get|getAll|getParameter|getQueryString)\s*\(\s*['"]$/i.test(lhs) && /^['"]\s*\)/.test(rhs))flags.add('PARAM_READ');
+    if(/[?&]$/.test(lhs) && rhs[0]==='=')flags.add('QUERY_APPEND');
+    if(/^\s*=(?!=|>)/.test(rhs))flags.add('SET_LOCAL');
+    if(/^\s*(?:===?|!==?|[?&|])/.test(rhs) || /\bif\s*\(\s*!?\s*$/.test(lhs))flags.add('BRANCH');
+    if(/(?:\.show\s*\(|\.hide\s*\(|\.toggle(?:Class)?\s*\(|\.classList\.|\.style\.|\.addClass\s*\(|\.removeClass\s*\(|\.css\s*\()/.test(lhs+rhs))flags.add('UI_NEAR');
+    if(/(?:\.submit\s*\(|\.send\s*\(|\bpost\s*\(|\bmethod\s*:\s*['"](?:post|put|delete|patch)['"])/i.test(lhs+rhs))flags.add('WRITE_NEAR');
+    if(/(?:\.get\s*\(|\bfetch\s*\(|\bajax\s*\(|\bopen\s*\(|\.location\s*=|\.href\s*=)/i.test(lhs+rhs))flags.add('NETWORK_NEAR');
+  }
+  return [...flags].sort();
+}
 function shellOptionShape(key,index){
   if(index===0)return /^[a-z][A-Za-z]{18}$/.test(key) && /[A-Z]/.test(key);
   if(index===1)return /^[A-Za-z_][A-Za-z0-9_]{12}$/.test(key);
@@ -7294,6 +7346,7 @@ function shellTargetEvidence(entry,target,location,account) {
     const mutation=/save|submit|delete|update|remove|publish|send|insert|commit|write|drop|grant|change|logout|post|create|modify|reset|enroll|join|grade|score|transfer|approve|revoke|sync|execute|invite|enable|disable|switch|payment|buy|add|bind/i.test(key);
     const dispatch=/action|redirect|callback|return|forward|target|^url|^do[A-Z]|command|method/i.test(key);
     return {present:!!params[i],shape:shellOptionShape(key,i-6),digit:/^\d$/.test(value),
+      ...(i===6 && shellOptionShape(key,0) && (mutation || dispatch) ? {rule_hits:shellRuleHits(key)} : {}),
       length_match:key.length===[19,13,1][i-6],ascii_identifier:/^[A-Za-z_][A-Za-z0-9_]*$/.test(key),
       lowercase:/^[a-z]+$/.test(key),capital:/[A-Z]/.test(key),underscore:/_/.test(key),
       hyphen:/-/.test(key),number_in_key:/\d/.test(key),blank:value==='',mutation,dispatch,
@@ -7424,6 +7477,17 @@ async function readBoundShell(page,bound,entry,identity) {
         const account=await current();
         if(!accepted || !account){
           counts.target_checks=shellTargetEvidence(entry,target,locations[0],account);
+          const checks=counts.target_checks;
+          if(exact && account && checks.entry_template && checks.prefix && checks.wire && checks.no_credentials &&
+             checks.course && checks.cpi && checks.options && checks.count && checks.unique && checks.positions.every(Boolean) &&
+             checks.class_positive && checks.perspective_boolean && checks.extra.every(k=>k.shape && k.boolean && !k.secret) &&
+             checks.extra[0].denied && checks.extra.slice(1).every(k=>!k.denied)){
+            const proof=redirectShape(target,entry,true);
+            proof.shellEvidence=true;
+            await bounded(courseSourceProof([bound.source],context,entry,target,proof,identity),
+              3500,'COURSE_REQUEST_UNCONFIRMED').catch(()=>{});
+            if(proof.shellSources && await current())checks.sources=proof.shellSources;
+          }
           return refuse(id,'TARGET');
         }
         stage='HOP';
