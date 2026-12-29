@@ -645,3 +645,5 @@ chaoxing-teacher 与 chaoxing-student 均为本项目新增工作流，agents/op
 - 0.4.170: Restore source-bound native class selection and pagination via isolated control replay and verified read-only GETs. Existing grading locks retained. Root AGENTS.md and distribution templates reviewed; no rule change required.
 
 - 0.4.171: Report fixed rejection stages for teacher class filtering and pagination, preserving existing gates. Root AGENTS.md and distribution templates reviewed; no rule change required.
+
+- 0.4.172: Bind native class option identifiers and align paging diagnostics with execution. Teacher account and grading locks remain. Root AGENTS.md and templates reviewed; no rule change required.

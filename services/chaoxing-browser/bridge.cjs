@@ -1276,7 +1276,13 @@ async function teacherListControl(page,frame,source,action={}){
     let boot=false,live=false,tainted=false;
     const attempts=[];
     sandbox.on('page',other=>{if(other!==tab){tainted=true;other.close().catch(()=>{});}});
-    tab.on('pageerror',()=>{report.errors=Math.min(50,report.errors+1);});
+    tab.on('pageerror',error=>{
+      report.errors=Math.min(50,report.errors+1);
+      const code=({ReferenceError:'REFERENCE',TypeError:'TYPE',SyntaxError:'SYNTAX',
+        SecurityError:'BLOCKED'})[error.name]||'OTHER';
+      report.faults??={};
+      report.faults[code]=(report.faults[code]||0)+1;
+    });
     await sandbox.routeWebSocket('**/*',ws=>ws.close());
     await sandbox.route('**/*',async route=>{
       const r=route.request(),url=r.url(),kind=r.resourceType();
@@ -1318,16 +1324,36 @@ async function teacherListControl(page,frame,source,action={}){
       if(!['OPENED','READY'].includes(header.reason)){report.stage='HEADER';return result;}
       await tab.waitForTimeout(300);
       chosen=await inspect('verify');
-      if(chosen.reason!=='READY'||chosen.header!=='ALL'||!chosen.scope || (action.scope!=='0' && chosen.scope!==action.scope)){
-        report.stage='OPTION';return result;
-      }
+      // The provider uses a numeric custom LI attribute plus a native
+      // callback taking this. Keep the original unique-option proof even
+      // when there is no literal argument or recognised attribute spelling.
+      const optionId=menu=>{
+        const ids=menu?.facts?.numeric;
+        if(menu?.reason!=='READY'||menu.header!=='ALL'||ids?.length!==1||
+           !/^[1-9]\d{0,19}$/.test(ids[0]) || (menu.scope && menu.scope!==ids[0]) ||
+           (action.scope!=='0' && ids[0]!==action.scope))return null;
+        const node=menu.items.length===1 && menu.items[0][0];
+        return node?.tag==='LI' && node.handler==='CLASS' && node.label==='TARGET' && node.title==='TARGET'?ids[0]:null;
+      };
+      const {scope,facts,...shapes}=chosen;
+      report.option=shapes;
+      report.option_id=scope?'EXPLICIT':facts?.numeric?.length===1?'UNIQUE_ATTR':facts?.numeric?.length?'MULTIPLE':'ABSENT';
+      const id=optionId(chosen);
+      if(!id){report.stage='OPTION';return result;}
+      chosen.scope=id;
       live=true;
       const selected=await inspect('select').catch(()=>null);
-      if(selected && (selected.reason!=='READY'||selected.scope!==chosen.scope))tainted=true;
+      if(!selected || optionId(selected)!==id)tainted=true;
     }else{
       if(!native.pages.includes(action.number)){report.stage='PAGE';return result;}
-      result.facts=await frame.evaluate(()=>[...document.querySelectorAll('input[type=hidden]')].slice(0,120)
-        .filter(el=>!el.closest('li,table') && /^-?\d{0,20}$/.test(el.value)).map(el=>[el.name||el.id,el.value]));
+      result.facts=await frame.evaluate(()=>{
+        const keys=['courseid','clazzid','cpi','recycle','pid','status','size','selectClassid','search','v','topicid','perspectiveType'];
+        const controls=[...document.querySelectorAll('input[type=hidden],input[type=text],input[type=search]')]
+          .filter(el=>!el.closest('li,table'));
+        if(controls.length>240)return [];
+        return keys.flatMap(k=>controls.filter(el=>(el.name===k||el.id===k) &&
+          (el.type==='hidden'||k==='search') && /^-?\d{0,20}$/.test(el.value)).map(el=>[k,el.value]));
+      });
       live=true;
       const clicked=await tab.evaluate(number=>{
         const shown=n=>n.getClientRects().length>0 && getComputedStyle(n).visibility==='visible' &&
@@ -1369,17 +1395,18 @@ function pagerControlRefusal(observation,list,action){
   const known=['courseid','clazzid','cpi','recycle','pid','status','pages','size','selectClassid','search','v','topicid','perspectiveType'];
   if(known.some(k=>!q.has(k))||q.size!==known.length)return 'TEMPLATE';
   if(q.get('search')!=='')return 'SEARCH';
-  if(!/^[1-9]\\d{0,2}$/.test(q.get('size'))||Number(q.get('size'))>100)return 'SIZE';
+  if(!/^[1-9]\d{0,2}$/.test(q.get('size'))||Number(q.get('size'))>100)return 'SIZE';
+  if(!['pid','v','status','topicid','perspectiveType','recycle'].every(k=>/^-?\d{1,20}$/.test(q.get(k))))return 'TEMPLATE';
   for(const k of known){
     if(k==='pages')continue;
     if(from.searchParams.has(k)){
-      if(from.searchParams.get(k)!==q.get(k))return 'DRIFT';
+      if(from.searchParams.getAll(k).length!==1 || from.searchParams.get(k)!==q.get(k))return 'DRIFT';
       continue;
     }
     const facts=observation.facts?.filter(([n])=>n===k)||[];
     if(facts.length!==1 || facts[0][1]!==q.get(k))return 'CONTROL_'+k.toUpperCase();
   }
-  return 'NATIVE_FIELDS';
+  return null;
 }
 function authenticatedControlURL(observation,list,action){
   const {source}=list;
@@ -1402,15 +1429,7 @@ function authenticatedControlURL(observation,list,action){
       return fields.length===1 && fields[0][2]===q.get(k) && (!from.has(k)||from.get(k)===q.get(k));
     });
   }
-  const fixed=['courseid','clazzid','cpi','recycle','pid','status','pages','size','selectClassid','search','v','topicid','perspectiveType'];
-  if(q.size!==fixed.length || !fixed.every(k=>q.has(k)) || q.get('pages')!==String(action.number) ||
-     !['0',from.get('clazzid')].includes(q.get('clazzid')) ||
-     q.get('selectClassid')!==(from.get('selectClassid')||'0') ||
-     !/^[1-9]\d{0,2}$/.test(q.get('size')) || Number(q.get('size'))>100 ||
-     q.get('search')!=='' || !['pid','v','status','topicid','perspectiveType','recycle'].every(k=>/^-?\d{1,20}$/.test(q.get(k))))return false;
-  // Every newly introduced paging control is read from a unique native input.
-  return fixed.every(k=>k==='pages'||(from.has(k)?from.getAll(k).length===1&&from.get(k)===q.get(k):
-    observation.facts?.filter(([n])=>n===k).length===1 && observation.facts.find(([n])=>n===k)[1]===q.get(k)));
+  return pagerControlRefusal(observation,list,action)===null;
 }
 async function replayTeacherList(page,list,args){
   const {source,identity,frame,summary}=list,filter=args.view==='assignment_class_filter';
@@ -1429,7 +1448,7 @@ async function replayTeacherList(page,list,args){
     list_get:0,offline:capture.report}}:refused(stage);
   if(!capture.href || !capture.report.closed)return refusedEvent(capture.report.stage);
   if(!authenticatedControlURL(capture,list,action)){
-    if(!filter)return refusedEvent(pagerControlRefusal(capture,list,action));
+    if(!filter)return refusedEvent(pagerControlRefusal(capture,list,action)||'NATIVE_FIELDS');
     return refusedEvent('NATIVE_FIELDS');
   }
   if(filter)action.scope=capture.menu.scope;

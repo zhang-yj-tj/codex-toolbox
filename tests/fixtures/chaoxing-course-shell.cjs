@@ -138,15 +138,15 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
           '<input type=hidden id=status value="-1"><input type=hidden id=v value="2">'+
           '<input type=hidden id=selectClassid value="'+(selected?'123456789':'0')+'">'+
           '<div class=banji_select_box><a class=banji_select_name onclick="showClass(this)"><span class=banji_select_name_text>'+
-          (selected?'合成班级':'全部班级')+'</span></a><ul style="display:none"><li data-classid="123456789" title="合成班级" onclick="chooseClass(123456789)">合成班级</li></ul></div>'+
+          (selected?'合成班级':'全部班级')+'</span></a><ul style="display:none"><li native-option="123456789" title="合成班级" onclick="chooseClass(this)">合成班级</li></ul></div>'+
           '<div class=pageDiv></div><script>'+
           'function showClass(n){n.nextElementSibling.style.display="block"} '+
-          'function chooseClass(n){const u="/mooc2-ans/work/list?courseid='+(mode==='FOREIGN'?'200':'100')+'&selectClassid="+n+"&cpi=345&status=-1&v=2&topicid=51";'+
+          'function chooseClass(el){const n=el.getAttribute("native-option");const u="/mooc2-ans/work/list?courseid='+(mode==='FOREIGN'?'200':'100')+'&selectClassid="+n+"&cpi=345&status=-1&v=2&topicid=51";'+
           (mode==='DOUBLE'?'fetch(u);fetch(u);':mode==='WRITE'?'fetch(u,{method:"POST"});':'location.href=u;')+'}'+
           'document.querySelector(".pageDiv").innerHTML="<ul><li '+(number===1?'class=xl-active':'')+'>1</li><li '+(number===2?'class=xl-active':'')+'>2</li></ul>";'+
           'document.querySelector(".pageDiv").onclick=e=>location.href="/mooc2-ans/work/list?courseid=100&clazzid=0&cpi=345&recycle=0&pid=0&status=-1&pages="+e.target.innerText+"&size=12&selectClassid=123456789&search=&v=2&topicid=51&perspectiveType=2";'+
           '</script><input type=hidden id=clazzid value=0><input type=hidden id=recycle value=0><input type=hidden id=pid value=0>'+
-          '<input type=hidden id=size value=12><input type=hidden id=search value="">':
+          '<input type=hidden id=size name=pageLength value=12><input type=search id=search value="">':
           '<script>fetch("/blocked-action",{method:"POST"})</script><img src="/blocked-image">';
         const scope=selected?'123456789':'0';
         const payload='<input type=hidden id=topicid value="'+topic+'"><input type=hidden id=perspectiveType value="2">'+
