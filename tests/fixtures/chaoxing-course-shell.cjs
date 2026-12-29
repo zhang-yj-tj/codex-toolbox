@@ -60,6 +60,20 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
           "const frame=document.createElement('iframe');document.body.append(frame);"+
           "frame.src=u+'?courseid='+a+'&clazzid='+g+'&courseId='+a+'&classId='+g+'&clazzId='+g+'&cpi='+c+"+
           "'&enc='+read('enc')+'&openc='+read('openc')+'&t='+read('t')+'&ut='+read('ut')+'&userId='+read('userId')+'&enc2='+read('enc2');});";
+        if(scenario.includes('NATIVE_ROLE_LIVE_')){
+          const mode=scenario.slice('STRUCTURE_PROBE_NATIVE_ROLE_LIVE_'.length);
+          const official=mode==='ACTION'?'delete':mode==='MISSING'?'undefined':'nativeCase';
+          handler=handler.replace("read('ut')","selectMenuState()");
+          handler="function selectMenuState(){const ut='local';return '"+official+"';}"+handler;
+          if(mode==='SIDEEFFECT')handler=handler.replace('const frame=',"fetch('/blocked-write',{method:'POST'});const frame=");
+          if(mode==='CLASS')handler=handler.replace("g=read('clazzid')","g='987654321'");
+          if(mode==='EXTRA')handler=handler.replace("+'&userId='","+'&submit=1&userId='");
+          if(mode==='SWAP')handler=handler.replace("read('userId')","'900000999'");
+          if(mode==='MUTATED')handler=handler.replace("read('enc2')","'differentProof'");
+          if(mode==='TWICE')handler=handler.replace("});","const extra=document.createElement('iframe');document.body.append(extra);extra.src=frame.src;});");
+          if(mode==='UNUSED')handler=handler.replace("getAttribute('data-url')","dataset.url").replace("const frame=", "const frame=");
+          return res.end(handler);
+        }
         if(scenario.includes('NATIVE_ROLE_')&&!scenario.endsWith('_NONE'))handler=handler.replace("read('ut')","ut");
         if(scenario.endsWith('_MIX'))handler=handler.replace("+'&userId='","+'bad'+'&userId='");
         if(scenario.endsWith('_ALTER'))handler='ut=2;'+handler;
@@ -160,9 +174,12 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
           GLOBAL:'var ut = "teacher";',NUMERIC:'const count=123;let ut=1;',PAIR:'var ut="t";var ut="t";',
           DYNAMIC:'var ut=choose();',COMMENT:'// var ut="t";',LOCAL:'function init(){var ut="t";}',
           NONE:'var ut=1;',MIX:'var ut="teacher";',ALTER:'var ut="teacher";',MISSING:'var ut="teacher";'};
+        const liveModes=Object.fromEntries(['OK','SWAP','ACTION','SIDEEFFECT','CLASS','EXTRA','MISSING','MUTATED','TWICE'].map(k=>
+          ['STRUCTURE_PROBE_NATIVE_ROLE_LIVE_'+k,probeDoc+roleFree+
+            '<script>function stale(){/* &ut= */ const x=1;} // &ut=</script>']));
         const roles=Object.fromEntries(Object.entries(roleCases).map(([mode,inline])=>
           ['STRUCTURE_PROBE_NATIVE_ROLE_'+mode,probeDoc+roleFree+'<script>'+inline+'fetch("/blocked-inline",{method:"POST"}).catch(()=>{});</script>']));
-        const layouts={...roles,...retried,...scopes,...Object.fromEntries(["SAME","WRONG","EXACT","EXTRA"].map(x=>["STRUCTURE_PROBE_ALIASES_"+x,probeDoc])),...replayCases,STRUCTURE_PROBE_ENCODED:probeDoc,STRUCTURE_PROBE_STORAGE:probeDoc,STRUCTURE_PROBE_EXCEPTION:probeDoc,STRUCTURE_PROBE:probeDoc,STRUCTURE_PROBE_REDIRECT:probeDoc,STRUCTURE_PROBE_BAD:probeDoc,
+        const layouts={...liveModes,...roles,...retried,...scopes,...Object.fromEntries(["SAME","WRONG","EXACT","EXTRA"].map(x=>["STRUCTURE_PROBE_ALIASES_"+x,probeDoc])),...replayCases,STRUCTURE_PROBE_ENCODED:probeDoc,STRUCTURE_PROBE_STORAGE:probeDoc,STRUCTURE_PROBE_EXCEPTION:probeDoc,STRUCTURE_PROBE:probeDoc,STRUCTURE_PROBE_REDIRECT:probeDoc,STRUCTURE_PROBE_BAD:probeDoc,
           STRUCTURE_PROBE_DUP:probeDoc+probeDoc,STRUCTURE_PROBE_MISMATCH:probeDoc.replace('work/list','work/delete'),
           STRUCTURE_PROBE_INERT:probeDoc.replace('javascript:void(0)','javascript:;'),
           STRUCTURE_PROBE_HIDDEN:probeDoc.replace('<nav>','<nav aria-hidden=true>'),
@@ -676,6 +693,28 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
         }else{
           assert.equal(local.isClosed(),true,kind+JSON.stringify(role));
           assert.equal(evidence.read_gate,'UNPROVEN');
+          assert.deepEqual(hits,['ENTRY','LANDED','TEACHER','ASSET']);
+        }
+        assert.equal(other,0);
+      }
+      for(const key of ['OK','SWAP','ACTION','SIDEEFFECT','CLASS','EXTRA','MISSING','MUTATED','TWICE']){
+        scenario='STRUCTURE_PROBE_NATIVE_ROLE_LIVE_'+key;
+        hits.length=0;
+        const page=await open();
+        const result=(await bridge.browse(page,'teacher',request,'background')).course_shell;
+        const evidence=result.menu_probe, role=evidence.controls[3];
+        assert.equal(evidence.observation.clicked,1,JSON.stringify(role));
+        assert.equal(role.evidence.joins,2);assert.equal(role.evidence.assignments,0);
+        assert.doesNotMatch(JSON.stringify(result),/nativeCase|nativeFixture|https?:|900000123|enc=|1716000000012/);
+        if(key==='OK'){
+          assert.equal(role.gate,'BOUND',JSON.stringify(evidence));
+          assert.equal(role.runtime,'NATIVE_IFRAME');assert.equal(role.executed,true);
+          assert.equal(evidence.list.stage,'LIST_BOUND');
+          assert.deepEqual(hits,['ENTRY','LANDED','TEACHER','ASSET','LIST']);
+          await page.close();
+        }else{
+          assert.equal(page.isClosed(),true);
+          assert.equal(evidence.read_gate,'UNPROVEN',key+JSON.stringify(evidence));
           assert.deepEqual(hits,['ENTRY','LANDED','TEACHER','ASSET']);
         }
         assert.equal(other,0);

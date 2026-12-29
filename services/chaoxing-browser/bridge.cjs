@@ -7859,7 +7859,7 @@ function courseMenuPlan(html,scope) {
       count('properties',/(?:^|[,{])\s*['"]?ut['"]?\s*:/g);
       count('joins',/[?&]ut=/g);
       count('references',/\but\b/g);
-      count('assignments',/\but\s*=(?!=)/g);
+      count('assignments',/(?:^|[^?&\w$])ut\s*=(?!=)/g);
       count('templates',/[^`]*\but\b[^`]*`/g);
       count('comments',/\/\/[^\r\n]*\but\b|\/\*[^*]*\but\b/g);
       if(/(?:function\s*[\w$]*\s*\(|=>\s*{|if\s*\()/.test(body))roles.blocks++;
@@ -8015,6 +8015,19 @@ async function offlineCourseMenu(browser,plan,bodies,origin,scope,current){
         row.binding.slots.push(item);
       }
       const bound=row.binding;
+      // The ROLE slot is opaque. It is never a course, account or permission
+      // assertion. Require the exact native query template and all 11 other
+      // independently verified fields before even treating it as a candidate.
+      if(nativeChoice && source==='NAV' && live && bound.order && literal &&
+         row.frame==='CHILD' && row.origin==='SAME' && row.route==='WORK_LIST' &&
+         bound.identity && bound.course.expected && bound.cpi.expected && bound.group.expected &&
+         bound.slots.every((v,p)=>v.content==='PRESENT' && (p<6||p===9||v.native))){
+        const scalar=all[9][1];
+        if(/^[A-Za-z0-9_-]{1,16}$/.test(scalar) && !/^(?:undefined|null|nan|true|false|post|submit|delete|update|write|save|logout|redirect|send|grade|publish|upload|action|remove|create)$/i.test(scalar)){
+          bound.slots[9].source='NATIVE_CANDIDATE';
+          bound.click_candidate=true;
+        }
+      }
       bound.exact=bound.order && literal && bound.identity && bound.course.expected && bound.cpi.expected &&
         bound.group.expected && bound.slots.every((v,p)=>v.content==='PRESENT' && (p<6||v.native));
       for(const [name,value] of all.slice(0,20)){
@@ -8045,6 +8058,38 @@ async function offlineCourseMenu(browser,plan,bodies,origin,scope,current){
     "'; form-action 'none'; base-uri 'none'; object-src 'none'; worker-src 'none'; frame-src 'none'; connect-src 'none'";
   const role=plan.projection.find(r=>r.field==='ROLE');
   const recover=scope.list && plan.native.length===5 && role?.gate==='RUNTIME_PENDING' && role.join==='NATIVE';
+  // No caller value or inferred role is installed for a direct native read.
+  // When the shell has no role control and no exact global join, require a
+  // verified click through the active same-origin provider menu script.
+  const nativeChoice=scope.list && plan.native.length===5 && role?.location==='INLINE_CANDIDATE' &&
+    role.join==='UNPROVEN' && role.evidence && !role.evidence.truncated;
+  let activeProvider=false;
+  const beginCoverage=async()=>{
+    await client.send('Debugger.enable',{maxScriptsCacheSize:4500000});
+    await client.send('Debugger.setSkipAllPauses',{skip:true});
+    await client.send('Profiler.enable');
+    await client.send('Profiler.startPreciseCoverage',{callCount:true,detailed:true});
+    await client.send('Profiler.takePreciseCoverage');
+  };
+  const verifyClick=async()=>{
+    const {result}=await client.send('Profiler.takePreciseCoverage');
+    const expected=scope.providerBody?.replace(/\r\n?/g,'\n');
+    if(!expected || result.length>120)return false;
+    for(const item of result){
+      const called=item.functions.filter(f=>f.ranges[0]?.count>0 && f.ranges[0]?.startOffset>=0 &&
+        f.ranges[0].endOffset-f.ranges[0].startOffset>=20);
+      if(!called.length)continue;
+      const {scriptSource}=await client.send('Debugger.getScriptSource',{scriptId:item.scriptId});
+      if(scriptSource?.replace(/\r\n?/g,'\n')!==expected)continue;
+      if(called.some(f=>{
+        const body=scriptSource.slice(f.ranges[0].startOffset,f.ranges[0].endOffset);
+        return /(?:getAttribute|\.attr|\.data)\s*\(\s*['"](?:data-?url|url)['"]\s*\)|\.dataset\.url\b/i.test(body) &&
+          (/\biframe\b|\.src\s*=|\.attr\s*\(\s*['"]src['"]/i.test(body) ||
+           /\/mooc2-ans\/work\/list|[?&](?:courseid|moocid)=/i.test(body));
+      }))return true;
+    }
+    return false;
+  };
   // The browser runs only candidate classic scripts from the one bound
   // document, in a separate, uncredentialed, offline world. No source text,
   // console output, computed name, identifier or scalar is in the result.
@@ -8150,7 +8195,7 @@ async function offlineCourseMenu(browser,plan,bodies,origin,scope,current){
       if(!live || !e.url || e.url==='about:blank')return;
       const hit=note('NAV',e.url,e.frameId,e.reason,'','Document');
       if(hit && events.length<3)events.push({hit,frame:e.frameId,raw:e.url});
-      if(e.frameId===main || e.reason!=='scriptInitiated' && !hit?.binding?.exact){outcome.other++;return;}
+      if(e.frameId===main || e.reason!=='scriptInitiated' && !hit?.binding?.exact && !hit?.binding?.click_candidate){outcome.other++;return;}
       try{
         const u=new URL(e.url);
         if(u.origin!==origin || u.pathname!=='/mooc2-ans/work/list' || u.username || u.password || u.hash ||
@@ -8161,9 +8206,9 @@ async function offlineCourseMenu(browser,plan,bodies,origin,scope,current){
         for(const [key,re] of [['course',/^(?:courseid|moocid)$/i],['cpi',/^cpi$/i],['group',/^(?:clazzid|classid)$/i]]){
           const values=pick(re);
           if(values.length===1 && values[0]===scope[key])outcome[key]++;
-          else if(values.length && !hit?.binding?.exact)outcome.conflict++;
+          else if(values.length && !hit?.binding?.exact && !hit?.binding?.click_candidate)outcome.conflict++;
         }
-        if(!hit?.binding?.exact && all.some(([k])=>!/^(?:courseid|moocid|cpi|clazzid|classid)$/i.test(k)))outcome.unsupported++;
+        if(!hit?.binding?.exact && !hit?.binding?.click_candidate && all.some(([k])=>!/^(?:courseid|moocid|cpi|clazzid|classid)$/i.test(k)))outcome.unsupported++;
       }catch{outcome.other++;}
     });
     if(!await current()){outcome.stage='RECHECK';return outcome;}
@@ -8216,7 +8261,12 @@ async function offlineCourseMenu(browser,plan,bodies,origin,scope,current){
       outcome.controls=plan.projection;
       outcome.account_control=plan.native.some(([k,v])=>k==='userId' && scope.account(v))?'MATCH':'UNPROVEN';
     }
-    if(scope.list && (plan.native.length!==6 || !plan.native.some(([name,v])=>name==='userId'&&scope.account(v)))){
+    if(nativeChoice){
+      role.gate='CLICK_REQUIRED';
+      if(!scope.providerBody || !await current() || !outcome.offline || !outcome.transient ||
+          !await beginCoverage().then(()=>true).catch(()=>false)){outcome.stage='CLICK_SCOPE';return outcome;}
+    }
+    if(scope.list && (plan.native.length!==(nativeChoice?5:6) || !plan.native.some(([name,v])=>name==='userId'&&scope.account(v)))){
       outcome.stage='CONTROL_SCOPE';return outcome;
     }
     live=true;
@@ -8224,13 +8274,19 @@ async function offlineCourseMenu(browser,plan,bodies,origin,scope,current){
     outcome.clicked=1;
     await tab.waitForTimeout(200);
     live=false;
+    if(nativeChoice){
+      activeProvider=await bounded(verifyClick(),900,'NATIVE_CLICK_UNPROVEN').catch(()=>false);
+      role.executed=activeProvider;
+    }
     const intact=!dirty && !outcome.popups && !outcome.navigated && isolated.pages().length===1 && tab.url()===origin+'/';
     if(sameRole && (!await sameRole() || !await current())){
       role.runtime='CHANGED';role.gate='MISMATCH';outcome.stage='ROLE_CHANGED';return outcome;
     }
     if(scope.list && intact && outcome.frames===1 && events.length===1 && !outcome.truncated){
       const {hit,frame,raw}=events[0];
-      if(hit.binding?.exact && hit.frame==='CHILD' && hit.origin==='SAME' && hit.route==='WORK_LIST' &&
+      const nativeRoute=nativeChoice && activeProvider && hit.binding?.click_candidate &&
+        outcome.attempts.filter(e=>e.phase==='CLICK' && e.source==='NAV').length===1;
+      if((hit.binding?.exact || nativeRoute) && hit.frame==='CHILD' && hit.origin==='SAME' && hit.route==='WORK_LIST' &&
          ['SCRIPT','OTHER'].includes(hit.reason) && !outcome.errors && !outcome.navigated){
         try{
           const owner=await client.send('DOM.getFrameOwner',{frameId:frame});
@@ -8239,7 +8295,13 @@ async function offlineCourseMenu(browser,plan,bodies,origin,scope,current){
           const source=pos<0?'':attrs[pos+1];
           hit.owner=node.nodeName==='IFRAME' && !attrs.includes('srcdoc') && !!source &&
             [raw,raw.slice(origin.length)].includes(source) && new URL(source,origin).href===raw;
-          if(hit.owner && !outcome.other && !outcome.conflict && !outcome.unsupported && await current())scope.target=raw;
+          if(hit.owner && !outcome.other && !outcome.conflict && !outcome.unsupported && await current()){
+            if(nativeRoute){
+              role.gate='BOUND';role.location='OBSERVED_MENU';role.runtime='NATIVE_IFRAME';
+              hit.binding.slots[9].source='NATIVE_CONTROL';hit.binding.slots[9].native=true;hit.binding.exact=true;
+            }
+            scope.target=raw;
+          }
         }catch{hit.owner=false;}
       }
     }
@@ -8409,11 +8471,15 @@ async function courseMenuEvidence(context,plan,landing,current,scope,replay){
         const re=/[?&]ut=['"]\s*\+\s*(?:(?:window|globalThis)\.)?ut\s*\+\s*['"]&userId=/g;
         const unique=handlers.length===1 && [...handlers[0].matchAll(re)].length===1;
         const role=plan.projection.find(p=>p.field==='ROLE');
-        const mutable=bodies.some(b=>/(?:^|[^?&\w$])ut\s*(?:\+\+|--|=(?!=)|[+\-*/]=)/.test(b));
+        // A query fragment is not a write to a JavaScript binding. Other
+        // bundles can legitimately define a local variable of the same name.
+        // Only the actual menu builder can participate in a confirmed join.
+        const mutable=unique && /(?:^|[^?&\w$])ut\s*(?:\+\+|--|=(?!=)|[+\-*/]=)/.test(handlers[0]);
         role.join=unique?'NATIVE':'UNPROVEN';
+        if(handlers.length===1)scope.providerBody=handlers[0];
         if(unique && !mutable){
           role.gate='RUNTIME_PENDING';
-        }else role.gate=mutable?'MUTATION':'NO_JOIN';
+        }else role.gate=mutable?'MUTATION':'NATIVE_CONTROL_REQUIRED';
       }
       result.observation=await offlineCourseMenu(browser,plan,bodies,origin,scope,current);
     }
