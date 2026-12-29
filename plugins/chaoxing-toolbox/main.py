@@ -7,7 +7,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VERSION = "0.4.130"
+VERSION = "0.4.131"
 VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 
 
@@ -71,6 +71,8 @@ def call(home, role, operation, arguments):
         raise ValueError("Update chaoxing-browser to 0.4.8+ and restart it for the native teaching tab")
     if role == "teacher" and operation == "browse" and ("assignment_list_id" in arguments or arguments.get("view")=="assignment_page") and health.get("teacher_assignment_navigation") is not True:
         raise ValueError("Update and restart chaoxing-browser for bound teacher assignment navigation")
+    if operation == "browse" and "course_link_digest" in arguments and health.get("bound_course_diagnostic") is not True:
+        raise ValueError("Update and restart chaoxing-browser for a portal-bound course diagnostic")
     if operation == "browse" and "new_page" in arguments and health.get("independent_course_page") is not True:
         raise ValueError("Update and restart chaoxing-browser before requesting an independent course page")
     if operation == "browse" and arguments.get("new_page") is True and "/mooc2-ans/mycourse/tch?" in str(arguments.get("url")) and health.get("native_teacher_course_page") is not True:
@@ -127,6 +129,7 @@ def tools(role):
         tool("list_pages","List owned Chaoxing pages with stable page_id values; does not focus, close or navigate tabs.",readonly=True),
         tool("browse","Open a recognized read-page URL or click a native course section. Returns chapters, homework, links and material text.",
              {"page_id":STRING,"url":STRING,
+              **({"course_link_digest":{"type":"string","pattern":"^[a-f0-9]{64}$","description":"Background redirect evidence only. With new_page=true and the source teacher portal page_id, pass SHA-256 of the exact visible course anchor href (absolute UTF-8), omitting url. The redirect destination always stays blocked."}} if role=="teacher" else {}),
               "new_page":{"type":"boolean","enum":[True],"description":"Background only. Pass only new_page=true and an observed /course/isNewCourse URL, the complete native teacher /mooc2-ans/mycourse/tch URL or the teacher i-host /base?t=course&folder=0 portal. Recheck course and class before reusing the returned page_id."},
               "view":{"type":"string","enum":["chapters","assignments"] + (["taught_courses","classes","submissions","assignment_page","assignment_class_filter","review_readonly","review_dynamic_readonly","review_class_readonly","review_class_option_readonly","review_roster_readonly","review_native_answer","review_native_grade"] if role == "teacher" else [])},
               **({"assignment_list_id":{"type":"string","description":"Use assignment_list.list_id and page_id from the same teacher list read. Omit url."},

@@ -425,6 +425,67 @@ async function checkResponseReplay(context) {
       assert.equal((await examine('teacher',[])).frame,'ABSENT');
       assert.equal(await examine('student'),undefined);
       assert.deepEqual(counters,{entries:9,assets:3,extra:3});
+      // This teacher-only probe derives the href from exactly one owned
+      // portal. Merely knowing a URL or a digest does not authorize a request.
+      const otherPortal=await context.newPage();
+      await otherPortal.route('**/*',r=>{
+        if(r.request().url()===portal)return r.fulfill({contentType:'text/html',body:'<iframe src="'+shell+'"></iframe>'});
+        if(r.request().url()===shell)return r.fulfill({contentType:'text/html; charset=utf-8',body:content.replace(/<script.*?<\/script>/g,'')});
+        return r.abort();
+      });
+      await otherPortal.goto(portal);
+      assert.equal((await examine('teacher',[otherPortal,source])).frame,'AMBIGUOUS');
+      const sourceId=(await bridge.inspect(source,context,'teacher')).page_id;
+      const digest=require('node:crypto').createHash('sha256').update(course,'utf8').digest('hex');
+      const pinned={new_page:true,page_id:sourceId,course_link_digest:digest};
+      const useSource=(args=pinned,role='teacher',owners=[otherPortal,source])=>bridge.navigationPage(context,owners,
+        {role,browser_mode:'background',operation:'browse',args});
+      const entries=counters.entries;
+      for(const bad of [{...pinned,url:course},{...pinned,page_id:portal},{...pinned,view:'taught_courses'},
+          {...pinned,course_link_digest:'0'.repeat(64)},{...pinned,page_id:'missingSource'}, {...pinned,new_page:false}])
+        await assert.rejects(useSource(bad));
+      await assert.rejects(useSource(pinned,'student'));
+      await assert.rejects(useSource(pinned,'teacher',[otherPortal]));
+      const prior=otherPortal.frames;
+      otherPortal.frames=()=>{throw new Error('Other portal was inspected');};
+      const probe=await useSource();
+      await context.route(course,r=>{counters.entries++;return redirect(r);},{times:1});
+      await assert.rejects(bridge.browse(probe,'teacher',pinned,'background'),e=>{
+        const report=bridge.failure(e);
+        assert.equal(report.code,'COURSE_REDIRECT_REFUSED');
+        assert.deepEqual(report.redirect_shape.sourceProof,seen);
+        assert.ok(!JSON.stringify(report).includes(digest));
+        return true;
+      });
+      await probe.close();
+      otherPortal.frames=prior;
+      assert.equal(counters.entries,entries+1);
+      const stale=await useSource();
+      const frame=source.frames().find(f=>f.url()===shell);
+      await frame.locator('li').evaluate(el=>el.after(el.cloneNode(true)));
+      await assert.rejects(bridge.browse(stale,'teacher',pinned,'background'),e=>e.code==='COURSE_LINK_UNCONFIRMED');
+      await stale.close();
+      await assert.rejects(useSource(),e=>e.code==='COURSE_LINK_UNCONFIRMED');
+      await frame.locator('li').last().evaluate(el=>el.remove());
+      const changed=await useSource();
+      await context.addCookies([{name:'_uid',value:'another-fixture',domain:'.xuexitong.com',path:'/',secure:true}]);
+      await assert.rejects(bridge.browse(changed,'teacher',pinned,'background'),e=>e.code==='COURSE_BINDING_CHANGED');
+      await changed.close();
+      await context.addCookies([{name:'_uid',value:'fixture-only',domain:'.xuexitong.com',path:'/',secure:true}]);
+      assert.equal(counters.entries,entries+1);
+      // An unexpected HTML entry cannot run scripts, submit forms or load assets.
+      const isolatedProbe=await useSource();
+      let outgoing=0;
+      await context.route('**/bound-blocked*',r=>{outgoing++;return r.abort();});
+      await context.route(course,r=>r.fulfill({contentType:'text/html',
+        body:'<img src="/bound-blocked"><iframe src="/bound-blocked"></iframe><script>fetch("/bound-blocked",{method:"POST"})</script>'}),{times:1});
+      await assert.rejects(bridge.browse(isolatedProbe,'teacher',pinned,'background'));
+      await isolatedProbe.close();
+      assert.equal(outgoing,0);
+      assert.equal(landed,0);
+      assert.equal(source.url(),portal);
+      assert.equal(otherPortal.url(),portal);
+      await otherPortal.close();
       await source.frames().find(f=>f.url()===shell).locator('a[href*="isNewCourse"]').evaluate(el=>el.remove());
       assert.equal((await examine()).frame,'NO_LINK');
       await source.close();
@@ -634,6 +695,34 @@ async function checkResponseReplay(context) {
     await portal.evaluate(()=>document.querySelector('section').hidden=false);
     assert.equal(await teaching(),false);
     assert.equal(teachingState.unbound.student_marks,1);
+    await portal.setContent(`
+      <ul><li id="privateEnrollment">我学的课</li><li id="privateTeaching" class="active">我教的课</li>
+        <li><a href="#">已删除课程</a></li></ul>
+      <section data-for="privateTeaching">
+        <div><div><i>教</i></div><a href="/course/isNewCourse?courseId=10&edit=true">FixtureAlpha</a></div>
+        <div><div><i>教</i></div><a href="/course/isNewCourse?courseId=20&edit=true">FixtureBeta</a></div>
+      </section>
+      <section hidden data-for="privateEnrollment"><span>学</span></section>`);
+    assert.equal(await teaching(),false);
+    const native=teachingState.unbound.adjacent;
+    for (const key of ['exclusive','visible','all_links_local','rows_distinct','one_link_per_row','common_list',
+        'archive_in_tabs','owner_ref','paired_peer','hidden_peer','editable_course','named_link','both_ids_unique']) {
+      assert.equal(native[key],true,key);
+    }
+    assert.equal(native.student_in_scope,false);
+    assert.doesNotMatch(JSON.stringify(native),/privateTeaching|privateEnrollment|FixtureAlpha|FixtureBeta|courseId|https:|删除课程/);
+    await portal.evaluate(()=>{
+      const section=document.querySelector('section');
+      section.dataset.for='privateEnrollment';
+      section.lastElementChild.remove();
+      section.querySelector('div').insertAdjacentHTML('beforeend','<i>教</i>');
+      section.setAttribute('aria-busy','true');
+    });
+    assert.equal(await teaching(),false);
+    assert.equal(teachingState.unbound.adjacent.rows_distinct,false);
+    assert.equal(teachingState.unbound.adjacent.peer_ref,true);
+    assert.equal(teachingState.unbound.adjacent.owner_ref,false);
+    assert.equal(teachingState.unbound.adjacent.busy,true);
     await page.frames()[1].evaluate(()=>document.body.insertAdjacentHTML('beforeend','<span>我教的课</span>'));
     await assert.rejects(bridge.browse(page,'teacher',{view:'taught_courses'}),e=>e.code==='NAVIGATION_AMBIGUOUS');
     await page.goto('https://mooc1.chaoxing.com/mycourse/teacher-fixture');

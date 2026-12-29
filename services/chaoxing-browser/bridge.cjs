@@ -333,6 +333,43 @@ function redirectShape(raw,entry,directHop=false) {
     cpi:comparison(['cpi'],entry.searchParams.get('cpi')),fields,omitted:url.searchParams.size-fields.length};
 }
 const courseSourcePages=new WeakMap();
+function courseProofFrames(pages,family,origin) {
+  // The personal portal embeds its official course list in a sibling
+  // origin. This evidence cannot approve the blocked destination.
+  const sourcesAllowed=new Set([origin]);
+  if (origin==='https://mooc1.xuexitong.com') sourcesAllowed.add('https://mooc2-ans.xuexitong.com');
+  const validPortal=page=>!page.isClosed() && [courseURL(family,true),courseURL(family),'https://i.'+family+'/base'].includes(page.url());
+  return pages.filter(validPortal).flatMap(page=>page.frames().filter(frame=>{
+    if(frame.parentFrame()!==page.mainFrame() || !coursePortal(page,frame))return false;
+    const u=new URL(frame.url());
+    return sourcesAllowed.has(u.origin) && !u.username && !u.password && !u.hash;
+  }));
+}
+// Keep the observed href and original frame inside this one bridge operation.
+// A caller may identify an anchor, but cannot supply its destination.
+const boundCourseSources=new WeakMap();
+async function boundCourseEntry(context,source,digest) {
+  const refuse=()=>{throw new BridgeError('COURSE_LINK_UNCONFIRMED','Use one visible native link in the selected teacher portal');};
+  if(source.isClosed() || source.context()!==context || !allowed(source.url()))return refuse();
+  const family=familyOf(source.url()),origin='https://mooc1.'+family;
+  const frames=courseProofFrames([source],family,origin);
+  if(frames.length!==1)return refuse();
+  const frame=frames[0],outer=source.url(),before=frame.url();
+  const identity=await session(context,source);
+  if(!identity || !await (await frame.frameElement()).isVisible())return refuse();
+  const anchors=await frame.evaluate(({expected,entryOrigin})=>{
+    if(location.origin!==expected || window.origin!==expected)return [];
+    const links=[...document.querySelectorAll('a[href]')].filter(a=>a.origin===entryOrigin && a.pathname==='/course/isNewCourse');
+    if(links.length>500)return [];
+    return links.map(a=>[a.href,a.getClientRects().length>0 && getComputedStyle(a).visibility==='visible' &&
+      !a.closest('form,[aria-hidden=true],[inert],[aria-disabled=true],[contenteditable=true]') && !a.hasAttribute('download')]);
+  },{expected:new URL(before).origin,entryOrigin:origin});
+  const matches=anchors.filter(([href])=>courseEntry(href,'teacher') &&
+    crypto.createHash('sha256').update(href,'utf8').digest('hex')===digest);
+  if(matches.length!==1 || !matches[0][1] || source.url()!==outer || frame.url()!==before ||
+      !courseProofFrames([source],family,origin).includes(frame) || await session(context,source)!==identity)return refuse();
+  return {source,frame,identity,href:matches[0][0]};
+}
 // Passive diagnostics for a refused native teacher redirect. No route here
 // authorizes navigation or fetches a missing script, document or resource.
 async function courseSourceProof(pages,context,entry,target,shape,sessionId) {
@@ -342,16 +379,7 @@ async function courseSourceProof(pages,context,entry,target,shape,sessionId) {
   if (pairs.length!==10 || new Set(pairs.map(([key])=>key.toLowerCase())).size!==10 ||
       !['moocId','clazzid','edit','v','cpi','pageHeader',null,null,null,'perspectiveType'].every((k,i)=>!k || pairs[i][0]===k) ||
       !pairs.slice(6,9).every(([key,value])=>/^[A-Za-z_][A-Za-z_0-9]{0,39}$/.test(key) && /^\d$/.test(value))) return;
-  // The personal portal embeds its official course list in a sibling
-  // origin. This evidence cannot approve the blocked destination.
-  const sourcesAllowed=new Set([entry.origin]);
-  if (entry.origin==='https://mooc1.xuexitong.com') sourcesAllowed.add('https://mooc2-ans.xuexitong.com');
-  const validPortal=page=>!page.isClosed() && [courseURL(family,true),courseURL(family),'https://i.'+family+'/base'].includes(page.url());
-  const frames=pages.filter(validPortal).flatMap(page=>page.frames().filter(frame=>{
-    if(frame.parentFrame()!==page.mainFrame() || !coursePortal(page,frame))return false;
-    const u=new URL(frame.url());
-    return sourcesAllowed.has(u.origin) && !u.username && !u.password && !u.hash;
-  }));
+  const frames=courseProofFrames(pages,family,entry.origin);
   const proof={frame:'ABSENT',card:false,archive:false,selected:false,panel:false,script:false,slots:[]};
   shape.sourceProof=proof;
   if (frames.length!==1) { if(frames.length) proof.frame='AMBIGUOUS'; return; }
@@ -413,7 +441,7 @@ async function courseSourceProof(pages,context,entry,target,shape,sessionId) {
       }
     } finally {await client.detach().catch(()=>{});}
   }
-  if (!validPortal(page) || frame.url()!==before || frame.parentFrame()!==page.mainFrame() || !coursePortal(page,frame) ||
+  if (frame.url()!==before || !courseProofFrames([page],family,entry.origin).includes(frame) ||
       await session(context,page)!==sessionId) return;
   Object.assign(proof,{frame:'UNIQUE',card:local.card,archive:local.archive,selected:local.selected,panel:local.panel});
   proof.slots=pairs.slice(6,9).map(([name,value])=>{
@@ -435,6 +463,14 @@ async function courseSourceProof(pages,context,entry,target,shape,sessionId) {
 }
 
 function validateBrowse(role, args) {
+  if (Object.hasOwn(args,'course_link_digest')) {
+    if (role!=='teacher' || args.new_page!==true || Object.keys(args).length!==3 ||
+        typeof args.page_id!=='string' || !/^[A-Za-z0-9_-]{8,128}$/.test(args.page_id) ||
+        typeof args.course_link_digest!=='string' || !/^[a-f0-9]{64}$/.test(args.course_link_digest)) {
+      throw new BridgeError('UNSUPPORTED_URL','Specify a teacher portal page ID and an observed native link digest only');
+    }
+    return;
+  }
   if (['assignment_class_filter','review_readonly','review_dynamic_readonly','review_class_readonly','review_class_option_readonly','review_roster_readonly','review_native_answer','review_native_grade'].includes(args.view) || Object.hasOwn(args,'course_name')) {
     const fields=['view','page_id','assignment_list_id','assignment_id','assignment_title','class_name','course_name'];
     if (['review_native_answer','review_native_grade'].includes(args.view) && !Object.hasOwn(args,'read_only_row')) {
@@ -487,12 +523,16 @@ async function navigationPage(context, pages, request) {
     if (request.operation!=='browse' || request.browser_mode!=='background') {
       throw new BridgeError('PAGE_REQUIRED','An independent course read requires the background browser');
     }
-    const account=readers.accountIdentity(await context.cookies(),familyOf(args.url));
+    const bound=args.course_link_digest ? await boundCourseEntry(context,
+      await readers.selectById(pages,args.page_id),args.course_link_digest) : null;
+    const account=readers.accountIdentity(await context.cookies(),familyOf(bound?.href||args.url));
+    if (bound && bound.identity!==account.session)throw new BridgeError('COURSE_BINDING_CHANGED','Course portal identity changed');
     if (account.conflict) throw new BridgeError('SESSION_UID_CONFLICT','The requested site family has conflicting accounts');
     if (!account.session) throw new BridgeError('LOGIN_REQUIRED','The course site family has no shared authenticated account');
     try {
       const tab=await context.newPage();
-      if (request.role==='teacher') courseSourcePages.set(tab,pages.slice());
+      if (bound) boundCourseSources.set(tab,bound);
+      if (request.role==='teacher') courseSourcePages.set(tab,bound?[bound.source]:pages.slice());
       return tab;
     }
     catch { throw new BridgeError('PAGE_RECOVERY_FAILED','Could not create an independent background course tab'); }
@@ -6852,7 +6892,48 @@ async function openTaughtCourses(page, shape) {
               info.busy=!!box.closest('[aria-busy="true"]') || /加载中|正在加载/.test(box.innerText);
               for (let scope=box;scope && !scope.contains(owner) && scope!==document.body;scope=scope.parentElement) {
                 if (archives.length===1 && scope.contains(archives[0])) info.archive_in_scope=true;
-                if (scope.previousElementSibling===owner.parentElement) { info.tab_relation='next'; break; }
+                if (scope.previousElementSibling===owner.parentElement) {
+                  info.tab_relation='next';
+                  // Diagnose the legacy adjacent list without inferring ownership
+                  // from sibling order. Keep all comparisons inside the frame.
+                  const local=links.filter(link=>scope.contains(link));
+                  const rows=marks.map(mark=>{
+                    let node=mark;
+                    for (let depth=0;node && node!==scope && depth<8;depth++,node=node.parentElement) {
+                      if (node.matches('form,[contenteditable="true"]') || node.contains(owner)) return null;
+                      if (!local.some(link=>node.contains(link))) continue;
+                      if (marks.filter(m=>node.contains(m)).length!==1) return null;
+                      return node;
+                    }
+                    return null;
+                  });
+                  const cards=rows.filter(Boolean);
+                  const pair=owner.parentElement;
+                  const other=siblings[0];
+                  const byLabel=scope.getAttribute('aria-labelledby');
+                  const peer=scope.nextElementSibling;
+                  const linked=(node,id)=>!!id && !!node && (node.getAttribute('aria-labelledby')===id ||
+                    ['data-for','data-tab','data-id','data-type'].some(k=>node.getAttribute(k)===id));
+                  const roleHints=(node,pattern)=>!!node && pattern.test([node.id,...node.classList].join(' '));
+                  info.adjacent={
+                    exclusive:pair.querySelectorAll(marker).length===1 && !other.matches(marker),
+                    visible:shown(scope),busy:!!scope.closest('[aria-busy="true"]') || /加载中|正在加载/.test(scope.innerText),
+                    all_links_local:local.length===links.length && !!local.length,
+                    rows_distinct:cards.length===marks.length && new Set(cards).size===marks.length,
+                    one_link_per_row:cards.length===marks.length && cards.every(row=>local.filter(link=>row.contains(link)).length===1),
+                    common_list:cards.length===marks.length && cards.every(row=>row.parentElement===cards[0].parentElement),
+                    student_in_scope:enrolled.some(n=>scope.contains(n)),
+                    archive_in_tabs:archives.length===1 && pair.contains(archives[0]),
+                    native_label:byLabel ? (byLabel===owner.id?'teacher':byLabel===other.id?'student':'other') : 'none',
+                    owner_ref:linked(scope,owner.id), peer_ref:linked(scope,other.id),
+                    hidden_peer:!!peer && !shown(peer), paired_peer:!!peer && !shown(peer) && linked(peer,other.id),
+                    teacher_hint:roleHints(scope,/(?:teach|tch)/i), student_hint:roleHints(scope,/(?:stu|learn)/i),
+                    editable_course:local.some(a=>a.pathname==='/course/isNewCourse' && new URL(a.href).searchParams.get('edit')==='true'),
+                    named_link:local.some(a=>a.innerText.trim()), both_ids_unique:!!owner.id && !!other.id &&
+                      [owner,other].every(tab=>[...document.querySelectorAll('[id]')].filter(n=>n.id===tab.id).length===1)
+                  };
+                  break;
+                }
                 if (scope.parentElement===owner.parentElement.parentElement) info.tab_relation='sibling';
               }
               break;
@@ -6934,7 +7015,16 @@ async function waitReadView(page, view) {
 }
 async function readNewCourse(page,role,args,mode) {
   if (mode!=='background' || page.url()!=='about:blank') throw new BridgeError('PAGE_REQUIRED','An unused background tab is required');
-  const entry=new URL(args.url),context=page.context();
+  const context=page.context(),bound=boundCourseSources.get(page);
+  if (bound || args.course_link_digest) {
+    boundCourseSources.delete(page);
+    if (role!=='teacher' || !bound || !args.course_link_digest || await readers.pageId(bound.source)!==args.page_id)
+      throw new BridgeError('COURSE_LINK_UNCONFIRMED','The portal binding expired');
+    const current=await boundCourseEntry(context,bound.source,args.course_link_digest);
+    if (current.frame!==bound.frame || current.href!==bound.href || current.identity!==bound.identity)
+      throw new BridgeError('COURSE_BINDING_CHANGED','The observed source changed');
+  }
+  const entry=new URL(bound?.href||args.url);
   const portal=teacherPortal(entry.href,role);
   const identity=readers.accountIdentity(await context.cookies(),familyOf(entry.href));
   if (!identity.session) throw new BridgeError(identity.conflict?'SESSION_UID_CONFLICT':'LOGIN_REQUIRED','The requested account could not be confirmed');
@@ -6946,14 +7036,21 @@ async function readNewCourse(page,role,args,mode) {
     if (refusal==='COURSE_REDIRECT_REFUSED' && shape) error.redirect_shape=shape;
     return error;
   }
-  const reads=route=>route.request().method()==='GET' ? route.fallback() : route.abort();
+  const reads=route=>route.request().method()==='GET' && (!bound || route.request().url()===entry.href) ?
+    route.fallback() : route.abort();
   try {
     await page.route('**/*',reads);
+    if(bound){
+      await cdp.send('Network.setBypassServiceWorker',{bypass:true});
+      await cdp.send('Emulation.setScriptExecutionDisabled',{value:true});
+    }
     const {frameTree}=await cdp.send('Page.getFrameTree');
     cdp.on('Fetch.requestPaused',event=>{
       const {request,requestId,frameId,resourceType}=event;
       const top=resourceType==='Document' && frameId===frameTree.frame.id;
-      const permit=request.method==='GET' && (!top || courseDestination(request.url,entry,role));
+      const permit=request.method==='GET' && (bound ?
+        top && entryRequest===null && !event.redirectedRequestId && request.url===entry.href :
+        !top || courseDestination(request.url,entry,role));
       if (top && permit && request.url===entry.href) entryRequest=entryRequest===null?requestId:false;
       if (top && !permit) refusal=authenticationURL(request.url,/login|auth|verify|captcha/i) &&
         familyOf(request.url)===familyOf(entry.href) ? 'LOGIN_REQUIRED' : 'COURSE_REDIRECT_REFUSED';
@@ -6966,7 +7063,7 @@ async function readNewCourse(page,role,args,mode) {
         if (role==='teacher' && direct) refusedTarget=request.url;
       }
     });
-    await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*',resourceType:'Document',requestStage:'Request'}]});
+    await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*',...(bound?{}:{resourceType:'Document'}),requestStage:'Request'}]});
     try { await gotoReadPage(page,entry.href); }
     catch (error) {
       if (refusal) {
@@ -6981,6 +7078,7 @@ async function readNewCourse(page,role,args,mode) {
       }
       throw error;
     }
+    if (bound) throw new BridgeError('COURSE_LINK_UNCONFIRMED','No direct native redirect was confirmed');
     if (await humanAuthentication(page,false)) throw new BridgeError('LOGIN_REQUIRED','Authentication is required');
     if (portal) {
       // Some personal spaces ignore t=course until the native course menu is
@@ -7712,7 +7810,7 @@ async function main() {
     } catch (error) {
       // Avoid piling up failed empty tabs on retries. Keep actual provider
       // pages (including login) and every tab that predates this operation.
-      if (created && (page.url()==='about:blank' || (/^https?:/.test(page.url()) && !familyOf(page.url())))) {
+      if (created && (request.args?.course_link_digest || page.url()==='about:blank' || (/^https?:/.test(page.url()) && !familyOf(page.url())))) {
         await page.close().catch(() => {});
       }
       throw error;
