@@ -342,16 +342,23 @@ async function courseSourceProof(pages,context,entry,target,shape,sessionId) {
   if (pairs.length!==10 || new Set(pairs.map(([key])=>key.toLowerCase())).size!==10 ||
       !['moocId','clazzid','edit','v','cpi','pageHeader',null,null,null,'perspectiveType'].every((k,i)=>!k || pairs[i][0]===k) ||
       !pairs.slice(6,9).every(([key,value])=>/^[A-Za-z_][A-Za-z_0-9]{0,39}$/.test(key) && /^\d$/.test(value))) return;
-  const frames=pages.flatMap(page=>{
-    if (page.isClosed() || ![courseURL(family,true),courseURL(family),'https://i.'+family+'/base'].includes(page.url())) return [];
-    return page.frames().filter(frame=>coursePortal(page,frame) && new URL(frame.url()).origin===entry.origin);
-  });
+  // The personal portal embeds its official course list in a sibling
+  // origin. This evidence cannot approve the blocked destination.
+  const sourcesAllowed=new Set([entry.origin]);
+  if (entry.origin==='https://mooc1.xuexitong.com') sourcesAllowed.add('https://mooc2-ans.xuexitong.com');
+  const validPortal=page=>!page.isClosed() && [courseURL(family,true),courseURL(family),'https://i.'+family+'/base'].includes(page.url());
+  const frames=pages.filter(validPortal).flatMap(page=>page.frames().filter(frame=>{
+    if(frame.parentFrame()!==page.mainFrame() || !coursePortal(page,frame))return false;
+    const u=new URL(frame.url());
+    return sourcesAllowed.has(u.origin) && !u.username && !u.password && !u.hash;
+  }));
   const proof={frame:'ABSENT',card:false,archive:false,selected:false,panel:false,script:false,slots:[]};
   shape.sourceProof=proof;
   if (frames.length!==1) { if(frames.length) proof.frame='AMBIGUOUS'; return; }
-  const frame=frames[0],page=frame.page(),before=frame.url();
+  const frame=frames[0],page=frame.page(),before=frame.url(),frameOrigin=new URL(before).origin;
   if (await session(context,page)!==sessionId) return;
-  const local=await frame.evaluate(href=>{
+  const local=await frame.evaluate(({href,frameOrigin})=>{
+    if(location.origin!==frameOrigin || window.origin!==frameOrigin)return {frame:'ABSENT'};
     const visible=n=>n.getClientRects().length>0 && getComputedStyle(n).visibility==='visible';
     const anchors=[...document.querySelectorAll('a[href]')].filter(a=>a.href===href);
     if (anchors.length!==1 || !visible(anchors[0])) return {frame:anchors.length?'AMBIGUOUS':'NO_LINK'};
@@ -373,12 +380,12 @@ async function courseSourceProof(pages,context,entry,target,shape,sessionId) {
         [...card.querySelectorAll('span,i,b,em,div')].some(el=>visible(el) && el.innerText.trim()==='教'),
       archive:[...document.links].some(a=>visible(a) && /归档/.test(a.innerText) && a.origin===location.origin),
       controls,scripts,inline};
-  },entry.href);
+  },{href:entry.href,frameOrigin});
   if(local.frame!=='UNIQUE'){proof.frame=local.frame;return;}
   const official=new Set(local.scripts.filter(raw=>{
     try {
       const u=new URL(raw);
-      return u.origin===entry.origin && !u.username && !u.password && !u.hash &&
+      return u.origin===frameOrigin && !u.username && !u.password && !u.hash &&
         /^\/[a-zA-Z0-9_./-]+\.js$/.test(u.pathname) && (!u.search || /^\?v=[a-zA-Z0-9_.-]{1,32}$/.test(u.search));
     } catch {return false;}
   }));
@@ -392,7 +399,7 @@ async function courseSourceProof(pages,context,entry,target,shape,sessionId) {
       walk(tree);
       const worlds=new Set(),loaded=[];
       client.on('Runtime.executionContextCreated',({context:c})=>{
-        if(owners.length===1 && c.auxData?.frameId===owners[0] && c.auxData.isDefault && c.origin===entry.origin) worlds.add(c.id);
+        if(owners.length===1 && c.auxData?.frameId===owners[0] && c.auxData.isDefault && c.origin===frameOrigin) worlds.add(c.id);
       });
       client.on('Debugger.scriptParsed',e=>{
         if(worlds.has(e.executionContextId) && !e.hasSourceURL && official.has(e.url) && e.length>0 && e.length<=512000 &&
@@ -406,7 +413,8 @@ async function courseSourceProof(pages,context,entry,target,shape,sessionId) {
       }
     } finally {await client.detach().catch(()=>{});}
   }
-  if (frame.url()!==before || !coursePortal(page,frame) || await session(context,page)!==sessionId) return;
+  if (!validPortal(page) || frame.url()!==before || frame.parentFrame()!==page.mainFrame() || !coursePortal(page,frame) ||
+      await session(context,page)!==sessionId) return;
   Object.assign(proof,{frame:'UNIQUE',card:local.card,archive:local.archive,selected:local.selected,panel:local.panel});
   proof.slots=pairs.slice(6,9).map(([name,value])=>{
     const controls=local.controls.filter(([key])=>key===name);
@@ -6814,6 +6822,42 @@ async function openTaughtCourses(page, shape) {
         if (panels.length !== 1 || panels[0].contains(el) || panels[0].contains(siblings[0]) ||
             (panels[0].id && siblings[0].getAttribute('aria-controls')===panels[0].id)) {
           state.binding=panels.length ? 'conflict' : 'none';
+          // Unknown templates remain unconfirmed. Only fixed structural flags
+          // leave this frame; never return provider attributes, labels or URLs.
+          if (!controls && !panels.length) {
+            const shown = n => visible(n) && !n.closest('[aria-hidden="true"],[hidden],[inert]');
+            const nodes=[...document.querySelectorAll('span,i,b,em,strong,small,div,a,li,p,button')];
+            const leaves=nodes.filter(n=>!n.childElementCount && shown(n));
+            const marks=leaves.filter(n=>n.innerText.trim()==='教');
+            const enrolled=leaves.filter(n=>n.innerText.trim()==='学');
+            const archives=leaves.filter(n=>n.innerText.trim()==='已删除课程');
+            const links=[...document.querySelectorAll('a[href]')].filter(n=>shown(n) &&
+              /^\/(?:mycourse\/teachercourse|course\/isNewCourse|mooc2-ans\/mycourse\/tch)\/?$/i.test(n.pathname));
+            const count=list=>Math.min(2,list.length);
+            const info=state.unbound={teacher_marks:count(marks),student_marks:count(enrolled),
+              native_links:count(links),archive_entries:count(archives),visible_panels:count([...document.querySelectorAll('[role="tabpanel"]')].filter(shown)),
+              tab_has_id:!!owner.id, paired_tab_ids:!!(owner.id && siblings[0].id && owner.id!==siblings[0].id),
+              same_card:false, archive_in_panel:false, archive_in_scope:false, container:'none', tab_relation:'none', busy:false};
+            if (!marks.length || marks.length>100 || links.length>300) return report();
+            // The narrowest candidate groups the visible marks and native course
+            // links without including either role tab or unrelated document text.
+            for (let box=marks[0].parentElement;box && box!==document.body && !box.contains(owner);box=box.parentElement) {
+              if (!shown(box) || !marks.every(n=>box.contains(n)) || (links.length && !links.some(n=>box.contains(n)))) continue;
+              info.container=box.matches('li,article,[role="listitem"]')?'card':box.matches('ul,ol,[role="list"]')?'list':'other';
+              info.same_card=marks.every(mark=>{
+                const row=mark.closest('li,article,[role="listitem"]');
+                return !!row && box.contains(row) && links.some(link=>row.contains(link));
+              });
+              info.archive_in_panel=archives.length===1 && box.contains(archives[0]);
+              info.busy=!!box.closest('[aria-busy="true"]') || /加载中|正在加载/.test(box.innerText);
+              for (let scope=box;scope && !scope.contains(owner) && scope!==document.body;scope=scope.parentElement) {
+                if (archives.length===1 && scope.contains(archives[0])) info.archive_in_scope=true;
+                if (scope.previousElementSibling===owner.parentElement) { info.tab_relation='next'; break; }
+                if (scope.parentElement===owner.parentElement.parentElement) info.tab_relation='sibling';
+              }
+              break;
+            }
+          }
           return report();
         }
         state.binding=controls?'controls':'labelledby';
