@@ -18,6 +18,19 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
         'function inertWrite(){post({deleteCourseSetting:true})}');
     }
     if(url===shell){res.setHeader('Content-Type','text/html; charset=utf-8');return res.end('<div class=active>我教的课</div><li><span>教</span><a href="'+course+'">Fixture</a></li><script src="/proof-fixture.js"></script>');}
+    if(req.url.startsWith('/mooc2-ans/js/public-case-')){
+      hits.push('CASE');
+      assert.equal(req.method,'GET');assert.equal(req.headers.cookie,undefined);assert.equal(req.headers.authorization,undefined);
+      res.setHeader('Content-Type','application/javascript');
+      if(req.url.endsWith('-1.js'))res.setHeader('Set-Cookie','_uid=synthetic; Secure; Path=/');
+      if(req.url.endsWith('-2.js'))res.statusCode=403;
+      if(req.url.endsWith('-3.js'))res.setHeader('Content-Type','text/html');
+      if(req.url.endsWith('-4.js'))return res.end('const x="</script>";');
+      if(req.url.endsWith('-5.js'))return res.end(Buffer.from([255]));
+      if(req.url.endsWith('-6.js'))return res.end('x'.repeat(769000));
+      if(req.url.endsWith('-7.js')){res.writeHead(302,{location:'/blocked-next'});return res.end();}
+      return res.end("document.querySelector('a').addEventListener('click',()=>{fetch('/blocked-action',{method:'POST'});});");
+    }
     if(req.url.startsWith('/mooc2-ans/js/menu-fixture.js?v=2')){
       hits.push('ASSET');
       assert.equal(req.method,'GET');assert.equal(req.headers.cookie,undefined);assert.equal(req.headers.authorization,undefined);
@@ -53,6 +66,7 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
           STRUCTURE_PROBE_SECOND_LABEL:probeDoc.replace('</a>','<span>作业</span></a>'),
           STRUCTURE_PROBE_SIBLING:probeDoc.replace('</a>','<b>其他</b></a>'),
           STRUCTURE_PROBE_LINK_ACTION:probeDoc.replace('</a>','<button>12</button></a>'),
+          STRUCTURE_PROBE_BATCH:probeDoc+Array.from({length:12},(_,j)=>'<script src="/mooc2-ans/js/public-case-'+(j+1)+'.js"></script>').join(''),
           STRUCTURE_PROBE_FORM:'<form>'+probeDoc+'</form>',
           STRUCTURE_SHELL:'<nav><a href="javascript:void(0)" data-url="/mooc2-ans/work/list?courseid=100&v=2"><span>作业</span></a>'+
             '<a href="javascript:void(0)"><span>章节</span></a></nav>'+
@@ -455,6 +469,17 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
         if(kind)assert.equal(rejected.label_binding,kind);
         assert.deepEqual(hits,['ENTRY','LANDED','TEACHER']);
       }
+      scenario='STRUCTURE_PROBE_BATCH';
+      const batch=(await run()).menu_probe;
+      assert.equal(batch.stage,'STATIC_ONLY',JSON.stringify(batch));
+      assert.equal(batch.eligible,13);
+      assert.equal(batch.received,6,JSON.stringify(batch));
+      assert.equal(batch.listen,6);
+      assert.deepEqual(batch.refused,{COOKIE:1,AUTH:1,RESPONSE:1,MARKUP:1,ENCODING:1,SIZE:1,REDIRECT:1});
+      assert.equal(hits.filter(h=>h==='CASE').length,12);
+      assert.equal(hits.filter(h=>h==='ASSET').length,1);
+      assert.equal(other,0);
+      assert.doesNotMatch(JSON.stringify(batch),/https:|fixture-only|public-case|synthetic|_uid|345/i);
       scenario='STRUCTURE_PROBE_INERT';
       const inertReport=await run();
       assert.equal(inertReport.menu_probe.stage,'STATIC_ONLY',JSON.stringify(inertReport.menu_probe));

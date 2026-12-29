@@ -7778,41 +7778,61 @@ function courseMenuPlan(html) {
   const scripts=Object.values(gates).every(Boolean)?candidates.slice(0,40).map(n=>n.getAttribute('src')):[];
   return {scripts,gates,handler,label_binding};
 }
-async function menuScriptBytes(ctx,url){
+async function menuScriptBytes(browser,url){
   // A temporary context without inherited storage acquires one declared JS
   // document. The response is never committed, redirects never continue.
-  const tab=await ctx.newPage(),client=await ctx.newCDPSession(tab);
+  // One response cannot set ambient cookies for any subsequent asset.
+  const ctx=await browser.newContext({serviceWorkers:'block',acceptDownloads:false});
+  let tab,client,reason='TRANSPORT';
   let initial=null,answer=null,finish;
   const completed=new Promise(resolve=>{finish=resolve;});
   try{
+    tab=await ctx.newPage();client=await ctx.newCDPSession(tab);
     const {frameTree}=await client.send('Page.getFrameTree');
     await client.send('Network.enable');
     await client.send('Network.setBypassServiceWorker',{bypass:true});
     await client.send('Network.setCacheDisabled',{cacheDisabled:true});
     await client.send('Emulation.setScriptExecutionDisabled',{value:true});
+    let cookieHeader=false,networkId=null;
+    client.on('Network.responseReceivedExtraInfo',e=>{
+      if(e.requestId===networkId && Object.keys(e.headers).some(k=>/^set-cookie/i.test(k)))cookieHeader=true;
+    });
     const stop=id=>client.send('Fetch.failRequest',{requestId:id,errorReason:'BlockedByClient'}).catch(()=>{}).finally(finish);
     const guard=async e=>{
       const {requestId:id,request:r,responseStatusCode:status,responseHeaders:headers=[]}=e;
+      const deny=category=>{reason=category;return stop(id);};
+      if(e.responseErrorReason)return deny('TRANSPORT');
+      if(e.redirectedRequestId || status>=300 && status<400 || headers.some(h=>/^location$/i.test(h.name)))return deny('REDIRECT');
       if(e.frameId!==frameTree.frame.id || e.resourceType!=='Document' || r.method!=='GET' || r.url!==url ||
-          r.hasPostData || r.postData || r.postDataEntries?.length || e.redirectedRequestId || e.responseErrorReason ||
-          Object.keys(r.headers).some(n=>/^(cookie|authorization|proxy-authorization)$/i.test(n)))return stop(id);
-      if(!status && !initial){initial=id;return client.send('Fetch.continueRequest',{requestId:id,interceptResponse:true});}
-      if(id===initial && reviewAssetResponse('script',r,status,headers) &&
-          !headers.some(h=>/^set-cookie/i.test(h.name) || /^content-length$/i.test(h.name) && (!/^\d+$/.test(h.value)||Number(h.value)>768000))){
-        const result=await client.send('Fetch.getResponseBody',{requestId:id});
-        const bytes=Buffer.from(result.body,result.base64Encoded?'base64':'utf8');
-        if(bytes.length && bytes.length<=768000)answer=new TextDecoder('utf8',{fatal:true}).decode(bytes);
-      }
+          r.hasPostData || r.postData || r.postDataEntries?.length)return deny('REQUEST');
+      if(Object.keys(r.headers).some(n=>/^(cookie|authorization|proxy-authorization)$/i.test(n)))return deny('CREDENTIAL');
+      if(!status && !initial){initial=id;networkId=e.networkId;return client.send('Fetch.continueRequest',{requestId:id,interceptResponse:true});}
+      if(id!==initial)return deny('REQUEST');
+      if([401,403,407].includes(status))return deny('AUTH');
+      if(status!==200)return deny('HTTP');
+      if(headers.some(h=>/^set-cookie/i.test(h.name)))return deny('COOKIE');
+      if(!reviewAssetResponse('script',r,status,headers))return deny('RESPONSE');
+      if(headers.some(h=>/^content-length$/i.test(h.name) && (!/^\d+$/.test(h.value)||Number(h.value)>768000)))return deny('SIZE');
+      reason='BODY';
+      const result=await client.send('Fetch.getResponseBody',{requestId:id});
+      const bytes=Buffer.from(result.body,result.base64Encoded?'base64':'utf8');
+      if(!bytes.length || bytes.length>768000)return deny('SIZE');
+      reason='ENCODING';
+      const text=new TextDecoder('utf8',{fatal:true}).decode(bytes);
+      // Retain the previous rejection for mixed markup in a JS response.
+      if(/<\/script[\s/>]/i.test(text))return deny('MARKUP');
+      answer=text;
       return stop(id);
     };
     client.on('Fetch.requestPaused',e=>guard(e).catch(()=>stop(e.requestId)));
     await client.send('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Request'}]});
     const navigation=tab.goto(url,{waitUntil:'commit',timeout:3500}).catch(()=>null);
-    await bounded(completed,4000,'COURSE_REQUEST_UNCONFIRMED');
+    await bounded(completed,4000,'COURSE_REQUEST_UNCONFIRMED').catch(()=>{reason='TIMEOUT';});
     await navigation;
-    return answer;
-  }catch{return null;}
-  finally{await tab.close({runBeforeUnload:false}).catch(()=>{});await client.detach().catch(()=>{});}
+    if(cookieHeader)return {failure:'COOKIE'};
+    return answer?{body:answer}:{failure:reason};
+  }catch{return {failure:reason};}
+  finally{await ctx.close().catch(()=>{});}
 }
 async function courseMenuEvidence(context,plan,landing,current){
   const result={stage:'TEMPLATE',gates:plan.gates,handler:plan.handler,label_binding:plan.label_binding,declared:0,eligible:0,received:0,read_data:0,listen:0,work_path:0,
@@ -7836,25 +7856,29 @@ async function courseMenuEvidence(context,plan,landing,current){
   if(!urls.size || urls.size>20){result.stage=urls.size?'ASSET_LIMIT':'NO_ELIGIBLE';return result;}
   const browser=context.browser();
   if(!browser){result.stage='NO_BROWSER';return result;}
-  const isolated=await browser.newContext({serviceWorkers:'block',acceptDownloads:false});
-
+  result.refused={};
+  const deny=reason=>{result.refused[reason]=(result.refused[reason]||0)+1;};
+  const start=Date.now();
   try{
     let budget=3500000;
     const queue=[...urls];
     const documents=new Map();
     let index=0;
     const worker=async()=>{
-      while(index<queue.length && budget>0){
+      while(index<queue.length && budget>0 && Date.now()-start<8700){
         const url=queue[index++];
         if(!await current())return;
-        const body=await menuScriptBytes(isolated,url);
-        if(!body || body.length>budget || /<\/script[\s/>]/i.test(body))continue;
+        const fetched=await menuScriptBytes(browser,url).catch(()=>({failure:'CONTEXT'}));
+        if(fetched.failure){deny(fetched.failure);continue;}
+        const body=fetched.body;
+        if(body.length>budget){deny('BUDGET');continue;}
         budget-=body.length;
         documents.set(url,body);
       }
     };
     await Promise.all([worker(),worker(),worker()]);
     if(!await current()){result.stage='SESSION_CHANGED';return result;}
+    while(index<queue.length){index++;deny(budget<=0?'BUDGET':'DEADLINE');}
     for(const url of queue){
       const body=documents.get(url);
       if(!body)continue;
@@ -7872,7 +7896,7 @@ async function courseMenuEvidence(context,plan,landing,current){
     result.stage='STATIC_ONLY';
     return result;
   }catch{return {...result,stage:'PROBE_BLOCKED'};}
-  finally{await isolated.close().catch(()=>{});result.closed=true;}
+  finally{result.closed=true;}
 }
 
 async function readBoundShell(page,bound,entry,identity,menuProbe=false) {
