@@ -359,96 +359,127 @@ function courseLinkRefusal(stage) {
 function coursePortalSnapshot({expected,entryOrigin,href}) {
   const absent=gate=>href?{frame:'ABSENT'}:gate;
   if(location.origin!==expected || window.origin!==expected)return absent('FRAME_ORIGIN');
-  const links=[...document.querySelectorAll('a[href]')].filter(a=>a.origin===entryOrigin && a.pathname==='/course/isNewCourse');
-  if(links.length>500)return absent('LINK_LIMIT');
-  const visible=n=>n.getClientRects().length>0 && getComputedStyle(n).visibility==='visible';
-  const state=a=>{
-    const style=getComputedStyle(a),rects=[...a.getClientRects()];
-    if(style.visibility==='visible' && rects.some(r=>r.width>0 && r.height>0))return 'VISIBLE';
-    let removed=false;
-    for(let n=a;n;n=n.parentElement)if(getComputedStyle(n).display==='none'){removed=true;break;}
-    if(!removed && !['hidden','collapse'].includes(style.visibility))return 'UNCERTAIN';
-    if(a.shadowRoot || [...a.querySelectorAll('*')].some(n=>n.shadowRoot || visible(n)))return 'UNCERTAIN';
-    return 'HIDDEN';
-  };
-  const records=links.filter(a=>!href || a.href===href).map(a=>[a,state(a),
-    !!a.closest('form,[aria-hidden=true],[inert],[aria-disabled=true],[contenteditable=true],[disabled]'),a.hasAttribute('download')]);
-  // A thumbnail and title may legitimately repeat one native URL. Bind by
-  // element identity within this document, never by provider-controlled IDs,
-  // matching text, a shared list wrapper or merely a common ancestor.
-  const groups=new Map();
-  for(const item of records){
-    if(!groups.has(item[0].href))groups.set(item[0].href,[]);
-    groups.get(item[0].href).push(item);
-  }
-  const selector='li,article,.courseItem,.course-item,.course_item';
-  const cards=new Map();
-  function classify(items) {
-    const active=items.filter(m=>m[1]!=='HIDDEN');
-    if(!active.length || active.some(m=>m[1]!=='VISIBLE'))return 'LAYOUT';
-    if(items.some(m=>m[2] || m[3]))return 'CONTEXT';
-    const owners=new Set(active.map(([a])=>a.parentElement?.closest(selector)));
-    if(owners.size!==1 || owners.has(null) || owners.has(undefined)){
-      if(!owners.has(null) && !owners.has(undefined))return 'MULTIPLE_CARDS';
-      let ancestor=active[0][0].parentElement;
-      while(ancestor && !active.every(([a])=>ancestor.contains(a)))ancestor=ancestor.parentElement;
-      return 'COMMON_'+(['DIV','UL','OL','SECTION','BODY','LI','ARTICLE'].includes(ancestor?.tagName)?ancestor.tagName:'OTHER');
+  const snapshot=witnessed=>{
+    const links=[...document.querySelectorAll('a[href]')].filter(a=>a.origin===entryOrigin && a.pathname==='/course/isNewCourse');
+    if(links.length>500)return absent('LINK_LIMIT');
+    const visible=n=>n.getClientRects().length>0 && getComputedStyle(n).visibility==='visible';
+    const state=a=>{
+      const style=getComputedStyle(a),rects=[...a.getClientRects()];
+      if(style.visibility==='visible' && rects.some(r=>r.width>0 && r.height>0))return 'VISIBLE';
+      let removed=false;
+      for(let n=a;n;n=n.parentElement)if(getComputedStyle(n).display==='none'){removed=true;break;}
+      if(!removed && !['hidden','collapse'].includes(style.visibility))return 'UNCERTAIN';
+      if(a.shadowRoot || [...a.querySelectorAll('*')].some(n=>n.shadowRoot || visible(n)))return 'UNCERTAIN';
+      return 'HIDDEN';
+    };
+    const records=links.filter(a=>!href || a.href===href).map(a=>[a,state(a),
+      !!a.closest('form,[aria-hidden=true],[inert],[aria-disabled=true],[contenteditable=true],[disabled]'),a.hasAttribute('download')]);
+    // A thumbnail and title may legitimately repeat one native URL. Bind by
+    // element identity within this document, never by provider-controlled IDs,
+    // matching text, a shared list wrapper or merely a common ancestor.
+    const groups=new Map();
+    for(const item of records){
+      if(!groups.has(item[0].href))groups.set(item[0].href,[]);
+      groups.get(item[0].href).push(item);
     }
-    const card=active[0][0].parentElement.closest(selector);
-    if(cards.has(card))return cards.get(card);
-    if(state(card)!=='VISIBLE')return 'CARD_LAYOUT';
-    const same=items[0][0].href;
-    const foreign=[...card.querySelectorAll('a[href],area[href]')].some(a=>{
-      const raw=a.getAttribute('href').trim();
-      return raw && raw!=='#' && !/^javascript:\s*void\(0\);?$/i.test(raw) && a.href!==same;
-    });
-    if(foreign)return 'OTHER_URL';
-    const labels=[...card.querySelectorAll('span,i,b,em,div')].filter(el=>
-      state(el)==='VISIBLE' && el.innerText.trim()==='教' && el.parentElement.closest(selector)===card &&
-      !el.closest('form,[aria-hidden=true],[inert],[aria-disabled=true],[disabled]'));
-    // Count only the innermost marker when a badge has a wrapper.
-    const badges=labels.filter(el=>!labels.some(n=>n!==el && el.contains(n)));
-    const verdict=badges.length===1?'ONE_CARD':badges.length?'MANY_BADGES':'NO_BADGE';
-    cards.set(card,verdict);
-    return verdict;
-  }
-  const summaries=new Map();
-  function summary(raw){
-    if(summaries.has(raw))return summaries.get(raw);
-    const items=groups.get(raw),active=items.filter(m=>m[1]!=='HIDDEN');
-    const gate=classify(items),group=active.length?active:items;
-    if(gate==='ONE_CARD')return [gate,null];
-    let node=group[0][0].parentElement,depth=1;
-    while(node && !group.every(([a])=>node.contains(a))){node=node.parentElement;depth++;}
-    const tag=['DIV','UL','OL','SECTION','BODY','LI','ARTICLE','MAIN','SPAN','TABLE','TR','TD'].includes(node?.tagName)?node.tagName:'OTHER';
-    const bin=n=>!n?'ZERO':n===1?'ONE':'MANY';
-    const urls=new Set(links.filter(a=>node?.contains(a) && state(a)!=='HIDDEN').map(a=>a.href));
-    const labels=node?[...node.querySelectorAll('span,i,b,em,div')].filter(el=>visible(el) &&
-      el.innerText.trim()==='教' && ![...el.children].some(c=>visible(c) && c.innerText.trim()==='教')):[];
-    const owners=new Set(group.map(([a])=>a.parentElement?.closest(selector)).filter(Boolean));
-    const shape=[tag,depth>=6?'SIX_PLUS':['ZERO','ONE','TWO','THREE','FOUR','FIVE'][depth],
-      bin(urls.size),bin(labels.length),bin(owners.size)];
-    summaries.set(raw,[gate,shape]);
-    return summaries.get(raw);
-  }
-  if(!href)return records.map(([a,...rest])=>[a.href,...rest,...summary(a.href)]);
-  if(!records.length || classify(records)!=='ONE_CARD')return {frame:records.length?'AMBIGUOUS':'NO_LINK'};
-  const link=records.find(m=>m[1]==='VISIBLE')[0];
-  const tabs=[...document.querySelectorAll('[aria-selected="true"],[aria-current="page"],.active,.current,.cur,.on,.selected')]
-    .filter(el=>visible(el) && /^我教的课(?:\s*[（(]?\d+[）)]?)?$/.test(el.innerText.trim()));
-  const panel=tabs.length===1 && document.getElementById(tabs[0].getAttribute('aria-controls')||'');
-  const controls=[...document.querySelectorAll('input[name],select[name]')].slice(0,256)
-    .filter(el=>el.name.length<=40 && /^[0-9]$/.test(el.value)).map(el=>[el.name,el.value,el.type==='hidden']);
-  const scripts=[...document.scripts].filter(el=>el.src && !el.hasAttribute('data-src')).map(el=>el.src).slice(0,40);
-  const inline=[...document.scripts].filter(el=>!el.src && /^(?:|text\/javascript|application\/javascript|module)$/i.test(el.type))
-    .slice(0,24).map(s=>s.textContent.slice(0,65536));
-  return {frame:'UNIQUE',selected:tabs.length===1,
-    panel:!!panel && visible(panel) && panel.contains(link) && !panel.closest('[aria-busy=true]') &&
-      !/加载中|正在加载/.test(panel.innerText) && document.querySelectorAll('[id]').length<10000 &&
-      [...document.querySelectorAll('[id]')].filter(el=>el.id===panel.id).length===1,
-    card:true,
-    archive:[...document.links].some(a=>visible(a) && /归档/.test(a.innerText) && a.origin===location.origin),
-    controls,scripts,inline};
+    const selector='li,article,.courseItem,.course-item,.course_item';
+    const cards=new Map();
+    function classify(items) {
+      const active=items.filter(m=>m[1]!=='HIDDEN');
+      if(!active.length || active.some(m=>m[1]!=='VISIBLE'))return 'LAYOUT';
+      if(items.some(m=>m[2] || m[3]))return 'CONTEXT';
+      const owners=new Set(active.map(([a])=>a.parentElement?.closest(selector)));
+      let card=active[0][0].parentElement.closest(selector);
+      const bare=owners.size===1 && owners.has(null);
+      if(owners.size!==1 || !card){
+        if(owners.size!==1)return 'MULTIPLE_CARDS';
+        card=active[0][0].parentElement;
+        while(card && !active.every(([a])=>card.contains(a)))card=card.parentElement;
+        const common='COMMON_'+(['DIV','UL','OL','SECTION','BODY','LI','ARTICLE'].includes(card?.tagName)?card.tagName:'OTHER');
+        // Only the observed shallow thumbnail/title structure, never a list
+        // wrapper or a single unmarked link inside a generic document.
+        if(!bare || active.length<2 || card?.tagName!=='DIV' || card.parentElement===document.body ||
+           !active.every(([a])=>a.parentElement===card || a.parentElement?.parentElement===card) ||
+           card.closest('form,[aria-hidden=true],[inert],[disabled],[aria-disabled=true],[contenteditable=true],[role=list],[role=grid]') ||
+           card.querySelector(selector+',form,input,textarea,select,button,iframe,object,embed,area,[role=button],[role=link]:not(a),[contenteditable=true],[inert],[disabled],[aria-disabled=true],[download]') ||
+           [...card.querySelectorAll('*')].some(n=>n.shadowRoot) ||
+           [...card.querySelectorAll('a')].some(a=>!a.hasAttribute('href') || a.href!==items[0][0].href ||
+             a.hasAttribute('ping') || a.hasAttribute('form') || a.closest('[aria-hidden=true]') || state(a)==='UNCERTAIN'))return common;
+      }
+      if(cards.has(card))return cards.get(card);
+      if(state(card)!=='VISIBLE')return 'CARD_LAYOUT';
+      const same=items[0][0].href;
+      const foreign=[...card.querySelectorAll('a[href],area[href]')].some(a=>{
+        const raw=a.getAttribute('href').trim();
+        return raw && raw!=='#' && !/^javascript:\s*void\(0\);?$/i.test(raw) && a.href!==same;
+      });
+      if(foreign)return 'OTHER_URL';
+      const labels=[...card.querySelectorAll('span,i,b,em,div')].filter(el=>
+        state(el)==='VISIBLE' && el.innerText.trim()==='教' && (bare?!el.parentElement.closest(selector):el.parentElement.closest(selector)===card) &&
+        !el.closest('form,[aria-hidden=true],[inert],[aria-disabled=true],[disabled]'));
+      // Count only the innermost marker when a badge has a wrapper.
+      const badges=labels.filter(el=>!labels.some(n=>n!==el && el.contains(n)));
+      const verdict=badges.length===1?'ONE_CARD':badges.length?'MANY_BADGES':'NO_BADGE';
+      if(bare && verdict==='ONE_CARD'){
+        const badge=badges[0];
+        if(badge.closest('a,button,form') || badge.parentElement!==card && badge.parentElement?.parentElement!==card)
+          return 'COMMON_DIV';
+        // Keep element identities only inside this evaluation. Replacing the
+        // card, image, native link, badge or a link wrapper invalidates it.
+        witnessed.push(card,badge,...items.flatMap(([a])=>[a,a.parentElement]),...card.querySelectorAll('img'));
+      }
+      cards.set(card,verdict);
+      return verdict;
+    }
+    const summaries=new Map();
+    function summary(raw){
+      if(summaries.has(raw))return summaries.get(raw);
+      const items=groups.get(raw),active=items.filter(m=>m[1]!=='HIDDEN');
+      const gate=classify(items),group=active.length?active:items;
+      if(gate==='ONE_CARD')return [gate,null];
+      let node=group[0][0].parentElement,depth=1;
+      while(node && !group.every(([a])=>node.contains(a))){node=node.parentElement;depth++;}
+      const tag=['DIV','UL','OL','SECTION','BODY','LI','ARTICLE','MAIN','SPAN','TABLE','TR','TD'].includes(node?.tagName)?node.tagName:'OTHER';
+      const bin=n=>!n?'ZERO':n===1?'ONE':'MANY';
+      const urls=new Set(links.filter(a=>node?.contains(a) && state(a)!=='HIDDEN').map(a=>a.href));
+      const labels=node?[...node.querySelectorAll('span,i,b,em,div')].filter(el=>visible(el) &&
+        el.innerText.trim()==='教' && ![...el.children].some(c=>visible(c) && c.innerText.trim()==='教')):[];
+      const owners=new Set(group.map(([a])=>a.parentElement?.closest(selector)).filter(Boolean));
+      const shape=[tag,depth>=6?'SIX_PLUS':['ZERO','ONE','TWO','THREE','FOUR','FIVE'][depth],
+        bin(urls.size),bin(labels.length),bin(owners.size)];
+      summaries.set(raw,[gate,shape]);
+      return summaries.get(raw);
+    }
+    if(!href)return records.map(([a,...rest])=>[a.href,...rest,...summary(a.href)]);
+    if(!records.length || classify(records)!=='ONE_CARD')return {frame:records.length?'AMBIGUOUS':'NO_LINK'};
+    const link=records.find(m=>m[1]==='VISIBLE')[0];
+    const tabs=[...document.querySelectorAll('[aria-selected="true"],[aria-current="page"],.active,.current,.cur,.on,.selected')]
+      .filter(el=>visible(el) && /^我教的课(?:\s*[（(]?\d+[）)]?)?$/.test(el.innerText.trim()));
+    const panel=tabs.length===1 && document.getElementById(tabs[0].getAttribute('aria-controls')||'');
+    const controls=[...document.querySelectorAll('input[name],select[name]')].slice(0,256)
+      .filter(el=>el.name.length<=40 && /^[0-9]$/.test(el.value)).map(el=>[el.name,el.value,el.type==='hidden']);
+    const scripts=[...document.scripts].filter(el=>el.src && !el.hasAttribute('data-src')).map(el=>el.src).slice(0,40);
+    const inline=[...document.scripts].filter(el=>!el.src && /^(?:|text\/javascript|application\/javascript|module)$/i.test(el.type))
+      .slice(0,24).map(s=>s.textContent.slice(0,65536));
+    return {frame:'UNIQUE',selected:tabs.length===1,
+      panel:!!panel && visible(panel) && panel.contains(link) && !panel.closest('[aria-busy=true]') &&
+        !/加载中|正在加载/.test(panel.innerText) && document.querySelectorAll('[id]').length<10000 &&
+        [...document.querySelectorAll('[id]')].filter(el=>el.id===panel.id).length===1,
+      card:true,
+      archive:[...document.links].some(a=>visible(a) && /归档/.test(a.innerText) && a.origin===location.origin),
+      controls,scripts,inline};
+  };
+  const first=[],observed=snapshot(first);
+  if(!first.length)return observed;
+  // A background frame can throttle rAF. Keep the second read bounded,
+  // compare object identity and the same link/control evidence in this world.
+  return new Promise(resolve=>setTimeout(()=>{
+    const next=[],rechecked=snapshot(next);
+    const stable=first.length===next.length && first.every((node,i)=>node===next[i] && node.isConnected);
+    if(!stable || JSON.stringify(observed)!==JSON.stringify(rechecked))
+      return resolve(href?{frame:'AMBIGUOUS'}:'FRAME_CHANGED');
+    resolve(rechecked);
+  },60));
 }
 async function boundCourseEntry(context,source,digest,phase) {
   const refuse=gate=>{throw courseLinkRefusal(phase+'_'+gate);};
@@ -462,7 +493,7 @@ async function boundCourseEntry(context,source,digest,phase) {
   if(!identity)return refuse('ACCOUNT');
   if(!await (await frame.frameElement()).isVisible())return refuse('FRAME_HIDDEN');
   const anchors=await frame.evaluate(coursePortalSnapshot,{expected:new URL(before).origin,entryOrigin:origin});
-  if(anchors==='FRAME_ORIGIN' || anchors==='LINK_LIMIT')return refuse(anchors);
+  if(anchors==='FRAME_ORIGIN' || anchors==='LINK_LIMIT' || anchors==='FRAME_CHANGED')return refuse(anchors);
   if(!Array.isArray(anchors) || !anchors.length)return refuse('NO_ANCHORS');
   const matches=anchors.filter(([href])=>typeof href==='string' &&
     crypto.createHash('sha256').update(href,'utf8').digest('hex')===digest);

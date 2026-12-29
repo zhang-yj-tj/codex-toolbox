@@ -590,12 +590,66 @@ async function checkResponseReplay(context) {
         el.replaceWith(d);
         d.append(...el.childNodes);
       });
+      const div=frame.locator('#panel > div');
+      const initDiv=await div.innerHTML();
+      const reset=()=>div.evaluate((el,html)=>{
+        el.innerHTML=html;
+        for(const a of el.querySelectorAll('a')){
+          const wrap=document.createElement('div');
+          a.before(wrap);wrap.appendChild(a);
+        }
+      },initDiv);
+      const confirmedDiv=async()=>{
+        const freshProbe=await useSource();
+        try{
+          await context.route(course,r=>{counters.entries++;return redirect(r);},{times:1});
+          await assert.rejects(bridge.browse(freshProbe,'teacher',pinned,'background'),e=>{
+            const report=bridge.failure(e);
+            assert.equal(report.code,'COURSE_REDIRECT_REFUSED');
+            assert.deepEqual(report.redirect_shape.sourceProof,seen);
+            return true;
+          });
+          assert.equal(landed,0);
+        }finally{await freshProbe.close();}
+      };
+      await confirmedDiv(); // Depth one.
+      await reset();
+      await confirmedDiv(); // Observed one-course DIV, depth two.
+      for(const html of ['<input type=hidden>', '<textarea></textarea>', '<button>Fixture</button>',
+          '<form></form>', '<article></article>','<a href="/different">Another</a>',
+          '<div><span>教</span></div>']){
+        await reset();
+        await div.evaluate((el,snippet)=>el.insertAdjacentHTML('beforeend',snippet),html);
+        await assert.rejects(useSource(),rejected('SOURCE_DUPLICATE'));
+      }
+      await reset();
+      await div.evaluate(el=>el.querySelector('a').setAttribute('href',el.querySelector('a').href.replace('courseId=100','courseId=101')));
+      await assert.rejects(useSource(),rejected('SOURCE_CARD'));
+      await reset();
+      await div.evaluate(el=>{const badge=el.querySelector('span');badge.remove()});
+      await assert.rejects(useSource(),rejected('SOURCE_DUPLICATE'));
+      await reset();
+      await div.evaluate(el=>el.querySelector('a').setAttribute('aria-disabled','true'));
+      await assert.rejects(useSource(),rejected('SOURCE_DUPLICATE'));
+      await reset();
+      await div.evaluate(el=>{const link=el.querySelector('a');const nest=document.createElement('div');link.before(nest);nest.appendChild(link)});
       await assert.rejects(useSource(),e=>{
         const report=bridge.failure(e);
         assert.equal(report.card_shape,'COMMON_DIV');
-        assert.deepEqual(report.card_common,['DIV','ONE','ONE','ONE','ZERO']);
+        assert.deepEqual(report.card_common,['DIV','THREE','ONE','ONE','ZERO']);
         return true;
       });
+      await reset();
+      const stableTab=await useSource();
+      await div.evaluate(el=>el.after(el.cloneNode(true)));
+      await assert.rejects(bridge.browse(stableTab,'teacher',pinned,'background'),rejected('RECHECK_DUPLICATE'));
+      await stableTab.close();
+      await div.last().evaluate(el=>el.remove());
+      await reset();
+      await div.evaluate(el=>{window.fixtureTimer=setInterval(()=>el.querySelector('span').replaceWith(el.querySelector('span').cloneNode(true)),8)});
+      await assert.rejects(useSource(),rejected('SOURCE_FRAME_CHANGED'));
+      await frame.evaluate(()=>clearInterval(window.fixtureTimer));
+      await reset();
       await frame.locator('#panel > div').evaluate((el,original)=>{
         const li=document.createElement('li');li.innerHTML=original;el.replaceWith(li);
       },initialCard);
@@ -604,7 +658,7 @@ async function checkResponseReplay(context) {
       await assert.rejects(bridge.browse(changed,'teacher',pinned,'background'),e=>e.code==='COURSE_BINDING_CHANGED');
       await changed.close();
       await context.addCookies([{name:'_uid',value:'fixture-only',domain:'.xuexitong.com',path:'/',secure:true}]);
-      assert.equal(counters.entries,entries+3);
+      assert.equal(counters.entries,entries+5);
       // An unexpected HTML entry cannot run scripts, submit forms or load assets.
       const isolatedProbe=await useSource();
       let outgoing=0;
