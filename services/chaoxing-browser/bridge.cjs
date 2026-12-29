@@ -728,10 +728,13 @@ async function courseSourceProof(pages,context,entry,target,shape,sessionId) {
 }
 
 function validateBrowse(role, args) {
+  if(Object.hasOwn(args,'assignment_menu_probe') && (role!=='teacher' || args.assignment_menu_probe!==true ||
+     args.course_shell_only!==true || !Object.hasOwn(args,'course_link_digest')))
+    throw new BridgeError('UNSUPPORTED_URL','The assignment menu probe requires a verified read-only teacher shell');
   if(Object.hasOwn(args,'course_shell_only') && (!Object.hasOwn(args,'course_link_digest') || args.course_shell_only!==true))
     throw new BridgeError('UNSUPPORTED_URL','A read-only shell requires a bound native teacher link');
   if (Object.hasOwn(args,'course_link_digest')) {
-    if (role!=='teacher' || args.new_page!==true || Object.keys(args).length!==3+Number(args.course_shell_only===true) ||
+    if (role!=='teacher' || args.new_page!==true || Object.keys(args).length!==3+Number(args.course_shell_only===true)+Number(args.assignment_menu_probe===true) ||
         typeof args.page_id!=='string' || !/^[A-Za-z0-9_-]{8,128}$/.test(args.page_id) ||
         typeof args.course_link_digest!=='string' || !/^[a-f0-9]{64}$/.test(args.course_link_digest)) {
       throw new BridgeError('UNSUPPORTED_URL','Specify a teacher portal page ID and an observed native link digest only');
@@ -7717,7 +7720,116 @@ function shellLandingLocation(raw,entry){
     url.search==='?'+url.searchParams.toString() && !raw.includes('&&') &&
     teacherLanding(url) && courseDestination(raw,entry,'teacher');
 }
-async function readBoundShell(page,bound,entry,identity) {
+function courseMenuPlan(html) {
+  const doc=new DOMParser().parseFromString(html,'text/html');
+  const links=[...doc.querySelectorAll('a[data-url]')].filter(a=>a.getAttribute('data-url')==='/mooc2-ans/work/list');
+  if(links.length!==1 || doc.querySelector('base,object,embed,meta[http-equiv=refresh i]'))return null;
+  const anchor=links[0],menu=anchor.closest('nav,[role=navigation],[role=menu],[class*=menu i],[class*=nav i]');
+  if(!menu || !/^作业(?:管理)?$/.test(anchor.textContent.trim()) ||
+     !/^javascript:\s*void\s*\(\s*0\s*\)\s*;?$/i.test(anchor.getAttribute('href')||'') ||
+     anchor.hasAttribute('onclick') || anchor.closest('form,[hidden],[disabled],[aria-hidden=true],[aria-disabled=true],[inert]'))return null;
+  const scripts=[...doc.scripts].filter(n=>n.hasAttribute('src') && !n.hasAttribute('data-src') &&
+    /^(?:|text\/javascript|application\/javascript)$/i.test(n.type)).slice(0,40).map(n=>n.getAttribute('src'));
+  return {scripts};
+}
+async function menuScriptBytes(ctx,url){
+  // A temporary context without inherited storage acquires one declared JS
+  // document. The response is never committed, redirects never continue.
+  const tab=await ctx.newPage(),client=await ctx.newCDPSession(tab);
+  let initial=null,answer=null,finish;
+  const completed=new Promise(resolve=>{finish=resolve;});
+  try{
+    const {frameTree}=await client.send('Page.getFrameTree');
+    await client.send('Network.enable');
+    await client.send('Network.setBypassServiceWorker',{bypass:true});
+    await client.send('Network.setCacheDisabled',{cacheDisabled:true});
+    await client.send('Emulation.setScriptExecutionDisabled',{value:true});
+    const stop=id=>client.send('Fetch.failRequest',{requestId:id,errorReason:'BlockedByClient'}).catch(()=>{}).finally(finish);
+    const guard=async e=>{
+      const {requestId:id,request:r,responseStatusCode:status,responseHeaders:headers=[]}=e;
+      if(e.frameId!==frameTree.frame.id || e.resourceType!=='Document' || r.method!=='GET' || r.url!==url ||
+          r.hasPostData || r.postData || r.postDataEntries?.length || e.redirectedRequestId || e.responseErrorReason ||
+          Object.keys(r.headers).some(n=>/^(cookie|authorization|proxy-authorization)$/i.test(n)))return stop(id);
+      if(!status && !initial){initial=id;return client.send('Fetch.continueRequest',{requestId:id,interceptResponse:true});}
+      if(id===initial && reviewAssetResponse('script',r,status,headers) &&
+          !headers.some(h=>/^set-cookie/i.test(h.name) || /^content-length$/i.test(h.name) && (!/^\d+$/.test(h.value)||Number(h.value)>768000))){
+        const result=await client.send('Fetch.getResponseBody',{requestId:id});
+        const bytes=Buffer.from(result.body,result.base64Encoded?'base64':'utf8');
+        if(bytes.length && bytes.length<=768000)answer=new TextDecoder('utf8',{fatal:true}).decode(bytes);
+      }
+      return stop(id);
+    };
+    client.on('Fetch.requestPaused',e=>guard(e).catch(()=>stop(e.requestId)));
+    await client.send('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Request'}]});
+    const navigation=tab.goto(url,{waitUntil:'commit',timeout:3500}).catch(()=>null);
+    await bounded(completed,4000,'COURSE_REQUEST_UNCONFIRMED');
+    await navigation;
+    return answer;
+  }catch{return null;}
+  finally{await tab.close({runBeforeUnload:false}).catch(()=>{});await client.detach().catch(()=>{});}
+}
+async function courseMenuEvidence(context,plan,landing,current){
+  const result={stage:'TEMPLATE',declared:0,eligible:0,received:0,read_data:0,listen:0,work_path:0,
+    frame_target:0,course_join:0,cpi_join:0,write_near:0,linked:0,
+    blocked:true,closed:false};
+  const origin=new URL(landing).origin;
+  if(!plan?.scripts?.length || !await current())return result;
+  result.declared=plan.scripts.length;
+  const urls=new Set();
+  for(const raw of plan.scripts){
+    if(typeof raw!=='string' || !raw.startsWith('/') && !raw.startsWith(origin+'/') ||
+        /[%#\\\s;]|\/\.{1,2}\//.test(raw) || raw.startsWith('//'))continue;
+    try{
+      const url=new URL(raw,origin);
+      if(!/(?:^|[./_-])(?:post|save|submit|delete|remove|commit|publish|update|approve|grade|send|export|upload|import|create|insert|change|write|logout|login|redirect|action)(?:[./_-]|$)/i.test(url.pathname) &&
+         (raw===url.href || raw===url.pathname+url.search) && reviewAssetPolicy(url.href,'script',origin)==='permitted' &&
+         (!url.search || /^\?v=[A-Za-z0-9_.-]{1,32}$/.test(url.search)))urls.add(url.href);
+    }catch{}
+  }
+  result.eligible=urls.size;
+  if(!urls.size || urls.size>20)return result;
+  const browser=context.browser();
+  if(!browser)return result;
+  const isolated=await browser.newContext({serviceWorkers:'block',acceptDownloads:false});
+
+  try{
+    let budget=3500000;
+    const queue=[...urls];
+    const documents=new Map();
+    let index=0;
+    const worker=async()=>{
+      while(index<queue.length && budget>0){
+        const url=queue[index++];
+        if(!await current())return;
+        const body=await menuScriptBytes(isolated,url);
+        if(!body || body.length>budget || /<\/script[\s/>]/i.test(body))continue;
+        budget-=body.length;
+        documents.set(url,body);
+      }
+    };
+    await Promise.all([worker(),worker(),worker()]);
+    if(!await current()){result.stage='SESSION_CHANGED';return result;}
+    for(const url of queue){
+      const body=documents.get(url);
+      if(!body)continue;
+      result.received++;
+      const read=/(?:getAttribute|\.attr|\.data)\s*\(\s*['"](?:data-?url|url)['"]\s*\)|\.dataset\.url\b/i.test(body);
+      const click=/\.click\s*\(|\.on\s*\(\s*['"]click|addEventListener\s*\(\s*['"]click/i.test(body);
+      const frame=/\biframe\b|\.src\s*=|\.attr\s*\(\s*['"]src['"]/i.test(body);
+      const path=body.includes('/mooc2-ans/work/list');
+      const ids=/[?&](?:courseid|moocid)=/i.test(body),who=/[?&]cpi=/i.test(body);
+      result.read_data+=+read;result.listen+=+click;result.frame_target+=+frame;result.work_path+=+path;
+      result.course_join+=+ids;result.cpi_join+=+who;
+      result.write_near+=+/(?:\.submit\s*\(|\.post\s*\(|method\s*:\s*['"]post['"])/i.test(body);
+      if(read && click && (frame || path))result.linked++;
+    }
+    result.stage='STATIC_ONLY';
+    return result;
+  }catch{return {...result,stage:'PROBE_BLOCKED'};}
+  finally{await isolated.close().catch(()=>{});result.closed=true;}
+}
+
+async function readBoundShell(page,bound,entry,identity,menuProbe=false) {
   const context=page.context(),cdp=await context.newCDPSession(page);
   const counts={entry_get:0,shell_get:0,landing_get:0,html:0,closed:false};
   const result=stage=>({course_shell:{stage,...counts},read_only:true,write_enabled:false});
@@ -7856,6 +7968,26 @@ async function readBoundShell(page,bound,entry,identity) {
     const report=parsed.result.value;
     if(landing && report.stage==='SHELL_READ' && (report.title!=='MATCH' ||
         report.assignments!=='NATIVE' || report.identity!=='BOUND_CONTROL'))report.stage='LANDING_UNCONFIRMED';
+    if(menuProbe){
+      const evidence=report.landing_structure?.work_source,control=evidence?.target;
+      report.menu_probe={stage:'NOT_BOUND',blocked:true};
+      if(landing && report.identity==='BOUND_FIELDS' && report.title==='MATCH' && report.stage==='LANDING_UNCONFIRMED' &&
+         !report.landing_structure.truncated && report.landing_structure.work.label===1 &&
+         evidence?.route==='UNIQUE' && evidence.label_link==='SAME_CONTROL' && evidence.handler==='INERT' &&
+         control?.carrier==='ANCHOR' && control.attribute==='DASH' && control.path_style==='ROOT_RELATIVE' &&
+         control.site==='TEACHER' && control.path_exact && control.header_only && control.menu &&
+         !control.has_query && !control.fragment && !control.credentials && !control.duplicate && !control.other_key &&
+         !control.action_key && !control.auth_key && !control.placeholder && !control.inline_event && !control.limited){
+        const parsedMenu=await cdp.send('Runtime.callFunctionOn',{executionContextId,returnByValue:true,
+          functionDeclaration:courseMenuPlan.toString(),arguments:[{value:raw}]});
+        if(!parsedMenu.exceptionDetails && parsedMenu.result?.value && await current()){
+          const probe=await bounded(courseMenuEvidence(context,parsedMenu.result.value,landing,current),
+              14000,'COURSE_REQUEST_UNCONFIRMED').catch(()=>({stage:'TIME_LIMIT',blocked:true}));
+          if(!await current())return result('SESSION_CHANGED');
+          report.menu_probe=probe;
+        } else report.menu_probe.stage='TEMPLATE';
+      }
+    }
     return {course_shell:{...report,...counts},read_only:true,write_enabled:false};
   } catch {return result('NETWORK_UNCONFIRMED');}
   finally {
@@ -7883,7 +8015,7 @@ async function readNewCourse(page,role,args,mode) {
   if (!identity.session) throw new BridgeError(identity.conflict?'SESSION_UID_CONFLICT':'LOGIN_REQUIRED','The requested account could not be confirmed');
   if(args.course_shell_only){
     if(!bound || bound.identity!==identity.session)throw new BridgeError('COURSE_BINDING_CHANGED','Teacher identity changed');
-    const shell=await readBoundShell(page,bound,entry,identity.session);
+    const shell=await readBoundShell(page,bound,entry,identity.session,args.assignment_menu_probe===true);
     return {...shell,course_shell:{...shell.course_shell,closed:page.isClosed()}};
   }
   // Tab-scoped interception only. Chrome pauses every HTTP redirect hop, too.

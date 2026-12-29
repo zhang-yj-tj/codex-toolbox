@@ -7,7 +7,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VERSION = "0.4.152"
+VERSION = "0.4.153"
 VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 
 
@@ -72,6 +72,8 @@ def call(home, role, operation, arguments):
         raise ValueError("Update chaoxing-browser to 0.4.8+ and restart it for the native teaching tab")
     if role == "teacher" and operation == "browse" and ("assignment_list_id" in arguments or arguments.get("view")=="assignment_page") and health.get("teacher_assignment_navigation") is not True:
         raise ValueError("Update and restart chaoxing-browser for bound teacher assignment navigation")
+    if operation == "browse" and "assignment_menu_probe" in arguments and health.get("assignment_menu_evidence") is not True:
+        raise ValueError("Update and restart chaoxing-browser before observing a bound teacher menu")
     if operation == "browse" and "course_shell_only" in arguments and health.get("bound_course_shell") is not True:
         raise ValueError("Update and restart chaoxing-browser before reading the teacher course shell")
     if operation == "browse" and "course_link_digest" in arguments and health.get("bound_course_diagnostic") is not True:
@@ -149,6 +151,7 @@ def tools(role):
         tool("browse","Open a recognized read-page URL or click a native course section. Returns chapters, homework, links and material text.",
              {"page_id":STRING,"url":STRING,
               **({"course_link_digest":{"type":"string","pattern":"^[a-f0-9]{64}$","description":"Background redirect evidence only. With new_page=true and the source teacher portal page_id, pass SHA-256 of the exact visible course anchor href (absolute UTF-8), omitting url. Default behavior blocks the destination."},
+                  "assignment_menu_probe":{"type":"boolean","enum":[True],"description":"Teacher only, with course_shell_only=true and bound portal digest. Observe the assignment menu using only same-origin declared static JavaScript in a separate no-account context without executing scripts. All operational requests are blocked. Diagnostic only."},
                   "course_shell_only":{"type":"boolean","enum":[True],"description":"Teacher-only explicit shell read. With course_link_digest, source page_id and new_page=true only. Read only one HTML shell from the bound teacher card, with at most one further directly bound native teacher landing redirect, no scripts, interactions, provider tab reuse or write access. Returns fixed evidence and closes its temporary tab."}} if role=="teacher" else {}),
               "new_page":{"type":"boolean","enum":[True],"description":"Background only. Pass only new_page=true and an observed /course/isNewCourse URL, the complete native teacher /mooc2-ans/mycourse/tch URL or the teacher i-host /base?t=course&folder=0 portal. Recheck course and class before reusing the returned page_id."},
               "view":{"type":"string","enum":["chapters","assignments"] + (["taught_courses","classes","submissions","assignment_page","assignment_class_filter","review_readonly","review_dynamic_readonly","review_class_readonly","review_class_option_readonly","review_roster_readonly","review_native_answer","review_native_grade"] if role == "teacher" else [])},

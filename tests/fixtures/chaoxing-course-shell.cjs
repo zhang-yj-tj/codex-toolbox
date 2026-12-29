@@ -18,13 +18,31 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
         'function inertWrite(){post({deleteCourseSetting:true})}');
     }
     if(url===shell){res.setHeader('Content-Type','text/html; charset=utf-8');return res.end('<div class=active>我教的课</div><li><span>教</span><a href="'+course+'">Fixture</a></li><script src="/proof-fixture.js"></script>');}
+    if(req.url.startsWith('/mooc2-ans/js/menu-fixture.js?v=2')){
+      hits.push('ASSET');
+      assert.equal(req.method,'GET');assert.equal(req.headers.cookie,undefined);assert.equal(req.headers.authorization,undefined);
+      if(scenario==='STRUCTURE_PROBE_REDIRECT'){res.writeHead(302,{location:'/blocked-redirect'});return res.end();}
+      res.setHeader('Content-Type',scenario==='STRUCTURE_PROBE_BAD'?'text/html':'application/javascript');
+      return res.end("document.querySelector('a').addEventListener('click',function(){const u=this.getAttribute('data-url');"+
+        "const a=document.getElementById('courseId').value,b=document.getElementById('cpi').value;"+
+        "const iframe=document.createElement('iframe');document.body.append(iframe);"+
+        "iframe.src='https://"+new URL(shell).host+
+        "'+u+'?courseid='+a+'&cpi='+b;fetch('https://"+new URL(shell).host+"/blocked-action',{method:'POST'});window.open('/blocked-popup');});");
+    }
     if(url===teacher){
       hits.push('TEACHER');
       if(scenario==='LANDING_TWICE'){res.writeHead(302,{location:'/blocked-next'});return res.end();}
       if(scenario==='LANDING_ACCOUNT')res.setHeader('Set-Cookie','_uid=changed-fixture; Secure; Path=/; Domain=.xuexitong.com');
       res.setHeader('Content-Type',scenario==='LANDING_MIME'?'application/json':type);
       if(scenario.startsWith('STRUCTURE_')){
-        const layouts={
+        const probeDoc='<nav><a href="javascript:void(0)" data-url="/mooc2-ans/work/list"><span>作业</span></a></nav>'+
+          '<input type=hidden name="unrelated" value="fixture-only">'+
+          '<script src="/mooc2-ans/js/menu-fixture.js?v=2"></script>'+
+          '<script src="/mooc2-ans/js/post.js"></script><script src="/mooc2-ans/js/other.js?submit=1"></script>'+
+          '<script src="https://bad.invalid/evil.js"></script><script>fetch("/blocked-script")</script>';
+        const layouts={STRUCTURE_PROBE:probeDoc,STRUCTURE_PROBE_REDIRECT:probeDoc,STRUCTURE_PROBE_BAD:probeDoc,
+          STRUCTURE_PROBE_DUP:probeDoc+probeDoc,STRUCTURE_PROBE_MISMATCH:probeDoc.replace('work/list','work/delete'),
+          STRUCTURE_PROBE_FORM:'<form>'+probeDoc+'</form>',
           STRUCTURE_SHELL:'<nav><a href="javascript:void(0)" data-url="/mooc2-ans/work/list?courseid=100&v=2"><span>作业</span></a>'+
             '<a href="javascript:void(0)"><span>章节</span></a></nav>'+
             '<input type=hidden id="clazzid" value="private"><script src="/static/menu.js?v=2"></script>'+
@@ -100,7 +118,7 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const port=server.address().port;
-  const browser=await chromium.launch({executablePath:process.argv[3],headless:true,args:['--no-proxy-server','--disable-background-networking','--host-resolver-rules=MAP *.xuexitong.com 127.0.0.1:'+port+', MAP * ~NOTFOUND']});
+  const browser=await chromium.launch({executablePath:process.argv[3],headless:true,args:['--ignore-certificate-errors','--no-proxy-server','--disable-background-networking','--host-resolver-rules=MAP *.xuexitong.com 127.0.0.1:'+port+', MAP * ~NOTFOUND']});
   try{
     const context=await browser.newContext({ignoreHTTPSErrors:true,serviceWorkers:'block'});
     const source=await context.newPage();
@@ -132,7 +150,7 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
       assert.deepEqual(hits,['ENTRY']);
       await probe.close();
       const original=synthetic;
-      const request={...pinned,course_shell_only:true};
+      let request={...pinned,course_shell_only:true};
       const open=(args=request,role='teacher')=>bridge.navigationPage(context,[source],
         {role,browser_mode:'background',operation:'browse',args});
       const run=async()=>{
@@ -390,6 +408,32 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
           assert.equal(hint.target.action_key,true);
         }
       }
+      scenario='STRUCTURE_PROBE';
+      const plainProbe=await run();
+      assert.equal(plainProbe.menu_probe,undefined);
+      assert.deepEqual(hits,['ENTRY','LANDED','TEACHER']);
+      await assert.rejects(open({...pinned,assignment_menu_probe:true}));
+      await assert.rejects(open({...request,assignment_menu_probe:false}));
+      await assert.rejects(open({...request,assignment_menu_probe:true},'student'));
+      request={...request,assignment_menu_probe:true};
+      const tested=await run();
+      assert.equal(tested.stage,'LANDING_UNCONFIRMED');
+      assert.equal(tested.assignments,'ABSENT');
+      assert.deepEqual(hits,['ENTRY','LANDED','TEACHER','ASSET'],JSON.stringify(tested.menu_probe));
+      assert.equal(tested.menu_probe.stage,'STATIC_ONLY',JSON.stringify(tested.menu_probe));
+      assert.equal(tested.menu_probe.linked,1);
+      assert.equal(tested.menu_probe.received,1);
+      assert.equal(tested.menu_probe.eligible,1);
+      assert.equal(tested.menu_probe.closed,true);assert.equal(other,0);
+      for(scenario of ['STRUCTURE_PROBE_REDIRECT','STRUCTURE_PROBE_BAD','STRUCTURE_PROBE_DUP',
+                      'STRUCTURE_PROBE_FORM','STRUCTURE_PROBE_MISMATCH']){
+        const refused=await run();
+        assert.equal(refused.menu_probe.received||0,0);
+        assert.equal(other,0);
+        assert.deepEqual(hits,scenario==='STRUCTURE_PROBE_BAD'||scenario==='STRUCTURE_PROBE_REDIRECT'?
+          ['ENTRY','LANDED','TEACHER','ASSET']:['ENTRY','LANDED','TEACHER']);
+      }
+      request={...pinned,course_shell_only:true};
       scenario='LANDING';
       for(const bad of [teacher.replace('mooc2-ans.','cross.'),teacher.replace('xuexitong.com','chaoxing.com'),
           teacher.replace('courseid=100','courseid=101'),teacher.replace('cpi=345','cpi=999'),
