@@ -1,4 +1,4 @@
-# Gemini TTS 0.2.0
+# Gemini TTS 0.2.1
 
 本地 Codex 插件，适用于 Windows 与 Python 3.11+，仅使用标准库。入口为 main.py，mcp.json 注册 gemini-tts，首次认证需要已启用的 windows-cowork。原有试听室可直接打开 [voices.html](voices.html)，也可运行 python -B gallery.py 重建。本地检索命令为 python -B main.py 温暖。
 
@@ -12,7 +12,7 @@ tts_status 只看本地凭据来源。用户本人完成 Google 项目选择与�
 
 - list_voices 按预设名或中英文风格筛选。试听页含 4 个 Google 公开 Gemini 例子和 30 个 Chirp 3 HD 参考音，页面只在播放时读取公开样本，实际合成可能不同。
 - voice_library 查询 [扩展音色库](https://ai.google.dev/gemini-api/docs/speech-generation#voice-library)，每页 1–30 项，默认 15。筛选示例为 {"language_code":["zh-CN"],"pitch":["medium","low"],"page_size":10}。下一页使用 page_token。结果可能包含当前项目自定义音色。get_voice_sample 读取已有提示词设计音色的官方 WAV。也可在 [Studio 音色库](https://aistudio.google.com/generate-speech) 试听。查询和读样本的收费情况未知。
-- synthesize 支持 request_id、text、voice、style、model 和 billable_authorized。授权标记默认关闭。用户明确要求的实际合成或定制试听可能产生费用，工具只向 Google 发送指定台词、风格与语音参数。用量只返回响应里存在的计数。
+- synthesize 支持 request_id、text、voice、style、model 和 billable_authorized。授权标记默认关闭；调用方必须先核实本次合成免费或在用户授权的赠金及预算范围内，或者已获得用户对潜在自付费用的明确授权。工具无法自行验证赠金覆盖、扣费顺序或账单余额，费用条件不明且可能自付时不得提交。只向 Google 发送指定台词、风格与语音参数，用量只返回响应里存在的计数。
 - tts_receipt 以原 request_id 获取回执，读回并校验 RIFF、PCM 16 位单声道 24 kHz、非空帧、长度和 SHA-256。输出固定在 %LOCALAPPDATA%/CodexToolbox/gemini-tts/outputs。请按需要另存 WAV。
 
 ### 并发与故障

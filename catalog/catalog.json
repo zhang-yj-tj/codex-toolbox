@@ -6,11 +6,11 @@
   "plugins": [
     {
       "id": "gemini-tts",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "title": "Gemini TTS · 语音创作（实验版）",
       "description": "查询 Google 官方音库、试听样本并通过 Gemini API 合成与校验语音；账号和赠金按项目实际状态。",
       "path": "plugins/gemini-tts",
-      "sha256": "2bb4bcd72889ab151ba8619978dc8f1e00072d6aab694848fa6d4525ff36d7bf",
+      "sha256": "473b65fdf2aff696f88ebe6d08f0abd540a11ebc9c4d83492679badf40f55f15",
       "platforms": [
         "windows"
       ],

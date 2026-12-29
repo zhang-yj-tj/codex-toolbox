@@ -33,7 +33,7 @@ TOOLS = [
     tool("tts_status", "本机检查认证来源、模型、费用和额度核实入口。"),
     tool("tts_setup", "在本机通过后台遮罩窗保存 API 密钥，或按 interaction_id 读取设置结果。",
          {"replace": {"type": "boolean"}, "interaction_id": string(32)}, read=False),
-    tool("synthesize", "按稳定请求编号合成一段台词，可能收费。只有已获本次计费授权才可设置 billable_authorized。",
+    tool("synthesize", "按稳定请求编号合成台词。仅在确认免费或已授权的赠金足够，或用户明确授权潜在自付时设置 billable_authorized；余额未知不等于免费。",
          {"text": string(8000), "voice": string(128), "style": string(500), "model": {"type": "string", "enum": list(MODELS)},
           "request_id": ID, "billable_authorized": {"type": "boolean", "default": False}},
          ["request_id", "text"], read=False, network=True),
@@ -80,7 +80,7 @@ def serve():
                 if version not in ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"):
                     version = "2025-11-25"
                 result = {"protocolVersion": version, "capabilities": {"tools": {}},
-                          "serverInfo": {"name": "gemini-tts", "version": "0.2.0"}}
+                          "serverInfo": {"name": "gemini-tts", "version": "0.2.1"}}
             elif method == "ping":
                 result = {}
             elif method == "tools/list" and ready:
