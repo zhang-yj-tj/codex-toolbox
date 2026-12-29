@@ -86,7 +86,7 @@ class ForgeTests(unittest.TestCase):
   # Store.account resolves the legacy shared-login reference on every call.
   # Patch the credential boundary as well as the transport, so this fixture
   # never opens the developer's DPAPI receipt or depends on an existing login.
-  with patch('publisher.legacy.password',return_value='synthetic-only') as password,patch('publisher.native_gogs.Gogs') as native:
+  with patch('publisher.legacy.password',return_value='synthetic-only') as password,patch('publisher.legacy.verify') as verify,patch('publisher.native_gogs.Gogs') as native:
    native.return_value.list_issues.return_value=[{'number':2,'state':'open'}]
    native.return_value.read_issue.return_value={'number':2,'state':'open','body':'fixture','comments':['later observation']}
    self.assertEqual(forge.dispatch('list_issues',{'account_id':'shared','owner':USERNAME,'repository':'codex-toolbox','state':'all'}),[{'number':2,'state':'open'}])
@@ -95,6 +95,7 @@ class ForgeTests(unittest.TestCase):
    with self.assertRaisesRegex(ValueError,'API_TOKEN_REQUIRED'):forge.dispatch('list_issues',{'account_id':'shared','owner':'other','repository':'unrelated'})
    native.return_value.list_issues.assert_called_once_with('all')
    self.assertEqual(password.call_count,3)
+   self.assertEqual(verify.call_count,2)
    native.assert_called_with('synthetic-only')
  def test_legacy_token_only_api_rejection_never_claims_saved_password_expired(self):
   from publisher.legacy import ORIGIN,USERNAME
@@ -217,6 +218,35 @@ class ForgeTests(unittest.TestCase):
    remote.value['state']='open'
    self.assertEqual(marketplace.feedback('append',r,self.home)['state'],'open');self.assertEqual(remote.posts,2)
 
+class PublicProfileTests(unittest.TestCase):
+ def setUp(self):
+  self.temporary=tempfile.TemporaryDirectory()
+  self.addCleanup(self.temporary.cleanup)
+  self.forge=Forge(self.temporary.name)
+ def test_anonymous_profile_scope_paging_and_credential_isolation(self):
+  from publisher.legacy import ORIGIN
+  pages=[io.BytesIO(b'<div class="ui repository list"><a class="name" href="/demo/one">one</a></div><a href="/demo?page=2">2</a>'),
+         io.BytesIO(b'<div class="ui repository list"><a class="name" href="/demo/two">two</a></div>')]
+  with patch('publisher.public_gogs.urllib.request.build_opener') as opener,patch.object(self.forge.store,'accounts',side_effect=AssertionError),patch('publisher.legacy.password',side_effect=AssertionError):
+   opener.return_value.open.side_effect=pages
+   value=self.forge.dispatch('list_repositories',{'owner':'demo'})
+   self.assertEqual([item['full_name'] for item in value['repositories']],['demo/one','demo/two'])
+   self.assertFalse(value['complete_inventory']);self.assertEqual(value['visibility'],'public')
+   self.assertEqual([call.args[0] for call in opener.return_value.open.call_args_list],[ORIGIN+'/demo',ORIGIN+'/demo?page=2'])
+ def test_shared_profile_and_metadata_do_not_load_importer_password(self):
+  from publisher.legacy import ORIGIN,USERNAME
+  account={'provider':'gogs','origin':ORIGIN,'login':USERNAME,'credential_source':'plugin-importer-gogs'}
+  with patch.object(self.forge.store,'accounts',return_value={'accounts':{'shared':account}}),patch('publisher.legacy.password',side_effect=AssertionError),patch('publisher.public_gogs.list_public',return_value={}) as profile,patch.object(Client,'repository',return_value={'full_name':'demo/one','private':False}):
+   self.forge.dispatch('list_repositories',{'account_id':'shared'})
+   profile.assert_called_once_with(USERNAME)
+   for args in ({},{'account_id':'shared'}):
+    self.assertFalse(self.forge.dispatch('repository_read',{**args,'owner':'demo','repository':'one','view':'metadata'})['private'])
+ def test_fail_closed_on_foreign_link_unknown_markup_or_loop(self):
+  with patch('publisher.public_gogs.urllib.request.build_opener') as opener:
+   for body,code in [(b'<html>Sign in</html>','PUBLIC_PROFILE_UNVERIFIED'),(b'<div class="repository list"><a class="name" href="https://elsewhere.invalid/demo/x">x</a></div>','IDENTITY_UNVERIFIED'),(b'<div class="repository list"><a class="name" href="/demo/x">x</a></div><a href="?page=2">2</a>','PAGINATION_LOOP')]:
+    opener.return_value.open.side_effect=[io.BytesIO(body),io.BytesIO(body)]
+    with self.assertRaisesRegex(ValueError,code):self.forge.dispatch('list_repositories',{'owner':'demo'})
+
 class PublicGogsReadTests(unittest.TestCase):
  def setUp(self):
   from publisher.legacy import ORIGIN,USERNAME
@@ -261,6 +291,16 @@ class PublicGogsReadTests(unittest.TestCase):
    self.assertEqual(self.read('readme')['commit_sha'],self.old)
    link=self.read('contents',path='link.txt',ref='feature/next')
    self.assertEqual(link['type'],'symlink');self.assertNotIn('content',link)
+ def test_public_branches_bounded_history_and_releases(self):
+  with patch.object(self.forge,'client',return_value=self.client),patch.object(self.client,'repository',return_value={**self.metadata,'size':160*1024*1024}),patch('publisher.public_gogs.git',side_effect=self.fixture_git),patch.object(self.client,'pages',return_value=[]) as pages:
+   self.assertEqual({item['name'] for item in self.read('branches')},{'main','feature/next'})
+   history=self.read('commits',ref='feature/next')
+   self.assertEqual([item['sha'] for item in history['commits']],[self.new,self.old])
+   self.assertFalse(history['truncated'])
+   self.assertEqual(self.read('releases'),[])
+   pages.assert_called_once_with('/repos/'+self.account['login']+'/codex-toolbox/releases')
+   with patch('publisher.public_gogs.MAX_REPOSITORY_BYTES',1):
+    with self.assertRaisesRegex(ValueError,'SIZE_UNSUPPORTED'):self.read('tree')
  def test_unverified_public_visibility_and_http_permission_fail_before_git(self):
   with patch.object(self.forge,'client',return_value=self.client),patch('publisher.public_gogs.git') as run:
    for metadata,expected in [(None,'NOT_FOUND_OR_PRIVATE'),({**self.metadata,'private':True},'API_TOKEN_REQUIRED'),({**self.metadata,'private':None},'API_TOKEN_REQUIRED'),({**self.metadata,'full_name':'other/repo'},'IDENTITY_UNVERIFIED'),({**self.metadata,'size':2**31},'SIZE_UNSUPPORTED')]:

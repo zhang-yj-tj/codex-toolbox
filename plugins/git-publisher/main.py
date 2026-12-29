@@ -130,9 +130,12 @@ class AuthenticationPending(ValueError):
 
 def authentication_targets(home, name, args):
     """Return only original account references, never select a replacement."""
-    if name in {'marketplace_feedback','reuse_importer_login'}:
+    if name in {'marketplace_feedback','reuse_importer_login'} or (name in {'list_issues','read_issue'} and not args.get('account_id')):
         from publisher.legacy import ORIGIN, USERNAME
-        return [{'provider':'gogs','origin':ORIGIN,'login':USERNAME}]
+        target={'provider':'gogs','origin':ORIGIN}
+        if name in {'marketplace_feedback','reuse_importer_login'} or (args.get('owner')==USERNAME and args.get('repository')=='codex-toolbox'):
+            target['login']=USERNAME
+        return [target]
     store=Store(home)
     try:
         saved=store.accounts()['accounts']

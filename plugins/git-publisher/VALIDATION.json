@@ -1,4 +1,22 @@
 {
+  "release_0_3_9": {
+    "version": "0.3.9",
+    "issue": 57,
+    "live_anonymous_gogs": {
+      "public_profile_repositories": 3,
+      "public_metadata": true,
+      "branches": 1,
+      "commits": 100,
+      "truncated": true,
+      "releases": 0,
+      "tree_entries": 922,
+      "readme_characters": 13661,
+      "account_store_and_importer_password_access_blocked": true
+    },
+    "targeted_tests_passed": 50,
+    "live_login_or_remote_write_attempted_by_tests": false,
+    "human_checkpoints": {"added": 0, "removed": 0, "unresolved": 0}
+  },
   "publisher-state-wait-and-concurrent-repair": {
     "version": "0.3.7",
     "changes": "新增有界只读 wait_for_availability；修复发布先核对远端最新、合入其他聊天更新并重新验证，认证缺失时完成本地补丁并按通道能力记录 Issue/脱敏草稿。",

@@ -368,6 +368,46 @@ class GitLoginTests(unittest.TestCase):
         self.assertEqual({account['login'] for account in self.store.accounts()['accounts'].values()},
                          {'prior-owner', 'unknown-owner'})
 
+    def test_missing_shared_password_only_prompts_importer_for_fixed_issues(self):
+        from publisher.legacy import USERNAME
+        args={'owner':USERNAME,'repository':'codex-toolbox','number':7}
+        # marketplace imports password by name, possibly before this fixture runs.
+        with patch('publisher.marketplace.password',side_effect=ValueError('LEGACY_LOGIN_MISSING: fixture')) as password, \
+                patch('publisher.marketplace.verify') as verify, \
+                patch('publisher.importer_login.open_importer_login',return_value={'state':'window_opened'}) as importer, \
+                patch.object(ui,'open_login') as token,patch('publisher.native_gogs.Gogs') as remote:
+            with self.assertRaises(entry.AuthenticationPending) as pending:
+                entry.dispatch(self.home,'read_issue',args)
+            self.assertFalse(pending.exception.result['operation_replayed'])
+            password.assert_called_once_with()
+            verify.assert_not_called()
+            importer.assert_called_once()
+            token.assert_not_called()
+            remote.assert_not_called()
+
+    def test_missing_issue_token_and_write_account_prompt_without_replay(self):
+        from publisher.legacy import ORIGIN,USERNAME
+        account={'id':'shared','provider':'gogs','origin':ORIGIN,'login':USERNAME,'credential_source':'plugin-importer-gogs'}
+        self.store.save_accounts({'accounts':{'shared':account},'active':{ORIGIN:'shared'},'epoch':'fixture'})
+        issue={'owner':'demo','repository':'unrelated','number':1}
+        action={'owner':'demo','repository':'sample','kind':'issue_create','payload':{'title':'fixture','body':'fixture'},
+                'request_id':'fixture-issue','requested_scope':'fixture'}
+        with patch.object(ui,'open_login',return_value={'state':'window_opened'}) as login, \
+                patch('publisher.importer_login.open_importer_login') as importer,patch('publisher.remote.Client.request') as api, \
+                patch('publisher.legacy.password',return_value=SECRET):
+            for name,args,code in [('read_issue',issue,'API_TOKEN_REQUIRED'),('prepare_forge_action',action,'ACCOUNT_UNAVAILABLE'),
+                                   ('prepare_forge_action',{**action,'account_id':'shared'},'API_TOKEN_REQUIRED')]:
+                with self.assertRaises(entry.AuthenticationPending) as pending:
+                    entry.dispatch(self.home,name,args)
+                self.assertEqual(pending.exception.result['error'],code)
+                self.assertFalse(pending.exception.result['operation_replayed'])
+                self.assertNotIn(SECRET,json.dumps(pending.exception.result))
+            login.assert_called_with(self.home,require_input=True)
+            self.assertEqual(login.call_count,3)
+            importer.assert_not_called()
+            api.assert_not_called()
+            self.assertFalse((self.home/'actions').exists())
+
     def test_business_401_opens_required_target_fallback_once_and_preserves_original_identity(self):
         self.saved()
         args={'account_id':'existing-gogs','owner':'gogs-owner','repository':'sample','state':'all'}

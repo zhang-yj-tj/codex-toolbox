@@ -86,10 +86,10 @@ class Store:
     def list_accounts(self):
         value=self.accounts()
         return {'accounts':[{k:v for k,v in account.items() if k not in ('token','password')} for account in value['accounts'].values()],'active':value['active']}
-    def account(self,ident):
+    def account(self,ident,*,resolve_shared=True):
         account=self.accounts()['accounts'].get(ident)
         if not account:raise ValueError('ACCOUNT_UNAVAILABLE: select a saved account; no browser publication fallback')
-        if account.get('credential_source')=='plugin-importer-gogs':
+        if resolve_shared and account.get('credential_source')=='plugin-importer-gogs':
             from .legacy import password
             account={**account,'token':password()}
         return account
