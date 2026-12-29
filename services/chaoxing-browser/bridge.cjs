@@ -7838,36 +7838,34 @@ function courseMenuPlan(html,scope) {
     if(!/^(?:courseid|moocid|clazzid|classid|cpi)$/i.test(k))return false;
     return !!new DOMParser().parseFromString(replica,'text/html').querySelector('input[id="'+k+'"]');
   }
-  // No inline provider code is executed. A source is accepted only when
-  // there is a single standalone, top-level, scalar role declaration in
-  // the already bound shell. Statements with computed values are rejected.
-  let roleLiteral=null;
+  // A URL fragment, an object property, a comment and a lexical declaration
+  // are distinct. These fixed counts describe collisions only; they never
+  // choose, interpolate or certify a role. Chromium resolves the binding.
+  const sources=[];
+  const roles={declarations:0,properties:0,joins:0,references:0,assignments:0,blocks:0,
+    templates:0,comments:0,formats:0,truncated:false};
   const roleEvidence=()=>{
-    const plain=[...doc.scripts].filter(n=>!n.hasAttribute('src') &&
-      /^(?:|text\/javascript|application\/javascript)$/i.test(n.type) && !n.closest('template'));
-    if(plain.length>32)return 'LIMIT';
-    let found=null;
-    for(const script of plain){
-      const body=script.textContent;
-      if(body.length>131072)return 'LIMIT';
-      if(!/(?:^|[^A-Za-z0-9_$])ut\s*(?:=|:)/m.test(body))continue;
-      if(found || (body.match(/(?:^|[^\w$])ut\s*(?:[:=])/g)||[]).length!==1)return 'CONFLICT';
-      // Consuming a prefix composed of simple literal declarations proves
-      // that this is not a comment, template fragment or nested assignment.
-      let remaining=body;
-      for(let n=0;n<80;n++){
-        const head=/^\s*(?:\/\/[^\r\n]*[\r\n]+|\/\*[\s\S]*?\*\/|(?:var|let|const)\s+[a-zA-Z_$][a-zA-Z_$0-9]*\s*=\s*(?:[0-9]{1,24}|true|false|null|['"][^"'\r\n\\<>]{0,512}['"])\s*;)/.exec(remaining);
-        if(!head || /^\s*(?:var|let|const)\s+ut\s*=/.test(remaining))break;
-        remaining=remaining.slice(head[0].length);
-      }
-      const match=/^\s*(?:var|let|const)\s+ut\s*=\s*(?:([0-9]{1,5})|(['"])([a-zA-Z0-9_-]{1,16})\2)\s*;/.exec(remaining);
-      if(!match)return 'UNSUPPORTED';
-      found=match[1]||match[3];
-      if(/^(?:null|undefined|nan|true|false)$/i.test(found))return 'INVALID';
+    let size=0;
+    for(const item of doc.scripts){
+      if(item.hasAttribute('src') || item.closest('template'))continue;
+      const body=item.textContent;
+      if(!/\but\b/.test(body))continue;
+      if(!/^(?:|text\/javascript|application\/javascript)$/i.test(item.type) || item.noModule){roles.formats++;continue;}
+      if(sources.length>=12 || body.length>131072 || (size+=body.length)>262144 ||
+         /<\/?script(?:\s|>|\/)|\x00/i.test(body)){roles.truncated=true;return 'LIMIT';}
+      const total=pattern=>Math.min(20,[...body.matchAll(pattern)].length);
+      const count=(k,p)=>{roles[k]=Math.min(20,roles[k]+total(p));};
+      count('declarations',/\b(?:var|let|const)\s+ut\s*=(?!=)/g);
+      count('properties',/(?:^|[,{])\s*['"]?ut['"]?\s*:/g);
+      count('joins',/[?&]ut=/g);
+      count('references',/\but\b/g);
+      count('assignments',/\but\s*=(?!=)/g);
+      count('templates',/[^`]*\but\b[^`]*`/g);
+      count('comments',/\/\/[^\r\n]*\but\b|\/\*[^*]*\but\b/g);
+      if(/(?:function\s*[\w$]*\s*\(|=>\s*{|if\s*\()/.test(body))roles.blocks++;
+      sources.push(body);
     }
-    if(found===null)return 'ABSENT';
-    roleLiteral=found;
-    return 'DECLARED';
+    return !sources.length?'ABSENT':sources.length>1?'MULTIPLE_SCRIPTS':roles.assignments>1?'MULTIPLE_SITES':'SINGLE_SCRIPT';
   };
   const native=[],projection=[];
   if(scope.list && replica){
@@ -7900,9 +7898,9 @@ function courseMenuPlan(html,scope) {
       projection.push(status);
       if(key==='ut' && !controls.length && !matching.length && status.literal){
         status.declaration=roleEvidence();
-        if(roleLiteral){
-          status.location='SCRIPT_GLOBAL';status.value=/^\d+$/.test(roleLiteral)?'DIGITS':'SHORT_LITERAL';
-          status.gate='PENDING_NATIVE_JOIN';continue;
+        status.evidence=roles;
+        if(sources.length && !roles.truncated){
+          status.location='INLINE_CANDIDATE';status.gate='PENDING_RUNTIME';continue;
         }
       }
       if(controls.length>1){status.gate='REPEAT';continue;}
@@ -7931,7 +7929,7 @@ function courseMenuPlan(html,scope) {
     }
     replica=host.body.innerHTML;
   }
-  return {scripts,gates,handler,label_binding,replica,signals,declaredFields,native,projection,roleLiteral};
+  return {scripts,gates,handler,label_binding,replica,signals,declaredFields,native,projection,sources};
 }
 async function offlineCourseMenu(browser,plan,bodies,origin,scope,current){
   const outcome={stage:'SETUP',clicked:0,opaque:false,offline:false,closed:false,
@@ -8045,9 +8043,63 @@ async function offlineCourseMenu(browser,plan,bodies,origin,scope,current){
   const nonce=crypto.randomBytes(24).toString('hex');
   const policy="sandbox allow-scripts allow-same-origin; default-src 'none'; script-src 'nonce-"+nonce+
     "'; form-action 'none'; base-uri 'none'; object-src 'none'; worker-src 'none'; frame-src 'none'; connect-src 'none'";
-  const literal=scope.list && plan.roleLiteral && plan.native.some(([key,v])=>key==='ut' && v===plan.roleLiteral)?
-    '<script nonce="'+nonce+'">var ut='+JSON.stringify(plan.roleLiteral)+';</script>':'';
-  const html='<!doctype html><meta charset=utf-8>'+plan.replica+literal+
+  const role=plan.projection.find(r=>r.field==='ROLE');
+  const recover=scope.list && plan.native.length===5 && role?.gate==='RUNTIME_PENDING' && role.join==='NATIVE';
+  // The browser runs only candidate classic scripts from the one bound
+  // document, in a separate, uncredentialed, offline world. No source text,
+  // console output, computed name, identifier or scalar is in the result.
+  const runtimeRole=async()=>{
+    const terminal=reason=>{role.runtime=reason;return null;};
+    const {executionContextId:roleWorld}=await client.send('Page.createIsolatedWorld',{frameId:main,
+      worldName:'isolated-role-'+nonce});
+    const evaluate=(expression,read=false)=>client.send('Runtime.evaluate',{contextId:roleWorld,expression,
+      returnByValue:true,silent:true,timeout:180,throwOnSideEffect:read,allowUnsafeEvalBlockedByCSP:false});
+    const root=await client.send('Runtime.evaluate',{contextId:roleWorld,expression:'this',silent:true,timeout:180});
+    if(!root.result?.objectId)return terminal('WORLD_REFUSED');
+    const snapshot=async()=>{
+      const properties=await client.send('Runtime.getProperties',{objectId:root.result.objectId,ownProperties:true,
+        generatePreview:false,accessorPropertiesOnly:true});
+      if(properties.result?.some(p=>p.name==='ut' && (p.get||p.set)))return null;
+      const r=await evaluate("typeof ut==='string'||typeof ut==='number'?ut:null",true);
+      if(r.exceptionDetails || !['number','string'].includes(r.result?.type))return null;
+      const value=String(r.result.value);
+      return /^[A-Za-z0-9_-]{1,16}$/.test(value) && !/^(?:undefined|null|true|false|nan)$/i.test(value)?value:null;
+    };
+    if(await snapshot()!==null)return terminal('PREEXISTING');
+    const states=[];
+    for(const body of plan.sources){
+      // The complete original script runs as a classic script. The CDP
+      // timeout and denied network precede this step. Do not eval fragments.
+      const initial=await evaluate(body+'\n;void 0');
+      if(initial.exceptionDetails){
+        const kind=initial.exceptionDetails.exception?.className;
+        role.exception=['ReferenceError','TypeError','SyntaxError','SecurityError'].includes(kind)?kind.toUpperCase():'OTHER';
+      }
+      const value=await snapshot();
+      if(value!==null)states.push(value);
+      else if(states.length)return terminal('LOST');
+    }
+    if(!states.length)return terminal('NO_GLOBAL');
+    if(new Set(states).size!==1)return terminal('CHANGED');
+    const value=states[0];
+    if(!await current() || !outcome.offline || !outcome.transient)return terminal('RECHECK');
+    const defined=await client.send('Runtime.evaluate',{expression:"typeof ut==='undefined'",throwOnSideEffect:true,
+      returnByValue:true,timeout:160,silent:true});
+    if(defined.result?.value!==true)return terminal('EXTERNAL_BINDING');
+    // Define only the measured scalar in this context's separate menu realm.
+    const input=await client.send('Runtime.evaluate',{expression:"Object.defineProperty(window,'ut',{value:"+
+      JSON.stringify(value)+",writable:false,configurable:false});void 0",returnByValue:true,timeout:160,silent:true});
+    if(input.exceptionDetails)return terminal('INSTALL');
+    const read=async()=>{
+      const r=await client.send('Runtime.evaluate',{expression:'ut',returnByValue:true,throwOnSideEffect:true,silent:true,timeout:160});
+      return !r.exceptionDetails && r.result?.value===value && await snapshot()===value;
+    };
+    if(!await read())return terminal('MISMATCH');
+    role.runtime='CONFIRMED';role.location='RUNTIME_GLOBAL';role.gate='BOUND';
+    plan.native.push(['ut',value]);
+    return read;
+  };
+  const html='<!doctype html><meta charset=utf-8>'+plan.replica+
     bodies.map(b=>'<script nonce="'+nonce+'">'+b+'</script>').join('');
   let once=false,live=false,main=null,client=null,world=null,pristine=false,dirty=false;
   try{
@@ -8156,6 +8208,10 @@ async function offlineCourseMenu(browser,plan,bodies,origin,scope,current){
     if(dirty || outcome.popups || outcome.navigated || isolated.pages().length!==1 || tab.url()!==origin+'/' || !await current()){
       outcome.stage='RECHECK';return outcome;
     }
+    let sameRole=null;
+    if(recover && await current() && !dirty && !outcome.popups && !outcome.navigated){
+      sameRole=await runtimeRole().catch(()=>{role.runtime='REFUSED';return null;});
+    }
     if(scope.list){
       outcome.controls=plan.projection;
       outcome.account_control=plan.native.some(([k,v])=>k==='userId' && scope.account(v))?'MATCH':'UNPROVEN';
@@ -8169,6 +8225,9 @@ async function offlineCourseMenu(browser,plan,bodies,origin,scope,current){
     await tab.waitForTimeout(200);
     live=false;
     const intact=!dirty && !outcome.popups && !outcome.navigated && isolated.pages().length===1 && tab.url()===origin+'/';
+    if(sameRole && (!await sameRole() || !await current())){
+      role.runtime='CHANGED';role.gate='MISMATCH';outcome.stage='ROLE_CHANGED';return outcome;
+    }
     if(scope.list && intact && outcome.frames===1 && events.length===1 && !outcome.truncated){
       const {hit,frame,raw}=events[0];
       if(hit.binding?.exact && hit.frame==='CHILD' && hit.origin==='SAME' && hit.route==='WORK_LIST' &&
@@ -8341,9 +8400,8 @@ async function courseMenuEvidence(context,plan,landing,current,scope,replay){
     }
     if(replay && result.linked===1 && result.received===result.eligible && await current()){
       const bodies=queue.map(url=>documents.get(url));
-      if(scope.list && plan.roleLiteral){
-        // The exact declaration is inert until a matching official menu join
-        // is present. A single fixed scalar is the only projected script input.
+      if(scope.list && plan.sources?.length){
+        // Require the provider's own unique native URL builder and check the actual browser binding.
         const handlers=bodies.filter(b=>
           /(?:getAttribute|\.attr|\.data)\s*\(\s*['"](?:data-?url|url)['"]\s*\)|\.dataset\.url\b/i.test(b) &&
           /\.click\s*\(|\.on\s*\(\s*['"]click|addEventListener\s*\(\s*['"]click/i.test(b) &&
@@ -8354,8 +8412,7 @@ async function courseMenuEvidence(context,plan,landing,current,scope,replay){
         const mutable=bodies.some(b=>/(?:^|[^?&\w$])ut\s*(?:\+\+|--|=(?!=)|[+\-*/]=)/.test(b));
         role.join=unique?'NATIVE':'UNPROVEN';
         if(unique && !mutable){
-          plan.native.push(['ut',plan.roleLiteral]);
-          role.gate='BOUND';
+          role.gate='RUNTIME_PENDING';
         }else role.gate=mutable?'MUTATION':'NO_JOIN';
       }
       result.observation=await offlineCourseMenu(browser,plan,bodies,origin,scope,current);

@@ -149,11 +149,19 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
         const retried=Object.fromEntries(['OK','FAIL','GONE','MISSING','DEFERRED','RATE','AUTH'].map(mode=>
           ['STRUCTURE_PROBE_RETRY_'+mode,probeDoc+'<script src="/mooc2-ans/js/optional-fixture.js"></script>']));
         const roleFree=witnesses.replace('<input type=hidden id="ut" value="1">','');
-        const roleCases={GLOBAL:'var ut = "teacher";',NUMERIC:'const count=123;let ut=1;',PAIR:'var ut="t";var ut="t";',
+        const roleCases={JOINED:'var ut="teacher";const url="?ut="+ut;',
+          OBJECT:'const settings={ut:"private"};var ut="teacher";',
+          BRANCH:'if(true){var ut="teacher";}else{var ut="student";}',
+          LOCAL_ONLY:'function local(){var ut="student";}let ut="teacher";',
+          TEMPLATE:'var ut="teacher";const msg=`ut=private`;',
+          RUNTIME:'const sourceValue="t";var ut=sourceValue;',
+          CHANGED:'var ut="student";</script><script>ut="teacher";',
+          GETTER:'Object.defineProperty(window,"ut",{get(){fetch("/blocked-action");return "private";}});var z={ut:1};',
+          GLOBAL:'var ut = "teacher";',NUMERIC:'const count=123;let ut=1;',PAIR:'var ut="t";var ut="t";',
           DYNAMIC:'var ut=choose();',COMMENT:'// var ut="t";',LOCAL:'function init(){var ut="t";}',
           NONE:'var ut=1;',MIX:'var ut="teacher";',ALTER:'var ut="teacher";',MISSING:'var ut="teacher";'};
         const roles=Object.fromEntries(Object.entries(roleCases).map(([mode,inline])=>
-          ['STRUCTURE_PROBE_NATIVE_ROLE_'+mode,probeDoc+roleFree+'<script>'+inline+'fetch("/blocked-inline",{method:"POST"});</script>']));
+          ['STRUCTURE_PROBE_NATIVE_ROLE_'+mode,probeDoc+roleFree+'<script>'+inline+'fetch("/blocked-inline",{method:"POST"}).catch(()=>{});</script>']));
         const layouts={...roles,...retried,...scopes,...Object.fromEntries(["SAME","WRONG","EXACT","EXTRA"].map(x=>["STRUCTURE_PROBE_ALIASES_"+x,probeDoc])),...replayCases,STRUCTURE_PROBE_ENCODED:probeDoc,STRUCTURE_PROBE_STORAGE:probeDoc,STRUCTURE_PROBE_EXCEPTION:probeDoc,STRUCTURE_PROBE:probeDoc,STRUCTURE_PROBE_REDIRECT:probeDoc,STRUCTURE_PROBE_BAD:probeDoc,
           STRUCTURE_PROBE_DUP:probeDoc+probeDoc,STRUCTURE_PROBE_MISMATCH:probeDoc.replace('work/list','work/delete'),
           STRUCTURE_PROBE_INERT:probeDoc.replace('javascript:void(0)','javascript:;'),
@@ -649,15 +657,16 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
         assert.deepEqual(hits,['ENTRY','LANDED','TEACHER','ASSET']);
         assert.equal(other,0);
       }
-      for(const kind of ['GLOBAL','NUMERIC','PAIR','DYNAMIC','COMMENT','LOCAL','NONE','MIX','ALTER','MISSING']){
+      for(const kind of ['GLOBAL','NUMERIC','JOINED','OBJECT','BRANCH','LOCAL_ONLY','TEMPLATE','RUNTIME','CHANGED','GETTER','PAIR','DYNAMIC','COMMENT','LOCAL','NONE','MIX','ALTER','MISSING']){
         scenario='STRUCTURE_PROBE_NATIVE_ROLE_'+kind;
         hits.length=0;
         const local=await open();
         const report=(await bridge.browse(local,'teacher',request,'background')).course_shell;
         const evidence=report.menu_probe,role=evidence.controls[3];
         assert.doesNotMatch(JSON.stringify(report),/nativeFixture|https?:|900000123|enc=|1716000000012/);
-        if(kind==='GLOBAL'||kind==='NUMERIC'){
-          assert.equal(role.location,'SCRIPT_GLOBAL',JSON.stringify(evidence));
+        if(['GLOBAL','NUMERIC','JOINED','OBJECT','BRANCH','LOCAL_ONLY','TEMPLATE','RUNTIME','PAIR'].includes(kind)){
+          assert.equal(role.location,'RUNTIME_GLOBAL',JSON.stringify(evidence));
+          assert.equal(role.runtime,'CONFIRMED',JSON.stringify(role));
           assert.equal(role.join,'NATIVE');assert.equal(role.gate,'BOUND');
           assert.equal(evidence.list?.stage,'LIST_BOUND',JSON.stringify(evidence));
           assert.equal(evidence.list.list_get,1);
@@ -665,7 +674,7 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
           assert.deepEqual(hits,['ENTRY','LANDED','TEACHER','ASSET','LIST']);
           await local.close();
         }else{
-          assert.equal(local.isClosed(),true);
+          assert.equal(local.isClosed(),true,kind+JSON.stringify(role));
           assert.equal(evidence.read_gate,'UNPROVEN');
           assert.deepEqual(hits,['ENTRY','LANDED','TEACHER','ASSET']);
         }
