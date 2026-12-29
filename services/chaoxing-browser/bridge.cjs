@@ -7483,6 +7483,46 @@ function shellDocument(html,expected){
   report.stage='SHELL_READ';
   return report;
 }
+// Pure classification of the already-paused response. No network calls,
+// response body, header bytes, raw status text, URL, key or value in receipts.
+function shellResponseShape(status,header,entry,target){
+  const types=header('content-type'),lengths=header('content-length'),locations=header('location');
+  const encodings=header('content-encoding'),dispositions=header('content-disposition'),refresh=header('refresh');
+  const count=values=>!values.length?'ABSENT':values.length===1?'ONE':'MULTIPLE';
+  const type=types.length===1?types[0].trim():'';
+  const mime=type.split(';',1)[0].trim().toLowerCase();
+  const charsets=[...type.matchAll(/(?:^|;)\s*charset\s*=\s*(?:"([^"]*)"|'([^']*)'|([^;\s]*))/gi)];
+  const charset=(charsets[0]?.slice(1).find(v=>v!==undefined)||'').toLowerCase();
+  const encoding=encodings.length===1?encodings[0].trim().toLowerCase():'';
+  const length=lengths[0]||'';
+  const common=[200,201,202,204,206,301,302,303,304,307,308,400,401,403,404,405,408,409,410,413,415,429,500,502,503,504];
+  const bodyType=!types.length?'ABSENT':types.length!==1?'MULTIPLE':mime==='text/html'?'HTML':
+    mime==='application/xhtml+xml'?'XHTML':mime==='application/json'?'JSON':mime==='text/plain'?'TEXT':'OTHER';
+  const report={
+    http_class:status>=100 && status<=599?Math.floor(status/100):0,
+    status:common.includes(status)?status:'OTHER',type:bodyType,
+    charset:types.length>1 || charsets.length>1?'MULTIPLE':!charsets.length?'ABSENT':
+      charset==='utf-8'?'UTF8':charset==='utf8'?'UTF8_ALIAS':charset==='gbk'?'GBK':
+      charset==='gb2312'?'GB2312':charset==='gb18030'?'GB18030':charset==='utf-16'?'UTF16':
+      charset==='iso-8859-1'?'LATIN1':charset==='us-ascii'?'ASCII':charset?'OTHER':'EMPTY',
+    type_allowed:types.length===1 && /^text\/html(?:\s*;\s*charset\s*=\s*["']?utf-8["']?)?$/i.test(types[0]),
+    location:count(locations),refresh:count(refresh),disposition:count(dispositions),
+    length:lengths.length!==1?count(lengths):!/^\d+$/.test(length)?'INVALID':
+      Number(length)===0?'ZERO':Number(length)<2097152?'BELOW_LIMIT':Number(length)===2097152?'AT_LIMIT':'OVER_LIMIT',
+    encoding:encodings.length!==1?count(encodings):['gzip','br','deflate','identity','zstd'].includes(encoding)?encoding.toUpperCase():'OTHER',
+    same_origin:false,teacher_landing:false,landing_bound:false,teacher_shell:false
+  };
+  if(locations.length===1 && locations[0].length<=4096){
+    try {
+      const u=new URL(locations[0],target);
+      report.same_origin=u.origin===entry.origin;
+      report.teacher_landing=!!(allowed(u.href) && teacherLanding(u));
+      report.landing_bound=report.teacher_landing && courseDestination(u.href,entry,'teacher');
+      report.teacher_shell=report.same_origin && u.pathname==='/mooc-ans/mycourse/teachercourse';
+    } catch {}
+  }
+  return report;
+}
 async function readBoundShell(page,bound,entry,identity) {
   const context=page.context(),cdp=await context.newCDPSession(page);
   const counts={entry_get:0,shell_get:0,html:0,closed:false};
@@ -7560,6 +7600,7 @@ async function readBoundShell(page,bound,entry,identity) {
         return cdp.send('Fetch.continueRequest',{requestId:id,interceptResponse:true});
       }
       if(status && id===next && stage==='SHELL_SENT' && r.url===target){
+        counts.response_probe=shellResponseShape(status,header,entry,target);
         const types=header('content-type'),length=header('content-length');
         if(status!==200 || types.length!==1 || !/^text\/html(?:\s*;\s*charset\s*=\s*["']?utf-8["']?)?$/i.test(types[0]) ||
            header('location').length || header('refresh').length || header('content-disposition').length ||

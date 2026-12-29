@@ -19,9 +19,37 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
     if(url===shell){res.setHeader('Content-Type','text/html; charset=utf-8');return res.end('<div class=active>我教的课</div><li><span>教</span><a href="'+course+'">Fixture</a></li><script src="/proof-fixture.js"></script>');}
     if(url!==destination){other++;res.writeHead(403);return res.end();}
     hits.push('LANDED');
+    if(scenario==='SAME' || scenario==='EXTERNAL' || scenario==='LANDING'){
+      const local='/mooc-ans/mycourse/teachercourse?private=private';
+      const landing='https://mooc2-ans.xuexitong.com/mooc2-ans/mycourse/tch?courseid=100&clazzid=123456789&cpi=345&enc='+
+        'd'.repeat(32)+'&t=1000000000000&pageHeader=-1&v=2&hideHead=0&perspectiveType=';
+      res.writeHead(302,{location:scenario==='SAME'?local:scenario==='LANDING'?landing:'https://external.invalid/private'});
+      return res.end();
+    }
+    if(scenario==='MULTIPLE'){
+      res.writeHead(200,['Content-Type','text/html','Content-Type','application/json','Refresh','0;url=/private',
+        'Refresh','2;url=/private2','Content-Disposition','attachment; filename=private', 'Content-Encoding','identity']);
+      return res.end('private');
+    }
+    if(scenario==='TOO_LARGE'){
+      res.writeHead(200,{'Content-Type':type,'Content-Length':'2097153'});return res.end();
+    }
+    if(scenario==='REFRESH')res.setHeader('Refresh','0;url=/blocked-next');
+    if(scenario==='ATTACHMENT')res.setHeader('Content-Disposition','attachment;filename=private');
+    if(scenario==='ERROR'){res.writeHead(403,{'Content-Type':'text/plain'});return res.end('private');}
     if(scenario==='MORE'){res.writeHead(302,{location:'/blocked-next'});return res.end();}
     if(scenario==='ACCOUNT'){res.setHeader('Set-Cookie','_uid=changed-fixture; Secure; Path=/; Domain=.xuexitong.com');}
-    res.setHeader('Content-Type',scenario==='MIME'?'application/json':type);
+    const media={QUOTED:'text/html; charset="UTF-8"',PLAIN:'text/html',GBK:'text/html; charset=gbk',
+      LEGACY:'text/html;charset=GB2312',GB18030:'text/html; charset=gb18030',DOUBLE:'text/html;charset=UTF-8; charset=utf-8',
+      UTF8_ALIAS:'text/html; charset=utf8',SUFFIX:'text/html; charset=UTF-8; private=yes',
+      MIME:'application/json',LATIN1:'text/html; charset=iso-8859-1'};
+    res.setHeader('Content-Type',media[scenario]||type);
+    if(scenario==='GZIP'){
+      res.setHeader('Content-Encoding','gzip');
+      return res.end(require('node:zlib').gzipSync('<html><title>Fixture</title><input type=hidden id="courseId" value="100">'+
+        '<input type=hidden id="cpi" value="345"></html>'));
+    }
+    if(scenario==='CHUNKED')res.write('<!doctype html>');
     res.end('<!doctype html><title>Fixture</title><input type=hidden id="courseId" value="'+(scenario==='MISMATCH'?'200':'100')+'">'+
       '<input type=hidden id="cpi" value="345"><a href="/mooc2-ans/work/list?courseid=100&cpi=345">Private</a>'+
       '<img src="/blocked-image"><iframe src="/blocked-frame"></iframe><script src="/blocked-script"></script>'+
@@ -227,6 +255,33 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
         assert.deepEqual(hits,['ENTRY']);
       }
       destination=observed;
+      const assertShape=async (mode,accepted,expected)=>{
+        scenario=mode;
+        const result=await run();
+        assert.deepEqual(hits,['ENTRY','LANDED']);
+        assert.equal(result.shell_get,1);
+        assert.equal(result.html,Number(accepted));
+        assert.equal(result.stage,accepted?'SHELL_READ':'RESPONSE',JSON.stringify(result));
+        const receipt=result.response_probe;
+        for(const [name,value] of Object.entries(expected))assert.equal(receipt[name],value,mode+'/'+name);
+        assert.doesNotMatch(JSON.stringify(receipt),/https:|private|fixture|courseid|perspectiveType|345|filename|\/blocked/i);
+      };
+      await assertShape('PLAIN',true,{http_class:2,status:200,type:'HTML',charset:'ABSENT',length:'BELOW_LIMIT',encoding:'ABSENT'});
+      await assertShape('QUOTED',true,{charset:'UTF8',type_allowed:true});
+      await assertShape('GZIP',true,{encoding:'GZIP',charset:'UTF8',length:'BELOW_LIMIT'});
+      await assertShape('CHUNKED',true,{length:'ABSENT',type_allowed:true});
+      for(const [label,charset] of [['LEGACY','GB2312'],['GBK','GBK'],['GB18030','GB18030'],['LATIN1','LATIN1'],
+          ['DOUBLE','MULTIPLE'],['UTF8_ALIAS','UTF8_ALIAS'],['SUFFIX','UTF8']])
+        await assertShape(label,false,{type:'HTML',charset,type_allowed:false});
+      await assertShape('MIME',false,{type:'JSON',type_allowed:false});
+      await assertShape('TOO_LARGE',false,{length:'OVER_LIMIT'});
+      await assertShape('REFRESH',false,{refresh:'ONE',disposition:'ABSENT'});
+      await assertShape('ATTACHMENT',false,{disposition:'ONE'});
+      await assertShape('ERROR',false,{http_class:4,status:403,type:'TEXT'});
+      await assertShape('SAME',false,{status:302,http_class:3,location:'ONE',same_origin:true,teacher_shell:true,teacher_landing:false});
+      await assertShape('EXTERNAL',false,{status:302,location:'ONE',same_origin:false,teacher_landing:false});
+      await assertShape('LANDING',false,{status:302,location:'ONE',same_origin:false,teacher_landing:true,landing_bound:true});
+      await assertShape('MULTIPLE',false,{type:'MULTIPLE',refresh:'MULTIPLE',disposition:'ONE'});
       for(scenario of ['MORE','MIME','MISMATCH','ACCOUNT']){
         const result=await run();
         assert.notEqual(result.stage,'SHELL_READ');
