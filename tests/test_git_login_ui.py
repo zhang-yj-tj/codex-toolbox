@@ -655,7 +655,7 @@ class GitLoginTests(unittest.TestCase):
             token.assert_not_called()
             remote.assert_not_called()
 
-    def test_gogs_password_window_uses_masked_input_and_no_browser(self):
+    def test_gogs_password_window_displays_password_and_masks_token(self):
         def scenario(window):
             selection,provider,server,username,auth_mode,credential,status=window.variables
             provider.set('Gogs')
@@ -664,7 +664,14 @@ class GitLoginTests(unittest.TestCase):
             username.set('test-user')
             credential.set('synthetic password with spaces')
             self.assertEqual(auth_mode.get(),'密码')
+            self.assertEqual(window.entry[1].settings['show'],'')
+            auth_mode.set('令牌')
+            window.combos[2].events['<<ComboboxSelected>>'](None)
             self.assertEqual(window.entry[1].settings['show'],'*')
+            auth_mode.set('密码')
+            window.combos[2].events['<<ComboboxSelected>>'](None)
+            credential.set('synthetic password with spaces')
+            self.assertEqual(window.entry[1].settings['show'],'')
             self.assertFalse(window.buttons['在浏览器授权 GitHub'].visible)
             window.buttons['验证并保存'].click()
             window.pump(lambda:'test-user 已验证并保存' in status.get())

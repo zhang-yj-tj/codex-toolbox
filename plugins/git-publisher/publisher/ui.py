@@ -489,7 +489,8 @@ def gui(home, *, root_factory=None, on_state=None):
             gogs = provider.get().lower() == 'gogs'
             password_mode = gogs and auth_mode.get() == '密码'
             legacy_block = legacy and not password_mode
-            token_box.configure(state='disabled' if locked or legacy_block else 'normal')
+            token_box.configure(state='disabled' if locked or legacy_block else 'normal',
+                                show='' if password_mode else '*')
             mode_box.configure(state='disabled' if locked or legacy else 'readonly')
             username_box.configure(state='disabled' if locked or legacy else 'normal')
             for widget in (mode_label, mode_box):
