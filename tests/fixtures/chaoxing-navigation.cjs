@@ -1798,6 +1798,32 @@ async function checkResponseReplay(context) {
       assert.equal(rejected.roster.marking_filter.activated,0);
       assert.deepEqual(requestsOut.slice(beforeFilter),['GET','GET']);
     }
+    filterShell=providerMenu;
+    filterJS='function pickGrade(el){setTimeout(function(){const q=new XMLHttpRequest();q.open("GET","'+providerFilter+'");q.send()},670)}';
+    const delayed=await navigate({...filteredArgs,roster_filter:'graded'});
+    const lateProof=delayed.dynamic_evidence.bootstrap.marking_filter;
+    assert.equal(lateProof.exact_get,1);
+    assert.equal(lateProof.control_event.seen,1);
+    assert.equal(lateProof.events.route,1);
+    assert.deepEqual(requestsOut.slice(beforeFilter),['GET','GET','GET']);
+    filterJS='function pickGrade(el){document.getElementById("status").value=el.getAttribute("data")}';
+    filterShell=providerMenu+'<input type="hidden" id="status" value="0">';
+    const silent=(await navigate({...filteredArgs,roster_filter:'graded'})).roster.marking_filter;
+    assert.equal(silent.control_event.seen,1);
+    assert.equal(silent.selection_after.modified,1);
+    assert.equal(silent.selection_after.value_equal,1);
+    assert.equal(silent.attempts,0);
+    assert.equal(silent.exact_get,0);
+    assert.deepEqual(requestsOut.slice(beforeFilter),['GET','GET','GET']);
+    repeatRequest=true;
+    const unbound=await navigate({...filteredArgs,roster_filter:'graded'});
+    assert.equal(unbound.roster.marking_filter.gate,'NO_BOUND_LIST');
+    assert.equal(unbound.roster.marking_filter.bootstrap,'AMBIGUOUS');
+    assert.deepEqual(unbound.roster.native_rows,[]);
+    await assert.rejects(navigate({...filteredArgs,roster_filter:'graded',roster_page:2}),
+      e=>bridge.failure(e).selection_stage==='GRADED_FILTER');
+    repeatRequest=false;
+    assert.deepEqual(requestsOut.slice(beforeFilter),['GET','GET','GET']);
     filterShell='';filterJS='';filteredBody=null;
     customRows=pairItem('测试甲',4111151,nativeDestination);
     const otherDestination=nativeDestination.replace('4111151','4111152');

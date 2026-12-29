@@ -860,7 +860,8 @@ class Browser:
             if (code == "ASSIGNMENT_SELECTION_REQUIRED" and request.get("role") == "teacher"
                     and request.get("operation") == "browse" and request.get("args",{}).get("view")=="review_roster_readonly"
                     and result.get("selection_stage") in ("ROW","TITLE","LABEL","PAGER","HEADER_MISSING","HEADER_CONFLICT",
-                                                          "HEADER_LABEL","FILTER","SOURCE","ACCOUNT","SHELL_SCOPE","FRAME_SCOPE")):
+                                                          "HEADER_LABEL","FILTER","SOURCE","ACCOUNT","SHELL_SCOPE","FRAME_SCOPE",
+                                                          "LIST_FRAME","SELECTION_FIELDS","GRADED_FILTER","GRADED_STATUS")):
                 raise ValueError(code + ": stage=" + result["selection_stage"])
             if (code == "ASSIGNMENT_TARGET_MISMATCH" and request.get("role") == "teacher"
                     and request.get("operation") == "browse" and request.get("args",{}).get("view") in ("review_dynamic_readonly","review_class_readonly","review_class_option_readonly","review_roster_readonly","review_native_answer","review_native_grade")):

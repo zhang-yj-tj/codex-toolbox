@@ -332,7 +332,7 @@ function validateBrowse(role, args) {
       throw new BridgeError('ASSIGNMENT_SELECTION_REQUIRED','Use a declared positive native roster page');
     if (role!=='teacher' || !['assignment_class_filter','review_readonly','review_dynamic_readonly','review_class_readonly','review_class_option_readonly','review_roster_readonly','review_native_answer','review_native_grade'].includes(args.view) || Object.keys(args).length!==fields.length+Number(paged) ||
         !fields.every(key=>typeof args[key]==='string' && args[key].trim()===args[key] && args[key] && args[key].length<=240)) {
-      throw new BridgeError('ASSIGNMENT_SELECTION_REQUIRED','Use a bound teacher course, visible work and single class');
+      throw reviewSelectionRefusal('SELECTION_FIELDS');
     }
     return;
   }
@@ -916,7 +916,7 @@ async function assignmentList(page,frame) {
 }
 async function checkedList(page,args) {
   const frames=page.frames().filter(frame=>teacherWorkList(page,frame));
-  if (frames.length!==1) throw new BridgeError('ASSIGNMENT_SELECTION_REQUIRED','Select one teacher assignment list');
+  if (frames.length!==1) throw reviewSelectionRefusal('LIST_FRAME');
   const list=await assignmentList(page,frames[0]);
   if (!list.identity || list.page_id!==args.page_id || list.summary.list_id!==args.assignment_list_id) {
     throw new BridgeError('ASSIGNMENT_LIST_CHANGED','The list or its account changed; inspect again');
@@ -3040,12 +3040,30 @@ async function inspectRosterFilter(cdp,world,source,doc,activate){
       if(original.wire!==wire||original.select!==select ||original.click!==chosen.click ||
         JSON.stringify(raw.result.shape)!==JSON.stringify(live.result.shape) || !group.isConnected || !trigger.isConnected ||
         group.querySelectorAll('option').length>12 || live.result.state==='GRADED')return {proof:{...proof,gate:'CHANGED_OR_ALREADY_ACTIVE'}};
+      const tracked=[...document.querySelectorAll('input[type=hidden],select')].filter(el=>
+        !el.closest('table,[role=grid],#studentList,.mark_item,.mark_answer,[contenteditable]') &&
+        /^(?:status|markstatus|workstatus|reviewstatus|markstate|submit|evaluation)$/i.test(el.name||el.id));
+      const before=tracked.map(el=>el.value);
+      const ui=()=>({connected:Number(item.isConnected),aria:Number(item.matches('[aria-selected=true],[aria-checked=true],.active,.selected,.on,.cur,.current')),
+        value_equal:tracked.filter(n=>n.value===wire).length,
+        modified:tracked.filter((n,i)=>n.value!==before[i]).length,
+        hidden_group:Number(!group.getClientRects().length||getComputedStyle(group).visibility==='hidden')});
+      proof.selection_before=ui();
+      const emitted={seen:0,delivered:0,prevented:0};
+      const kind=select?'change':'click';
+      document.addEventListener(kind,event=>{
+        if(event.target!==trigger)return;
+        emitted.seen=1;
+        queueMicrotask(()=>{emitted.delivered=1;emitted.prevented=Number(event.defaultPrevented);});
+      },{capture:true,once:true});
+      proof.control_event=emitted;
       if(select){
         if([...group.options].filter(o=>o.value===wire).length!==1)return {proof:{...proof,gate:'DUPLICATE_VALUE'}};
         group.value=wire;
         if(group.selectedOptions.length!==1 || group.selectedOptions[0]!==item)return {proof:{...proof,gate:'SELECTION'}};
         group.dispatchEvent(new Event('change',{bubbles:true}));
       }else trigger.click();
+      proof.selection_after=ui();
       return {proof:{...proof,activated:1,gate:'OBSERVING'},wire};
     })
   });
@@ -5243,6 +5261,14 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
       stage=sourceBody ? 'ROSTER_EVALUATE' : 'ROSTER_BODY';
       let receipt=await readBoundRoster(cdp,reviewWorld,sourceBody,row.href,args,list.identity,selectedSource);
       const second=args.roster_filter?bootstrap.forFilter():null;
+      const refuseGraded=async(proof)=>{
+        if(args.read_only_row || rosterPage>1)throw reviewSelectionRefusal('GRADED_FILTER');
+        await bound();
+        if(denied || tab.url()!==row.href || await session(context,tab)!==list.identity)
+          throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Roster filter scope changed');
+        return {review_read_only:true,tab_closed:true,session_confirmed:true,verified:false,
+          roster:{visible_pending:[],visible_graded:[],native_rows:[],load_state:'FILTER_UNCONFIRMED',marking_filter:proof}};
+      };
       let observed=bootstrap.take();
       if (!receipt.failure && selectedSource && observed && !receipt.roster.table_seen && !receipt.roster.visible_pending.length) {
         const facts=receipt.roster.binding;
@@ -5258,8 +5284,34 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
           };
           if(args.view==='review_roster_readonly'){
             await guard();
+            const signals={xhr:0,fetch:0,document:0,get:0,post:0,other:0,local:0,route:0,body:0,pager:0,
+              errors:0,security:0,fields:[],first_bound:0};
+            const observeBlocked=e=>{
+              if(!['XHR','Fetch','Document'].includes(e.type) || !URL.canParse(e.request.url))return;
+              const q=new URL(e.request.url),p=q.searchParams,original=new URL(observed);
+              const add=k=>signals[k]=Math.min(20,signals[k]+1);
+              add(e.type.toLowerCase());add(e.request.method==='GET'?'get':e.request.method==='POST'?'post':'other');
+              if(e.request.hasPostData||e.request.postData)add('body');
+              if(q.origin!==original.origin)return;
+              add('local');
+              if(q.pathname!==original.pathname)return;
+              add('route');
+              if(p.has('pages')&&p.has('size'))add('pager');
+              const base=[...original.searchParams];
+              if(signals.route===1){
+                signals.first_bound=Number(e.documentURL===row.href && !e.redirectResponse);
+                signals.fields=base.flatMap(([key,v],i)=>p.getAll(key).length!==1||p.get(key)!==v?[i+1]:[]);
+                signals.extra=Number([...p.keys()].some(k=>!original.searchParams.has(k)));
+              }
+            };
+            const exception=e=>{
+              if(e.exceptionDetails?.exception?.className==='SecurityError')signals.security=1;
+              signals.errors=Math.min(9,signals.errors+1);
+            };
             if(second){
               filterProbe=second;
+              cdp.on('Network.requestWillBeSent',observeBlocked);
+              cdp.on('Runtime.exceptionThrown',exception);
               cdp.on('Network.loadingFailed',second.failed);
               for(const k of ['requestWillBeSentExtraInfo','responseReceived','responseReceivedExtraInfo','dataReceived','loadingFinished','requestServedFromCache'])
                 cdp.on('Network.'+k,second.external);
@@ -5267,7 +5319,16 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
             const {proof,wire}=await inspectRosterFilter(cdp,reviewWorld,sourceBody,row.href,!!second);
             bootstrap.result.marking_filter=proof;
             if(second){
-              if(proof.activated)await tab.waitForTimeout(300);
+              // The native control can debounce its own list refresh. Keep
+              // networking denied while waiting for a single captured action.
+              if(proof.activated){
+                const until=Date.now()+1800;
+                while(!second.result.attempts && Date.now()<until)await tab.waitForTimeout(100);
+                await tab.waitForTimeout(250);
+              }
+              cdp.off('Network.requestWillBeSent',observeBlocked);
+              cdp.off('Runtime.exceptionThrown',exception);
+              proof.events=signals;
               await guard();
               const filtered=second.take();
               filterProbe=null;
@@ -5282,11 +5343,7 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
                   changed:initial.flatMap((k,i)=>k!==next[i]?[i+1]:[]).slice(0,16)};
               }
               proof.exact_get=Number(sameRosterFilter(observed,filtered,wire));
-              if(!proof.exact_get) {
-                if(args.read_only_row || rosterPage>1)throw reviewSelectionRefusal('GRADED_FILTER');
-                return {review_read_only:true,tab_closed:true,session_confirmed:true,verified:false,
-                  roster:{visible_pending:[],visible_graded:[],native_rows:[],load_state:'FILTER_UNCONFIRMED',marking_filter:proof}};
-              }
+              if(!proof.exact_get)return await refuseGraded(proof);
               observed=filtered;
             }
           }
@@ -5352,7 +5409,12 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
           }
         }
       }
-      if(args.roster_filter && !bootstrap.result.marking_filter?.exact_get)throw reviewSelectionRefusal('GRADED_FILTER');
+      if(args.roster_filter && (!bootstrap.result.marking_filter?.exact_get || bootstrap.result.gate!=='BODY_READ')){
+        const evidence=bootstrap.result;
+        return await refuseGraded({...(evidence.marking_filter||{activated:0,exact_get:0}),gate:'NO_BOUND_LIST',
+          bootstrap:evidence.gate,attempts:evidence.attempts,raw_table:Number(!!receipt.roster?.table_seen),
+          source_bound:Number(!!selectedSource),initial_valid:Number(!receipt.failure),captured:Number(!!observed)});
+      }
       if (rosterPage>1 && !bootstrap.result.requested_page?.verified) {
         throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','The native roster page is unavailable');
       }
