@@ -46,7 +46,7 @@
       "title": "我的 Git 发布器",
       "description": "独立GitHub/Gogs发布与仓库查重，Issue、PR、分支与Release；维护项目默认关闭独立CI自动触发，保留手动校验。",
       "path": "plugins/git-publisher",
-      "sha256": "baf36c2155fabef92e4b0f8503d66fef08fcbeeeb25ea1a1cb7bfdfbc9502e0e",
+      "sha256": "5979f4b2c307e883958ed3a1226f44dab5f2b266b314a9364b3359e35fb9d068",
       "platforms": [
         "windows"
       ],
