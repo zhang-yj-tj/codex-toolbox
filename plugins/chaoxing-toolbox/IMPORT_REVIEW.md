@@ -611,3 +611,5 @@ chaoxing-teacher 与 chaoxing-student 均为本项目新增工作流，agents/op
 - 0.4.153: Add opt-in source-bound anonymous static menu-script diagnostics; runtime execution and business requests remain blocked. Root AGENTS.md and distribution templates were reviewed; no rule changes are required.
 
 - 0.4.154: Align inert link checks and report redacted static menu-probe gates. Existing account, network and grading restrictions remain. Root AGENTS.md and distribution templates were reviewed; no rule changes are required.
+
+- 0.4.155: Bind the exact same-control work label with inert numeric badges; reject conflicting labels and nested actions. Source, network and grading gates remain unchanged. Root AGENTS.md and distribution templates reviewed; no rule change needed.

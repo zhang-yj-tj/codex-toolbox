@@ -7725,6 +7725,40 @@ function courseMenuPlan(html) {
   const links=[...doc.querySelectorAll('a[data-url]')].filter(a=>a.getAttribute('data-url')==='/mooc2-ans/work/list');
   const anchor=links.length===1?links[0]:null;
   const href=anchor?.getAttribute('href')?.trim()||'';
+  // Match the shell's unique innermost WORK label on the same control.
+  // The inert parsed document has no layout, so CSS-only hiding is not proof.
+  const binding=()=>{
+    if(!anchor)return 'NO_CONTROL';
+    const children=[...anchor.querySelectorAll('*')];
+    if(children.length>32)return 'LIMIT';
+    if(children.some(n=>n.matches('a,button,input,select,textarea,form,iframe,script,style,template,object,embed,'+
+       'li,[onclick],[data-url],[data-href],[dataurl],[role=tab],[role=menuitem],[role=button],[tabindex],[contenteditable]') ||
+       n.getAttributeNames().some(k=>/^on/i.test(k))))return 'NESTED';
+    const exact=n=>/^作业(?:管理)?$/.test(n.textContent.trim());
+    const labels=children.filter(n=>n.matches('span,div,b,em,i,p,label') && exact(n) &&
+      ![...n.children].some(exact));
+    if(labels.length!==1)return labels.length?'MULTIPLE':'NO_LABEL';
+    const label=labels[0];
+    if(label.closest('a,li,button,[onclick],[data-url],[dataurl],[role=tab],[role=menuitem]')!==anchor)return 'DETACHED';
+    for(let node=label;node;node=node.parentElement){
+      if(node.matches('[hidden],[disabled],[inert],[aria-hidden=true i],[aria-disabled=true i]') ||
+         /^(?:none)$/i.test(node.style.display)||/^(?:hidden|collapse)$/i.test(node.style.visibility)||
+         node.style.opacity==='0'||node.style.contentVisibility==='hidden')return 'HIDDEN';
+    }
+    let badge=false,hidden=false;
+    for(let node=label;node!==anchor;node=node.parentElement){
+      for(const peer of node.parentElement.childNodes){
+        if(peer===node || peer.nodeType===8 || !peer.textContent.trim())continue;
+        if(peer.nodeType!==1 || !peer.matches('span,b,i,em,sup,small,div'))return 'EXTRA_TEXT';
+        if(peer.hidden || peer.style.display==='none'){hidden=true;continue;}
+        if(!badge && peer.matches('sup,.badge,.count,.num,[class*=badge i],[class*=count i]') &&
+           !peer.childElementCount && /^[0-9]{1,4}\+?$/.test(peer.textContent.trim())){badge=true;continue;}
+        return 'EXTRA_TEXT';
+      }
+    }
+    return badge?'BADGE':hidden?'HIDDEN_PEER':'EXACT';
+  };
+  const label_binding=binding();
   const declarations=[...doc.scripts].filter(n=>n.hasAttribute('src'));
   const candidates=declarations.filter(n=>!n.hasAttribute('data-src') &&
     /^(?:|text\/javascript|application\/javascript)$/i.test(n.type));
@@ -7733,7 +7767,7 @@ function courseMenuPlan(html) {
     unique:!!anchor,base:!doc.querySelector('base'),embedded:!doc.querySelector('object,embed'),
     refresh:!doc.querySelector('meta[http-equiv=refresh i]'),
     menu:!!anchor?.closest('nav,[role=navigation],[role=menu],[class*=menu i],[class*=nav i]'),
-    title:!!anchor && /^作业(?:管理)?$/.test(anchor.textContent.trim()),
+    title:['EXACT','BADGE','HIDDEN_PEER'].includes(label_binding),
     inert:/^javascript:\s*(?:void\s*\(\s*0\s*\)|;?)\s*;?$/i.test(href),
     plain:!!anchor && !anchor.hasAttribute('onclick'),
     enabled:!!anchor && !anchor.closest('form,[hidden],[disabled],[aria-hidden=true],[aria-disabled=true],[inert]'),
@@ -7742,7 +7776,7 @@ function courseMenuPlan(html) {
   const handler=!href?'ABSENT':/^javascript:\s*;?$/i.test(href)?'EMPTY_SCRIPT':
     /^javascript:\s*void\s*\(\s*0\s*\)\s*;?$/i.test(href)?'VOID':'OTHER';
   const scripts=Object.values(gates).every(Boolean)?candidates.slice(0,40).map(n=>n.getAttribute('src')):[];
-  return {scripts,gates,handler};
+  return {scripts,gates,handler,label_binding};
 }
 async function menuScriptBytes(ctx,url){
   // A temporary context without inherited storage acquires one declared JS
@@ -7781,7 +7815,7 @@ async function menuScriptBytes(ctx,url){
   finally{await tab.close({runBeforeUnload:false}).catch(()=>{});await client.detach().catch(()=>{});}
 }
 async function courseMenuEvidence(context,plan,landing,current){
-  const result={stage:'TEMPLATE',gates:plan.gates,handler:plan.handler,declared:0,eligible:0,received:0,read_data:0,listen:0,work_path:0,
+  const result={stage:'TEMPLATE',gates:plan.gates,handler:plan.handler,label_binding:plan.label_binding,declared:0,eligible:0,received:0,read_data:0,listen:0,work_path:0,
     frame_target:0,course_join:0,cpi_join:0,write_near:0,linked:0,
     blocked:true,closed:false};
   const origin=new URL(landing).origin;

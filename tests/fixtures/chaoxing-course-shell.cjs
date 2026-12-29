@@ -47,6 +47,12 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
           STRUCTURE_PROBE_EMBED:'<object data="https://invalid.invalid/"></object>'+probeDoc,
           STRUCTURE_PROBE_LABEL:probeDoc.replace('</a>','sensitive-marker</a>'),
           STRUCTURE_PROBE_NOSRC:probeDoc.replaceAll('src=', 'data-src='),
+          STRUCTURE_PROBE_COUNT:probeDoc.replace('</a>','<sup class="badge">12</sup></a>'),
+          STRUCTURE_PROBE_DECORATION:probeDoc.replace('</a>','<span style="display:none">sensitive-marker</span></a>'),
+          STRUCTURE_PROBE_HIDDEN_LABEL:probeDoc.replace('<span>','<span aria-hidden="true">'),
+          STRUCTURE_PROBE_SECOND_LABEL:probeDoc.replace('</a>','<span>作业</span></a>'),
+          STRUCTURE_PROBE_SIBLING:probeDoc.replace('</a>','<b>其他</b></a>'),
+          STRUCTURE_PROBE_LINK_ACTION:probeDoc.replace('</a>','<button>12</button></a>'),
           STRUCTURE_PROBE_FORM:'<form>'+probeDoc+'</form>',
           STRUCTURE_SHELL:'<nav><a href="javascript:void(0)" data-url="/mooc2-ans/work/list?courseid=100&v=2"><span>作业</span></a>'+
             '<a href="javascript:void(0)"><span>章节</span></a></nav>'+
@@ -432,6 +438,23 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
       assert.equal(tested.menu_probe.closed,true);assert.equal(other,0);
       assert.ok(Object.values(tested.menu_probe.gates).every(Boolean));
       assert.equal(tested.menu_probe.handler,'VOID');
+      assert.equal(tested.menu_probe.label_binding,'EXACT');
+      for(const [mode,kind] of [['COUNT','BADGE'],['DECORATION','HIDDEN_PEER']]){
+        scenario='STRUCTURE_PROBE_'+mode;
+        const read=await run();
+        assert.equal(read.menu_probe.stage,'STATIC_ONLY');
+        assert.equal(read.menu_probe.label_binding,kind);
+        assert.equal(read.assignments,'ABSENT');
+        assert.deepEqual(hits,['ENTRY','LANDED','TEACHER','ASSET']);
+        assert.doesNotMatch(JSON.stringify(read.menu_probe),/sensitive-marker|https?:|fixture-only|345/i);
+      }
+      for(const [mode,kind] of [['HIDDEN_LABEL','HIDDEN'],['SECOND_LABEL',null],['SIBLING','EXTRA_TEXT'],['LINK_ACTION','NESTED']]){
+        scenario='STRUCTURE_PROBE_'+mode;
+        const rejected=(await run()).menu_probe;
+        assert.equal(rejected.stage,kind?'TEMPLATE':'NOT_BOUND',JSON.stringify(rejected));
+        if(kind)assert.equal(rejected.label_binding,kind);
+        assert.deepEqual(hits,['ENTRY','LANDED','TEACHER']);
+      }
       scenario='STRUCTURE_PROBE_INERT';
       const inertReport=await run();
       assert.equal(inertReport.menu_probe.stage,'STATIC_ONLY',JSON.stringify(inertReport.menu_probe));
