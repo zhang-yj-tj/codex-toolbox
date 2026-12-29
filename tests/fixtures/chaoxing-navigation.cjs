@@ -663,15 +663,60 @@ async function checkResponseReplay(context) {
       await reset();
       await div.evaluate(el=>el.querySelector('a').setAttribute('aria-disabled','true'));
       await assert.rejects(useSource(),rejected('SOURCE_DUPLICATE'));
-      await reset();
-      await div.evaluate(el=>{const link=el.querySelector('a');const nest=document.createElement('div');link.before(nest);nest.appendChild(link)});
+      const nest=async (links,extra)=>{
+        await reset();
+        await div.evaluate((el,{links,extra})=>{
+          for(const index of links){
+            const link=el.querySelectorAll('a')[index];
+            for(let i=0;i<extra;i++){
+              const wrapper=document.createElement('div');link.before(wrapper);wrapper.appendChild(link);
+            }
+          }
+        },{links,extra});
+      };
+      await nest([1],6);
+      await confirmedDiv(); // Exact first branch two, last branch eight.
+      await nest([0],6);
+      await confirmedDiv(); // Reversing DOM order preserves the same scope.
+      await nest([0,1],6);
+      await confirmedDiv();
+      for(const [indices,common] of [[[1],'TWO'],[[0],'SIX_PLUS']]){
+        await nest(indices,7);
+        await assert.rejects(useSource(),e=>{
+          const report=bridge.failure(e);
+          assert.equal(report.card_shape,'COMMON_DIV');
+          assert.equal(report.card_gate,'LINK_DEPTH');
+          assert.deepEqual(report.card_common,['DIV',common,'ONE','ONE','ZERO']);
+          assert.deepEqual(report.card_audit,['OVER_EIGHT',['LINK_DEPTH']]);
+          return true;
+        });
+      }
+      await nest([1],6);
+      await div.evaluate(el=>{
+        el.insertAdjacentHTML('beforeend','<input type="hidden"><article><a href="/private">Other</a></article>');
+        el.querySelectorAll('a')[1].parentElement.setAttribute('onclick','void(0)');
+      });
       await assert.rejects(useSource(),e=>{
         const report=bridge.failure(e);
-        assert.equal(report.card_shape,'COMMON_DIV');
-        assert.equal(report.card_gate,'LINK_DEPTH');
-        assert.deepEqual(report.card_common,['DIV','THREE','ONE','ONE','ZERO']);
+        assert.deepEqual(report.card_audit,['EIGHT',['WRAPPER','NESTED_CARD','FORM_CONTROL','OTHER_HREF']]);
+        assert.doesNotMatch(JSON.stringify(report),/https:|courseId=|private|fixture-only/);
         return true;
       });
+      await nest([1],6);
+      await div.evaluate(el=>{
+        const a=el.querySelectorAll('a')[1];
+        const node=document.createElement('article');a.before(node);node.appendChild(a);
+      });
+      await assert.rejects(useSource(),rejected('SOURCE_DUPLICATE'));
+      await nest([1],6);
+      await div.evaluate(el=>{
+        window.fixtureTimer=setInterval(()=>{
+          const a=el.querySelectorAll('a')[1],holder=a.parentElement.parentElement;
+          const copy=holder.cloneNode(false);holder.replaceWith(copy);copy.append(...holder.childNodes);
+        },8);
+      });
+      await assert.rejects(useSource(),rejected('SOURCE_FRAME_CHANGED'));
+      await frame.evaluate(()=>clearInterval(window.fixtureTimer));
       await reset();
       const stableTab=await useSource();
       await div.evaluate(el=>el.after(el.cloneNode(true)));
@@ -691,7 +736,7 @@ async function checkResponseReplay(context) {
       await assert.rejects(bridge.browse(changed,'teacher',pinned,'background'),e=>e.code==='COURSE_BINDING_CHANGED');
       await changed.close();
       await context.addCookies([{name:'_uid',value:'fixture-only',domain:'.xuexitong.com',path:'/',secure:true}]);
-      assert.equal(counters.entries,entries+5);
+      assert.equal(counters.entries,entries+8);
       // An unexpected HTML entry cannot run scripts, submit forms or load assets.
       const isolatedProbe=await useSource();
       let outgoing=0;
