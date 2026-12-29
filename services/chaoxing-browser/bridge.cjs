@@ -6103,6 +6103,25 @@ function rosterSetup(args,budget=20000) {
   };
 }
 
+function reviewSandboxPolicy(origin,rosterOnly=false) {
+  return "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' "+origin+
+    "; style-src 'unsafe-inline' "+origin+"; connect-src "+(rosterOnly?"'none'":origin)+"; form-action 'none'; base-uri 'none'; frame-src 'none'; worker-src 'none'";
+}
+
+// Playwright installs its first socket route through a context-wide binding,
+// including unrelated tabs. Use this blank shell's CDP session only. The
+// replayed document's enforced connect-src 'none' also covers early or
+// delayed child worlds even when they expose native socket constructors.
+async function installRosterSocketGuard(cdp) {
+  await cdp.send('Page.enable');
+  const {identifier}=await cdp.send('Page.addScriptToEvaluateOnNewDocument',{
+    source:`(()=>{for (const key of ['WebSocket','WebSocketStream','webkitWebSocket','MozWebSocket'])
+      Object.defineProperty(globalThis,key,{value:undefined,writable:false,configurable:false});})();`
+  });
+  if (typeof identifier!=='string' || !identifier)
+    throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','The isolated socket guard was not installed');
+}
+
 async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false) {
   rosterStage('CLASS_BIND');
   const matches=list.candidates.filter(row=>row.assignment_id===args.assignment_id);
@@ -6171,8 +6190,8 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
   let scriptBudget=3000000;
   let stage='SETUP',blockedStage=null,failed=null,transition=null;
   const probe={get_allowed:0,document:0,http_class:0,html:0,closed:0,cookie_header:0,policy_seen:0};
-  const sandboxPolicy="sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' "+origin+
-    "; style-src 'unsafe-inline' "+origin+"; connect-src "+origin+"; form-action 'none'; base-uri 'none'; frame-src 'none'; worker-src 'none'";
+  const isolatedRoster=args.roster_only===true && args.view==='review_roster_readonly';
+  const sandboxPolicy=reviewSandboxPolicy(origin,isolatedRoster);
   function block(reason) {
     denied=true;
     blockedStage ||= reason;
@@ -6219,7 +6238,8 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
     else {
       cdp.on('Runtime.exceptionThrown',event=>traffic.classifyError(event.exceptionDetails));
       await setup('SHELL_RUNTIME',()=>cdp.send('Runtime.enable'));
-      await setup('SHELL_WEBSOCKET',()=>tab.routeWebSocket('**/*',socket=>socket.close()));
+      await setup('SHELL_WEBSOCKET',()=>isolatedRoster
+        ? installRosterSocketGuard(cdp) : tab.routeWebSocket('**/*',socket=>socket.close()));
       tab.on('pageerror',error=>{
         if (error.name==='SecurityError') traffic.summary.security_error++;
         else traffic.summary.script_error++;
@@ -10238,5 +10258,5 @@ function failure(error) {
   if (transientFrame(error)) return {ok:false,code:'PAGE_NOT_READY',error:'A frame navigated while being read; no automatic write retry'};
   return {ok:false,code:'UNSUPPORTED_PAGE',error:'The browser operation failed on the current page; inspect the template and role browser'};
 }
-module.exports = {reviewTraffic,correctionRoute,correctionDocument,reviewReceiptFields,providerReceipt,assertNativeReview,rosterRequests,reviewAssetResponse,reviewReplay,allowed,readURL,inspect,browse,setFields,verify,execute,failure,readViewReady,selectPage,navigationPage,accountDetails,inactivePage};
+module.exports = {reviewSandboxPolicy,installRosterSocketGuard,reviewTraffic,correctionRoute,correctionDocument,reviewReceiptFields,providerReceipt,assertNativeReview,rosterRequests,reviewAssetResponse,reviewReplay,allowed,readURL,inspect,browse,setFields,verify,execute,failure,readViewReady,selectPage,navigationPage,accountDetails,inactivePage};
 if (require.main === module) main().catch(error => { process.stdout.write(JSON.stringify(failure(error)));process.exit(1); });

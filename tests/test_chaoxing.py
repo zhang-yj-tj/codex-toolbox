@@ -336,6 +336,21 @@ exports.chromium={async connectOverCDP(endpoint,options) {
                 else:
                     self.assertIn("stage="+want,str(raised.exception))
 
+    def test_roster_only_transport_isolation(self):
+        browser=browser_module.Browser(self.temp.name)
+        try:
+            node,exe=browser.node(),browser.browser_path()
+        except ValueError as exc:
+            self.skipTest(str(exc))
+        for script,marker in (("chaoxing-roster-ws.cjs","ROSTER_SOCKET_ISOLATION_OK"),
+                              ("chaoxing-roster-isolation.cjs","END_TO_END_ROSTER_ONLY_OK")):
+            with self.subTest(script=script):
+                fixture=ROOT/"tests/fixtures"/script
+                run=subprocess.run([node,str(fixture),str(browser.package()),exe],capture_output=True,
+                    encoding="utf-8",timeout=100,creationflags=subprocess.CREATE_NO_WINDOW if os.name=="nt" else 0)
+                self.assertEqual(run.returncode,0,run.stderr)
+                self.assertEqual(run.stdout.strip(),marker)
+
     def test_roster_preflight_deadline_never_dispatches_navigation_after_late_attach(self):
         browser=browser_module.Browser(self.temp.name)
         packet={"role":"teacher","operation":"browse","args":{"view":"review_roster_readonly","roster_only":True}}

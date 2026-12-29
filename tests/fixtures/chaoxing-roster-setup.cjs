@@ -22,9 +22,10 @@ async function simulate(stop) {
   const {readNativeReview,failure}=make(createRequire(file),{})(async()=>calls.includes('SHELL_FETCH')?
     gate('SHELL_BIND_LIST',list):list,mark);
   const session={on(){},send:async method=>gate(method==='Page.getFrameTree'?'SHELL_FRAME':
-      method==='Fetch.enable'?'SHELL_FETCH':'OTHER',{frameTree:{frame:{id:'synthetic'}}})};
+      method==='Page.addScriptToEvaluateOnNewDocument'?'SHELL_WEBSOCKET':
+      method==='Fetch.enable'?'SHELL_FETCH':'OTHER',{identifier:'offline',frameTree:{frame:{id:'synthetic'}}})};
   const tab={close:async opts=>{assert.deepEqual(opts,{runBeforeUnload:false});closed=true;calls.push('CLOSED');},
-    isClosed:()=>closed,on(){},routeWebSocket:async()=>{},route:async()=>gate('SHELL_ROUTE',true),
+    isClosed:()=>closed,on(){},routeWebSocket:async()=>{calls.push('SHARED_BINDING');throw Error('Unexpected context registration');},route:async()=>gate('SHELL_ROUTE',true),
     goto:async()=>{calls.push('DISPATCHED');throw Error('fixture refused a navigation');}};
   const context={newPage:async()=>tab,newCDPSession:async()=>gate('SHELL_ATTACH',session)};
   const sourcePage={context:()=>context,url:()=>source.href,evaluate:async()=>true};
@@ -39,10 +40,11 @@ async function simulate(stop) {
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(calls.includes('DISPATCHED'),false);
   assert.equal(calls.includes('SHELL_GET'),false);
+  assert.equal(calls.includes('SHARED_BINDING'),false);
   assert.equal(calls.at(-1),'CLOSED');
   assert.doesNotMatch(JSON.stringify(report),/https?:|private|synthetic/);
 }
 (async()=>{
-  for(const phase of ['SHELL_ATTACH','SHELL_FRAME','SHELL_ROUTE','SHELL_FETCH','SHELL_BIND_LIST'])await simulate(phase);
+  for(const phase of ['SHELL_ATTACH','SHELL_FRAME','SHELL_WEBSOCKET','SHELL_ROUTE','SHELL_FETCH','SHELL_BIND_LIST'])await simulate(phase);
   console.log('ROSTER_SETUP_OFFLINE_OK');
 })().catch(e=>{console.error(e.stack);process.exitCode=1;});
