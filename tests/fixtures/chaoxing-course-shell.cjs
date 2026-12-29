@@ -18,6 +18,22 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
         'function inertWrite(){post({deleteCourseSetting:true})}');
     }
     if(url===shell){res.setHeader('Content-Type','text/html; charset=utf-8');return res.end('<div class=active>我教的课</div><li><span>教</span><a href="'+course+'">Fixture</a></li><script src="/proof-fixture.js"></script>');}
+    if(req.url==='/mooc2-ans/js/optional-fixture.js'){
+      assert.equal(req.method,'GET');assert.equal(req.headers.cookie,undefined);assert.equal(req.headers.authorization,undefined);
+      hits.push('OPTIONAL');
+      const mode=scenario.slice('STRUCTURE_PROBE_RETRY_'.length);
+      if(mode==='GONE'){res.writeHead(410);return res.end();}
+      if(mode==='MISSING'){res.writeHead(404);return res.end();}
+      if(mode==='AUTH'){res.writeHead(401);return res.end();}
+      if(mode==='DEFERRED'){res.writeHead(503,{'Retry-After':'120'});return res.end();}
+      if(mode==='RATE'){res.writeHead(429);return res.end();}
+      if(mode==='FAIL' || hits.filter(v=>v==='OPTIONAL').length===1){
+        res.writeHead(503,{'Set-Cookie':['caseSample','synthetic; Secure; Path=/'].join('=')});
+        return res.end();
+      }
+      res.setHeader('Content-Type','application/javascript');
+      return res.end('const inertFixture=1;');
+    }
     if(req.url.startsWith('/mooc2-ans/js/public-case-')){
       hits.push('CASE');
       assert.equal(req.method,'GET');assert.equal(req.headers.cookie,undefined);assert.equal(req.headers.authorization,undefined);
@@ -39,11 +55,16 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
       if(scenario==='STRUCTURE_PROBE_REDIRECT'){res.writeHead(302,{location:'/blocked-redirect'});return res.end();}
       res.setHeader('Content-Type',scenario==='STRUCTURE_PROBE_BAD'?'text/html':'application/javascript');
       if(scenario.startsWith('STRUCTURE_PROBE_NATIVE_')){
-        return res.end("document.querySelector('nav').addEventListener('click',function(){const u=document.querySelector('a').getAttribute('data-url');"+
+        let handler="document.querySelector('nav').addEventListener('click',function(){const u=document.querySelector('a').getAttribute('data-url');"+
           "const read=k=>document.getElementById(k)?.value,a=read('courseId'),c=read('cpi'),g=read('clazzid');"+
           "const frame=document.createElement('iframe');document.body.append(frame);"+
           "frame.src=u+'?courseid='+a+'&clazzid='+g+'&courseId='+a+'&classId='+g+'&clazzId='+g+'&cpi='+c+"+
-          "'&enc='+read('enc')+'&openc='+read('openc')+'&t='+read('t')+'&ut='+read('ut')+'&userId='+read('userId')+'&enc2='+read('enc2');});");
+          "'&enc='+read('enc')+'&openc='+read('openc')+'&t='+read('t')+'&ut='+read('ut')+'&userId='+read('userId')+'&enc2='+read('enc2');});";
+        if(scenario.includes('NATIVE_ROLE_')&&!scenario.endsWith('_NONE'))handler=handler.replace("read('ut')","ut");
+        if(scenario.endsWith('_MIX'))handler=handler.replace("+'&userId='","+'bad'+'&userId='");
+        if(scenario.endsWith('_ALTER'))handler='ut=2;'+handler;
+        if(scenario.endsWith('_MISSING'))handler=handler.replace("+'&openc='+read('openc')","+'&openc='+null");
+        return res.end(handler);
       }
       if(scenario.startsWith('STRUCTURE_PROBE_ALIASES_')){
         const items=['courseid=100','clazzid=123456789','courseId=100','classId=123456789','clazzId=123456789','cpi=345',
@@ -125,7 +146,15 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
           STRUCTURE_PROBE_NATIVE_LOST:probeDoc,
           STRUCTURE_PROBE_NATIVE_SHAPE:probeDoc+witnesses.replace('id="ut" value="1"','id="ut" value="fixture-private"')
         });
-        const layouts={...scopes,...Object.fromEntries(["SAME","WRONG","EXACT","EXTRA"].map(x=>["STRUCTURE_PROBE_ALIASES_"+x,probeDoc])),...replayCases,STRUCTURE_PROBE_ENCODED:probeDoc,STRUCTURE_PROBE_STORAGE:probeDoc,STRUCTURE_PROBE_EXCEPTION:probeDoc,STRUCTURE_PROBE:probeDoc,STRUCTURE_PROBE_REDIRECT:probeDoc,STRUCTURE_PROBE_BAD:probeDoc,
+        const retried=Object.fromEntries(['OK','FAIL','GONE','MISSING','DEFERRED','RATE','AUTH'].map(mode=>
+          ['STRUCTURE_PROBE_RETRY_'+mode,probeDoc+'<script src="/mooc2-ans/js/optional-fixture.js"></script>']));
+        const roleFree=witnesses.replace('<input type=hidden id="ut" value="1">','');
+        const roleCases={GLOBAL:'var ut = "teacher";',NUMERIC:'const count=123;let ut=1;',PAIR:'var ut="t";var ut="t";',
+          DYNAMIC:'var ut=choose();',COMMENT:'// var ut="t";',LOCAL:'function init(){var ut="t";}',
+          NONE:'var ut=1;',MIX:'var ut="teacher";',ALTER:'var ut="teacher";',MISSING:'var ut="teacher";'};
+        const roles=Object.fromEntries(Object.entries(roleCases).map(([mode,inline])=>
+          ['STRUCTURE_PROBE_NATIVE_ROLE_'+mode,probeDoc+roleFree+'<script>'+inline+'fetch("/blocked-inline",{method:"POST"});</script>']));
+        const layouts={...roles,...retried,...scopes,...Object.fromEntries(["SAME","WRONG","EXACT","EXTRA"].map(x=>["STRUCTURE_PROBE_ALIASES_"+x,probeDoc])),...replayCases,STRUCTURE_PROBE_ENCODED:probeDoc,STRUCTURE_PROBE_STORAGE:probeDoc,STRUCTURE_PROBE_EXCEPTION:probeDoc,STRUCTURE_PROBE:probeDoc,STRUCTURE_PROBE_REDIRECT:probeDoc,STRUCTURE_PROBE_BAD:probeDoc,
           STRUCTURE_PROBE_DUP:probeDoc+probeDoc,STRUCTURE_PROBE_MISMATCH:probeDoc.replace('work/list','work/delete'),
           STRUCTURE_PROBE_INERT:probeDoc.replace('javascript:void(0)','javascript:;'),
           STRUCTURE_PROBE_HIDDEN:probeDoc.replace('<nav>','<nav aria-hidden=true>'),
@@ -620,6 +649,28 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
         assert.deepEqual(hits,['ENTRY','LANDED','TEACHER','ASSET']);
         assert.equal(other,0);
       }
+      for(const kind of ['GLOBAL','NUMERIC','PAIR','DYNAMIC','COMMENT','LOCAL','NONE','MIX','ALTER','MISSING']){
+        scenario='STRUCTURE_PROBE_NATIVE_ROLE_'+kind;
+        hits.length=0;
+        const local=await open();
+        const report=(await bridge.browse(local,'teacher',request,'background')).course_shell;
+        const evidence=report.menu_probe,role=evidence.controls[3];
+        assert.doesNotMatch(JSON.stringify(report),/nativeFixture|https?:|900000123|enc=|1716000000012/);
+        if(kind==='GLOBAL'||kind==='NUMERIC'){
+          assert.equal(role.location,'SCRIPT_GLOBAL',JSON.stringify(evidence));
+          assert.equal(role.join,'NATIVE');assert.equal(role.gate,'BOUND');
+          assert.equal(evidence.list?.stage,'LIST_BOUND',JSON.stringify(evidence));
+          assert.equal(evidence.list.list_get,1);
+          assert.equal(report.assignment_list.visible_rows.length,1);
+          assert.deepEqual(hits,['ENTRY','LANDED','TEACHER','ASSET','LIST']);
+          await local.close();
+        }else{
+          assert.equal(local.isClosed(),true);
+          assert.equal(evidence.read_gate,'UNPROVEN');
+          assert.deepEqual(hits,['ENTRY','LANDED','TEACHER','ASSET']);
+        }
+        assert.equal(other,0);
+      }
       scenario='STRUCTURE_PROBE_NATIVE_UID';
       assert.equal((await run()).stage,'CONTROL_ACCOUNT');
       assert.deepEqual(hits,['ENTRY','LANDED','TEACHER']);
@@ -720,6 +771,20 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
         assert.equal(rejected.closed,true);
         assert.equal(other,0);
         assert.deepEqual(hits,['ENTRY','LANDED','TEACHER','ASSET']);
+      }
+      for(const [kind,count,failure] of [['OK',2,null],['FAIL',2,'TRANSIENT'],['MISSING',1,'MISSING'],['GONE',1,'MISSING'],
+        ['RATE',1,'DEFERRED'],['AUTH',1,'AUTH'],['DEFERRED',1,'DEFERRED']]){
+        scenario='STRUCTURE_PROBE_RETRY_'+kind;
+        const inspect=(await run()).menu_probe;
+        assert.equal(inspect.retry.attempted,count-1);
+        assert.equal(inspect.retry.recovered,+(kind==='OK'));
+        assert.deepEqual(inspect.refused,failure?{[failure]:1}:{});
+        assert.equal(hits.filter(v=>v==='OPTIONAL').length,count);
+        assert.equal(hits.filter(v=>v==='ASSET').length,1);
+        assert.equal(hits.length,4+count);
+        if(failure)assert.equal(inspect.observation,undefined);
+        else assert.equal(inspect.observation.frames,1);
+        assert.equal(other,0);
       }
       request={...pinned,course_shell_only:true,assignment_menu_probe:true};
       const sharedCookies=await context.cookies();
