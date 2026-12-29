@@ -74,3 +74,5 @@ execute_plan 的 completed 表示重新访问原页面后的读回验证通过�
 已批成绩更正前，可仅用 `review_roster_readonly` 按 `visible_graded` 只读核验原答卷和分值；此预览不支持提交。
 
 `review_roster_readonly` 可用 `roster_filter=graded` 查询平台原生已批筛选，未验证状态或行不得用于修改。
+
+已批成绩更正预览须匹配原成功回执、同一答卷及全部原分；当前更正执行仍禁用，不得绕过。

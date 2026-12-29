@@ -322,8 +322,13 @@ function validateBrowse(role, args) {
       if (!/^[a-f0-9]{64}$/.test(args.read_only_row)) throw new BridgeError('ASSIGNMENT_SELECTION_REQUIRED','Use the exact pending row from this scoped roster');
       fields.push('read_only_row');
     }
+    if (Object.hasOwn(args,'correction_of')) {
+      if(args.view!=='review_native_grade' || args.roster_filter!=='graded' || typeof args.correction_of!=='string' || !/^[a-f0-9]{64}$/.test(args.correction_of))
+        throw reviewSelectionRefusal('CORRECTION_SOURCE');
+      fields.push('correction_of');
+    }
     if (Object.hasOwn(args,'roster_filter')) {
-      if (args.view!=='review_roster_readonly' || args.roster_filter!=='graded')
+      if ((!args.correction_of && args.view!=='review_roster_readonly') || args.roster_filter!=='graded')
         throw new BridgeError('ASSIGNMENT_SELECTION_REQUIRED','Only the provider graded status is available for read-only inspection');
       fields.push('roster_filter');
     }
@@ -3939,7 +3944,7 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
   // A digest belongs to this account, native work, class and observed identity.
   const eligible=nativeRows.filter((item,i)=>result.value.records[i].mirror &&
     (!args.roster_filter || result.value.records[i].graded) &&
-    (!result.value.records[i].graded || (args.view==='review_roster_readonly' && args.read_only_row)) &&
+    (!result.value.records[i].graded || ((args.view==='review_roster_readonly' || args.correction_of) && args.read_only_row)) &&
     (!args.read_only_row || item.read_only_row===args.read_only_row));
   if (args.read_only_row && fragment && requestedPage===(args.roster_page||1) && eligible.length!==1) return {failure:'ROSTER_ROW_CHANGED',evidence:result.value.evidence};
   if(fragment) Object.defineProperty(receipt,'members',{value:new Set((result.value.records||[]).map(r=>r.identity||r.sourceId||r.checkbox).filter(Boolean))});
@@ -4194,8 +4199,16 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
         !node.closest(unsafeArea) && /^\s*(?:(?:\/\*[^*]{0,128}\*\/|\/\/[^\r\n]{0,120})\s*)*function\s+markAction\s*\(\s*[A-Za-z_$][\w$]*\s*\)\s*\{/.test(node.textContent));
       const declaration=authority.length===1 && authority[0].textContent.length<=35000 ? authority[0].textContent : null;
       const permittedHandlers=[];
+      const providerEssay=el=>{
+        if(!graded || !el.matches('.mark_answer_score > .totalScore > input.questionScore[type=text]') ||
+           el.closest('.mark_name,dd,pre,code,[contenteditable],.student-answer,.studentAnswer,.stuAnswer,.stu_Answer'))return false;
+        const panel=el.closest('.mark_answer_score'),item=el.closest('.mark_item,.mark_item1');
+        return !!item && panel.parentElement===item.querySelector('.mark_answer') &&
+          item.querySelectorAll('.totalScore input[type=text]').length===1 &&
+          item.querySelectorAll('.mark_answer_score .questionScore').length===1;
+      };
       for(const el of root.querySelectorAll('[onclick],.mark_answer_score .questionScore[onblur]')){
-        if(el.closest('.mark_answer,.mark_name,dd,pre,code,[contenteditable]'))continue;
+        if(el.closest('.mark_answer,.mark_name,dd,pre,code,[contenteditable]') && !providerEssay(el))continue;
         const click=el.getAttribute('onclick'),blur=el.getAttribute('onblur');
         if(el.matches('a,button,input[type=button]') && !el.closest(unsafeArea) && /^\s*(?:return\s+)?markAction\s*\(\s*1\s*\)\s*;?\s*$/.test(click||''))permittedHandlers.push(click);
         if(el.matches('.mark_answer_score input.questionScore') && /^\s*markScoreItem\s*\(\s*this\s*,\s*\d+(?:\.\d+)?\s*\)\s*;?\s*$/.test(blur||''))permittedHandlers.push(blur);
@@ -4232,7 +4245,7 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
       const gradeCallbacks=uniqueCallbacks.length<=240 && ![...root.querySelectorAll('*')].some(n=>
         [...n.attributes].some(a=>/^on/i.test(a.name) && uniqueCallbacks.includes(a.value) &&
           !(a.name==='onclick' && (objectiveControl(n) || blankControl(n)) || a.name==='onclick' && n.matches('button,a,input[type=button]') && !n.closest(unsafeArea) ||
-            a.name==='onblur' && n.matches('.mark_answer_score input.questionScore') && !n.closest('.mark_answer,.mark_name,dd,pre,code,[contenteditable]')))) ? uniqueCallbacks : null;
+            a.name==='onblur' && n.matches('.mark_answer_score input.questionScore') && (!n.closest('.mark_answer,.mark_name,dd,pre,code,[contenteditable]') || providerEssay(n))))) ? uniqueCallbacks : null;
       if(!root.querySelector('base,meta[http-equiv=refresh i],input[type=password]')){
         for(const el of root.querySelectorAll('script[src],link[rel=stylesheet][href]')){
           if(el.closest('.mark_item,.mark_item1,.stu_Answer,.student-answer,.mark_answer,dd,[contenteditable],.edui-editor,.mark_name'))continue;
@@ -4669,7 +4682,7 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
     binding_source:exam.proof,write_enabled:false,question_layouts:patterns,
     source:'NATIVE_REVIEW_RESPONSE',materials_incomplete:!!(missing || resources.length || exam.blocked || !questions.length)};
   if(captured.graded){
-    if(args.view!=='review_roster_readonly' || !args.read_only_row)return {check};
+    if((args.view!=='review_roster_readonly' && !args.correction_of) || !args.read_only_row)return {check};
     const original=exam.graded_controls?.score;
     const equal=captured.prior!==null && original!=null && Number(original)===Number(captured.prior);
     if(captured.prior!==null && original!=null && !equal){check.stage='GRADED_SCORE_CHANGED';return {check};}
@@ -4697,10 +4710,12 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
 // control. The browser service retains the receipt, never a caller URL.
 function teacherRowProof(identity,args,capture,receipt) {
   const unique=receipt.roster.native_rows.filter(r=>r.read_only_row===args.read_only_row);
+  const completed=!!args.correction_of && args.roster_filter==='graded' && capture.graded &&
+    receipt.roster.visible_graded.filter(r=>r.read_only_row===args.read_only_row).length===1;
   if (!identity || !capture.identity || !capture.check.native_shape || capture.check.stage!=='BOUND' ||
       !capture.target || receipt.roster.selected_row!==args.read_only_row || unique.length!==1 ||
       unique[0].display_name!==capture.name || !receipt.boundControl ||
-      !/^(?:待批|待批阅|待批改|未批阅|未批改|待评阅)$/.test(unique[0].status)) {
+      (args.correction_of ? !completed : capture.graded || !/^(?:待批|待批阅|待批改|未批阅|未批改|待评阅)$/.test(unique[0].status))) {
     throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','The unique native submission is no longer pending');
   }
   const q=new URL(capture.target).searchParams;
@@ -4712,6 +4727,49 @@ function teacherRowProof(identity,args,capture,receipt) {
       q.get('courseid'),q.get('clazzid'),q.get('workid'),unique[0].status])};
 }
 
+function correctionBaseline(answer) {
+  const evidence=answer.preview?.graded_readback,items=answer.preview?.questions;
+  if(!answer.native || !evidence?.score_sum_confirmed || !evidence.all_terms || items.length!==15 ||
+     ![94,97.7,99].includes(Number(evidence.original_score)) ||
+     items[14].score_evidence.role!=='SUBJECTIVE' || Number(items[14].original_score)!==5.7 ||
+     items[14].max_score!==6.7 || items[14].score_evidence.disabled || items[14].score_evidence.readonly ||
+     !items[14].score_evidence.handler || !items[14].score_evidence.native)throw reviewSelectionRefusal('CORRECTION_BASELINE');
+  return {stamp:answer.native.fingerprint,original:evidence.original_score,terms:items.map(q=>q.original_score)};
+}
+
+// Bind the provider's exact numbered edit slot and ordered terms independently
+// of visible-control indexing. No student-supplied text is a grade or a button.
+async function correctionDocument(tab,baseline,after=false) {
+  const state=await tab.evaluate(()=>{
+    const items=[...document.querySelectorAll('.mark_item,.mark_item1')].filter(e=>e.querySelector('.mark_name') &&
+      e.querySelectorAll('.mark_answer').length===1);
+    const terms=[...document.querySelectorAll('.totalScore input[type=text]')];
+    const slots=items.map(item=>item.querySelectorAll('.totalScore input[type=text]'));
+    if(items.length!==15 || terms.length!==15 || slots.some((set,i)=>set.length!==1 || set[0]!==terms[i]))return null;
+    const el=terms[14],panel=el.closest('.mark_answer_score');
+    if(!panel || panel.parentElement!==items[14].querySelector('.mark_answer') || !el.matches('input.questionScore') ||
+       el.closest('dd,pre,code,textarea,[contenteditable],.mark_name,.stu_Answer,.stuAnswer,.student-answer,.studentAnswer') ||
+       el.form!==document.getElementById('form1') || document.getElementById('form1')?.tagName!=='FORM' ||
+       !el.id || !el.name || document.querySelectorAll('#'+CSS.escape(el.id)).length!==1 || el.disabled || el.readOnly ||
+       !/^\s*markScoreItem\s*\(\s*this\s*,\s*6\.70*\s*\)\s*;?\s*$/.test(el.getAttribute('onblur')||''))return null;
+    const notes=[...document.querySelectorAll('textarea')].map(n=>[n.id,n.name,n.value]);
+    for(const ed of Object.values(window.UE?.instants||{})){
+      if (!ed.isReady || !ed.getContent) return null;
+      notes.push([ed.key,ed.getContent()]);
+    }
+    return {terms:terms.map(e=>e.value),persisted:[...document.querySelectorAll('textarea')].map(n=>[n.id,n.name,n.defaultValue]),originals:terms.map(e=>e.getAttribute('value')),notes,
+      field:{id:el.id,name:el.name},total:document.querySelector('#tmpscore')?.value};
+  });
+  const equal=(a,b)=>typeof a==='string' && /^(?:0|[1-9]\d{0,3})(?:\.\d{1,3}0*)?$/.test(a.trim()) && Number(a)===Number(b);
+  if(!state || !equal(state.total,Number(baseline.original)+Number(after)) ||
+     !state.terms.every((v,i)=>equal(v,after && i===14?'6.7':baseline.terms[i])) ||
+     (!after && !state.originals.every((v,i)=>equal(v,baseline.terms[i]))) ||
+     (baseline.field && (state.field.id!==baseline.field.id || state.field.name!==baseline.field.name)) ||
+     (baseline.comments && baseline.comments!==hash(state.notes)))throw reviewSelectionRefusal('CORRECTION_DOCUMENT');
+  if(baseline.persisted_notes && baseline.persisted_notes!==hash(state.persisted))throw reviewSelectionRefusal('CORRECTION_NOTES');
+  return {field:state.field,comments:hash(state.notes),persisted_notes:hash(state.persisted)};
+}
+
 async function assertNativeReview(page,context,proof) {
   const deny=()=>new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Review, account or unique pending source no longer agrees');
   if (!proof || !proof.selection || proof.selection.view!=='review_native_grade' ||
@@ -4721,6 +4779,8 @@ async function assertNativeReview(page,context,proof) {
   const source=await readers.selectById(context.pages(),proof.selection.page_id);
   if (source===page || await session(context,source)!==proof.account)throw deny();
   const current=await openAssignment(source,proof.selection,'background',true);
+  if (!!proof.correction!==!!proof.selection.correction_of ||
+      (proof.correction && (current?.correction?.stamp!==proof.correction.stamp || !current.correction.stamp)))throw deny();
   if (current?.native_evidence!==proof.native_evidence || current.answer_scope!==proof.answer_scope || current.account!==proof.account ||
       current.destination!==proof.destination || !proof.source_context || Object.keys(proof.source_context).length!==3 ||
       // SQLite snapshots sort object keys. Bind the exact three native
@@ -4925,6 +4985,7 @@ async function openNativeAnswer(context,bound,identity,args,guard) {
           visibleHandlers.item_events!==visibleHandlers.question_fields)){phase='SCORE_CALLBACK';throw mismatch();}
       await guard();
       if (navigationFailure || tab.url()!==target || await session(context,tab)!==identity || await nativeReviewStamp(tab)!==stamp)throw mismatch();
+      if(proof.correction){phase='CORRECTION_DOCUMENT';Object.assign(proof.correction,await correctionDocument(tab,proof.correction));}
       await tab.evaluate(()=>{window.name='teacher-live-native-grade';});
       kept=true;
       return {page_id,inspect_required:true,prepared:false,submitted:false,control_count:doc.controls.length,
@@ -5494,7 +5555,7 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
               throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Roster source changed before native list read');
             }
           };
-          if(args.view==='review_roster_readonly'){
+          if(args.view==='review_roster_readonly' || args.correction_of){
             await guard();
             const signals={xhr:0,fetch:0,document:0,get:0,post:0,other:0,local:0,route:0,body:0,pager:0,
               errors:0,security:0,fields:[],first_bound:0};
@@ -5636,14 +5697,22 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
             }
             if (!receipt.failure && receipt.boundControl) {
               const observedAnswer=await observeNativeAnswer(cdp,tab,row.href,receipt,candidateScripts,guard);
+              const proof=nativeTab?teacherRowProof(list.identity,args,observedAnswer,receipt):null;
+              let baseline;
+              if (nativeTab && args.correction_of) {
+                const original=await boundAnswerPreview(cdp,reviewWorld,context,row.href,list.identity,args,
+                  {...observedAnswer,check:{...observedAnswer.check}},guard);
+                baseline=correctionBaseline(original);
+              }
               if(nativeTab && proofOnly){
                 await guard();
-                return teacherRowProof(list.identity,args,observedAnswer,receipt);
+                return {...proof,...(baseline?{correction:baseline}:{})};
               }
               if(nativeTab){
-                const proof=teacherRowProof(list.identity,args,observedAnswer,receipt);
+                if(baseline)proof.correction=baseline;
                 capturedPage={proof,target:observedAnswer.target,scope:row.href,verifyDocument:async markup=>{
                   const answer=await boundAnswerPreview(cdp,reviewWorld,context,row.href,list.identity,args,observedAnswer,guard,markup);
+                  if(baseline && hash(correctionBaseline(answer))!==hash(baseline))throw reviewSelectionRefusal('CORRECTION_CHANGED');
                   return answer.check.stage==='READ_ONLY_ANSWER'?answer.native:{exam:answer.check.binding||null};
                 }};
                 keepGuard=guard;
@@ -6751,6 +6820,7 @@ async function execute(page, context, role, plan) {
   }
 }
 async function runBoundAction(page, context, role, plan,trace) {
+  if(plan.native_scope?.correction || plan.correction_of)throw new Error('Correction preview only');
   if (await frozenTeacherPage(page)) throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','This isolated official read is not a grading tab');
   if(!plan.native_scope && role==='teacher' && await page.evaluate(()=>window.name==='teacher-live-native-grade'))
     throw new Error('Missing registered source receipt');
@@ -7016,6 +7086,7 @@ async function main() {
       if(request.role!=='teacher')throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Teacher evidence required');
       await assertNativeReview(page,context,request.args.native_scope);
     }
+    if(request.args?.native_scope?.correction)await correctionDocument(page,request.args.native_scope.correction);
     result = await inspect(page,context,request.role);
     if(request.args?.native_scope && (hash(result.url)!==request.args.native_scope.destination ||
        result.page_id!==request.args.native_scope.page_id || result.session!==request.args.native_scope.account ||

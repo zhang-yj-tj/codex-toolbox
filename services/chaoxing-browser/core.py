@@ -9,7 +9,7 @@ import threading
 import time
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
-VERSION = "0.4.118"
+VERSION = "0.4.119"
 KINDS = {"teacher": {"grade", "return"}, "student": {"draft", "submit"}}
 
 
@@ -62,6 +62,68 @@ def stopped_before_input(result):
             and encode(result.get('execution_trace')) == encode({
                 'stage':'PENDING_NATIVE_ROW','field':None,'changed':0,
                 'grade_click':0,'provider_posts':0,'receipt':0}))
+
+
+def correction_parent(db, scope, generation):
+    """Keep the original verified claim intact. An unknown attempt never qualifies."""
+    source=scope.get('selection',{})
+    parent=source.get('correction_of')
+    if not parent or not scope.get('answer_scope') or source.get('roster_filter')!='graded':
+        raise ValueError('Select the original confirmed operation from its graded roster')
+    old=db.execute("""SELECT o.plan,o.result FROM native_review_claims c JOIN operations o ON c.operation_id=o.id
+        WHERE c.answer_scope=? AND c.operation_id=? AND o.role='teacher' AND o.state='completed'""",
+        (scope['answer_scope'],parent)).fetchone()
+    if not old or not old[1]:
+        raise ValueError('Confirmed original per-answer grading claim required')
+    prior=json.loads(old[0])
+    receipt=json.loads(old[1])
+    previous=prior.get('native_scope',{})
+    original=previous.get('selection',{})
+    baseline=scope.get('correction') or {}
+    old_essay=[c for c in prior.get('expected',[]) if c['purpose']=='score' and
+               c.get('binding')==baseline.get('field') and not c.get('binding',{}).get('objective_menu')]
+    if len(old_essay)!=1 or Decimal(old_essay[0]['after'])!=Decimal('5.7'):
+        raise ValueError('Original question 15 binding and persisted prior value required')
+    if previous.get('document')!=scope.get('document'):
+        raise ValueError('The confirmed original form or immutable submitted work differs')
+    if (not prior.get('native_scope',{}).get('document') or not baseline.get('field') or
+            receipt.get('verified') is not True or receipt.get('receipt_state')!='SUBMITTED_VERIFIED'
+            or receipt.get('native_submit_acknowledged') is not True or receipt.get('platform_returned')
+            or receipt.get('unexpected_platform_return') or prior.get('kind')!='grade'
+            or prior.get('account_generation')!=generation or prior.get('session')!=scope.get('account')
+            or previous.get('account')!=scope['account'] or previous.get('answer_scope')!=scope['answer_scope']
+            or previous.get('source_context')!=scope.get('source_context')
+            or original.get('view')!='review_native_grade' or original.get('roster_filter') or original.get('correction_of')
+            or any(not source.get(k) or source[k]!=original.get(k) for k in ('course_name','class_name','assignment_title'))
+            or Decimal(prior['review_policy']['final_score'])!=Decimal(baseline['original'])):
+        raise ValueError('Prior verified submission, original score or scoped identity mismatch')
+    return parent
+
+
+def correction_policy(scope, frame, plan):
+    base=scope['correction']
+    policy=plan['review_policy']
+    original=Decimal(base['original'])
+    terms=frame['review_limits']['total_terms']
+    if any(not str(v.get('value','')).strip() for v in terms):
+        raise ValueError('A correction requires every existing grade')
+    native=plan['action']['native']
+    if (len(plan['expected'])!=1 or len(terms)!=15 or len(base['terms'])!=15 or
+            not base.get('stamp') or not base.get('comments') or not base.get('field',{}).get('id') or
+            not base['field'].get('name') or native.get('after_submit')!='stay' or policy['return_possible'] or
+            policy['allow_return'] or policy['allow_zero'] or policy['zero_score'] or
+            original not in (94,Decimal('97.7'),99) or Decimal(policy['final_score'])!=original+1 or
+            Decimal(frame['review_limits']['total_score'])!=original or
+            sum(map(Decimal,base['terms']))!=original or Decimal(base['terms'][14])!=Decimal('5.7') or
+            any(Decimal(v['value'])!=Decimal(start) for v,start in zip(terms,base['terms']))):
+        raise ValueError('Correction requires every original score and an exact +1 provider total')
+    expected=plan['expected'][0]
+    if (expected['purpose']!='score' or expected.get('binding')!=base['field'] or
+            not expected['control_id'].startswith('f0:c') or
+            any(terms[14].get(k)!=v for k,v in base['field'].items()) or
+            sum(t.get('id')==base['field']['id'] for t in terms)!=1 or
+            Decimal(expected['before'])!=Decimal('5.7') or expected['after']!='6.7'):
+        raise ValueError('Only question 15 may change from 5.7 to 6.7')
 
 
 def preinput_owner(db, plan):
@@ -123,6 +185,11 @@ class Engine:
     def open_native_review(self, role, args):
         if role != 'teacher' or args.get('view') != 'review_native_grade':
             raise ValueError("A pending teacher row is required")
+        if args.get('roster_filter') or 'correction_of' in args:
+            with self.db() as db:
+                row=db.execute("SELECT state FROM operations WHERE id=? AND role='teacher'",(args.get('correction_of'),)).fetchone()
+            if not row or row[0]!='completed' or args.get('roster_filter')!='graded':
+                raise ValueError('Select a confirmed original grading operation')
         page = self.browser.call(role, "browse", args)
         if (page.get("control_probe") and page.get("tab_closed") is not False and not page.get("page_id")
                 and page.get("submitted") is False and page.get("write_enabled") is False):
@@ -134,8 +201,13 @@ class Engine:
         generation=self.browser.account_generation()
         if page.get("account_generation")!=generation:
             raise ValueError("Account changed while opening the native review")
+        if bool(args.get('correction_of'))!=bool(proof.get('correction')):
+            raise ValueError('Correction provenance is missing')
+        if proof.get('correction'):
+            with self.db() as db:
+                correction_parent(db,proof,generation)
         self._review_tabs[proof["page_id"]] = {**proof,"account_generation":generation}
-        return {**page,"binding_verified":True,"evidence_source":"NATIVE_PENDING_ROW"}
+        return {**page,"binding_verified":True,"evidence_source":"VERIFIED_GRADED_ROW" if proof.get('correction') else "NATIVE_PENDING_ROW"}
 
     def checked_native_review(self, role, evidence):
         if role != 'teacher' or self._review_tabs.get(evidence.get('page_id')) != evidence or not evidence.get('account'):
@@ -290,7 +362,12 @@ class Engine:
             plan["page_id"] = snap["page_id"]
         if binding:
             with self.db() as db:
-                parent=preinput_owner(db,plan)
+                if binding.get('correction'):
+                    correction_policy(binding,snap['frames'][0],plan)
+                    plan['correction_of']=correction_parent(db,binding,plan['account_generation'])
+                    parent=None
+                else:
+                    parent=preinput_owner(db,plan)
             if parent:
                 # A fresh preview gives the caller a new explicit operation.
                 # Replaying the old ID always returns its journal entry.
@@ -353,6 +430,8 @@ class Engine:
             if current["url"] != plan["url"] or current["session"] != plan["session"] or current["fingerprint"] != plan["fingerprint"]:
                 raise ValueError("Stale page/session; inspect and prepare a fresh plan")
             parent=plan.get('preinput_parent')
+            if plan.get('correction_of'):
+                correction_policy(plan['native_scope'],current['frames'][0],execution_plan)
             if parent:
                 with self.db() as db:
                     if parent!=preinput_owner(db,plan):
@@ -365,7 +444,9 @@ class Engine:
                 if plan['account_generation']!=self.browser.account_generation():
                     raise ValueError('Account changed during initial-state readback')
             with self.db() as db:
-                if parent:
+                if plan.get('correction_of') or plan.get('native_scope',{}).get('correction'):
+                    raise ValueError('Correction preview only; execution is disabled')
+                elif parent:
                     db.execute('BEGIN IMMEDIATE')
                     if parent!=preinput_owner(db,plan):
                         raise ValueError('Previous operation is locked; reconcile the original operation')

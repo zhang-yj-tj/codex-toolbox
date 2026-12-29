@@ -21,6 +21,74 @@ def prepare(engine,score='50',**scope):
  snapshot=engine.snapshot('teacher')
  return engine.prepare('teacher',{'snapshot_id':snapshot['snapshot_id'],'kind':'grade','action_id':'f0:a0','context':{'course':'Course','assignment':'Assignment','student':'Student'},'changes':[{'control_id':'f0:c0','value':score}],'max_score':100,**scope})
 
+class CorrectionTests(unittest.TestCase):
+ def setUp(self):
+  temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup)
+  outer=self
+  class CorrectionBrowser(ReviewBrowser):
+   def call(self,role,operation,args):
+    if operation=='browse':
+     return {'page_id':'grade','account_generation':self.account_generation(),'source_binding':{**outer.scope,'selection':args}}
+    if operation=='execute':
+     self.writes+=1
+     return copy.deepcopy(outer.receive)
+    return super().call(role,operation,args)
+  self.parent='a'*64
+  self.browser=CorrectionBrowser(value='94')
+  self.engine=core.Engine(temp.name,self.browser)
+  self.generation=self.browser.account_generation()
+  self.source={'view':'review_native_grade','course_name':'Course','class_name':'Group','assignment_title':'Assignment',
+     'read_only_row':'synthetic-completed','roster_filter':'graded','correction_of':self.parent}
+  original={**self.source,'read_only_row':'synthetic-pending'}
+  original.pop('roster_filter');original.pop('correction_of')
+  self.field={'id':'score15','name':'score15'}
+  terms=['6.6']*5+['6.7']*8+['1.7','5.7']
+  self.scope={'selection':self.source,'answer_scope':'fixture-answer','document':'material','source_context':{
+      'course':'Course','assignment':'Assignment','student':'Student'},'account':'fixture-session','material_digest':'captured',
+      'native_evidence':'graded-row','destination':core.digest(self.browser.snapshot['url']),'page_id':'grade',
+      'correction':{'field':self.field,'terms':terms,'original':'94','stamp':'baseline','comments':'fixture-comment'}}
+  old={'kind':'grade','native_scope':{**self.scope,'selection':original},'session':'fixture-session',
+      'review_policy':{'final_score':'94'},'account_generation':self.generation,
+      'expected':[{'purpose':'score','after':'5.7','binding':self.field}]}
+  old['native_scope'].pop('correction')
+  self.receive={'verified':True,'receipt_state':'SUBMITTED_VERIFIED','native_submit_acknowledged':True}
+  with self.engine.db() as db:
+   db.execute("INSERT INTO operations VALUES (?,'teacher',?,'completed',?)",(self.parent,core.encode(old),core.encode(self.receive)))
+   db.execute("INSERT INTO native_review_claims VALUES (?,?)",('fixture-answer',self.parent))
+  self.browser.snapshot.update(page_id='grade',native_receipt_required=True)
+  frame=self.browser.snapshot['frames'][0]
+  limits=frame['review_limits']
+  limits['total_terms']=[{'id':'score'+str(k),'name':'score'+str(k),'value':v} for k,v in enumerate(terms,1)]
+  limits['required_scores']=limits['total_terms'][13:]
+  frame['controls'][0].update(binding=self.field,max='6.7',value='5.7')
+  frame['actions'][0]['native']['after_submit']='stay'
+  self.engine.open_native_review('teacher',self.source)
+ def test_exact_change_preview_only(self):
+  plan=prepare(self.engine,'6.7')
+  self.assertEqual(plan['preview']['review_policy']['final_score'],'95.0')
+  self.assertEqual(len(plan['preview']['expected']),1)
+  self.assertEqual(self.browser.writes,0)
+  op={'operation_id':plan['operation_id']}
+  with self.assertRaisesRegex(ValueError,'preview only'):
+   self.engine.execute('teacher',op)
+  self.assertEqual(self.browser.writes,0)
+ def test_prior_identity_and_all_controls_required(self):
+  for value in ('5.7','6','7','6.699'):
+   with self.assertRaises(ValueError):prepare(self.engine,value)
+  for key in ('account','document','answer_scope'):
+   with self.assertRaises(ValueError),self.engine.db() as db:
+    core.correction_parent(db,{**self.scope,key:'different'},self.generation)
+  for change in ('allow_platform_return','allow_zero_grade'):
+   with self.assertRaises(ValueError):prepare(self.engine,'6.7',**{change:True})
+  terms=self.browser.snapshot['frames'][0]['review_limits']['total_terms']
+  terms[0]['value']='5.6';terms[1]['value']='7.6'
+  with self.assertRaises(ValueError):prepare(self.engine,'6.7')
+  terms[0]['value']=terms[1]['value']='6.6'
+  with self.engine.db() as db:db.execute("UPDATE operations SET state='unknown' WHERE id=?",(self.parent,))
+  with self.assertRaises(ValueError):prepare(self.engine,'6.7')
+  self.assertEqual(self.browser.writes,0)
+
+
 class PreinputTests(unittest.TestCase):
  def setUp(self):
   folder=tempfile.TemporaryDirectory();self.addCleanup(folder.cleanup)

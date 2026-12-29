@@ -7,7 +7,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VERSION = "0.4.120"
+VERSION = "0.4.121"
 VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 
 
@@ -132,9 +132,10 @@ def tools(role):
               **({"assignment_list_id":{"type":"string","description":"Use assignment_list.list_id and page_id from the same teacher list read. Omit url."},
                   "page_number":{"type":"integer","minimum":1,"maximum":10000,"description":"assignment_page only. Choose a number in available_pages."},
                   "assignment_id":{"type":"string","description":"For submissions select from rows. For assignment_class_filter, review_readonly, review_dynamic_readonly, review_class_readonly, review_class_option_readonly , review_roster_readonly, review_native_answer or review_native_grade use only read_only_rows, with exact assignment_title, class_name and course_name; review_native_grade requires the pending row plus a fresh inspect, prepare and execute before any write."},
-                  "roster_filter":{"type":"string","enum":["graded"],"description":"Only review_roster_readonly. Observe the native graded selector in a frozen background tab, verify the provider list GET and every returned graded row. Never grants grading controls."},
+                  "correction_of":{"type":"string","pattern":"^[0-9a-f]{64}$","description":"Teacher review_native_grade only, together with roster_filter=graded and the exact confirmed original operation ID. Binds an existing +1 correction to question 15 (5.7 to 6.7), with a separate journal claim."},
+                  "roster_filter":{"type":"string","enum":["graded"],"description":"For review_roster_readonly or teacher review_native_grade with an explicit correction_of. Observe the native graded selector in a frozen background tab, verify the provider list GET and every returned graded row. The filter alone never grants grading controls."},
                   "roster_page":{"type":"integer","minimum":1,"maximum":1000,"description":"review_roster_readonly, review_native_answer or review_native_grade. Select within pagination.declared.pages, default 1. Recheck the native page declaration and returned rows."},
-                  "read_only_row":{"type":"string","pattern":"^[a-f0-9]{64}$","description":"review_roster_readonly, review_native_answer or review_native_grade. Use the exact row from the same assignment, class and account. review_native_answer and review_native_grade require visible_pending; only review_roster_readonly may inspect visible_graded. A graded preview cannot submit."},
+                  "read_only_row":{"type":"string","pattern":"^[a-f0-9]{64}$","description":"review_roster_readonly, review_native_answer or review_native_grade. Use the exact row from the same assignment, class and account. review_native_answer and review_native_grade require visible_pending; visible_graded requires review_roster_readonly or the explicit correction_of workflow. A graded preview cannot submit."},
                   "course_name":STRING,"assignment_title":STRING,"class_name":STRING} if role == "teacher" else {})}),
         tool("inspect_page","Read a selected/current role page with text, media/resource IDs and a bound snapshot_id. Use page_id from list_pages when multiple tabs exist.",{"page_id":STRING},readonly=True),
         tool("screenshot","Capture selected/current page without waiting indefinitely for fonts. Returns rendering diagnostics with the image.",{"page_id":STRING},readonly=True),

@@ -1809,6 +1809,32 @@ async function checkResponseReplay(context) {
     assert.deepEqual(requestsOut.slice(beforeFilter),['GET']);
     assert.equal(filteredGraded.answer_preview,undefined);
     assert.doesNotMatch(JSON.stringify(filteredGraded.dynamic_evidence.bootstrap.marking_filter),/https?:|76543219|3000333|onlyMine/);
+    // A confirmed graded correction is a different source. Its exact row
+    // and all fifteen fields must remain stable on every independent read.
+    const fixSource={...filteredArgs,read_only_row:filteredGraded.roster.visible_graded[0].read_only_row,roster_filter:"graded",view:'review_native_grade',correction_of:'b'.repeat(64)};
+    const correctingJS=new URL(nativeDestination).origin+'/mooc2-ans/work/js/teacherCorrection.js';
+    await context.route(correctingJS,r=>r.fulfill({contentType:'application/javascript',body:
+      'function markScoreItem(){document.getElementById("tmpscore").value="95"}function markAction(){throw Error("no synthetic submit")}'}));
+    const editable=gradedFixture.replace('<form','<script src="'+correctingJS+'"></script><form')
+      .replace('修改成绩','提交').replace('</form>','<input id="fullScore" type="hidden" value="100"><input id="passingStandard" type="hidden" value="60">')+'</form>';
+    await context.route(nativeDestination,r=>{
+      assert.equal(r.request().method(),'GET');
+      return r.fulfill({contentType:'text/html; charset=utf-8',body:priorBody});
+    });
+    priorBody=editable;
+    const correction=await navigate(fixSource);
+    assert.ok(correction.source_binding?.correction,JSON.stringify(correction.control_probe));
+    const oldGrade=correction.source_binding;
+    assert.equal(oldGrade.correction.terms.length,15);
+    assert.equal(oldGrade.correction.field.id,'score15');
+    const correctionTab=context.pages().find(x=>x.url()===nativeDestination);
+    assert.equal(await bridge.assertNativeReview(correctionTab,context,oldGrade),true);
+    priorBody=editable.replace('value="5.70"','value="5.60"').replace('value="1.70"','value="1.80"');
+    await assert.rejects(bridge.assertNativeReview(correctionTab,context,oldGrade));
+    priorBody=editable;
+    await correctionTab.close();
+    await context.unroute(correctingJS);
+    await context.unroute(nativeDestination);
     for (const [dest,op] of [[providerFilter.replace('clazzid=76543219','clazzid=76543211'),'GET'],
         [providerFilter.replace('status=8','status=7'),'GET'],[providerFilter,'POST'],
         [providerFilter.replace('size=20','size=40'),'GET'],[providerFilter.replace('mark-list','delete-list'),'GET']]){
