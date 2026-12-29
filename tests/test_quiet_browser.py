@@ -163,7 +163,7 @@ class QuietBrowserTests(unittest.TestCase):
                 self.assertEqual(browser._bridge({'operation': 'account_status'}), {'sample': True})
                 self.assertEqual(bridge.call_args.kwargs['creationflags'], CREATE_FLAGS)
                 self.assertTrue(bridge.call_args.kwargs['capture_output'])
-                self.assertEqual(json.loads(bridge.call_args.kwargs['input']), {'operation': 'account_status'})
+                self.assertEqual(json.loads(bridge.call_args.kwargs['input']), {'operation': 'account_status', 'slow_read': False})
 
     def test_chaoxing_restore_does_not_request_window_focus(self):
         node = shutil.which('node')
