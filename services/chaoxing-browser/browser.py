@@ -904,7 +904,7 @@ class Browser:
                     and request.get("args",{}).get("course_link_digest") and type(result.get("course_stage")) is str):
                 stage=result["course_stage"]
                 gates=("SOURCE","PORTAL","MULTIPLE_FRAMES","NO_FRAME","ACCOUNT","FRAME_HIDDEN","FRAME_ORIGIN",
-                       "LINK_LIMIT","NO_ANCHORS","DIGEST","NO_TEMPLATE","ENTRY_TEMPLATE","DUPLICATE","LINK_HIDDEN",
+                       "LINK_LIMIT","NO_ANCHORS","DIGEST","NO_TEMPLATE","ENTRY_TEMPLATE","DUPLICATE","CARD","LINK_HIDDEN",
                        "LINK_CONTEXT","DOWNLOAD","FRAME_CHANGED","SESSION_CHANGED")
                 if (stage in ("BINDING_EXPIRED","ENTRY_UNSEEN","ENTRY_REPEATED","ENTRY_NO_REDIRECT","ENTRY_HTTP_ERROR","ENTRY_FAILED")
                         or any(stage==phase+"_"+gate for phase in ("SOURCE","RECHECK") for gate in gates)):
@@ -913,6 +913,17 @@ class Browser:
                     if (stage in ("SOURCE_DUPLICATE","RECHECK_DUPLICATE") and isinstance(counts,list)
                             and len(counts)==3 and all(v in ("ZERO","ONE","MANY") for v in counts)):
                         extra=f" visible={counts[0]} hidden={counts[1]} uncertain={counts[2]}"
+                    card=result.get("card_shape")
+                    if (stage in ("SOURCE_DUPLICATE","RECHECK_DUPLICATE","SOURCE_CARD","RECHECK_CARD")
+                            and card in ("LAYOUT","CONTEXT","MULTIPLE_CARDS","CARD_LAYOUT","OTHER_URL","NO_BADGE","MANY_BADGES",
+                                         "COMMON_DIV","COMMON_UL","COMMON_OL","COMMON_SECTION","COMMON_BODY","COMMON_LI","COMMON_ARTICLE","COMMON_OTHER")):
+                        extra+=" card_shape="+card
+                        common=result.get("card_common")
+                        if (isinstance(common,list) and len(common)==5
+                                and common[0] in ("DIV","UL","OL","SECTION","BODY","LI","ARTICLE","MAIN","SPAN","TABLE","TR","TD","OTHER")
+                                and common[1] in ("ONE","TWO","THREE","FOUR","FIVE","SIX_PLUS")
+                                and all(v in ("ZERO","ONE","MANY") for v in common[2:])):
+                            extra+=f" ancestor={common[0]} depth={common[1]} courses={common[2]} badges={common[3]} cards={common[4]}"
                     raise ValueError(code + ": stage=" + stage + extra)
             if code == "COURSE_REDIRECT_REFUSED":
                 detail = redirect_summary(result.get("redirect_shape"))

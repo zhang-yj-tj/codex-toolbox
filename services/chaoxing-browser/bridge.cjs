@@ -373,15 +373,70 @@ function coursePortalSnapshot({expected,entryOrigin,href}) {
   };
   const records=links.filter(a=>!href || a.href===href).map(a=>[a,state(a),
     !!a.closest('form,[aria-hidden=true],[inert],[aria-disabled=true],[contenteditable=true],[disabled]'),a.hasAttribute('download')]);
-  if(!href)return records.map(([a,...rest])=>[a.href,...rest]);
-  const candidates=records.filter(([,kind])=>kind!=='HIDDEN');
-  if(candidates.length!==1 || candidates[0][1]!=='VISIBLE' || records.some(m=>m[2] || m[3]))
-    return {frame:records.length?'AMBIGUOUS':'NO_LINK'};
-  const link=candidates[0][0],hidden=new Set(records.filter(([,kind])=>kind==='HIDDEN').map(m=>m[0]));
+  // A thumbnail and title may legitimately repeat one native URL. Bind by
+  // element identity within this document, never by provider-controlled IDs,
+  // matching text, a shared list wrapper or merely a common ancestor.
+  const groups=new Map();
+  for(const item of records){
+    if(!groups.has(item[0].href))groups.set(item[0].href,[]);
+    groups.get(item[0].href).push(item);
+  }
+  const selector='li,article,.courseItem,.course-item,.course_item';
+  const cards=new Map();
+  function classify(items) {
+    const active=items.filter(m=>m[1]!=='HIDDEN');
+    if(!active.length || active.some(m=>m[1]!=='VISIBLE'))return 'LAYOUT';
+    if(items.some(m=>m[2] || m[3]))return 'CONTEXT';
+    const owners=new Set(active.map(([a])=>a.parentElement?.closest(selector)));
+    if(owners.size!==1 || owners.has(null) || owners.has(undefined)){
+      if(!owners.has(null) && !owners.has(undefined))return 'MULTIPLE_CARDS';
+      let ancestor=active[0][0].parentElement;
+      while(ancestor && !active.every(([a])=>ancestor.contains(a)))ancestor=ancestor.parentElement;
+      return 'COMMON_'+(['DIV','UL','OL','SECTION','BODY','LI','ARTICLE'].includes(ancestor?.tagName)?ancestor.tagName:'OTHER');
+    }
+    const card=active[0][0].parentElement.closest(selector);
+    if(cards.has(card))return cards.get(card);
+    if(state(card)!=='VISIBLE')return 'CARD_LAYOUT';
+    const same=items[0][0].href;
+    const foreign=[...card.querySelectorAll('a[href],area[href]')].some(a=>{
+      const raw=a.getAttribute('href').trim();
+      return raw && raw!=='#' && !/^javascript:\s*void\(0\);?$/i.test(raw) && a.href!==same;
+    });
+    if(foreign)return 'OTHER_URL';
+    const labels=[...card.querySelectorAll('span,i,b,em,div')].filter(el=>
+      state(el)==='VISIBLE' && el.innerText.trim()==='教' && el.parentElement.closest(selector)===card &&
+      !el.closest('form,[aria-hidden=true],[inert],[aria-disabled=true],[disabled]'));
+    // Count only the innermost marker when a badge has a wrapper.
+    const badges=labels.filter(el=>!labels.some(n=>n!==el && el.contains(n)));
+    const verdict=badges.length===1?'ONE_CARD':badges.length?'MANY_BADGES':'NO_BADGE';
+    cards.set(card,verdict);
+    return verdict;
+  }
+  const summaries=new Map();
+  function summary(raw){
+    if(summaries.has(raw))return summaries.get(raw);
+    const items=groups.get(raw),active=items.filter(m=>m[1]!=='HIDDEN');
+    const gate=classify(items),group=active.length?active:items;
+    if(gate==='ONE_CARD')return [gate,null];
+    let node=group[0][0].parentElement,depth=1;
+    while(node && !group.every(([a])=>node.contains(a))){node=node.parentElement;depth++;}
+    const tag=['DIV','UL','OL','SECTION','BODY','LI','ARTICLE','MAIN','SPAN','TABLE','TR','TD'].includes(node?.tagName)?node.tagName:'OTHER';
+    const bin=n=>!n?'ZERO':n===1?'ONE':'MANY';
+    const urls=new Set(links.filter(a=>node?.contains(a) && state(a)!=='HIDDEN').map(a=>a.href));
+    const labels=node?[...node.querySelectorAll('span,i,b,em,div')].filter(el=>visible(el) &&
+      el.innerText.trim()==='教' && ![...el.children].some(c=>visible(c) && c.innerText.trim()==='教')):[];
+    const owners=new Set(group.map(([a])=>a.parentElement?.closest(selector)).filter(Boolean));
+    const shape=[tag,depth>=6?'SIX_PLUS':['ZERO','ONE','TWO','THREE','FOUR','FIVE'][depth],
+      bin(urls.size),bin(labels.length),bin(owners.size)];
+    summaries.set(raw,[gate,shape]);
+    return summaries.get(raw);
+  }
+  if(!href)return records.map(([a,...rest])=>[a.href,...rest,...summary(a.href)]);
+  if(!records.length || classify(records)!=='ONE_CARD')return {frame:records.length?'AMBIGUOUS':'NO_LINK'};
+  const link=records.find(m=>m[1]==='VISIBLE')[0];
   const tabs=[...document.querySelectorAll('[aria-selected="true"],[aria-current="page"],.active,.current,.cur,.on,.selected')]
     .filter(el=>visible(el) && /^我教的课(?:\s*[（(]?\d+[）)]?)?$/.test(el.innerText.trim()));
   const panel=tabs.length===1 && document.getElementById(tabs[0].getAttribute('aria-controls')||'');
-  const card=link.closest('li,article,[class*="courseItem"],[class*="course-item"],[class*="course_item"]');
   const controls=[...document.querySelectorAll('input[name],select[name]')].slice(0,256)
     .filter(el=>el.name.length<=40 && /^[0-9]$/.test(el.value)).map(el=>[el.name,el.value,el.type==='hidden']);
   const scripts=[...document.scripts].filter(el=>el.src && !el.hasAttribute('data-src')).map(el=>el.src).slice(0,40);
@@ -391,8 +446,7 @@ function coursePortalSnapshot({expected,entryOrigin,href}) {
     panel:!!panel && visible(panel) && panel.contains(link) && !panel.closest('[aria-busy=true]') &&
       !/加载中|正在加载/.test(panel.innerText) && document.querySelectorAll('[id]').length<10000 &&
       [...document.querySelectorAll('[id]')].filter(el=>el.id===panel.id).length===1,
-    card:!!card && [...card.querySelectorAll('a[href*="/course/isNewCourse"]')].every(a=>a===link || (a.href===href && hidden.has(a))) &&
-      [...card.querySelectorAll('span,i,b,em,div')].some(el=>visible(el) && el.innerText.trim()==='教'),
+    card:true,
     archive:[...document.links].some(a=>visible(a) && /归档/.test(a.innerText) && a.origin===location.origin),
     controls,scripts,inline};
 }
@@ -415,17 +469,25 @@ async function boundCourseEntry(context,source,digest,phase) {
   if(!matches.length)return refuse(anchors.some(([href])=>courseEntry(href,'teacher'))?'DIGEST':'NO_TEMPLATE');
   if(!matches.every(([href])=>courseEntry(href,'teacher')))return refuse('ENTRY_TEMPLATE');
   const candidates=matches.filter(m=>m[1]!=='HIDDEN');
-  if(matches.length>1 && (candidates.length!==1 || candidates[0][1]!=='VISIBLE' || matches.some(m=>m[2] || m[3]))){
+  if(matches.length>1 && !matches.every(m=>m[4]==='ONE_CARD')){
     const error=courseLinkRefusal(phase+'_DUPLICATE');
+    error.card_shape=matches[0][4];
+    error.card_common=matches[0][5];
     error.anchor_counts=['VISIBLE','HIDDEN','UNCERTAIN'].map(kind=>{
       const count=matches.filter(m=>m[1]===kind).length;
       return count===0?'ZERO':count===1?'ONE':'MANY';
     });
     throw error;
   }
-  if(candidates.length!==1 || candidates[0][1]!=='VISIBLE')return refuse('LINK_HIDDEN');
+  if(!candidates.length || candidates.some(m=>m[1]!=='VISIBLE'))return refuse('LINK_HIDDEN');
   if(candidates[0][2])return refuse('LINK_CONTEXT');
   if(candidates[0][3])return refuse('DOWNLOAD');
+  if(candidates[0][4]!=='ONE_CARD'){
+    const error=courseLinkRefusal(phase+'_CARD');
+    error.card_shape=candidates[0][4];
+    error.card_common=candidates[0][5];
+    throw error;
+  }
   if(source.url()!==outer || frame.url()!==before ||
       !courseProofFrames([source],family,origin).includes(frame))return refuse('FRAME_CHANGED');
   if(await session(context,source)!==identity)return refuse('SESSION_CHANGED');
@@ -7868,6 +7930,10 @@ async function main() {
 function failure(error) {
   if (error instanceof BridgeError && error.code==='COURSE_LINK_UNCONFIRMED' && error.course_stage)
     return {ok:false,code:error.code,error:'Native course selection was refused',course_stage:error.course_stage,
+      ...(['SOURCE_DUPLICATE','RECHECK_DUPLICATE','SOURCE_CARD','RECHECK_CARD'].includes(error.course_stage) &&
+        ['LAYOUT','CONTEXT','MULTIPLE_CARDS','CARD_LAYOUT','OTHER_URL','NO_BADGE','MANY_BADGES',
+         'COMMON_DIV','COMMON_UL','COMMON_OL','COMMON_SECTION','COMMON_BODY','COMMON_LI','COMMON_ARTICLE','COMMON_OTHER'].includes(error.card_shape)?
+        {card_shape:error.card_shape,card_common:error.card_common}:{}),
       ...(['SOURCE_DUPLICATE','RECHECK_DUPLICATE'].includes(error.course_stage) && error.anchor_counts ?
         {anchor_counts:error.anchor_counts}:{})};
   if (error instanceof BridgeError && error.code==='ASSIGNMENT_SELECTION_REQUIRED' && error.selection_stage) {

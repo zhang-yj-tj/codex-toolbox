@@ -539,12 +539,72 @@ async function checkResponseReplay(context) {
       await second.evaluate(el=>{const f=document.createElement('form');el.before(f);f.appendChild(el);});
       await rejectCopies(['MANY','ZERO','ZERO']);
       await second.evaluate(el=>el.closest('form').remove());
+      const card=frame.locator('#panel > li');
+      const initialCard=await card.innerHTML();
+      const fillCard=async()=>card.evaluate((li,original)=>{
+        li.innerHTML=original;
+        const first=li.querySelector('a'),clone=first.cloneNode(true);
+        clone.innerHTML='<span style="display:inline-block;width:12px;height:12px"></span>';
+        first.before(clone);
+      },initialCard);
+      const deniedCard=async reason=>assert.rejects(useSource(),e=>{
+        const report=bridge.failure(e);
+        assert.equal(report.course_stage,'SOURCE_DUPLICATE');
+        assert.equal(report.card_shape,reason);
+        assert.doesNotMatch(JSON.stringify(report),/fixture-only|courseId=|sampleDisplay|https:/);
+        return true;
+      });
+      await fillCard();
+      const photo=await useSource();
+      await context.route(course,r=>{counters.entries++;return redirect(r);},{times:1});
+      await assert.rejects(bridge.browse(photo,'teacher',pinned,'background'),e=>{
+        assert.deepEqual(bridge.failure(e).redirect_shape.sourceProof,seen);
+        return true;
+      });
+      await photo.close();
+      const pendingCard=await useSource();
+      await card.evaluate(el=>el.before(el.cloneNode(true)));
+      await assert.rejects(bridge.browse(pendingCard,'teacher',pinned,'background'),rejected('RECHECK_DUPLICATE'));
+      await pendingCard.close();
+      await deniedCard('MULTIPLE_CARDS');
+      await card.last().evaluate(el=>el.remove());
+      await card.evaluate(el=>el.insertAdjacentHTML('beforeend','<a href="/other">Other</a>'));
+      await deniedCard('OTHER_URL');
+      await fillCard();
+      await card.evaluate(el=>el.querySelector('span').remove());
+      await deniedCard('NO_BADGE');
+      await fillCard();
+      await card.evaluate(el=>el.insertAdjacentHTML('afterbegin','<em>教</em>'));
+      await deniedCard('MANY_BADGES');
+      await fillCard();
+      for (const attr of ['aria-disabled','download','disabled']){
+        await card.evaluate((el,key)=>el.querySelector('a').setAttribute(key,'true'),attr);
+        await deniedCard('CONTEXT');
+        await fillCard();
+      }
+      await card.evaluate(el=>el.querySelector('a').style.display='contents');
+      await deniedCard('LAYOUT');
+      await fillCard();
+      await card.evaluate(el=>{
+        const d=document.createElement('div');
+        el.replaceWith(d);
+        d.append(...el.childNodes);
+      });
+      await assert.rejects(useSource(),e=>{
+        const report=bridge.failure(e);
+        assert.equal(report.card_shape,'COMMON_DIV');
+        assert.deepEqual(report.card_common,['DIV','ONE','ONE','ONE','ZERO']);
+        return true;
+      });
+      await frame.locator('#panel > div').evaluate((el,original)=>{
+        const li=document.createElement('li');li.innerHTML=original;el.replaceWith(li);
+      },initialCard);
       const changed=await useSource();
       await context.addCookies([{name:'_uid',value:'another-fixture',domain:'.xuexitong.com',path:'/',secure:true}]);
       await assert.rejects(bridge.browse(changed,'teacher',pinned,'background'),e=>e.code==='COURSE_BINDING_CHANGED');
       await changed.close();
       await context.addCookies([{name:'_uid',value:'fixture-only',domain:'.xuexitong.com',path:'/',secure:true}]);
-      assert.equal(counters.entries,entries+2);
+      assert.equal(counters.entries,entries+3);
       // An unexpected HTML entry cannot run scripts, submit forms or load assets.
       const isolatedProbe=await useSource();
       let outgoing=0;
