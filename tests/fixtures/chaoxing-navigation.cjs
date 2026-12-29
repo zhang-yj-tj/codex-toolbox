@@ -615,6 +615,41 @@ async function checkResponseReplay(context) {
       await confirmedDiv(); // Depth one.
       await reset();
       await confirmedDiv(); // Observed one-course DIV, depth two.
+      // Ancillary structures are never clicked, focused, submitted or
+      // assigned. Accept only inert sibling lists and plain hidden metadata.
+      const extras=async html=>{
+        await div.evaluate((el,raw)=>{el.innerHTML=raw;for(const a of el.querySelectorAll('a')){const wrap=document.createElement('div');a.before(wrap);wrap.append(a);}},initDiv);
+        await div.evaluate((el,snippet)=>el.insertAdjacentHTML('beforeend',snippet),html);
+      };
+      await extras('<input type=hidden name="fixturePrivate" value="private"><ul><li>Menu</li><li><span>Info</span></li></ul>');
+      await confirmedDiv();
+      await extras('<ol><li><i>Item</i></li></ol><input type=hidden>');
+      await confirmedDiv();
+      const deniedStructure=async (html,controls,nested)=>{
+        await extras(html);
+        await assert.rejects(useSource(),e=>{
+          const report=bridge.failure(e);
+          assert.equal(report.course_stage,'SOURCE_DUPLICATE');
+          assert.deepEqual(report.card_structure,{controls,nested});
+          assert.doesNotMatch(JSON.stringify(report),/fixturePrivate|private|https:|courseId=|fixture-only/);
+          return true;
+        });
+      };
+      const noList=[['UL_OUTSIDE_REFUSED','ONE','ZERO'],['LI_OUTSIDE_REFUSED','ONE','ZERO']];
+      await deniedStructure('<ul><li onclick="void(0)">x</li></ul>',[],noList);
+      await deniedStructure('<ul><li><a href="javascript:void(0)">x</a></li></ul>',[],noList);
+      await deniedStructure('<ul><li><input type=text hidden></li></ul>',[['INPUT_CONCEALED','ONE']],noList);
+      await deniedStructure('<form><input type=hidden></form><button>x</button><select></select><textarea></textarea>',
+        [['FORM','ONE'],['HIDDEN_BOUND','ONE'],['BUTTON','ONE'],['SELECT','ONE'],['TEXTAREA','ONE']],[]);
+      await deniedStructure('<input type=text><input type=hidden name="fixturePrivate" value="private"><input type=hidden onchange="void(0)">',
+        [['INPUT_VISIBLE','ONE'],['HIDDEN_STATIC','ONE'],['HIDDEN_BOUND','ONE']],[]);
+      await deniedStructure('<article><a href="'+course+'">same but distinct</a></article>',[],
+        [['COURSE_CARD_TARGET_REFUSED','ONE','ONE']]);
+      await deniedStructure('<ul><li><a href="'+course.replace('courseId=100','courseId=222')+'">Other</a></li></ul>',[],
+        [['UL_OUTSIDE_REFUSED','ONE','ONE'],['LI_OUTSIDE_REFUSED','ONE','ONE']]);
+      await deniedStructure('<ul><li><a href="'+course+'">duplicate</a></li></ul>',[],
+        [['UL_TARGET_REFUSED','ONE','ONE'],['LI_TARGET_REFUSED','ONE','ONE']]);
+      await reset();
       const failsGate=async gate=>assert.rejects(useSource(),e=>{
         const result=bridge.failure(e);
         assert.equal(result.course_stage,'SOURCE_DUPLICATE');
@@ -624,7 +659,7 @@ async function checkResponseReplay(context) {
         return true;
       });
       for(const [snippet,gate] of [['<a>Private</a>','EMPTY_ANCHOR'],['<a href="#">Private</a>','OTHER_HREF'],
-          ['<input type=hidden>','FORM_CONTROL'],['<div role="button"></div>','INTERACTIVE'],
+          ['<input type=hidden form=foreign>','FORM_CONTROL'],['<div role="button"></div>','INTERACTIVE'],
           ['<article></article>','NESTED_CARD'],['<object></object>','EMBED']]){
         await reset();
         await div.evaluate((el,html)=>el.insertAdjacentHTML('beforeend',html),snippet);
@@ -647,7 +682,7 @@ async function checkResponseReplay(context) {
       await reset();
       await div.evaluate(el=>{const node=document.createElement('div');el.append(node);node.attachShadow({mode:'open'});});
       await failsGate('SHADOW');
-      for(const html of ['<input type=hidden>', '<textarea></textarea>', '<button>Fixture</button>',
+      for(const html of ['<input type=text hidden>', '<textarea></textarea>', '<button>Fixture</button>',
           '<form></form>', '<article></article>','<a href="/different">Another</a>',
           '<div><span>教</span></div>']){
         await reset();
@@ -693,7 +728,7 @@ async function checkResponseReplay(context) {
       }
       await nest([1],6);
       await div.evaluate(el=>{
-        el.insertAdjacentHTML('beforeend','<input type="hidden"><article><a href="/private">Other</a></article>');
+        el.insertAdjacentHTML('beforeend','<input type="hidden" form="external"><article><a href="/private">Other</a></article>');
         el.querySelectorAll('a')[1].parentElement.setAttribute('onclick','void(0)');
       });
       await assert.rejects(useSource(),e=>{
@@ -736,7 +771,7 @@ async function checkResponseReplay(context) {
       await assert.rejects(bridge.browse(changed,'teacher',pinned,'background'),e=>e.code==='COURSE_BINDING_CHANGED');
       await changed.close();
       await context.addCookies([{name:'_uid',value:'fixture-only',domain:'.xuexitong.com',path:'/',secure:true}]);
-      assert.equal(counters.entries,entries+8);
+      assert.equal(counters.entries,entries+10);
       // An unexpected HTML entry cannot run scripts, submit forms or load assets.
       const isolatedProbe=await useSource();
       let outgoing=0;

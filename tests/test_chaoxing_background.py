@@ -154,14 +154,21 @@ class BackgroundTests(unittest.TestCase):
         self.assertLess(len(receipt_long),500)
 
     def test_bound_course_diagnostic_is_enumerated_and_scoped(self):
-        def run(stage,role="teacher",args=None,counts=None,card=None,common=None,gate=None,audit=None):
-            payload={"ok":False,"error":"private","code":"COURSE_LINK_UNCONFIRMED","course_stage":stage,"anchor_counts":counts,"card_shape":card,"card_common":common,"card_gate":gate,"card_audit":audit}
+        def run(stage,role="teacher",args=None,counts=None,card=None,common=None,gate=None,audit=None,structure=None):
+            payload={"ok":False,"error":"private","code":"COURSE_LINK_UNCONFIRMED","course_stage":stage,"anchor_counts":counts,"card_shape":card,"card_common":common,"card_gate":gate,"card_audit":audit,"card_structure":structure}
             with patch.object(self.browser,"package",return_value="fixture"),patch.object(self.browser,"node",return_value="node"), \
                  patch.object(subprocess,"run",return_value=SimpleNamespace(returncode=1,stdout=json.dumps(payload))):
                 with self.assertRaises(ValueError) as error:
                     self.browser._bridge({"operation":"browse","role":role,"args":{"course_link_digest":"a"*64} if args is None else args})
             self.assertNotIn("private",str(error.exception))
             return str(error.exception)
+        layout={"controls":[["HIDDEN_STATIC","ONE"],["BUTTON","MANY"]],
+                "nested":[["UL_OUTSIDE_PASSIVE","ONE","ZERO"],["COURSE_CARD_TARGET_REFUSED","ONE","ONE"]]}
+        self.assertIn("control_types=HIDDEN_STATIC:ONE,BUTTON:MANY nested_types=UL_OUTSIDE_PASSIVE:ONE:ZERO,COURSE_CARD_TARGET_REFUSED:ONE:ONE",
+                      run("SOURCE_DUPLICATE",card="COMMON_DIV",structure=layout))
+        for forged in ({"controls":[["private","ONE"]]}, {"nested":[["private","ONE","ZERO"]]}, {"nested":"private"},
+                       {"controls":[["FORM","ONE"],["FORM","ONE"]]}, {"extra":"private"}):
+            self.assertNotIn("control_types=",run("SOURCE_DUPLICATE",card="COMMON_DIV",structure={**layout,**forged}))
         self.assertIn("max_depth=EIGHT failed=FORM_CONTROL+BADGE_DEPTH",
                       run("SOURCE_DUPLICATE",card="COMMON_DIV",audit=["EIGHT",["FORM_CONTROL","BADGE_DEPTH"]]))
         for bad in (["private",["WRAPPER"]],["ONE",["private"]],["SIX",["EMBED","EMBED"]],["ONE",[]],["ONE",[None]]):
