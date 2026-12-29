@@ -6084,6 +6084,25 @@ function reviewSelectionRefusal(step) {
   error.selection_stage=step;
   return error;
 }
+// The shell is still blank here. A late setup acknowledgement must never
+// resume the navigation, so bound individual awaits, not the whole reader.
+function rosterSetup(args,budget=20000) {
+  const enabled=args.view==='review_roster_readonly' && args.roster_only===true;
+  const deadline=performance.now()+budget;
+  return async (phase,start)=>{
+    if(!enabled)return start();
+    rosterStage(phase);
+    const remaining=Math.ceil(deadline-performance.now());
+    try {
+      if(remaining<=0)throw new BridgeError('ROSTER_SETUP_TIMEOUT','Isolated roster setup exceeded its limit');
+      return await bounded(start(),Math.min(12000,remaining),'ROSTER_SETUP_TIMEOUT');
+    } catch(error) {
+      if(error instanceof BridgeError && error.code==='ROSTER_SETUP_TIMEOUT')error.setup_phase=phase;
+      throw error;
+    }
+  };
+}
+
 async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false) {
   rosterStage('CLASS_BIND');
   const matches=list.candidates.filter(row=>row.assignment_id===args.assignment_id);
@@ -6133,12 +6152,13 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
       throw reviewSelectionRefusal('FRAME_SCOPE');
     }
   }
-  const bound=async()=>{
-    const current=await checkedList(page,args);
+  const bound=async(check=(_phase,read)=>read())=>{
+    const current=await check('SHELL_BIND_LIST',()=>checkedList(page,args));
     const native=current.candidates.filter(item=>item.assignment_id===args.assignment_id);
-    const course=await page.evaluate(label=>document.title.trim()===label ||
-      (document.body?.innerText||'').split(/\r?\n/).some(line=>line.trim()===label),args.course_name);
-    const active=!selectedSource || (await current.frame.evaluate(assignmentClassMenu,{group:args.class_name,phase:'readback'})).header==='TARGET';
+    const course=await check('SHELL_BIND_COURSE',()=>page.evaluate(label=>document.title.trim()===label ||
+      (document.body?.innerText||'').split(/\r?\n/).some(line=>line.trim()===label),args.course_name));
+    const active=!selectedSource || (await check('SHELL_BIND_CLASS',()=>
+      current.frame.evaluate(assignmentClassMenu,{group:args.class_name,phase:'readback'}))).header==='TARGET';
     if (!course || !active || current.identity!==list.identity || native.length!==1 || native[0].href!==nativeSource.href) {
       throw new BridgeError('ASSIGNMENT_LIST_CHANGED','Course shell or native review row changed');
     }
@@ -6160,11 +6180,12 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
   try {
     // Ignore service workers and cache. Only the exact native top-level GET
     // and declared static assets may leave this tab. Never follow redirects.
-    rosterStage('SHELL_ATTACH');
-    const cdp=await context.newCDPSession(tab);
+    const setup=rosterSetup(args);
+    if(args.roster_only!==true)rosterStage('SHELL_ATTACH');
+    const cdp=await setup('SHELL_ATTACH',()=>context.newCDPSession(tab));
     let probeFrame='';
     if (dynamic) {
-      const {frameTree}=await cdp.send('Page.getFrameTree');
+      const {frameTree}=await setup('SHELL_FRAME',()=>cdp.send('Page.getFrameTree'));
       probeFrame=frameTree.frame.id;
     }
     if (roster && landing) {
@@ -6175,7 +6196,7 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
       }
       // Apply this before the provider document. The fixed template
       // includes the native pagination names in that exact order.
-      await cdp.send('Network.setBlockedURLs',{urls:[origin+'/mooc2-ans/work/*?*pages=*&size=*']});
+      await setup('SHELL_BLOCK_LIST',()=>cdp.send('Network.setBlockedURLs',{urls:[origin+'/mooc2-ans/work/*?*pages=*&size=*']}));
     }
     // A declared URL alone cannot authorize a script-created element, a
     // preload or a URL hidden in a comment. Only the native HTML parser
@@ -6191,14 +6212,14 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
     if (dynamic) cdp.on('Network.responseReceivedExtraInfo',event=>{
       if (Object.keys(event.headers).some(name=>/^set-cookie2?$/i.test(name))) probe.cookie_header=1;
     });
-    await cdp.send('Network.enable');
-    await cdp.send('Network.setBypassServiceWorker',{bypass:true});
-    await cdp.send('Network.setCacheDisabled',{cacheDisabled:true});
+    await setup('SHELL_NETWORK',()=>cdp.send('Network.enable'));
+    await setup('SHELL_BYPASS',()=>cdp.send('Network.setBypassServiceWorker',{bypass:true}));
+    await setup('SHELL_CACHE',()=>cdp.send('Network.setCacheDisabled',{cacheDisabled:true}));
     if (!dynamic) await cdp.send('Emulation.setScriptExecutionDisabled',{value:true});
     else {
       cdp.on('Runtime.exceptionThrown',event=>traffic.classifyError(event.exceptionDetails));
-      await cdp.send('Runtime.enable');
-      await tab.routeWebSocket('**/*',socket=>socket.close());
+      await setup('SHELL_RUNTIME',()=>cdp.send('Runtime.enable'));
+      await setup('SHELL_WEBSOCKET',()=>tab.routeWebSocket('**/*',socket=>socket.close()));
       tab.on('pageerror',error=>{
         if (error.name==='SecurityError') traffic.summary.security_error++;
         else traffic.summary.script_error++;
@@ -6206,7 +6227,7 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
       tab.on('dialog',dialog=>dialog.dismiss().catch(()=>{}));
       tab.on('popup',child=>{block('POPUP');child.close({runBeforeUnload:false}).catch(()=>{});});
     }
-    await tab.route('**/*',async route=>{
+    await setup('SHELL_ROUTE',()=>tab.route('**/*',async route=>{
       const r=route.request();
       if (!sent && r.method()==='GET' && r.url()===row.href && r.isNavigationRequest() &&
           r.frame()===tab.mainFrame() && !r.redirectedFrom()) {
@@ -6227,7 +6248,7 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
       if (dynamic) traffic.blocked(r);
       if (r.isNavigationRequest() && r.frame()===tab.mainFrame()) block('NAVIGATION');
       return route.abort().then(()=>confirmAbort?.());
-    });
+    }));
     cdp.on('Fetch.requestPaused',async event=>{
       try {
       const {requestId,request,responseStatusCode,responseHeaders=[]}=event;
@@ -6293,9 +6314,9 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
         await cdp.send('Fetch.failRequest',{requestId:event.requestId,errorReason:'BlockedByClient'}).catch(()=>{});
       }
     });
-    await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Response'}]});
+    await setup('SHELL_FETCH',()=>cdp.send('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Response'}]}));
     stage='SOURCE';
-    await bound();
+    await bound(setup);
     rosterStage('SHELL_GET');
     stage='GET_GATE';
     const response=await tab.goto(row.href,{waitUntil:'domcontentloaded',timeout:12000,referer:list.source.href});
@@ -10185,6 +10206,8 @@ async function main() {
   process.exit(0);
 }
 function failure(error) {
+  if (error instanceof BridgeError && error.code==='ROSTER_SETUP_TIMEOUT' && error.setup_phase)
+    return {ok:false,code:error.code,error:'Isolated roster setup timed out before navigation',setup_phase:error.setup_phase};
   if (error instanceof BridgeError && error.code==='BROWSER_CONNECTION_FAILED' && error.connection)
     return {ok:false,code:error.code,error:'Owned browser connection failed',connection:error.connection};
   if (error instanceof BridgeError && error.code==='COURSE_LINK_UNCONFIRMED' && error.course_stage)

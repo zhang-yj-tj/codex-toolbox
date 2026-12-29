@@ -305,6 +305,11 @@ def bridge_budget(operation):
         _read_operation.reset(token)
 
 
+_ROSTER_SETUP_PHASES = ("SHELL_ATTACH","SHELL_FRAME","SHELL_BLOCK_LIST","SHELL_NETWORK","SHELL_BYPASS",
+                        "SHELL_CACHE","SHELL_RUNTIME","SHELL_WEBSOCKET","SHELL_ROUTE","SHELL_FETCH",
+                        "SHELL_BIND_LIST","SHELL_BIND_COURSE","SHELL_BIND_CLASS")
+
+
 class BrowserEndpoint(str):
     def __new__(cls, url, mode, *, audit_socket=None):
         value = super().__new__(cls, url)
@@ -925,7 +930,9 @@ class Browser:
                     stream=stream.decode("ascii","replace")
                 phases=re.findall(
                     r"(?m)^CX_ROSTER_STAGE=(CONNECT|SELECT_PAGE|CHECK_LOGIN|LIST_BIND|CLASS_BIND|SHELL_NEW|"
-                    r"SHELL_ATTACH|SHELL_GET|SHELL_DOCUMENT|FREEZE|(?:FIRST|PAGE)_(?:GET|NEW|ATTACH|NAV|BODY|CLOSE|BIND)|"
+                    r"SHELL_ATTACH|SHELL_FRAME|SHELL_BLOCK_LIST|SHELL_NETWORK|SHELL_BYPASS|SHELL_CACHE|"
+                    r"SHELL_RUNTIME|SHELL_WEBSOCKET|SHELL_ROUTE|SHELL_FETCH|SHELL_BIND_LIST|SHELL_BIND_COURSE|SHELL_BIND_CLASS|"
+                    r"SHELL_GET|SHELL_DOCUMENT|FREEZE|(?:FIRST|PAGE)_(?:GET|NEW|ATTACH|NAV|BODY|CLOSE|BIND)|"
                     r"ANSWER|SOURCE_RECHECK|SHELL_CLOSE|SERIALIZE)\r?$",stream)
                 stage=phases[-1] if phases else "NO_MARKER"
                 raise ValueError(f"BROWSER_TIMEOUT: roster stage={stage}; inspect current state before retrying") from None
@@ -981,6 +988,11 @@ class Browser:
                 "UNSUPPORTED_URL":"Only recognized read-page HTTPS Chaoxing URLs are accepted",
                 "UNSUPPORTED_PAGE":"Browser operation failed on the current page; inspect its template and role browser"
             }
+            if (slow_read and request.get("role")=="teacher" and request.get("operation")=="browse"
+                    and request.get("args",{}).get("view")=="review_roster_readonly"
+                    and request["args"].get("roster_only") is True and result.get("code")=="ROSTER_SETUP_TIMEOUT"
+                    and result.get("setup_phase") in _ROSTER_SETUP_PHASES):
+                raise ValueError("ROSTER_SETUP_TIMEOUT: stage="+result["setup_phase"]+"; no roster navigation was dispatched")
             code = result.get("code") if result.get("code") in messages else "UNSUPPORTED_PAGE"
             if code == "BROWSER_CONNECTION_FAILED" and isinstance(result.get("connection"),dict):
                 connection = result["connection"]

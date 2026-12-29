@@ -653,3 +653,5 @@ chaoxing-teacher 与 chaoxing-student 均为本项目新增工作流，agents/op
 - 0.4.174: Add an explicit roster-only read and passive evidence diagnostics for embedded materials and objective-score controls; preserve existing grading gates. Root AGENTS.md and distribution templates reviewed; no rule change required.
 
 - 0.4.175: Report fixed, sanitized stages on roster bridge timeout without changing grading, retry, lock or cleanup behavior. Root AGENTS.md and distribution templates reviewed; no rule change required.
+
+- 0.4.176: Bound and diagnose read-only roster preflight waits before navigation, preserving binding and cleanup gates. Root AGENTS.md and distribution templates reviewed; no rule change required.

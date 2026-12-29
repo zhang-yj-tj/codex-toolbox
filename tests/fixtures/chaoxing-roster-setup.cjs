@@ -1,0 +1,48 @@
+'use strict';
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const {createRequire}=require('node:module');
+const file=require.resolve('../../services/chaoxing-browser/bridge.cjs');
+// Exercise the actual isolated-shell try/finally with synthetic provider data.
+// All browser and CDP methods below are offline fixtures.
+process.argv[2]='node:assert';
+const make=new Function('require','module',fs.readFileSync(file,'utf8')+
+  '\nreturn (checked,mark)=>{ checkedList=checked; rosterStage=mark; const original=rosterSetup; rosterSetup=args=>original(args,35); return {readNativeReview,failure}; };');
+const args={view:'review_roster_readonly',roster_only:true,class_name:'synthetic',assignment_title:'offline',
+    assignment_id:'fixture',course_name:'offline'};
+async function simulate(stop) {
+  const calls=[];
+  let closed=false,late;
+  const source=new URL('https://mooc1.chaoxing.com/synthetic?clazzid=1&selectClassid=1');
+  const list={source,identity:'offline',summary:{current_page:1},frame:{isDetached:()=>false,evaluate:async()=>({header:'TARGET'})},
+    candidates:[{assignment_id:args.assignment_id,title:args.assignment_title,classes:[args.class_name],
+      href:'https://mooc1.chaoxing.com/synthetic-work',key:['X','1']}]};
+  const mark=name=>calls.push(name);
+  const gate=(name,value)=>name===stop ? new Promise(resolve=>{late=()=>resolve(value)}) : value;
+  const {readNativeReview,failure}=make(createRequire(file),{})(async()=>calls.includes('SHELL_FETCH')?
+    gate('SHELL_BIND_LIST',list):list,mark);
+  const session={on(){},send:async method=>gate(method==='Page.getFrameTree'?'SHELL_FRAME':
+      method==='Fetch.enable'?'SHELL_FETCH':'OTHER',{frameTree:{frame:{id:'synthetic'}}})};
+  const tab={close:async opts=>{assert.deepEqual(opts,{runBeforeUnload:false});closed=true;calls.push('CLOSED');},
+    isClosed:()=>closed,on(){},routeWebSocket:async()=>{},route:async()=>gate('SHELL_ROUTE',true),
+    goto:async()=>{calls.push('DISPATCHED');throw Error('fixture refused a navigation');}};
+  const context={newPage:async()=>tab,newCDPSession:async()=>gate('SHELL_ATTACH',session)};
+  const sourcePage={context:()=>context,url:()=>source.href,evaluate:async()=>true};
+  let report;
+  try {await readNativeReview(sourcePage,list,args,'background');}
+  catch(error){report=failure(error);}
+  assert.equal(report.code,'ROSTER_SETUP_TIMEOUT',JSON.stringify({stop,calls,code:report?.code}));
+  assert.equal(report.setup_phase,stop);
+  assert.equal(closed,true);
+  assert.equal(calls.filter(item=>item==='CLOSED').length,1);
+  late();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(calls.includes('DISPATCHED'),false);
+  assert.equal(calls.includes('SHELL_GET'),false);
+  assert.equal(calls.at(-1),'CLOSED');
+  assert.doesNotMatch(JSON.stringify(report),/https?:|private|synthetic/);
+}
+(async()=>{
+  for(const phase of ['SHELL_ATTACH','SHELL_FRAME','SHELL_ROUTE','SHELL_FETCH','SHELL_BIND_LIST'])await simulate(phase);
+  console.log('ROSTER_SETUP_OFFLINE_OK');
+})().catch(e=>{console.error(e.stack);process.exitCode=1;});

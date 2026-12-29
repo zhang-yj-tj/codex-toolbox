@@ -336,6 +336,26 @@ exports.chromium={async connectOverCDP(endpoint,options) {
                 else:
                     self.assertIn("stage="+want,str(raised.exception))
 
+    def test_roster_preflight_deadline_never_dispatches_navigation_after_late_attach(self):
+        browser=browser_module.Browser(self.temp.name)
+        packet={"role":"teacher","operation":"browse","args":{"view":"review_roster_readonly","roster_only":True}}
+        result={"ok":False,"code":"ROSTER_SETUP_TIMEOUT","setup_phase":"SHELL_BIND_LIST","error":"private"}
+        with patch.object(browser,"node",return_value="node"),patch.object(browser,"package",return_value="mock"), \
+                patch.object(browser_module.subprocess,"run") as run:
+            for phase in browser_module._ROSTER_SETUP_PHASES:
+                run.return_value=subprocess.CompletedProcess([],1,json.dumps({**result,"setup_phase":phase}),"private")
+                with browser_module.bridge_budget("browse"),self.assertRaisesRegex(ValueError,"ROSTER_SETUP_TIMEOUT: stage="+phase):
+                    browser._bridge(packet)
+            run.return_value=subprocess.CompletedProcess([],1,json.dumps({**result,"setup_phase":"private"}),"private")
+            with browser_module.bridge_budget("browse"),self.assertRaisesRegex(ValueError,"UNSUPPORTED_PAGE") as error:
+                browser._bridge(packet)
+            self.assertNotIn("private",str(error.exception))
+        fixture=ROOT/"tests/fixtures/chaoxing-roster-setup.cjs"
+        process=subprocess.run([browser.node(),str(fixture)],capture_output=True,encoding="utf-8",timeout=18,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name=="nt" else 0)
+        self.assertEqual(process.returncode,0,process.stderr)
+        self.assertEqual(process.stdout.strip(),"ROSTER_SETUP_OFFLINE_OK")
+
     def test_roster_phase_marker_has_no_endpoint_and_never_appears_for_grading(self):
         browser=browser_module.Browser(self.temp.name)
         adapter=Path(self.temp.name)/"owned-test-only.cjs"
