@@ -49,6 +49,8 @@ list_courses 获取课程页；browse 按原生“章节 / 作业 / 班级 / 批
 
 服务 0.4.144+ 的 `audit_answer_snapshots` 仅核对当前账号代次下调用方已持有的只读材料页和快照编号，返回目标分类计数；不读取页面内容、不关闭页面，也不改变评分状态。该检查需要支持全局 WebSocket 的 Node 22 或更新版本。
 
+服务 0.4.145+ 的 `retire_answer_snapshots` 仅用于回收本任务明确创建、未被用户修改的静态材料页；必须传入本任务保留的准确页面和快照编号及账号代次。服务再次核对账号与固定只读文档，逐页记录尝试并读回关闭结果；未知结果不得重发。不要传入评分页、课程页、其他聊天或来源不明的页面。
+
 服务需 0.4.4+，health.page_resources=true、source_images=true、native_teacher_review=true、quiet_browser=true 与 empty_page_recovery=true。多标签、原生题名打开新页，或 PAGE_SELECTION_REQUIRED 时，先 list_pages 按标题/路径选择 page_id，再把它传给 inspect_page、browse、screenshot；避免按页面数组顺序猜测或因歧义要求重登。共享后台没有页面且 page_recovery_required=true 或 PAGE_REQUIRED 时，先使用 list_courses 或带受支持 URL 的 browse 恢复只读页，再绑定所需页面。教师预览 view-work 与批阅 review-work 已支持。
 
 inspect_page 的 resources 列出页面实际发现的图片/附件，code_blocks 保留代码换行与缩进。使用同一 page_id/resource_id 调用 read_resource：图片返回完整源图字节和摘要，UTF-8 文本附件返回内容，其他已支持小文件返回二进制资源；无需额外安装、上传或人工批准。编号绑定页面、角色与账号，过期后重新读取，不能自己构造 URL 或运行附件脚本。文件读取上限4MiB；未知来源、超限、非UTF-8或不支持的控件明确报告，不猜下载接口、不改成 HTTP、不外传 Cookie。

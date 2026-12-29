@@ -761,7 +761,10 @@ class Browser:
         state["generations"][generation]["ready"] = True
         self._save_modes(state)
 
-    def audit_answer_snapshots(self, role, arguments):
+    def retire_answer_snapshots(self, role, arguments):
+        return self.audit_answer_snapshots(role,arguments,retire=True)
+
+    def audit_answer_snapshots(self, role, arguments, *, retire=False):
         """Read counts for exact, caller-bound static previews without attaching to any page."""
         if role != "teacher" or not isinstance(arguments,dict) or set(arguments) != {"account_generation","pairs"}:
             raise ValueError("SNAPSHOT_AUDIT_SCOPE_INVALID")
@@ -786,11 +789,22 @@ class Browser:
                 raise ValueError()
             payload = {"generation":generation,"expected_generation":arguments["account_generation"],
                        "pairs":pairs,"owned_socket":endpoint.audit_socket}
-            process = subprocess.run([self.node(),str(ROOT / "snapshot-audit.cjs")],
-                input=json.dumps(payload), capture_output=True, encoding="utf-8", timeout=24,
+            if retire:
+                mode = self._mode_state()["generations"].get(generation,{})
+                if mode.get("pending") or mode.get("mode")!="background" or mode.get("ready") is not True:
+                    raise ValueError()
+                receipts=self.data / "snapshot-retire-receipts"
+                receipts.mkdir(mode=0o700,exist_ok=True)
+                if receipts.resolve().parent != self.data.resolve() or receipts.is_symlink():
+                    raise ValueError()
+                payload["receipt_dir"]=str(receipts.resolve())
+            worker = "snapshot-retire.cjs" if retire else "snapshot-audit.cjs"
+            process = subprocess.run([self.node(),str(ROOT / worker)],
+                input=json.dumps(payload), capture_output=True, encoding="utf-8", timeout=64 if retire else 24,
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
             counts = json.loads(process.stdout)
-            fields = {"requested","metadata_only","attached_or_unknown","refused","unavailable"}
+            fields = ({"requested","closed","refused","unavailable","already_attempted","unknown"} if retire else
+                      {"requested","metadata_only","attached_or_unknown","refused","unavailable"})
             if (process.returncode or not isinstance(counts,dict) or set(counts) != fields or
                     any(type(n) is not int or not 0 <= n <= len(pairs) for n in counts.values()) or
                     counts["requested"] != len(pairs) or sum(counts.values()) != 2*len(pairs) or
@@ -798,6 +812,8 @@ class Browser:
                 raise ValueError()
             return counts
         except (OSError,ValueError,AttributeError,TypeError,subprocess.TimeoutExpired):
+            if retire:
+                raise ValueError("SNAPSHOT_RETIRE_UNKNOWN: re-audit current targets; do not repeat a closure") from None
             raise ValueError("SNAPSHOT_AUDIT_UNAVAILABLE") from None
 
     def account_status(self):

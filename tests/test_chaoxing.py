@@ -274,6 +274,43 @@ exports.chromium={async connectOverCDP(endpoint,options) {
             capture_output=True,encoding="utf-8",timeout=20,creationflags=subprocess.CREATE_NO_WINDOW if os.name=="nt" else 0)
         self.assertEqual(process.returncode,0,process.stderr)
 
+    def test_retire_only_teacher_owned_inert_snapshots(self):
+        browser=browser_module.Browser(self.temp.name)
+        generation="a"*32
+        packet={"account_generation":generation,"pairs":[{"page_id":"D"*32,"snapshot_id":"b"*64}]}
+        self.assertNotIn("retire_answer_snapshots",{tool["name"] for tool in client.tools("student")})
+        tools={tool["name"]:tool for tool in client.tools("teacher")}
+        self.assertTrue(tools["retire_answer_snapshots"]["annotations"]["destructiveHint"])
+        with patch.object(browser.accounts,"ready",return_value=generation), patch.object(browser,"_endpoint") as checked:
+            for role,change in (("student",{}),("teacher",{"account_generation":"b"*32}),
+                    ("teacher",{"receipt_dir":"untrusted"}),("teacher",{"pairs":packet["pairs"]*2}),
+                    ("teacher",{"pairs":[{**packet["pairs"][0],"url":"private"}]})):
+                with self.assertRaisesRegex(ValueError,"SNAPSHOT_AUDIT_"):
+                    browser.retire_answer_snapshots(role,{**packet,**change})
+            checked.assert_not_called()
+        receipt={"requested":1,"closed":1,"refused":0,"unavailable":0,"already_attempted":0,"unknown":0}
+        socket="ws://127.0.0.1:1234/devtools/browser/private"
+        endpoint=browser_module.BrowserEndpoint("http://127.0.0.1:1234","background",audit_socket=socket)
+        state={"generations":{generation:{"mode":"background","ready":True}}}
+        with patch.object(browser.accounts,"ready",return_value=generation), patch.object(browser,"_endpoint",return_value=endpoint), \
+                patch.object(browser,"node",return_value="node"),patch.object(browser_module.subprocess,"run") as run, \
+                patch.object(browser,"_mode_state",return_value=state):
+            run.return_value=subprocess.CompletedProcess([],0,json.dumps(receipt),"private")
+            self.assertEqual(browser.retire_answer_snapshots("teacher",packet),receipt)
+            self.assertNotIn("private",repr(run.call_args.args))
+            self.assertEqual(json.loads(run.call_args.kwargs["input"])["owned_socket"],socket)
+            run.return_value=subprocess.CompletedProcess([],0,json.dumps({**receipt,"debug":socket}),"private")
+            with self.assertRaisesRegex(ValueError,"^SNAPSHOT_RETIRE_UNKNOWN"):
+                browser.retire_answer_snapshots("teacher",packet)
+            before=run.call_count
+            state["generations"][generation]["ready"]=False
+            with self.assertRaisesRegex(ValueError,"^SNAPSHOT_RETIRE_UNKNOWN"):
+                browser.retire_answer_snapshots("teacher",packet)
+            self.assertEqual(run.call_count,before)
+        run=subprocess.run([browser.node(),str(ROOT / "tests/fixtures/chaoxing-snapshot-retire.cjs")],
+            capture_output=True,encoding="utf-8",timeout=20,creationflags=subprocess.CREATE_NO_WINDOW if os.name=="nt" else 0)
+        self.assertEqual(run.returncode,0,run.stderr)
+
     def test_bridge_failure_retains_safe_category_even_with_nonzero_exit(self):
         browser = browser_module.Browser(self.temp.name)
         for code in ("NAVIGATION_NOT_FOUND","PAGE_REQUIRED","PAGE_RECOVERY_FAILED","BROWSER_CONNECTION_FAILED",
