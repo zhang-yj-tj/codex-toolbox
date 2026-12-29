@@ -5,6 +5,8 @@ description: Send user-selected tasks and messages to the official Antigravity C
 
 # 反重力消息与文件任务
 
+升级后旧聊天仍可能保留旧进程。若 `health.worker_runtime.reload_required=true`，用已核验安装包的正式入口读取原 `task_status`。仅当 `launch_preflight` 明确为 `BRIDGE_RELOAD_REQUIRED`、`queued=false`、`task_started=false` 且 `retry_same_request=true` 时，才在已恢复的入口以同一请求号和原参数续接未派发轮次。已有排队回执或终态仍按原停止规则处理，禁止换 ID 重放。
+
 本Skill提供官方agy CLI调用方法。何时使用、处理哪些工作，以及如何配合其他工具，均依据用户当前指令或用户另行明确设置的使用规则；本包不预设适用领域，不按文件类型触发调用，也不规定任何任务必须由哪方完成。允许自动选择Skill表示可以识别用户需要的能力，不表示默认把任务交给反重力；已获授权的调用不再逐次请求批准。
 
 使用本包antigravity-bridge MCP；未加载时按实际本Skill位置解析../../main.py，使用同一实现的JSON stdin接口。详见[接口流程](references/workflow.md)。保留现有Skill路径与名称以便已有引用继续找到功能。

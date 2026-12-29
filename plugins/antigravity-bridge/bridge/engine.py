@@ -18,6 +18,9 @@ from .process_job import process_alive
 
 TERMINAL = {'completed', 'failed', 'stopped_no_progress', 'stopped_quota', 'cancelled', 'timed_out', 'session_disabled', 'stopped_budget'}
 ACTIVE = {'queued', 'running'}
+BRIDGE_ROOT = Path(__file__).resolve().parents[1]
+WORKER_FILES = ('main.py', 'bridge/__init__.py', 'bridge/engine.py', 'bridge/state.py',
+                'bridge/cli.py', 'bridge/login.py', 'bridge/process_job.py')
 WORKER_QUEUE_SECONDS = 60
 WORKER_TOTAL_SECONDS = 680
 ROUND_PATHS = {'response_path': 'response.txt', 'artifacts_path': 'artifacts.json', 'capability_requests_path': 'capability-requests.json'}
@@ -60,6 +63,11 @@ def mcp_headless_status(stderr, events):
             'can_grant_exactly': False, 'model_turn_completed': False,
             'observed_failed_tools': list(failed_tools.values())[-16:],
             'next_action': 'inspect_existing_artifacts_no_replay'}
+
+
+def worker_runtime():
+    missing = [name for name in WORKER_FILES if not (BRIDGE_ROOT / name).is_file()]
+    return {'available': not missing, 'missing': missing, 'reload_required': bool(missing)}
 
 
 class Engine:
@@ -225,7 +233,9 @@ class Engine:
                     for field in ('usage', 'response', 'artifacts'):
                         value.pop(field, None)
                     progress = self.worker_progress(value)
-                    startup_failed = not started and progress.get('phase') == 'failed' and progress.get('failure_code') != 'QUEUE_DEADLINE'
+                    startup_failed = not started and (
+                        (progress.get('phase') == 'failed' and progress.get('failure_code') != 'QUEUE_DEADLINE') or
+                        (progress.get('phase') == 'spawned' and progress.get('exit_code') == 2))
                     value.update(cancel_requested=True, artifacts_unverified=started,
                                  error='CANCELLED: stopped this bridge task' if cancelled else
                                  'WORKER_START_FAILED: worker could not claim the queued turn' if startup_failed else
@@ -259,7 +269,9 @@ class Engine:
                                 'next_action':'task_status' if value['state'] in ACTIVE else ('assess_task' if pending else 'none') if halted else 'assess_task OR start_task/continue_task with inline assessment' if pending else 'start_task/continue_task WITHOUT assessment or observation',
                                 'already_assessed':bool(row and not pending)}
         if value.get('launch_preflight') and not halted and value['state'] not in ACTIVE:
-            result['continuation']['next_action'] = 'Check account_status, then retry the same request_id and arguments. No new turn was queued.'
+            check = ('Reload the verified bridge entry and check health' if value['launch_preflight']['phase'] == 'worker_runtime'
+                     else 'Check account_status')
+            result['continuation']['next_action'] = check + ', then retry the same request_id and arguments. No new turn was queued.'
         elif halted and result.get('launch_preflight'):
             result['launch_preflight']['retry_same_request'] = False
         if value['state'] == 'needs_capability':
@@ -405,7 +417,7 @@ class Engine:
             if value['state'].startswith('stopped_') or value['state'] in {'cancelled', 'timed_out', 'failed'}:
                 raise ValueError('TASK_HALTED: preserve this result; do not reset it through a new conversation')
             if value.get('pending_launch_digest') and value['pending_launch_digest'] != intent:
-                raise ValueError('REQUEST_CONFLICT: retry the pending account check with its original request_id and arguments')
+                raise ValueError('REQUEST_CONFLICT: retry the pending preflight with its original request_id and arguments')
             if assessment:
                 self.assess_locked(value, assessment, observation)
             elif value['turn'] > 0:
@@ -423,6 +435,13 @@ class Engine:
                 return self.view(value)
             if value['turn'] >= 8 or time.time() - value['created_at'] > 7200:
                 value['state'] = 'stopped_budget'
+                self.store.save_task(value)
+                return self.view(value)
+            if spawn and not worker_runtime()['available']:
+                value['pending_launch_digest'] = intent
+                value['launch_preflight'] = {'phase': 'worker_runtime', 'error_code': 'BRIDGE_RELOAD_REQUIRED',
+                                             'task_started': False, 'queued': False, 'retry_same_request': True,
+                                             'checked_at': time.time()}
                 self.store.save_task(value)
                 return self.view(value)
             authentication = self.runner.auth()
@@ -459,7 +478,7 @@ class Engine:
             turn = value['turn']
         if not spawn:
             return self.view(value)
-        entry = Path(__file__).resolve().parents[1] / 'main.py'
+        entry = BRIDGE_ROOT / 'main.py'
         flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0
         try:
             process = subprocess.Popen([sys.executable, '-B', str(entry), '--home', str(self.home), '--worker', task_id, '--worker-turn', str(turn)],

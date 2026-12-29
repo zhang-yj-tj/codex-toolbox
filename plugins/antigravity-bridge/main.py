@@ -8,7 +8,7 @@ import sys
 
 sys.dont_write_bytecode = True
 from bridge import VERSION
-from bridge.engine import Engine
+from bridge.engine import Engine, worker_runtime
 from bridge.cli import clean, quota_policy
 from bridge.login import probe_account
 from bridge.state import default_home
@@ -118,7 +118,9 @@ def dispatch(home, name, args):
         return wait_available(home,**args)
     engine = Engine(home)
     if name == 'health':
+        assets = worker_runtime()
         return {'plugin': 'antigravity-bridge', 'version': VERSION, 'cli_available': bool(engine.runner.command),
+                'worker_runtime': assets, 'launch_available': assets['available'] and bool(engine.runner.command),
                 'shared_dir': str(engine.shared), 'runtime_dependencies': 'Python 3.11+ standard library; official agy CLI',
                 'transport': 'official stream-json', 'installed': 'Health does not imply native Codex registration/tool loading'}
     if name == 'account_status':

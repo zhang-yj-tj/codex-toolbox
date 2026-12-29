@@ -463,6 +463,40 @@ else:
             with self.assertRaisesRegex(ValueError, 'AGY_NOT_FOUND'):
                 runner.auth()
 
+    def test_stale_bridge_does_not_claim_a_turn_or_replay_when_reloaded(self):
+        ident = self.create()['task_id']
+        with patch('bridge.engine.BRIDGE_ROOT', self.base / 'removed-cache'), \
+             patch.object(self.fake, 'auth', side_effect=AssertionError('no authentication on stale entry')), \
+             patch('bridge.engine.subprocess.Popen', side_effect=AssertionError('no missing worker spawn')):
+            pending = self.engine.launch(ident, 'stable')
+            self.assertEqual((pending['state'], pending['turn']), ('prepared', 0))
+            self.assertEqual(pending['launch_preflight']['error_code'], 'BRIDGE_RELOAD_REQUIRED')
+            self.assertFalse(pending['launch_preflight']['task_started'])
+            self.assertFalse(pending['launch_preflight']['queued'])
+            self.assertTrue(pending['launch_preflight']['retry_same_request'])
+            self.assertIn('Reload', self.engine.status(ident)['continuation']['next_action'])
+            self.assertNotIn('launch_receipts', self.engine.task(ident))
+            with self.assertRaisesRegex(ValueError, 'REQUEST_CONFLICT'):
+                self.engine.launch(ident, 'changed')
+        current = Engine(self.engine.home, self.fake)
+        self.assertEqual(current.launch(ident, 'stable', spawn=False)['turn'], 1)
+        self.assertEqual(current.run(ident)['state'], 'completed')
+        self.assertEqual(current.launch(ident, 'stable')['turn'], 1)
+        self.assertEqual(self.fake.models, 1)
+
+    def test_early_worker_exit_before_entry_is_not_a_deadline(self):
+        ident = self.create()['task_id']
+        self.start(ident)
+        row = self.engine.task(ident)
+        row.update(worker_pid=12345, worker_progress={'phase': 'spawned'})
+        self.engine.store.save_task(row)
+        self.engine.store.save(self.engine.worker_receipt_name(ident, 1, 12345, 'exit'), {'exit_code': 2})
+        with patch('bridge.engine.process_alive', return_value=False):
+            result = self.engine.status(ident)
+        self.assertEqual(result['state'], 'failed')
+        self.assertIn('WORKER_START_FAILED', result['error'])
+        self.assertEqual(self.fake.models, 0)
+
     def test_auth_timeout_durable_readback_then_retry_only_once(self):
         ident = self.create()['task_id']
         unknown = {'signed_in': None, 'state_known': False, 'error_code': 'AUTH_STATUS_TIMEOUT'}
@@ -1185,7 +1219,10 @@ Runner.run=bounded
         self.assertIn('set_session_enabled', definitions)
         published_version = json.loads((PLUGIN / 'plugin.json').read_text(encoding='utf-8'))['version']
         self.assertEqual(rows[0]['result']['serverInfo']['version'], published_version)
-        self.assertEqual(json.loads(rows[2]['result']['content'][0]['text'])['version'], published_version)
+        health = json.loads(rows[2]['result']['content'][0]['text'])
+        self.assertEqual(health['version'], published_version)
+        self.assertTrue(health['worker_runtime']['available'])
+        self.assertFalse(health['worker_runtime']['reload_required'])
         self.assertFalse(home.exists())
 
     def test_actual_stdio_and_json_cli_text_only_task_uses_synthetic_cli(self):
