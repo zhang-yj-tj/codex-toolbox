@@ -2774,19 +2774,25 @@ function rosterRequests(href,traffic,mainFrameId,initial=null) {
         if(!all.length || all.length>1 || all[0]!==v)changed.push(i+1);
       }
       evidence.ordered=Number(now.length===present.length && now.every((k,i)=>k===entries[present[i]-1][0]));
+      // The platform's isolated menu can serialize the shorter query in
+      // a different order. Require the exact retained keys and compare each
+      // wire token to its original slot; never reorder the request itself.
+      const compact=missing.join(',')==='9,10,11,12,15,16';
+      evidence.paging=!p.has('pages')&&!p.has('size')?'OMITTED':evidence.first&&p.has('size')?'FIRST':'OTHER';
       // Keep just one renderer-issued candidate. Duplication, transport,
       // redirects, undeclared scripts and changed identity remain fatal.
       if(!leafMatch || !sourceAsset.length || !result.filter_use || !evidence.unique || evidence.extra ||
-          !evidence.ordered || !/^[A-Za-z_][A-Za-z0-9_]*=[^&]*(&[A-Za-z_][A-Za-z0-9_]*=[^&]*){9,15}$/.test(url.search.slice(1))){
+          (!compact && !evidence.ordered) || !/^[A-Za-z_][A-Za-z0-9_]*=[^&]*(&[A-Za-z_][A-Za-z0-9_]*=[^&]*){9,15}$/.test(url.search.slice(1))){
         result.gate='FILTER_BINDING';return;
       }
-      const slot=present.indexOf(5);
+      const slot=now.indexOf('status');
+      const slots=new Map(now.map((key,i)=>[key,next[i]]));
+      evidence.wire_differences=present.filter(i=>i!==5 && raw[i-1]!==slots.get(entries[i-1][0]));
       if(slot<0 || !/^status=-?\d{1,4}$/.test(next[slot]) || !different.includes(5) ||
          ![1,2,3,4,6,7,8,13,14].every(i=>unchanged.includes(i)) ||
-         !present.every((i,n)=>i===5 || raw[i-1]===next[n])){
+         evidence.wire_differences.length){
         result.gate='FILTER_SCOPE';return;
       }
-      const compact=missing.join(',')==='9,10,11,12,15,16';
       if(missing.length && (!compact || !missing.every(i=>evidence.declares.includes(i)))){
         result.gate='FILTER_UNPROVEN_DEFAULTS';return;
       }
@@ -5396,7 +5402,7 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
                 const initial=before.search.slice(1).split('&'),next=after.search.slice(1).split('&');
                 proof.delta={route:Number(before.pathname===after.pathname),keys:Number(initial.length===next.length),
                   selected:Number(after.searchParams.get('status')===wire),
-                  changed:initial.flatMap((k,i)=>k!==next[i]?[i+1]:[]).slice(0,16)};
+                  changed:second.result.filter_shape.changed};
               }
               const compact=second.result.filter_shape?.missing?.join(',')==='9,10,11,12,15,16';
               // No recomposition: the second guard already compared every

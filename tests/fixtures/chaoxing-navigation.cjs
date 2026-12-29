@@ -1853,6 +1853,36 @@ async function checkResponseReplay(context) {
       assert.equal(deniedFilter.roster.marking_filter.exact_get,0);
       assert.deepEqual(requestsOut.slice(beforeFilter),['GET','GET','GET','GET']);
     }
+    // The provider serializes its own compact GET in a different order.
+    // Check the wire spelling per unique key and load only the original URL.
+    const [baseRoute,query]=slimFilter.split('?');
+    const rearranged=baseRoute+'?'+query.split('&').reverse().join('&');
+    filteredBody.url=rearranged;
+    filterJS=setNative(rearranged);
+    const rekey=await navigate({...filteredArgs,roster_filter:'graded'});
+    const newGrade=rekey.dynamic_evidence?.bootstrap?.marking_filter;
+    assert.equal(newGrade?.exact_get,1,JSON.stringify(rekey.roster.marking_filter));
+    assert.equal(newGrade.request_shape.ordered,0);
+    assert.equal(newGrade.request_shape.first,0);
+    assert.equal(newGrade.request_shape.paging,'OMITTED');
+    assert.deepEqual(newGrade.request_shape.wire_differences,[]);
+    assert.deepEqual(newGrade.delta.changed,[5,9,10,11,12,15,16]);
+    assert.deepEqual(rekey.roster.visible_graded.map(x=>x.display_name),['测试甲']);
+    assert.deepEqual(requestsOut.slice(beforeFilter),Array(5).fill('GET'));
+    for(const bad of [rearranged.replace('courseid=121','courseid=%3121'),rearranged.replace('status=8','status=%38'),
+          rearranged+'&workId=3000333',rearranged.replace('cpi=322','cpi=123'),rearranged+'&pages=1',
+          rearranged.replace('topicid=77','topicid=78'),rearranged.replace('filter=0','filter=1'),
+          providerFilter.split('?')[0]+'?'+providerFilter.split('?')[1].split('&').reverse().join('&')]){
+      filterJS=setNative(bad);
+      const blocked=await navigate({...filteredArgs,roster_filter:'graded'});
+      assert.deepEqual(blocked.roster.native_rows,[]);
+      assert.equal(blocked.roster.marking_filter.exact_get,0);
+      assert.deepEqual(requestsOut.slice(beforeFilter),Array(5).fill('GET'));
+    }
+    filterJS=setNative(rearranged);
+    await assert.rejects(navigate({...filteredArgs,roster_filter:'graded',roster_page:2}),
+      e=>bridge.failure(e).selection_stage==='GRADED_FILTER');
+    assert.deepEqual(requestsOut.slice(beforeFilter),Array(5).fill('GET'));
     filterShell='';filterJS='';filteredBody=null;
     customRows=pairItem('测试甲',4111151,nativeDestination);
     const otherDestination=nativeDestination.replace('4111151','4111152');
