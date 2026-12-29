@@ -153,6 +153,22 @@ class BackgroundTests(unittest.TestCase):
         self.assertEqual(len(receipt_long.split(" fields=")[1].split(",")),20)
         self.assertLess(len(receipt_long),500)
 
+    def test_bound_course_diagnostic_is_enumerated_and_scoped(self):
+        def run(stage,role="teacher",args=None):
+            payload={"ok":False,"error":"private","code":"COURSE_LINK_UNCONFIRMED","course_stage":stage}
+            with patch.object(self.browser,"package",return_value="fixture"),patch.object(self.browser,"node",return_value="node"), \
+                 patch.object(subprocess,"run",return_value=SimpleNamespace(returncode=1,stdout=json.dumps(payload))):
+                with self.assertRaises(ValueError) as error:
+                    self.browser._bridge({"operation":"browse","role":role,"args":{"course_link_digest":"a"*64} if args is None else args})
+            self.assertNotIn("private",str(error.exception))
+            return str(error.exception)
+        for stage in ("SOURCE_LINK_HIDDEN","SOURCE_DIGEST","RECHECK_DUPLICATE","ENTRY_NO_REDIRECT","ENTRY_HTTP_ERROR"):
+            self.assertEqual(run(stage),"COURSE_LINK_UNCONFIRMED: stage="+stage)
+        for stage in ("SOURCE_private","private",1,["SOURCE_DIGEST"],None):
+            self.assertNotIn("stage=",run(stage))
+        self.assertNotIn("stage=",run("SOURCE_DIGEST","student"))
+        self.assertNotIn("stage=",run("SOURCE_DIGEST",args={}))
+
     def test_redirect_diagnostic_rejects_raw_or_forged_protocol_data(self):
         shape = {"family":"xuexitong.com","host":"mooc2-ans","path":"/mooc2-ans/mycourse/tch",
                  "courseId":"match","cpi":"different","fields":[["enc","hex",32],["perspectiveType","empty",0]],"omitted":0}

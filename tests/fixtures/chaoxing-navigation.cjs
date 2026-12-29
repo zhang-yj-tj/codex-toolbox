@@ -440,6 +440,29 @@ async function checkResponseReplay(context) {
       const pinned={new_page:true,page_id:sourceId,course_link_digest:digest};
       const useSource=(args=pinned,role='teacher',owners=[otherPortal,source])=>bridge.navigationPage(context,owners,
         {role,browser_mode:'background',operation:'browse',args});
+      const rejected=expected=>error=>{
+        const event=bridge.failure(error);
+        assert.equal(event.code,'COURSE_LINK_UNCONFIRMED');
+        assert.equal(event.course_stage,expected);
+        assert.doesNotMatch(JSON.stringify(event),/sampleDisplay|courseId=|https:|fixture-only|345/);
+        return true;
+      };
+      const selectedFrame=source.frames().find(f=>f.url()===shell);
+      const target=selectedFrame.locator('a[href*="isNewCourse"]');
+      await assert.rejects(useSource({...pinned,course_link_digest:'1'.repeat(64)}),rejected('SOURCE_DIGEST'));
+      await source.locator('iframe').evaluate(el=>el.hidden=true);
+      await assert.rejects(useSource(),rejected('SOURCE_FRAME_HIDDEN'));
+      await source.locator('iframe').evaluate(el=>el.hidden=false);
+      await target.evaluate(el=>el.style.visibility='hidden');
+      await assert.rejects(useSource(),rejected('SOURCE_LINK_HIDDEN'));
+      await target.evaluate(el=>{el.style.visibility='';el.setAttribute('download','')});
+      await assert.rejects(useSource(),rejected('SOURCE_DOWNLOAD'));
+      await target.evaluate(el=>{el.removeAttribute('download');el.setAttribute('aria-hidden','true')});
+      await assert.rejects(useSource(),rejected('SOURCE_LINK_CONTEXT'));
+      await target.evaluate(el=>el.removeAttribute('aria-hidden'));
+      await context.clearCookies({domain:'.xuexitong.com'});
+      await assert.rejects(useSource(),rejected('SOURCE_ACCOUNT'));
+      await context.addCookies([{name:'_uid',value:'fixture-only',domain:'.xuexitong.com',path:'/',secure:true}]);
       const entries=counters.entries;
       for(const bad of [{...pinned,url:course},{...pinned,page_id:portal},{...pinned,view:'taught_courses'},
           {...pinned,course_link_digest:'0'.repeat(64)},{...pinned,page_id:'missingSource'}, {...pinned,new_page:false}])
@@ -463,9 +486,9 @@ async function checkResponseReplay(context) {
       const stale=await useSource();
       const frame=source.frames().find(f=>f.url()===shell);
       await frame.locator('li').evaluate(el=>el.after(el.cloneNode(true)));
-      await assert.rejects(bridge.browse(stale,'teacher',pinned,'background'),e=>e.code==='COURSE_LINK_UNCONFIRMED');
+      await assert.rejects(bridge.browse(stale,'teacher',pinned,'background'),rejected('RECHECK_DUPLICATE'));
       await stale.close();
-      await assert.rejects(useSource(),e=>e.code==='COURSE_LINK_UNCONFIRMED');
+      await assert.rejects(useSource(),rejected('SOURCE_DUPLICATE'));
       await frame.locator('li').last().evaluate(el=>el.remove());
       const changed=await useSource();
       await context.addCookies([{name:'_uid',value:'another-fixture',domain:'.xuexitong.com',path:'/',secure:true}]);
@@ -479,8 +502,12 @@ async function checkResponseReplay(context) {
       await context.route('**/bound-blocked*',r=>{outgoing++;return r.abort();});
       await context.route(course,r=>r.fulfill({contentType:'text/html',
         body:'<img src="/bound-blocked"><iframe src="/bound-blocked"></iframe><script>fetch("/bound-blocked",{method:"POST"})</script>'}),{times:1});
-      await assert.rejects(bridge.browse(isolatedProbe,'teacher',pinned,'background'));
+      await assert.rejects(bridge.browse(isolatedProbe,'teacher',pinned,'background'),rejected('ENTRY_NO_REDIRECT'));
       await isolatedProbe.close();
+      const rejectedHTTP=await useSource();
+      await context.route(course,r=>r.fulfill({status:403,contentType:'text/html',body:'private'}),{times:1});
+      await assert.rejects(bridge.browse(rejectedHTTP,'teacher',pinned,'background'),rejected('ENTRY_HTTP_ERROR'));
+      await rejectedHTTP.close();
       assert.equal(outgoing,0);
       assert.equal(landed,0);
       assert.equal(source.url(),portal);

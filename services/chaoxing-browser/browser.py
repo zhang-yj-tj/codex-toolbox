@@ -900,6 +900,15 @@ class Browser:
                 detail = review_probe_summary(result.get("review_probe"),option=request["args"]["view"] in ("review_class_option_readonly","review_roster_readonly","review_native_answer","review_native_grade"))
                 if detail:
                     raise ValueError(code + ": " + detail)
+            if (code == "COURSE_LINK_UNCONFIRMED" and request.get("operation")=="browse" and request.get("role")=="teacher"
+                    and request.get("args",{}).get("course_link_digest") and type(result.get("course_stage")) is str):
+                stage=result["course_stage"]
+                gates=("SOURCE","PORTAL","MULTIPLE_FRAMES","NO_FRAME","ACCOUNT","FRAME_HIDDEN","FRAME_ORIGIN",
+                       "LINK_LIMIT","NO_ANCHORS","DIGEST","NO_TEMPLATE","ENTRY_TEMPLATE","DUPLICATE","LINK_HIDDEN",
+                       "LINK_CONTEXT","DOWNLOAD","FRAME_CHANGED","SESSION_CHANGED")
+                if (stage in ("BINDING_EXPIRED","ENTRY_UNSEEN","ENTRY_REPEATED","ENTRY_NO_REDIRECT","ENTRY_HTTP_ERROR","ENTRY_FAILED")
+                        or any(stage==phase+"_"+gate for phase in ("SOURCE","RECHECK") for gate in gates)):
+                    raise ValueError(code + ": stage=" + stage)
             if code == "COURSE_REDIRECT_REFUSED":
                 detail = redirect_summary(result.get("redirect_shape"))
                 if detail:
