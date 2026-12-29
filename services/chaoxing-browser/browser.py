@@ -253,6 +253,15 @@ def redirect_summary(shape):
                     record[1] not in forms or type(record[2]) is not int or not 0<=record[2]<=3000000):
                 return ""
             labels[index-1]=f"?{record[1]}({record[2]})"+labels[index-1][1:]
+    # Older bridges omit the pair. Never project a partial, malformed or
+    # provider-supplied spelling as a public URL diagnostic.
+    if "teacherTemplate" in shape or "courseKey" in shape:
+        template=shape.get("teacherTemplate")
+        course_key=shape.get("courseKey")
+        if (type(template) is not str or template not in ("EXACT","OTHER") or
+                type(course_key) is not str or course_key not in ("CAMEL","LOWER","OTHER_CASE","ABSENT","DUPLICATE")):
+            return ""
+        prefix+=f" teacher_template={template} course_key={course_key}"
     return prefix+" fields="+",".join(labels)+f" omitted={omitted}"
 
 

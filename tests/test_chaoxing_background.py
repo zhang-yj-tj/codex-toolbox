@@ -173,6 +173,21 @@ class BackgroundTests(unittest.TestCase):
                   "fields":[["?","int",9],["id","int",1],["cpi","int",9]],"moreSegments":False,
                   "sameCourseAt":[1],"unknownKeys":[[1,"camel",10]]}
         self.assertIn("segments=course/camel(11)/empty(0) course_equal_at=1 fields=?camel(10):int(9),id:int(1)",run(extended))
+        self.assertNotIn("teacher_template=",run(extended))
+        self.assertNotIn("course_key=",run(shape))
+        for template in ("EXACT","OTHER"):
+            for key in ("CAMEL","LOWER","OTHER_CASE","ABSENT","DUPLICATE"):
+                public=run({**extended,"teacherTemplate":template,"courseKey":key,
+                            "extra":"private-provider-query","url":"https://private.invalid/?courseId=123456789"})
+                self.assertIn(f"teacher_template={template} course_key={key}",public)
+                self.assertNotRegex(public,r"https:|123456789|[?&]courseId=")
+        for invalid in [{"teacherTemplate":"EXACT"},{"courseKey":"CAMEL"},
+                        {"teacherTemplate":"EXACT","courseKey":"courseId"},
+                        {"teacherTemplate":"EXACT","courseKey":["CAMEL"]},
+                        {"teacherTemplate":False,"courseKey":"LOWER"},
+                        {"teacherTemplate":"EXACT","courseKey":"CAMEL private"},
+                        {"teacherTemplate":"https://private.invalid/","courseKey":"CAMEL"}]:
+            self.assertNotIn("fields=",run({**extended,**invalid}))
         for change in [{"segments":[["private",7]]},{"segments":[["course",7]]},{"segments":[["camel","private"]]},
                        {"unknownKeys":[[1,"private",10]]},{"unknownKeys":[[2,"word",3]]},{"sameCourseAt":[0]},
                        {"sameCourseAt":[True]},{"sameCourseAt":["private"]},{"sameCourseAt":[1,1]},
