@@ -218,6 +218,39 @@ class ChatApprovalTests(unittest.TestCase):
                 for mode in ('ssh', 'watch'):
                     self.assertFalse(self.consume(mode, row['target']), (text, mode))
 
+    def test_exact_antecedent_requires_one_device_and_explicit_ssh(self):
+        self.rows.append({'name': '备用机', 'target': '987654321'})
+        directive = '就是「测试机001」，你通过 SSH 连接这台电脑，继续排查 Codex 为什么没有自动拉取仓库最新版。'
+        self.write(directive)
+        self.assertFalse(self.consume('watch'))
+        self.assertFalse(self.consume(target='987654321'))
+        self.assertTrue(self.consume())
+        self.write('撤销远控授权')
+        for text in ('就是「测试机001」', '就是「测试机001」，你不要通过 SSH 连接这台电脑',
+                     '他说：' + directive, '“' + directive + '”', '如果' + directive,
+                     directive.replace('测试机001', '测试机0012'),
+                     directive.replace('测试机001', '相近的测试机'),
+                     directive.replace('SSH', '只读'),
+                     directive.replace('这台电脑', '这台电脑和备用机'),
+                     directive.replace('排查 Codex', '排查备用机上的 Codex'),
+                     '就是「测试机001」，你通过 SSH 连接这台电脑，检查后再连接另一台。',
+                     '就是「测试机001」，你通过 SSH 连接这台电脑，检查前等我确认。'):
+            self.write(text)
+            for row in self.rows:
+                for mode in ('ssh', 'watch'):
+                    self.assertFalse(self.consume(mode, row['target']), (text, mode))
+        self.rows[1]['name'] = '测试机001'
+        self.write(directive)
+        self.assertFalse(self.consume())
+
+    def test_device_choice_alone_is_not_consent(self):
+        self.ask('找到「测试机001」和「测试机002」，您指的是哪一台？')
+        self.write('就是「测试机001」')
+        self.assertFalse(self.consume())
+        self.ask()
+        self.write('可以')
+        self.assertTrue(self.consume())
+
     def test_natural_short_reply_still_requires_specific_question(self):
         self.write('没问题')
         self.assertFalse(self.consume())

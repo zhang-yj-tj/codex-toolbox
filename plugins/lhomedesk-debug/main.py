@@ -41,7 +41,7 @@ def tools():
              {'check_connection_context': {'type': 'boolean', 'default': False}}, read=True),
         item('activate', 'Activate using the configured or default LAN/public HTTPS /api/activation pair. Try the LAN first and use public SSO if the LAN is unreachable. Supply both lan_url and public_url to change the pair. The legacy url is accepted only for the built-in addresses. Preserve valid configuration on failure.',
              {'lan_url': text, 'public_url': text, 'url': text}),
-        item('list_devices', 'List devices through the verified local full client after activation. Listing is not approval to connect.', read=True),
+        item('list_devices', 'Read the live directory before requesting authorization. For inexact or ambiguous names, present matching names and IDs and ask which device first. A selection alone grants no access.', read=True),
         item('connect', 'Verify the latest direct user message in this chat. Accept 授权连接<device> for SSH or 授权只读查看<device> for watch, or a direct affirmative reply to a single explicit device and mode question in this chat. The same binding may reconnect after transport loss while chat activity is continuous; three hours without real conversation messages revokes it.',
              {'target': {'type': 'string', 'pattern': '^[0-9]{9}$'}, 'mode': {'type': 'string', 'enum': ['ssh', 'watch']}, 'request_id': text}, ['target', 'request_id']),
         item('send_ssh', 'Send task-authorized interactive terminal input once. ACK is input receipt, not command completion. Never replay unknown writes.', {'session': text, 'text': text, 'request_id': text}, ['session', 'text', 'request_id']),
@@ -522,6 +522,7 @@ def main():
     parser.add_argument('--home', type=Path, default=default_home())
     parser.add_argument('--stdio', action='store_true')
     parser.add_argument('--health', action='store_true')
+    parser.add_argument('--local-devices', action='store_true', help='List device names and IDs from the signed Codex shell')
     parser.add_argument('--local-check', action='store_true', help='Check only the signed Codex shell and chat activity source')
     parser.add_argument('--login', action='store_true', help='User-initiated visible SSO login; never invoked by MCP')
     parser.add_argument('--activation-url', help='Single-run public HTTPS activation address for manual login')
@@ -531,12 +532,15 @@ def main():
     parser.add_argument('--request-id', help='Stable request identity for --local-session')
     parser.add_argument('--upload-file', type=Path, help='Transfer one selected file to the Windows SSH inbox')
     args = parser.parse_args()
-    if args.local_check:
-        if (args.stdio or args.health or args.login or args.home != default_home()
+    if args.local_check or args.local_devices:
+        if ((args.local_check and args.local_devices) or args.stdio or args.health or args.login or args.home != default_home()
                 or any(v is not None for v in (args.local_session, args.request_id, args.upload_file,
                                                args.activation_url, args.lan_url, args.public_url))):
             raise DebugError('INVALID_ARGUMENTS')
         from remotedebug.local_session import emit
+        if args.local_devices:
+            from remotedebug.local_session import run_local
+            return run_local(Engine, args.home, None, None, error_code)
         emit(local_check())
         return
     if args.local_session is not None or args.request_id is not None or args.upload_file is not None:

@@ -91,7 +91,8 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
         assert.ok(checks);
         assert.equal(checks.extra.length,3);
         assert.equal(checks.positions.length,10);
-        const {sources,...shape}=checks;
+        const {sources,option_label,...shape}=checks;
+        if(option_label)assert.match(option_label,/^approve[a-z][A-Za-z]{11}$/);
         shape.extra=checks.extra.map(({rule_hits,...remaining})=>remaining);
         assert.ok(Object.values(shape).flatMap(v=>Array.isArray(v)?v:[v])
           .every(v=>typeof v==='boolean' || (v!==null && typeof v==='object' && Object.values(v).every(x=>typeof x==='boolean'))));
@@ -104,6 +105,32 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
         assert.ok(checks.positions.every(Boolean) && checks.course && checks.cpi && checks.origin && checks.options && checks.account);
       });
       await diagnostic(original.replace('test_flag_123','tokenCase_123'),checks=>assert.equal(checks.extra[1].secret,true));
+      const refusedName='approvedPanelNumber';
+      const withName=original.replace('sampleDisplayOption',refusedName);
+      await diagnostic(withName,checks=>{
+        assert.equal(checks.option_label,refusedName);
+        assert.deepEqual(checks.extra[0].rule_hits,[['APPROVE','PREFIX']]);
+        assert.ok(checks.extra[0].denied && checks.sources.selected && checks.sources.card);
+      });
+      for(const bad of ['approvedTokenHolder','approvedPrivateRole','approvedCookieValue','approvedPanelApiKey',
+          'approvedPanelGuest2','approvePanelExampl','approvePANELTESTING','approvepanelexample','approvedUserControl',
+          'approvedSecretScope','approvedNonceObject','approvedSaveProduct','approvePanelExample','deleteCourseSetting']){
+        destination=original.replace('sampleDisplayOption',bad);
+        const report=await run();
+        assert.equal(report.shell_get,0);
+        assert.deepEqual(hits,['ENTRY']);
+        assert.equal(report.target_checks?.option_label,undefined);
+        assert.ok(!JSON.stringify(report).includes(bad));
+      }
+      for(const bad of [withName.replace('cpi=345','cpi=123'),withName.replace('moocId=100','moocId=888'),
+          withName.replace('x=1','x=3'),withName.replace('test_flag_123','post_flag_123'),
+          withName.replace('sample','other').replace('test_flag_123',refusedName),withName+'&more=1']){
+        destination=bad;
+        const report=await run();
+        assert.equal(report.shell_get,0);
+        assert.deepEqual(hits,['ENTRY']);
+        assert.ok(!JSON.stringify(report).includes(refusedName));
+      }
       await diagnostic(original.replace('sampleDisplayOption','deleteCourseSetting'),checks=>{
         assert.equal(checks.extra[0].action,true);
         assert.deepEqual(checks.extra[0].rule_hits,[['DELETE','WORD']]);

@@ -639,6 +639,36 @@ class LocalCheckTests(unittest.TestCase):
                                               'local_connect_declared': True, 'chat_mcp_visibility': 'unverified',
                                               'local_session_check': expected})
 
+    def test_local_devices_verifies_host_and_only_lists_identifiers(self):
+        with patch.object(sys, 'argv', ['main.py', '--local-devices']), \
+                patch('remotedebug.local_session.verify_host') as verify, \
+                patch('remotedebug.local_session.process_alive', return_value=True), \
+                patch('remotedebug.local_session.emit') as emit, patch.object(entry, 'Engine') as factory:
+            verify.side_effect = RuntimeError('LOCAL_HOST_UNVERIFIED')
+            with self.assertRaisesRegex(RuntimeError, 'LOCAL_HOST_UNVERIFIED'):
+                entry.main()
+            factory.assert_not_called()
+            verify.side_effect = None
+            verify.return_value = (THREAD, 123)
+            engine = factory.return_value
+            engine.stopped = threading.Event()
+            engine.close.side_effect = engine.stopped.set
+            engine.dispatch.side_effect = [{}, {'devices': [
+                {'target': TARGET, 'name': '测试机', 'private': 'omit', 'active': True}]}]
+            entry.main()
+            self.assertEqual([c.args[0] for c in engine.dispatch.call_args_list],
+                             [{'name': 'health'}, {'name': 'list_devices'}])
+            self.assertTrue(all(c.kwargs == {'local_thread': THREAD} for c in engine.dispatch.call_args_list))
+            emit.assert_called_once_with({'devices': [{'target': TARGET, 'name': '测试机', 'active': True}]})
+            engine.close.assert_called_once_with()
+
+    def test_local_devices_rejects_session_and_override_flags(self):
+        for args in (['--local-session', TARGET, '--request-id', 'one'], ['--local-check'], ['--login'],
+                     ['--stdio'], ['--health'], ['--home', 'elsewhere'], ['--upload-file', 'a']):
+            with patch.object(sys, 'argv', ['main.py', '--local-devices', *args]), \
+                    self.assertRaisesRegex(entry.DebugError, 'INVALID_ARGUMENTS'):
+                entry.main()
+
     def test_local_check_rejects_device_and_login_flags(self):
         for args in (['--local-session', TARGET, '--request-id', 'one'], ['--login'], ['--stdio']):
             with patch.object(sys, 'argv', ['main.py', '--local-check', *args]), \

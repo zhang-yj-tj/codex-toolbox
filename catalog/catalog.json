@@ -18,11 +18,11 @@
     },
     {
       "id": "lhomedesk-debug",
-      "version": "0.1.18",
+      "version": "0.1.19",
       "title": "LHomeDesk 远程调试（实验版）",
       "description": "双激活入口内网优先；按当前聊天授权通过 SSH 调试、截图和点击或只读观看；三小时无真实消息自动断开。",
       "path": "plugins/lhomedesk-debug",
-      "sha256": "3ca813d9d76815d16e787ffae385d0373320bf283466c363951b7b8673690c58",
+      "sha256": "379fac0a74def9a522bd551b91b8925154bb8a68e76a27a59501c8063ef5908c",
       "platforms": [
         "windows"
       ],
@@ -152,11 +152,11 @@
     },
     {
       "id": "chaoxing-toolbox",
-      "version": "0.4.142",
+      "version": "0.4.143",
       "title": "超星融合工具箱（实验版）",
       "description": "教师/学生共享账号；仅必要认证前台，完成后服务自动无头；课程作业批阅、草稿和确认后提交，手动退出换号。",
       "path": "plugins/chaoxing-toolbox",
-      "sha256": "7802303c8da2edafa32d4f9f4dfbb02d2d3c72488c3cc67c4b5060845d4a1979",
+      "sha256": "c1e1b8be029b7c0d82db5e159002763864a935899d52532074c30aa720ae6f0a",
       "platforms": [
         "windows",
         "linux",
@@ -308,7 +308,7 @@
     },
     {
       "id": "chaoxing-browser",
-      "version": "0.4.140",
+      "version": "0.4.141",
       "description": "超星共享账号桥接；默认无头，明确交互认证才提供可见入口，普通读取与恢复不弹窗；Python3.11、Node20、Chrome/Edge。",
       "runner": "python-http",
       "entrypoint": "main.py",
@@ -316,7 +316,7 @@
         "type": "bundled",
         "path": "services/chaoxing-browser"
       },
-      "sha256": "c7d63f4759f096617788018e0d7d347a1df995f0a93c8afb56c36e5a3df04147",
+      "sha256": "5a4b876e206db8c9b3e4c9d2921ecdbb96d4916cf8e6d318559a1020a20415c1",
       "depends_on": [],
       "platforms": [
         "windows",

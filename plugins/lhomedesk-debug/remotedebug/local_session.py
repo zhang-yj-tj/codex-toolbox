@@ -99,7 +99,12 @@ def run_local(engine_type, home, selection, request_id, error_code, upload_file=
         return engine.dispatch(params, None, local_thread=thread)
     try:
         call({'name': 'health'})
-        device = choose_device(call({'name': 'list_devices'})['devices'], selection)
+        devices = call({'name': 'list_devices'})['devices']
+        if selection is None:
+            fields = ('name', 'target', 'active')
+            emit({'devices': [{key: row[key] for key in fields if key in row} for row in devices]})
+            return
+        device = choose_device(devices, selection)
         while True:
             connected = call({'name': 'connect', 'arguments': {'target': device['target'], 'mode': 'ssh',
                               'request_id': request_id}})
