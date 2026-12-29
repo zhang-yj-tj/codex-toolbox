@@ -907,9 +907,14 @@ class Browser:
         direct = _read_operation.get()
         slow_read = direct is not None and direct == request.get("operation")
         request = {**request,"slow_read":slow_read}
+        env = os.environ.copy()
+        env.pop("CHAOXING_MENU_RECEIPT_DIR",None)
+        if request.get("role") == "teacher":
+            scope = hashlib.sha256(str(self.accounts.ready()).encode("utf-8")).hexdigest()
+            env["CHAOXING_MENU_RECEIPT_DIR"] = str(self.data / "teacher-list-documents" / scope)
         try:
             process = subprocess.run([self.node(), str(ROOT / "bridge.cjs"), str(self.package())],
-                input=json.dumps(request), capture_output=True, encoding="utf-8", timeout=125 if slow_read else 80,
+                input=json.dumps(request), env=env, capture_output=True, encoding="utf-8", timeout=125 if slow_read else 80,
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
         except subprocess.TimeoutExpired:
             raise ValueError("BROWSER_TIMEOUT: bridge timed out; inspect actual state before retrying, login expiry is not assumed") from None

@@ -2,6 +2,7 @@
 // Synthetic authenticated pages; every request is intercepted, no school account.
 const assert = require('node:assert/strict');
 const {chromium} = require(process.argv[2]);
+process.env.CHAOXING_MENU_RECEIPT_DIR=require('node:path').join(require('node:path').dirname(process.argv[4]),'receipts');
 const bridge = require('../../services/chaoxing-browser/bridge.cjs');
 (async()=>{
   const fs=require('node:fs'),path=require('node:path'),sandbox=path.dirname(process.argv[4]),hits=[];
@@ -748,6 +749,22 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
           assert.equal(report.assignment_list.rows.length,0);
           assert.equal(report.assignment_list.read_only_rows[0].pending,4);
           assert.equal(nativePage.isClosed(),false);
+          const freshBridge=()=>{
+            const path=require.resolve('../../services/chaoxing-browser/bridge.cjs');
+            delete require.cache[path];return require(path);
+          };
+          const read=async()=> (await freshBridge().inspect(nativePage,context,'teacher')).frames.find(f=>f.assignment_list).assignment_list;
+          const restored=await read();
+          assert.equal(restored.list_id,report.assignment_list.list_id);
+          assert.equal(restored.read_only_rows[0].assignment_id,report.assignment_list.read_only_rows[0].assignment_id);
+          const oldDir=process.env.CHAOXING_MENU_RECEIPT_DIR;
+          process.env.CHAOXING_MENU_RECEIPT_DIR=oldDir+'-other';
+          assert.equal((await read()).read_only_rows.length,0);
+          process.env.CHAOXING_MENU_RECEIPT_DIR=oldDir;
+          const child=nativePage.frames()[1];
+          await nativePage.route('**/*',r=>r.fulfill({contentType:'text/html',body:'<!DOCTYPE html><body>Reload</body>'}));
+          await child.goto(child.url());
+          assert.equal((await read()).diagnostics.menu_response,undefined);
           await nativePage.close();
         }else{
           assert.equal(nativePage.isClosed(),true);

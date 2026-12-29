@@ -1234,17 +1234,51 @@ function compactClassRequest(r,source,q,menu) {
 // selection, readURL destination, persisted grading snapshot or URL builder.
 // Capture this one signed, authenticated initial menu frame only. A
 // lookalike template arriving through another page does not inherit it.
+// The browser service launches a fresh bridge per call. Keep only a
+// generation-scoped hash of both browser-assigned document loaders and their
+// exact tab, owner, source and shell. A reload, clone or account change fails.
 const initialTeacherLists=new WeakMap();
+const listStore=process.env.CHAOXING_MENU_RECEIPT_DIR;
+async function listDocumentProof(page,frame,source,outer,identity){
+  if(!listStore || page.frames().length!==2 || frame.parentFrame()!==page.mainFrame())return null;
+  const cdp=await page.context().newCDPSession(page);
+  try{
+    const {frameTree:tree}=await cdp.send('Page.getFrameTree');
+    const root=tree.frame,children=tree.childFrames||[],child=children[0]?.frame;
+    if(children.length!==1 || !child || child.parentId!==root.id || !root.loaderId || !child.loaderId ||
+        root.url!==outer.href || child.url!==source.href || page.url()!==outer.href || frame.url()!==source.href ||
+        child.unreachableUrl || root.unreachableUrl)return null;
+    const pageId=await readers.pageId(page);
+    const file=require('node:path').join(listStore,hash(['teacher-list',pageId]));
+    return {file,digest:hash([pageId,identity,root.id,root.loaderId,child.id,child.loaderId,root.url,child.url])};
+  }finally{await cdp.detach().catch(()=>{});}
+}
+async function rememberTeacherList(page,frame,source,outer,identity){
+  if(!listStore)return;
+  const proof=await listDocumentProof(page,frame,source,outer,identity);
+  if(!proof)throw new Error('No stable assignment document');
+  await fs.promises.mkdir(listStore,{recursive:true,mode:0o700});
+  await fs.promises.writeFile(proof.file,proof.digest,{flag:'wx',mode:0o600});
+}
+async function resumedTeacherList(page,frame,source,outer,identity){
+  try{
+    const proof=await listDocumentProof(page,frame,source,outer,identity);
+    return !!proof && (await fs.promises.readFile(proof.file,'utf8'))===proof.digest;
+  }catch{return false;}
+}
 async function boundInitialTeacherList(page,frame,source,outer,identity){
   const stored=initialTeacherLists.get(page);
-  if(!stored || stored.frame!==frame || stored.owner!==identity || frame.isDetached() ||
-     stored.outer!==outer.href || stored.source!==source.href || !teacherLanding(outer) ||
+  if(frame.isDetached() || !teacherLanding(outer) ||
      source.origin!==outer.origin || source.pathname!=='/mooc2-ans/work/list' ||
      !['courseid','cpi','clazzid'].every(k=>source.searchParams.getAll(k).length===1 &&
        source.searchParams.get(k)===outer.searchParams.get(k)) ||
      !['courseId','classId','clazzId'].every(k=>source.searchParams.getAll(k).length===1 &&
        source.searchParams.get(k)===outer.searchParams.get(k==='courseId'?'courseid':'clazzid')) ||
-     source.searchParams.size!==12 || !await stored.current())return false;
+     source.searchParams.size!==12)return false;
+  if(stored){
+    if(stored.frame!==frame || stored.owner!==identity || stored.outer!==outer.href ||
+       stored.source!==source.href || !await stored.current())return false;
+  }else if(!await resumedTeacherList(page,frame,source,outer,identity))return false;
   const uid=source.searchParams.get('userId');
   return source.searchParams.getAll('userId').length===1 && /^[1-9][0-9]{0,19}$/.test(uid) &&
     hash([familyOf(source.href),[uid]])===identity;
@@ -8833,6 +8867,8 @@ async function readBoundShell(page,bound,entry,identity,menuProbe=false,replay=f
           if(list && probe.read_gate==='READY' && await current()){
             const listResult=await nativeMenuList(page,cdp,landing,scope.target,current,identity,raw);
             if(listResult.stage==='LIST_BOUND' && await current() && await session(context,page)===identity){
+              await rememberTeacherList(page,page.frames().find(f=>f.url()===scope.target),new URL(scope.target),new URL(landing),identity);
+              if(!await current() || await session(context,page)!==identity)throw new Error('Teacher source changed');
               keep=true;
               report.assignment_list=listResult.assignment_list;
               report.page_id=listResult.page_id;
