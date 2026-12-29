@@ -1,4 +1,11 @@
 {
+  "candidate_0_1_23": {
+    "version": "0.1.23",
+    "scope": "Recognize explicit SSH consent adjacent to a uniquely identified device confirmation, and allow a bounded retry only after diagnosis and state verification.",
+    "synthetic_tests": "Non-browser 148 passed, 2 skipped in isolated Windows test; browser baseline and candidate both blocked by BROWSER_DISCONNECTED.",
+    "actual_remote_device_tested": false,
+    "native_chat_tools_verified": false
+  },
   "candidate_0_1_22": {
     "version": "0.1.22",
     "scope": "Cold activity scans have a 20-second budget outside the shared approval lock. Live polls retain the 5-second budget, and revalidation must succeed before any approval is requested. The 0.1.21 fixed close reasons remain available.",
@@ -20,7 +27,11 @@
   "candidate_0_1_19": {
     "version": "0.1.19",
     "scope": "Explicit single-device antecedent for SSH and signed read-only local device listing.",
-    "original_chat_local_devices": {"exit_code": 0, "device_count": 3, "exact_target_matched": true},
+    "original_chat_local_devices": {
+      "exit_code": 0,
+      "device_count": 3,
+      "exact_target_matched": true
+    },
     "device_connection_tested": false,
     "synthetic_chat_tests_passed": 24,
     "local_cli_tests_passed": 4

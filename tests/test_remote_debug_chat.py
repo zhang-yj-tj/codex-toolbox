@@ -11,6 +11,14 @@ from remotedebug.chat_approval import ChatReader, IDLE_SECONDS, verify_instructi
 
 
 class ChatApprovalTests(unittest.TestCase):
+    candidate_question = (
+        '设备列表里与“win-test”相近的是 **WIN-TEST01**（编号 123456789）。\n\n'
+        '你指的是这台吗？'
+        '[远程调试技能](C:/Users/Tester/.codex/plugins/cache/codex-toolbox/'
+        'lhomedesk-debug/0.1.22/skills/debug-remote-device/SKILL.md)'
+        '要求名称不完全匹配时先确认设备，确认后再核验连接方式。'
+    )
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -342,6 +350,88 @@ class ChatApprovalTests(unittest.TestCase):
         self.ask()
         self.write('可以')
         self.assertTrue(self.consume())
+
+    def test_reply_can_confirm_one_device_and_express_ssh_consent(self):
+        self.rows = [{'name': 'WIN-TEST01', 'target': '123456789'},
+                     {'name': 'WIN-TEST02', 'target': '987654321'}]
+        for question in ('你指的是 WIN-TEST01 吗？', '你指的是 **WIN-TEST01** 吗？',
+                         '您指的是「WIN-TEST01」吗？', self.candidate_question):
+            self.write('换一台，连接 win-test 测试吧')
+            self.ask(question)
+            self.write('对的，允许你连接')
+            self.assertFalse(self.consume('watch'), question)
+            self.assertFalse(self.consume(target='987654321'), question)
+            self.assertTrue(self.consume(), question)
+            self.write('撤销远控授权')
+            self.assertFalse(self.consume(), question)
+        self.rows[0]['name'] = '测试机001'
+        self.ask(self.candidate_question.replace('WIN-TEST01', '测试机001'))
+        self.write('对的，允许你连接')
+        self.assertTrue(self.consume())
+
+    def test_candidate_question_requires_exact_name_id_and_trusted_message_shape(self):
+        self.rows = [{'name': 'WIN-TEST01', 'target': '123456789'},
+                     {'name': 'WIN-TEST02', 'target': '987654321'}]
+        question = self.candidate_question
+        consent = '对的，允许你连接'
+        for context in (
+            question.replace('WIN-TEST01', 'WIN-TEST'),
+            question.replace('WIN-TEST01', 'WIN-TEST02'),
+            question.replace('WIN-TEST01', '123456789'),
+            question.replace('123456789', '987654321'),
+            question.replace('）。', '）或 **WIN-TEST02**（编号 987654321）。'),
+            question.replace('C:/Users/Tester/', 'https://example.invalid/'),
+            question.replace('C:/Users/Tester/', 'C:/Users/../'),
+            question.replace('debug-remote-device/SKILL.md', 'other/SKILL.md'),
+            '引用：' + question,
+            '> ' + question,
+            question + ' 同时连接另一台。',
+            question + '[另一链接](https://example.invalid/)',
+        ):
+            self.ask(context)
+            self.write(consent)
+            self.assertFalse(self.consume(), context)
+            self.assertFalse(self.consume(target='987654321'), context)
+        self.ask(question)
+        self.write(consent)
+        self.write('请分析授权失败并修复插件')
+        self.write('核验失败时重试')
+        self.assertFalse(self.consume())
+        self.ask(question)
+        self.rows.append(dict(name='WIN-TEST03', target='123456789'))
+        self.write(consent)
+        self.assertFalse(self.consume())
+
+    def test_device_question_needs_explicit_adjacent_ssh_consent(self):
+        question = '您指的是「测试机001」吗？'
+        consent = '对的，允许你连接'
+        for reply in ('对', '对的', '是的', '允许', '好的', '连吧', '对的，暂不允许你连接',
+                      '对的，允许你连接吗？', '对的，允许你连接，等我确认',
+                      '对的，允许你连接，撤销远控授权', '对的，允许你连接另一台',
+                      '对的，允许你连接后只读查看', '对的，允许你只读查看'):
+            self.ask(question)
+            self.write(reply)
+            self.assertFalse(self.consume(), reply)
+            self.assertFalse(self.consume('watch'), reply)
+        for context in ('您指的是「测试机001」还是「其他机」吗？', '例子：' + question,
+                        '您指的是「测试机00」吗？', '允许我只读查看「测试机001」吗？'):
+            self.ask(context)
+            self.write(consent)
+            self.assertFalse(self.consume(), context)
+            self.assertFalse(self.consume('watch'), context)
+        self.ask(question)
+        self.write('先不要连接')
+        self.write(consent)
+        self.assertFalse(self.consume())
+        self.ask(question)
+        self.clock.advance(IDLE_SECONDS)
+        self.write(consent)
+        self.assertFalse(self.consume())
+        self.ask(question)
+        self.rows.append(dict(name='测试机001', target='987654321'))
+        self.write(consent)
+        self.assertFalse(self.consume())
+        self.assertFalse(self.consume(target='987654321'))
 
     def test_natural_short_reply_still_requires_specific_question(self):
         self.write('没问题')

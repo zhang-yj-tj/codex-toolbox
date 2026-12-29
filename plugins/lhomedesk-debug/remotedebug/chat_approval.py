@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import time
+from typing import NamedTuple
 
 from .activity import ActivityError, ActivityReader, _ordinary_path, message_forms, revoked
 from .approval import ApprovalError, ChatLease, IDLE_SECONDS
@@ -17,6 +18,21 @@ COMMAND = re.compile(
     r'((?:(?:(?:通过|使用)[ \t]*)?(?i:SSH)[ \t]*)?(?:重新)?连接|只读查看)[ \t]*(\S[^\r\n]*)'
 )
 QUESTION = re.compile(r'允许我(通过[ \t]*(?i:SSH)[ \t]*连接|只读查看)[ \t]*「([^「」\r\n]+)」吗[？?]')
+DEVICE_QUESTION = re.compile(
+    r'(?:你|您)指的是[ \t]*(?:「(?P<quoted>[^「」\r\n]+)」|'
+    r'(?P<bold>\*\*|)(?P<plain>[A-Za-z0-9][A-Za-z0-9_-]*)(?P=bold))[ \t]*吗[？?]'
+)
+DEVICE_CANDIDATE_QUESTION = re.compile(
+    r'设备列表里与“[^“”\r\n]+”相近的是 \*\*(?P<name>[^*\[\]\r\n]+)\*\*'
+    r'（编号 (?P<device_id>[0-9]{9})）。\r?\n\r?\n你指的是这台吗？'
+    r'(?:\[远程调试技能\]\([A-Za-z]:/Users/(?!\.{1,2}/)[\w .-]+/\.codex/plugins/cache/'
+    r'codex-toolbox/lhomedesk-debug/[0-9]+\.[0-9]+\.[0-9]+/skills/debug-remote-device/SKILL\.md\)'
+    r'要求名称不完全匹配时先确认设备，确认后再核验连接方式。)?'
+)
+SELECT_AND_AUTHORIZE_SSH = re.compile(
+    r'(?:对的?|是的|没错|就是这台)[，,][ \t]*(?:我)?(?:允许|同意|授权)你[ \t]*'
+    r'(?:(?:通过|使用)[ \t]*(?i:SSH)[ \t]*)?连接(?:这台(?:电脑|设备)?)?[。！!]?'
+)
 CONSENT = {'允许', '同意', '可以', '授权', '可以的', '没问题', '好的', '行', '同意了'}
 NATURAL_ACTION = re.compile(
     r'(?:(?:我)?(?:授权|允许|同意|可以|没问题|好的)[ \t]*[,，][ \t]*(?:请你?|你|帮我)?|'
@@ -66,6 +82,14 @@ MORE_CONNECTIONS = re.compile(r'(?:然后|同时|接着|并且?|再)[ \t]*(?:(?:
 LABEL = 'chat-scope-v1'
 
 
+class Instruction(NamedTuple):
+    mode: str | None
+    names: set[str]
+    legacy_name: str | None = None
+    natural: tuple[str, str] | None = None
+    device_id: str | None = None
+
+
 def _device_names(value):
     names = message_forms(value)
     for name in tuple(names):
@@ -107,18 +131,20 @@ def _continues_consent(text):
 
 
 def _instruction(text, question):
+    natural = text.strip()
     forms = message_forms(text)
     if forms & CONSENT:
-        return question
-    natural = text.strip()
+        return question if question and question.mode else None
     if NATURAL_DENY.search(natural):
         return
+    if question and question.mode in (None, 'ssh') and SELECT_AND_AUTHORIZE_SSH.fullmatch(natural):
+        return Instruction('ssh', question.names, device_id=question.device_id)
     reply = REPLY.fullmatch(natural)
-    if question and reply:
+    if question and question.mode and reply:
         action = reply['action']
         if action and action not in ('开始吧', '用吧', '用就行'):
             requested = 'watch' if '只读' in action else 'ssh'
-            if requested != question[0]:
+            if requested != question.mode:
                 return
         return question
     named = NAMED_SSH.fullmatch(natural)
@@ -127,7 +153,7 @@ def _instruction(text, question):
         if NATURAL_WATCH.search(task) or re.search(
                 r'连接|连上|接入|登录|登陆|授权|同意|要是|别|暂缓|暂停|停止|确认|引用|转述|原话|等到|等我|再连|另一台|其他设备', task):
             return
-        return 'ssh', {named['device']}, None, (natural, '')
+        return Instruction('ssh', {named['device']}, natural=(natural, ''))
     mode, device_clause = None, None
     names = set()
     for form in forms:
@@ -146,7 +172,7 @@ def _instruction(text, question):
     if mode:
         # Only an exact pre-upgrade instruction can rehabilitate an unbound 0.1.7 marker.
         legacy = LEGACY_COMMAND.fullmatch(natural)
-        return mode, names, legacy[2] if legacy else None, device_clause
+        return Instruction(mode, names, legacy[2] if legacy else None, device_clause)
 
 
 def _legacy_ssh(marker, target, stamp):
@@ -236,10 +262,15 @@ class ChatReader(ActivityReader):
         part = parts[0]
         if not user:
             if set(part) == {'type', 'text'} and part['type'] == 'Text' and isinstance(part['text'], str):
-                match = QUESTION.fullmatch(part['text'].strip())
+                text = part['text'].strip()
+                match = QUESTION.fullmatch(text)
                 if match:
                     mode = 'watch' if match[1] == '只读查看' else 'ssh'
-                    self.question = (mode, _device_names(match[2]), None, None)
+                    self.question = Instruction(mode, _device_names(match[2]))
+                elif selected := DEVICE_QUESTION.fullmatch(text):
+                    self.question = Instruction(None, {selected['quoted'] or selected['plain']})
+                elif candidate := DEVICE_CANDIDATE_QUESTION.fullmatch(text):
+                    self.question = Instruction(None, {candidate['name']}, device_id=candidate['device_id'])
             return stamp
         if (set(part) - {'type', 'text', 'text_elements'} or part.get('type') != 'text'
                 or part.get('text_elements', []) != [] or not isinstance(part.get('text'), str)):
@@ -251,7 +282,7 @@ class ChatReader(ActivityReader):
         if instruction:
             key = hashlib.sha256(json.dumps(ids).encode()).hexdigest()
             self.latest = key
-            self.instructions[key] = (stamp, *instruction)
+            self.instructions[key] = (stamp, instruction)
         return stamp
 
     def check(self):
@@ -270,8 +301,9 @@ class ChatReader(ActivityReader):
         _ordinary_path(directory, directory=True)
         scope = [self.thread_id, prompt['activation_identity'], prompt['local_identity'], target, mode]
         digest = hashlib.sha256(json.dumps(scope).encode()).hexdigest()
-        for key, (stamp, kind, names, legacy_name, natural) in reversed(self.instructions.items()):
-            if mode != kind:
+        for key, (stamp, instruction) in reversed(self.instructions.items()):
+            kind, names, legacy_name, natural, device_id = instruction
+            if mode != kind or (device_id is not None and device_id != target):
                 continue
             def aliases(device):
                 return (value for value in (device.get('target'), device.get('name'))
@@ -281,6 +313,10 @@ class ChatReader(ActivityReader):
                 for value in aliases(device)
             )]
             if len(matches) != 1 or matches[0].get('target') != target:
+                continue
+            if device_id is not None and (
+                    matches[0].get('name') not in names
+                    or sum(device.get('target') == device_id for device in devices) != 1):
                 continue
             if natural and not any(
                 value in names or _names_direct_device(natural[1], value, mode)
