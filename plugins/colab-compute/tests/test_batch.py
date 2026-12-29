@@ -79,13 +79,11 @@ class BatchTests(unittest.TestCase):
     def start_task(self):
         self.ident = 'b' * 32
         self.addCleanup(main.TASKS.pop, self.ident, None)
-        self.owner = {'request_id': self.ident, 'thread_id': 'synthetic-thread'}
-        ctx = patch.object(main, 'THREAD', self.owner['thread_id'])
-        ctx.start()
-        self.addCleanup(ctx.stop)
+        self.owner = {'request_id': self.ident}
+        self.thread = 'synthetic-thread'
         request = dict(self.owner, spec=SPEC, items=self.steps[:1])
-        self.assertEqual(main.dispatch('task_start', request)['state'], 'started_unverified')
-        main.TASKS[self.ident].poll.return_value = None
+        self.assertEqual(main.dispatch('task_start', request, host_thread=self.thread)['state'], 'started_unverified')
+        main.TASKS[self.ident][1].poll.return_value = None
         return request
 
     def test_dynamic_items_share_one_session_and_close_after_final_download(self):
@@ -95,15 +93,19 @@ class BatchTests(unittest.TestCase):
             self.assertTrue((self.root / 'out0').exists())
             self.assertFalse((self.root / 'out1').exists())
             self.assertEqual(main.job_status(self.ident)['state'], 'waiting')
-            self.assertEqual(main.dispatch('task_append', dict(args, thread_id='another'))['accepted'], False)
+            self.assertEqual(main.dispatch('task_append', dict(args, thread_id='another'), host_thread=self.thread)['accepted'], False)
+            with self.assertRaisesRegex(ValueError, 'NOT_OWNED'):
+                main.dispatch('task_finish', self.owner, host_thread='other')
+            with self.assertRaisesRegex(ValueError, 'NOT_OWNED'):
+                main.dispatch('task_append', args, host_thread='other')
             with patch.object(main, 'TASKS', {}), self.assertRaisesRegex(ValueError, 'OWNED'):
-                main.dispatch('task_finish', self.owner)
+                main.dispatch('task_finish', self.owner, host_thread=self.thread)
             with self.assertRaisesRegex(ValueError, 'OFFSET'):
-                main.dispatch('task_append', dict(args, offset=2))
+                main.dispatch('task_append', dict(args, offset=2), host_thread=self.thread)
             with self.assertRaisesRegex(ValueError, 'OUTPUT_EXISTS'):
-                main.dispatch('task_append', dict(args, items=self.steps[:1]))
-            self.assertTrue(main.dispatch('task_append', args)['accepted'])
-            self.assertTrue(main.dispatch('task_append', args)['accepted'])
+                main.dispatch('task_append', dict(args, items=self.steps[:1]), host_thread=self.thread)
+            self.assertTrue(main.dispatch('task_append', args, host_thread=self.thread)['accepted'])
+            self.assertTrue(main.dispatch('task_append', args, host_thread=self.thread)['accepted'])
         disconnected = threading.Event()
         with patch.object(disconnected, 'wait', side_effect=on_idle):
             result = batch.worker(self.root, self.ident, main.operation_lock, disconnected=disconnected)
@@ -119,7 +121,7 @@ class BatchTests(unittest.TestCase):
         event = threading.Event()
         def finish(_):
             for _ in range(2):
-                self.assertTrue(main.dispatch('task_finish', self.owner)['closing'])
+                self.assertTrue(main.dispatch('task_finish', self.owner, host_thread=self.thread)['closing'])
         with patch.object(event, 'wait', side_effect=finish):
             result = batch.worker(self.root, self.ident, main.operation_lock, disconnected=event)
         self.assertEqual((result['end_reason'], result['cleanup']), ('explicit', 'closed'))
@@ -130,10 +132,10 @@ class BatchTests(unittest.TestCase):
         other.mkdir(parents=True)
         foreign = other / ('d' * 32 + '.active')
         foreign.touch()
-        lease = batch.thread_folder(self.root, self.owner['thread_id']) / (self.ident + '.active')
-        batch.end_session(self.root, {'hook_event_name': 'Stop', 'session_id': self.owner['thread_id']})
+        lease = batch.thread_folder(self.root, self.thread) / (self.ident + '.active')
+        batch.end_session(self.root, {'hook_event_name': 'Stop', 'session_id': self.thread})
         self.assertTrue(lease.exists())
-        batch.end_session(self.root, {'hook_event_name': 'SessionEnd', 'session_id': self.owner['thread_id']})
+        batch.end_session(self.root, {'hook_event_name': 'SessionEnd', 'session_id': self.thread})
         self.assertTrue(lease.with_suffix('.ended').exists())
         result = batch.worker(self.root, self.ident, main.operation_lock, disconnected=threading.Event())
         self.assertEqual((result['end_reason'], result['cleanup'], result['completed']), ('session_end', 'closed', 1))
@@ -161,8 +163,9 @@ class BatchTests(unittest.TestCase):
         self.assertTrue(auth.load(self.root / 'batches' / self.ident / 'plan.dpapi')['finish'])
 
     def test_unbound_host_cannot_start_a_lease(self):
-        with patch.object(main, 'THREAD', None):
-            self.assertFalse(main.dispatch('task_start', dict(self.args, thread_id='synthetic'))['accepted'])
+        self.assertFalse(main.dispatch('task_start', self.args)['accepted'])
+        self.assertFalse(main.dispatch('task_start', dict(self.args, thread_id='synthetic'))['accepted'])
+        self.assertFalse(main.dispatch('task_start', dict(self.args, _meta={'threadId': 'fake'}))['accepted'])
         self.assertFalse(main.TASKS)
 
     def test_crash_recovery_never_replays(self):

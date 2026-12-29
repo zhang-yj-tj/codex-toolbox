@@ -22,7 +22,6 @@ ID = re.compile(r'[a-f0-9]{32}\Z')
 _AUTO = object()
 # Only a worker launched by this server and bound to the host thread can be extended.
 # A public status receipt is never a lease.
-THREAD = os.environ.get('CODEX_THREAD_ID')
 TASKS = {}
 
 
@@ -121,10 +120,10 @@ def claim_job(request_id, payload, fingerprint, worker):
     try:
         auth.save(jobs / (request_id + '.payload'), payload)
         if worker == 'task-worker':
-            folder = batch.thread_folder(HOME, THREAD)
+            folder = HOME / 'leases' / payload['thread_hash']
             folder.mkdir(parents=True, exist_ok=True)
             (folder / (request_id + '.active')).touch(exist_ok=False)
-            TASKS[request_id] = spawn([worker, request_id], channel=subprocess.PIPE)
+            TASKS[request_id] = (payload['thread_hash'], spawn([worker, request_id], channel=subprocess.PIPE))
         else:
             spawn([worker, request_id])
     except Exception:
@@ -261,33 +260,37 @@ def schemas():
             tool('run_batch', '一次申请独占实例，同一会话按序逐项上传、执行并核验本地结果，结束或异常时关闭。未知任务只查原 ID。',
                  {'request_id': string, 'spec': {'type': 'object'}, 'items': {'type': 'array', 'minItems': 1, 'maxItems': 128, 'items': step}},
                  ['request_id', 'spec', 'items']),
-            tool('task_start', '同一任务后续还需计算时启动独占会话。指定满足整项需求的规格，空闲默认 900 秒回收，thread_id 必须与宿主 CODEX_THREAD_ID 一致。每项须有文件输出。',
-                 {'request_id': string, 'thread_id': string, 'spec': {'type': 'object'}, 'idle_seconds': {'type': 'integer', 'minimum': 60, 'maximum': 1800},
+            tool('task_start', '同一任务后续还需计算时启动独占会话。指定满足整项需求的规格，空闲默认 900 秒回收，由原生宿主绑定当前对话。每项须有文件输出。',
+                 {'request_id': string, 'spec': {'type': 'object'}, 'idle_seconds': {'type': 'integer', 'minimum': 60, 'maximum': 1800},
                   'items': {'type': 'array', 'minItems': 1, 'maxItems': 128, 'items': step}},
-                 ['request_id', 'thread_id', 'spec', 'items']),
+                 ['request_id', 'spec', 'items']),
             tool('task_append', '仅本连接在 waiting 时追加，offset 为已完成项数。最后一组用 finish=true，避免继续占用。',
-                 {'request_id': string, 'thread_id': string, 'offset': {'type': 'integer', 'minimum': 1}, 'items': {'type': 'array', 'minItems': 1, 'maxItems': 128, 'items': step}, 'finish': {'type': 'boolean'}},
-                 ['request_id', 'thread_id', 'offset', 'items']),
+                 {'request_id': string, 'offset': {'type': 'integer', 'minimum': 1}, 'items': {'type': 'array', 'minItems': 1, 'maxItems': 128, 'items': step}, 'finish': {'type': 'boolean'}},
+                 ['request_id', 'offset', 'items']),
             tool('task_finish', '本连接停止追加，已接收的步骤核验下载后关闭。用 job_status 确认 cleanup。',
-                 {'request_id': string, 'thread_id': string}, ['request_id', 'thread_id']),
+                 {'request_id': string}, ['request_id']),
             tool('batch_reconcile', '仅核对已中断批次的文件与关闭状态；活跃批次拒绝，绝不重新运行代码。', {'request_id': string}, ['request_id']),
             tool('job_status', '查询原任务或批次的进度。diagnose_creation 可只读核对原任务的创建拒绝原因。', {'request_id': string, 'diagnose_creation': {'type': 'boolean'}}, ['request_id']),
             tool('cleanup', '仅核对和关闭本插件拥有的指定实例；未保存结果可能丢失。', {'job': string}, ['job']),
             tool('recover_outputs', '仅在旧任务仍存在且有待保存结果时尝试恢复文件并关闭。', {'job': string}, ['job'])]
 
 
-def dispatch(name, args):
+def dispatch(name, args, *, host_thread=None):
     if name == 'login': return setup(**args)
     if name == 'account_settings': return setup(reconnect=True, **args)
     if name == 'status': return {'app_configured': (HOME / 'app.dpapi').exists(), 'credentials_saved': (HOME / 'account.dpapi').exists(), 'pending': colab.Journal(HOME).pending() + batch.pending(HOME)}
     if name in ('task_start', 'task_append', 'task_finish'):
-        if not THREAD or args.get('thread_id') != THREAD:
+        # Native Codex puts the host thread in tools/call params._meta, outside
+        # model-controlled arguments. A process environment may be stale or absent.
+        if not isinstance(host_thread, str) or not host_thread or 'thread_id' in args:
             return {'state': 'thread_unavailable_or_mismatch', 'accepted': False}
     if name in ('task_append', 'task_finish'):
         ident = args['request_id']
         if not ID.fullmatch(ident) or ident not in TASKS:
             raise ValueError('TASK_NOT_OWNED')
-        process = TASKS[ident]
+        owner_hash, process = TASKS[ident]
+        if owner_hash != batch.thread_folder(HOME, host_thread).name:
+            raise ValueError('TASK_NOT_OWNED')
         if process.poll() is not None or process.stdin.closed is True:
             return {'accepted': False, **job_status(ident)}
         folder = HOME / 'batches' / ident
@@ -313,7 +316,7 @@ def dispatch(name, args):
             if type(idle) is not int or not 60 <= idle <= 1800:
                 raise ValueError('INVALID_TASK_IDLE_LIMIT')
             payload['idle_seconds'] = idle
-            payload['thread_hash'] = batch.thread_folder(HOME, THREAD).name
+            payload['thread_hash'] = batch.thread_folder(HOME, host_thread).name
             return claim_job(ident, payload, batch.task_digest(fingerprint, idle, payload['thread_hash']), 'task-worker')
         return claim_job(ident, payload, fingerprint, 'batch-worker')
     if name == 'batch_reconcile':
@@ -354,13 +357,15 @@ def serve():
         try:
             value = json.loads(line.decode('utf-8')); ident = value.get('id'); method = value.get('method')
             if ident is None: continue
-            if method == 'initialize': result = {'protocolVersion': '2025-03-26', 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'colab-compute', 'version': '0.1.8'}}
+            if method == 'initialize': result = {'protocolVersion': '2025-03-26', 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'colab-compute', 'version': '0.1.9'}}
             elif method == 'ping': result = {}
             elif method == 'tools/list': result = {'tools': schemas()}
             elif method == 'tools/call':
                 try:
                     params = value.get('params', {})
-                    result = {'content': [{'type': 'text', 'text': json.dumps(dispatch(params['name'], params.get('arguments', {})), ensure_ascii=False)}]}
+                    meta = params.get('_meta') or {}
+                    result_data = dispatch(params['name'], params.get('arguments', {}), host_thread=meta.get('threadId'))
+                    result = {'content': [{'type': 'text', 'text': json.dumps(result_data, ensure_ascii=False)}]}
                 except Exception:
                     result = {'isError': True, 'content': [{'type': 'text', 'text': '操作失败。请检查本地状态；不要重放未知操作。'}]}
             else: raise ValueError('UNKNOWN_METHOD')
@@ -379,7 +384,7 @@ def mcp():
     try:
         serve()
     finally:
-        for process in TASKS.values():
+        for _, process in TASKS.values():
             process.stdin.close()
 
 
