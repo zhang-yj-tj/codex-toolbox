@@ -1209,6 +1209,7 @@ async function checkResponseReplay(context) {
       assert.equal(check.gate.take(),null);
       assert.doesNotMatch(JSON.stringify(check.gate.result),/native-event|foreign|https:|onlyMine|76543219|3000333/);
     }
+    let filterShell='',filterJS='',filteredBody=null;
     let listEvent=actual,listResponse,method='GET',repeatRequest=false,redirectList=false,wrongClass=false,customRows='',openSuffix='',hiddenKey='';
     await context.route(scriptURL,r=>r.fulfill({contentType:'application/javascript',body:
       'function observeOther(){const extra=new XMLHttpRequest();extra.open("GET","/mooc2-ans/work/getCount?courseid=121&clazzid=76543219&workId=3000333&cpi=322");extra.send()}observeOther();'+
@@ -1218,11 +1219,12 @@ async function checkResponseReplay(context) {
         'var answer=b.getAttribute("workAnswerId");if(!answer){return;}' +
         'window.open("/mooc2-ans/work/library/review-work?courseid=121&clazzid=76543219&workid=3000333&cpi=322&workAnswerId="+answer);}'+
       'function openReview(workAnswerId,studentId){window.open("/mooc2-ans/work/library/review-work?workAnswerId="+workAnswerId)}'+
-      'function loadRoster(){const xhr=new XMLHttpRequest();xhr.open("'+method+'","'+listEvent+'");xhr.send()}loadRoster();'+
+      filterJS+'function loadRoster(){const xhr=new XMLHttpRequest();xhr.open("'+method+'","'+listEvent+'");xhr.send()}loadRoster();'+
       (repeatRequest?'loadRoster();':'')}));
     await context.route('**/mooc2-ans/work/mark-list*',r=>{
       requestsOut.push(r.request().method());
       if (redirectList) return r.fulfill({status:302,headers:{location:host+'/mooc2-ans/work/delete-list'}});
+      if(filteredBody && r.request().url()===filteredBody.url)return r.fulfill({contentType:'text/html;charset=utf-8',body:filteredBody.body});
       return r.fulfill(wrongClass?{...listResponse,body:listResponse.body.replaceAll('76543219','76543211')}:listResponse);
     });
     await context.route('**/mooc2-ans/work/delete-list*',r=>{requestsOut.push('forbidden');return r.abort();});
@@ -1230,7 +1232,7 @@ async function checkResponseReplay(context) {
       const table=body.match(/<table>[\s\S]+?<\/table>/)[0];
       listResponse={contentType:'text/html;charset=utf-8',body:(customRows||table)+'<div class="pageDiv"><ul><li class="xl-active">1</li><li>2</li>'+
         '<li class="xl-nextPage">下一页</li></ul></div><script>fetch("/write",{method:"POST"})</script><img src="/write">'};
-      return body.replace(table,(hiddenKey?'<input type="hidden" id="'+hiddenKey+'" value="">':'')+'<input type="hidden" name="courseid" value="121"><input type="hidden" name="cpi" value="322">'+
+      return body.replace(table,filterShell+(hiddenKey?'<input type="hidden" id="'+hiddenKey+'" value="">':'')+'<input type="hidden" name="courseid" value="121"><input type="hidden" name="cpi" value="322">'+
         '<input type="hidden" name="selectClassid" value="76543219"><div id="studentList"></div>'+
         '<script src="'+scriptURL+'"></script>');
     };
@@ -1745,6 +1747,36 @@ async function checkResponseReplay(context) {
     assert.equal(alteredScore.roster.answer_probe.stage,'GRADED_SCORE_CHANGED');
     assert.deepEqual(gradedHits,['GET','GET']);
     await context.unroute(nativeDestination);
+    customRows=pairItem('测试甲',4111151,nativeDestination);
+    // The provider filter, not a guessed status number, emits this GET.
+    const providerFilter=listEvent.replace('status=0','status=8');
+    filterShell='<select id="status"><option value="0" selected>待批阅</option><option value="8">已批阅</option></select>';
+    const installFilter=(route,verb='GET')=>'document.querySelector("#status").addEventListener("change",function(){'+
+      'const req=new XMLHttpRequest();req.open("'+verb+'","'+route+'");req.send()});';
+    filterJS=installFilter(providerFilter);
+    filteredBody={url:providerFilter,body:listResponse.body.replace(customRows,completedItem('测试甲','94'))};
+    customRows=pairItem('测试乙',4111152,nativeDestination.replace('4111151','4111152'));
+    const beforeFilter=requestsOut.length;
+    const filteredGraded=await navigate({...filteredArgs,roster_filter:'graded'});
+    assert.equal(filteredGraded.dynamic_evidence?.bootstrap?.marking_filter?.exact_get,1,JSON.stringify(filteredGraded.roster.marking_filter));
+    assert.deepEqual(filteredGraded.roster.visible_graded.map(x=>x.display_name),['测试甲']);
+    assert.deepEqual(requestsOut.slice(beforeFilter),['GET']);
+    assert.equal(filteredGraded.answer_preview,undefined);
+    assert.doesNotMatch(JSON.stringify(filteredGraded.dynamic_evidence.bootstrap.marking_filter),/https?:|76543219|3000333|onlyMine/);
+    for (const [dest,op] of [[providerFilter.replace('clazzid=76543219','clazzid=76543211'),'GET'],
+        [providerFilter.replace('status=8','status=7'),'GET'],[providerFilter,'POST'],
+        [providerFilter.replace('size=20','size=40'),'GET'],[providerFilter.replace('mark-list','delete-list'),'GET']]){
+      filterJS=installFilter(dest,op);
+      const rejected=await navigate({...filteredArgs,roster_filter:'graded'});
+      assert.equal(rejected.roster.load_state,'FILTER_UNCONFIRMED');
+      assert.deepEqual(rejected.roster.native_rows,[]);
+      assert.deepEqual(requestsOut.slice(beforeFilter),['GET']);
+    }
+    filterShell=filterShell.repeat(2);
+    const ambiguousFilter=await navigate({...filteredArgs,roster_filter:'graded'});
+    assert.equal(ambiguousFilter.roster.marking_filter.activated,0);
+    assert.deepEqual(requestsOut.slice(beforeFilter),['GET']);
+    filterShell='';filterJS='';filteredBody=null;
     customRows=pairItem('测试甲',4111151,nativeDestination);
     const otherDestination=nativeDestination.replace('4111151','4111152');
     customRows=pairItem('测试甲',4111151,nativeDestination)+pairItem('测试乙',4111152,otherDestination)

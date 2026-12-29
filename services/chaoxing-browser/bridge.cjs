@@ -322,6 +322,11 @@ function validateBrowse(role, args) {
       if (!/^[a-f0-9]{64}$/.test(args.read_only_row)) throw new BridgeError('ASSIGNMENT_SELECTION_REQUIRED','Use the exact pending row from this scoped roster');
       fields.push('read_only_row');
     }
+    if (Object.hasOwn(args,'roster_filter')) {
+      if (args.view!=='review_roster_readonly' || args.roster_filter!=='graded')
+        throw new BridgeError('ASSIGNMENT_SELECTION_REQUIRED','Only the provider graded status is available for read-only inspection');
+      fields.push('roster_filter');
+    }
     const paged=['review_roster_readonly','review_native_answer','review_native_grade'].includes(args.view) && Object.hasOwn(args,'roster_page');
     if (paged && (!Number.isInteger(args.roster_page) || args.roster_page<1 || args.roster_page>1000))
       throw new BridgeError('ASSIGNMENT_SELECTION_REQUIRED','Use a declared positive native roster page');
@@ -2858,7 +2863,13 @@ function rosterRequests(href,traffic,mainFrameId) {
     scripts.clear();
     return target;
   }
-  return {result,observe,declare,interceptedRequest,failed,external,take};
+  function forFilter(){
+    if(consumed)return null;
+    const gate=rosterRequests(href,traffic,mainFrameId);
+    for(const [asset,body] of scripts)gate.declare(asset,{body});
+    return gate;
+  }
+  return {result,observe,declare,interceptedRequest,failed,external,take,forFilter};
 }
 
 // A CSP-sandboxed XHR has an opaque origin. Let only the platform's
@@ -2940,6 +2951,98 @@ async function receiveRoster(context,nativeURL,referrer,identity,guard,probe) {
     probe.closed=Number(tab.isClosed());
     if (!probe.closed) throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Roster response tab could not close');
   }
+}
+
+// Only a provider-authored spelling of the marking filter is eligible.
+// This runs in the isolated, opaque shell before any response fragment is
+// present. The candidate action cannot send requests: observe the exact
+// denied native GET, then compare every field except its one selected filter.
+async function inspectRosterFilter(cdp,world,source,doc,activate){
+  const {result,exceptionDetails}=await cdp.send('Runtime.callFunctionOn',{
+    executionContextId:world,returnByValue:true,timeout:1200,
+    arguments:[{value:source},{value:doc},{value:activate}],
+    functionDeclaration:String(function(markup,expected,activate){
+      if(window.origin!=='null'||location.href!==expected)return {gate:'SCOPE'};
+      const template=document.createElement('template');
+      template.innerHTML=markup;
+      const classify=root=>{
+        const outside='form,table,textarea,[contenteditable],[role=grid],[role=table],#studentList,.mark_item,.mark_answer';
+        const key=el=>el.textContent.replace(/\s+/g,'').replace(/[（(]\d{1,6}[）)]$/,'');
+        const role=label=>/^(?:已批阅|已批改|已评阅|已批)$/.test(label)?'GRADED':
+          /^(?:待批|待批阅|待批改|未批阅|未批改|待评阅|未批)$/.test(label)?'PENDING':
+          /^(?:全部|全部状态|全部批阅状态|不限)$/.test(label)?'ALL':'OTHER';
+        const candidates=[],matches=[...root.querySelectorAll('option,li,a,span,p,div,[role=option],[role=menuitem]')]
+          .filter(el=>!el.closest(outside)&&el.children.length<4&&role(key(el))==='GRADED');
+        const result={labels:Math.min(matches.length,9),groups:0,options:0,select:0,custom:0,fields:0,
+          state:'UNKNOWN',shape:[],authored_value:0,handler:0};
+        const touched=new Set();
+        for(const target of matches.slice(0,30)){
+          if(target.querySelector('li,option,a,div,span,[role=option],[role=menuitem]'))continue;
+          let item=target.closest('option,li,[role=option],[role=menuitem]')||target;
+          const group=item.parentElement;
+          if(!group || touched.has(group) || group.closest(outside))continue;
+          const members=[...group.children];
+          if(members.length<2||members.length>12)continue;
+          const states=members.map(x=>role(key(x)));
+          if(!states.includes('PENDING')||states.filter(x=>x==='GRADED').length!==1)continue;
+          touched.add(group);
+          result.groups++;result.options+=members.length;
+          const select=group.matches('select:not([multiple]):not(:disabled)');
+          if(select)result.select++;else result.custom++;
+          const raw=['value','data-value','data-status','status','data'].filter(key=>item.hasAttribute(key));
+          const values=[...new Set(raw.map(k=>item.getAttribute(k)))];
+          const wire=values.length===1&&/^(?:-?\d{1,4}|all)$/.test(values[0])?values[0]:null;
+          const trigger=select?group:target.closest('[onclick]')||item;
+          const active=members.filter(e=>e.selected||e.matches('[aria-selected=true],[aria-checked=true],.active,.selected,.current,.cur,.on'));
+          if(active.length===1)result.state=role(key(active[0]));
+          const click=trigger.getAttribute(select?'onchange':'onclick')||'';
+          if(click)result.handler++;
+          if(wire!==null)result.authored_value++;
+          const safe=states.every(x=>x!=='OTHER') && new Set(states).size===states.length &&
+            (select||/^(?:UL|OL|DIV)$/.test(group.tagName)&&item.contains(trigger)) &&
+            !group.querySelector('button,input,textarea,[download],[formaction],a[target],img,iframe,script') &&
+            [...group.querySelectorAll('a[href]')].every(a=>/^(?:#|javascript:\s*(?:void\(0\))?;?|)$/.test(a.getAttribute('href').trim())) &&
+            !/submit|publish|save|update|delete|changeScore|gradeScore|dispatch|logout|location|window\.open|\bpost\b|\.send\(/i.test(click) &&
+            !trigger.closest('[contenteditable],[disabled],form,[data-action]');
+          result.shape.push({kind:select?'SELECT':item.matches('li')?'LI':item.matches('a')?'A':'OTHER',
+            labels:states.slice(0,8),value:Number(wire!==null),safe:Number(safe),
+            inline:Number(!!click),menu_trigger:Number(trigger!==item),disabled:Number(item.disabled||item.matches('[aria-disabled=true]'))});
+          if(safe && !item.disabled && !item.matches('[aria-disabled=true]') && wire!==null)candidates.push({group,item,trigger,select,wire});
+        }
+        result.fields=[...root.querySelectorAll('input[type=hidden],select')].filter(el=>
+          !el.closest(outside) && /^(?:status|markstatus|workstatus|reviewstatus|markstate)$/i.test(el.name||el.id)).length;
+        return {result,candidates};
+      };
+      const raw=classify(template.content),live=classify(document);
+      const proof={raw:raw.result,live:live.result,gate:'INSPECTED',activated:0};
+      if(!activate)return {proof};
+      if(raw.candidates.length!==1 || live.candidates.length!==1 || raw.result.groups!==1 || live.result.groups!==1)
+        return {proof:{...proof,gate:'AMBIGUOUS_OR_UNSUPPORTED'}};
+      const original=raw.candidates[0],chosen=live.candidates[0];
+      const {group,item,trigger,select,wire}=chosen;
+      if(original.wire!==wire||original.select!==select ||
+        JSON.stringify(raw.result.shape)!==JSON.stringify(live.result.shape) || !group.isConnected || !trigger.isConnected ||
+        group.querySelectorAll('option').length>12 || live.result.state==='GRADED')return {proof:{...proof,gate:'CHANGED_OR_ALREADY_ACTIVE'}};
+      if(select){
+        if([...group.options].filter(o=>o.value===wire).length!==1)return {proof:{...proof,gate:'DUPLICATE_VALUE'}};
+        group.value=wire;
+        if(group.selectedOptions.length!==1 || group.selectedOptions[0]!==item)return {proof:{...proof,gate:'SELECTION'}};
+        group.dispatchEvent(new Event('change',{bubbles:true}));
+      }else trigger.click();
+      return {proof:{...proof,activated:1,gate:'OBSERVING'},wire};
+    })
+  });
+  return exceptionDetails||!result?.value?.proof?{proof:{gate:'UNAVAILABLE',activated:0}}:result.value;
+}
+
+function sameRosterFilter(first,observed,wire){
+  if(!first||!observed||typeof wire!=='string'||!wire||first===observed)return false;
+  const a=new URL(first),b=new URL(observed);
+  const fields=a.search.slice(1).split('&'),other=b.search.slice(1).split('&');
+  return a.origin===b.origin && a.pathname===b.pathname && fields.length===16 && other.length===16 &&
+    a.searchParams.getAll('status').length===1 && b.searchParams.getAll('status').length===1 &&
+    b.searchParams.get('status')===wire && a.searchParams.get('status')!==wire &&
+    fields.every((field,i)=>field.startsWith('status=') ? other[i].startsWith('status=') : field===other[i]);
 }
 
 async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSource,fragment=null,assets=[],requestedPage=1) {
@@ -4635,7 +4738,7 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
   const classOnly=optionOnly || args.view==='review_class_readonly';
   const dynamic=classOnly || roster || args.view==='review_dynamic_readonly';
   const origin=list.source.origin,traffic=reviewTraffic(row.href);
-  let bootstrap=null;
+  let bootstrap=null,filterProbe=null;
   const shellScope=new URL(page.url()).searchParams;
   const compactSelected=selectedSource && compactClassList(list.source.searchParams);
   if (dynamic) {
@@ -4695,6 +4798,7 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
     // preload or a URL hidden in a comment. Only the native HTML parser
     // may initiate one matching script/stylesheet request per declaration.
     if (dynamic) cdp.on('Network.requestWillBeSent',event=>{
+      if(received && filterProbe)filterProbe.observe(event);
       if (received && bootstrap && !frozen) bootstrap.observe(event);
       if (!received || event.documentURL!==row.href || event.initiator.type!=='parser' || event.initiator.stack ||
           event.initiator.url!==row.href || event.redirectResponse || event.request.method!=='GET') return;
@@ -4736,8 +4840,8 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
         traffic.used.add(r.url());
         return route.fallback();
       }
-      const confirmAbort=bootstrap && !frozen && received && r.frame()===tab.mainFrame() ?
-        bootstrap.interceptedRequest(r) : null;
+      const gate=filterProbe||(!frozen&&bootstrap);
+      const confirmAbort=gate && received && r.frame()===tab.mainFrame() ? gate.interceptedRequest(r) : null;
       if (dynamic) traffic.blocked(r);
       if (r.isNavigationRequest() && r.frame()===tab.mainFrame()) block('NAVIGATION');
       return route.abort().then(()=>confirmAbort?.());
@@ -5121,7 +5225,8 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
       await cdp.send('Network.setBlockedURLs',{urls:['*']});
       stage=sourceBody ? 'ROSTER_EVALUATE' : 'ROSTER_BODY';
       let receipt=await readBoundRoster(cdp,reviewWorld,sourceBody,row.href,args,list.identity,selectedSource);
-      const observed=bootstrap.take();
+      const second=args.roster_filter?bootstrap.forFilter():null;
+      let observed=bootstrap.take();
       if (!receipt.failure && selectedSource && observed && !receipt.roster.table_seen && !receipt.roster.visible_pending.length) {
         const facts=receipt.roster.binding;
         const confirmed=[facts.raw,facts.live].every(x=>['course','cpi','work_id','clazz','filter'].every(k=>
@@ -5134,6 +5239,33 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
               throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Roster source changed before native list read');
             }
           };
+          if(args.view==='review_roster_readonly'){
+            await guard();
+            if(second){
+              filterProbe=second;
+              cdp.on('Network.loadingFailed',second.failed);
+              for(const k of ['requestWillBeSentExtraInfo','responseReceived','responseReceivedExtraInfo','dataReceived','loadingFinished','requestServedFromCache'])
+                cdp.on('Network.'+k,second.external);
+            }
+            const {proof,wire}=await inspectRosterFilter(cdp,reviewWorld,sourceBody,row.href,!!second);
+            bootstrap.result.marking_filter=proof;
+            if(second){
+              if(proof.activated)await tab.waitForTimeout(300);
+              await guard();
+              const filtered=second.take();
+              filterProbe=null;
+              proof.attempts=second.result.attempts;
+              proof.network_denied=second.result.wire_block;
+              proof.capture=second.result.gate;
+              proof.exact_get=Number(sameRosterFilter(observed,filtered,wire));
+              if(!proof.exact_get) {
+                if(args.read_only_row || rosterPage>1)throw reviewSelectionRefusal('GRADED_FILTER');
+                return {review_read_only:true,tab_closed:true,session_confirmed:true,verified:false,
+                  roster:{visible_pending:[],visible_graded:[],native_rows:[],load_state:'FILTER_UNCONFIRMED',marking_filter:proof}};
+              }
+              observed=filtered;
+            }
+          }
           stage='ROSTER_SESSION';
           const fragment=await receiveRoster(context,observed,row.href,list.identity,guard,bootstrap.result);
           if (fragment) {
@@ -5167,6 +5299,13 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
               proof.verified=1;
               receipt=selected;
             }
+            if(args.roster_filter && (receipt.failure || !receipt.roster.native_rows.length ||
+              receipt.roster.native_rows.some(r=>!/^(?:已批阅|已批改|已评阅)$/.test(r.status)))){
+              if(args.read_only_row)throw reviewSelectionRefusal('GRADED_STATUS');
+              return {review_read_only:true,tab_closed:true,session_confirmed:true,verified:false,
+                roster:{visible_pending:[],visible_graded:[],native_rows:[],load_state:'GRADED_READBACK_UNCONFIRMED',
+                  marking_filter:bootstrap.result.marking_filter}};
+            }
             if (!receipt.failure && receipt.boundControl) {
               const observedAnswer=await observeNativeAnswer(cdp,tab,row.href,receipt,candidateScripts,guard);
               if(nativeTab && proofOnly){
@@ -5189,6 +5328,7 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
           }
         }
       }
+      if(args.roster_filter && !bootstrap.result.marking_filter?.exact_get)throw reviewSelectionRefusal('GRADED_FILTER');
       if (rosterPage>1 && !bootstrap.result.requested_page?.verified) {
         throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','The native roster page is unavailable');
       }

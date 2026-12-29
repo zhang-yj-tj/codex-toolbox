@@ -72,3 +72,5 @@ execute_plan 的 completed 表示重新访问原页面后的读回验证通过�
 原生客观题仅可使用绑定题目且已验证的评分菜单选项；无可核实选项时不得更改或猜测分值。
 
 已批成绩更正前，可仅用 `review_roster_readonly` 按 `visible_graded` 只读核验原答卷和分值；此预览不支持提交。
+
+`review_roster_readonly` 可用 `roster_filter=graded` 查询平台原生已批筛选，未验证状态或行不得用于修改。
