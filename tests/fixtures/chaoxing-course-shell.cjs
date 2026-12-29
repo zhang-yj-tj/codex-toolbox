@@ -124,6 +124,18 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
       if(scenario==='STRUCTURE_PROBE_NATIVE_REDIRECT'){res.writeHead(302,{location:'/blocked-list-hop'});return res.end();}
       if(scenario==='STRUCTURE_PROBE_NATIVE_WRONG_TYPE'){res.writeHead(200,{'Content-Type':'text/plain'});return res.end('fixture');}
       if(scenario==='STRUCTURE_PROBE_NATIVE_HTML'){res.writeHead(200,{'Content-Type':'text/html'});return res.end('<input type=password>');}
+      if(scenario.startsWith('STRUCTURE_PROBE_NATIVE_ROW_')){
+        res.setHeader('Content-Type','text/html; charset=utf-8');
+        const mode=scenario.slice('STRUCTURE_PROBE_NATIVE_ROW_'.length);
+        if(mode==='LOADER')return res.end('<div class=pageDiv></div><script>fetch("/mooc2-ans/work/list")</script>');
+        const topic=mode==='DIFFERENT'?'88':'51';
+        const rowCourse=mode==='WRONG'?'900':'100';
+        return res.end('<input type=hidden id=topicid value="'+topic+'"><input type=hidden id=perspectiveType value="2">'+
+          (mode==='DUP'?'<input type=hidden name=perspectiveType value="2">':'')+
+          '<ul><li id=taskX><div class=list_li_content><p>临时示例待批作业</p><p>合成班级</p><span>4 待批</span></div>'+
+          '<div><a class="jb_btn piyueBtn" href="/mooc2-ans/work/mark?courseid='+rowCourse+'&clazzid=123456789&id=777&cpi=345&evaluation=1&from=&v=2&prePageNum=1&topicid=51&perspectiveType=2&sampleScope=9">批阅</a></div></li></ul>'+
+          '<script>fetch("/blocked-action",{method:"POST"})</script><img src="/blocked-image">');
+      }
       res.setHeader('Content-Type','text/html; charset=utf-8');
       return res.end('<ul><li id=q15><div class=list_li_content><p>特定题目</p><p>合成班级</p><span>4 待批</span></div>'+
         '<div><a class="jb_btn piyueBtn" href="/mooc2-ans/work/mark?courseid=100&clazzid=123456789&id=777&cpi=345&evaluation=1&from=&v=2&prePageNum=1">批阅</a></div></li></ul>'+
@@ -147,6 +159,7 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
           '<input type=hidden id="t" value="1716000000012"><input type=hidden id="ut" value="1">'+
           '<input type=hidden id="userId" value="900000123"><input type=hidden id="enc2" value="nativeFixture0003">';
         const scopes={STRUCTURE_PROBE_NATIVE_OK:probeDoc+witnesses,
+          ...Object.fromEntries(['GOOD','DIFFERENT','DUP','WRONG','LOADER'].map(mode=>['STRUCTURE_PROBE_NATIVE_ROW_'+mode,probeDoc+witnesses])),
           STRUCTURE_PROBE_NATIVE_REDIRECT:probeDoc+witnesses,STRUCTURE_PROBE_NATIVE_WRONG_TYPE:probeDoc+witnesses,
           STRUCTURE_PROBE_NATIVE_HTML:probeDoc+witnesses,
           STRUCTURE_PROBE_NATIVE_UID:probeDoc+witnesses.replace('900000123','900000999'),
@@ -718,6 +731,35 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
           assert.deepEqual(hits,['ENTRY','LANDED','TEACHER','ASSET']);
         }
         assert.equal(other,0);
+      }
+      for(const mode of ['GOOD','DIFFERENT','DUP','WRONG','LOADER']){
+        scenario='STRUCTURE_PROBE_NATIVE_ROW_'+mode;
+        hits.length=0;
+        const nativePage=await open();
+        const report=(await bridge.browse(nativePage,'teacher',request,'background')).course_shell;
+        const proof=report.menu_probe.list;
+        assert.equal(proof.list_get,1,JSON.stringify(report.menu_probe));
+        assert.equal(proof.readback.menu_response,true);
+        assert.doesNotMatch(JSON.stringify(proof),/nativeFixture|https?:|900000123|enc=|1716000000012|合成班级|临时示例|sampleScope/);
+        assert.deepEqual(hits,['ENTRY','LANDED','TEACHER','ASSET','LIST']);assert.equal(other,0);
+        if(mode==='GOOD'){
+          assert.equal(proof.stage,'LIST_BOUND',JSON.stringify(proof));
+          assert.equal(report.assignment_list.read_only_rows.length,1);
+          assert.equal(report.assignment_list.rows.length,0);
+          assert.equal(report.assignment_list.read_only_rows[0].pending,4);
+          assert.equal(nativePage.isClosed(),false);
+          await nativePage.close();
+        }else{
+          assert.equal(nativePage.isClosed(),true);
+          assert.equal(proof.closed,true);
+          assert.equal(report.page_id,undefined);
+          assert.equal(report.assignment_list,undefined);
+          assert.equal(proof.stage,'ROWS_UNCONFIRMED');
+          if(mode==='WRONG')assert.equal(proof.readback.selection.scope_rejected,1);
+          if(mode==='LOADER')assert.equal(proof.structure.xhr,true);
+          if(mode==='DIFFERENT')assert.equal(proof.readback.selection.rejected.first_control_match,1);
+          if(mode==='DUP')assert.equal(proof.readback.selection.rejected.second_control_match,1);
+        }
       }
       scenario='STRUCTURE_PROBE_NATIVE_UID';
       assert.equal((await run()).stage,'CONTROL_ACCOUNT');

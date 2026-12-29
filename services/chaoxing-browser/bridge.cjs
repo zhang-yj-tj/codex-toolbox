@@ -1232,7 +1232,24 @@ function compactClassRequest(r,source,q,menu) {
 }
 // The observed template is evidence for one isolated GET, never a normal
 // selection, readURL destination, persisted grading snapshot or URL builder.
-function nativeReadCandidate(row,source,outer,signals,counts) {
+// Capture this one signed, authenticated initial menu frame only. A
+// lookalike template arriving through another page does not inherit it.
+const initialTeacherLists=new WeakMap();
+async function boundInitialTeacherList(page,frame,source,outer,identity){
+  const stored=initialTeacherLists.get(page);
+  if(!stored || stored.frame!==frame || stored.owner!==identity || frame.isDetached() ||
+     stored.outer!==outer.href || stored.source!==source.href || !teacherLanding(outer) ||
+     source.origin!==outer.origin || source.pathname!=='/mooc2-ans/work/list' ||
+     !['courseid','cpi','clazzid'].every(k=>source.searchParams.getAll(k).length===1 &&
+       source.searchParams.get(k)===outer.searchParams.get(k)) ||
+     !['courseId','classId','clazzId'].every(k=>source.searchParams.getAll(k).length===1 &&
+       source.searchParams.get(k)===outer.searchParams.get(k==='courseId'?'courseid':'clazzid')) ||
+     source.searchParams.size!==12 || !await stored.current())return false;
+  const uid=source.searchParams.get('userId');
+  return source.searchParams.getAll('userId').length===1 && /^[1-9][0-9]{0,19}$/.test(uid) &&
+    hash([familyOf(source.href),[uid]])===identity;
+}
+function nativeReadCandidate(row,source,outer,signals,counts,initial=false) {
   const url=new URL(row.href),p=url.searchParams;
   const keys=[...p.keys()],wire=url.search.slice(1);
   const extra=keys.filter(k=>!reviewKeys.includes(k) && !['topicid','perspectiveType'].includes(k));
@@ -1274,7 +1291,12 @@ function nativeReadCandidate(row,source,outer,signals,counts) {
     // control, the explicit native row class and exact six-field template.
     const filtered=key==='perspectiveType' && !unbound && compactClassList(source.searchParams) &&
       source.searchParams.get('selectClassid')===p.get('clazzid');
-    if (!filtered) {
+    // The directly observed twelve-field launch has no topic/perspective
+    // parameters. Its exact link still needs both independent, unique hidden
+    // control matches. A conflict, duplicate or missing control still refuses.
+    const initialHidden=initial && !source.searchParams.has(key) &&
+      (unbound || p.get('clazzid')===source.searchParams.get('clazzid'));
+    if (!filtered && !initialHidden) {
       requireCheck(source.searchParams.getAll(key).length===1,prefix+'frame_unique');
       requireCheck(source.searchParams.get(key)===p.get(key),prefix+'frame_match');
     }
@@ -1295,7 +1317,8 @@ async function assignmentList(page,frame) {
   if (raw.source!==source.href) throw new BridgeError('PAGE_NOT_READY','Work list changed while reading');
   const page_id=await readers.pageId(page), identity=await session(page.context(),page);
   const {stages,controlSlots,extraSlots,pagerLayout,assets,pagerOnly,...evidence}=raw;
-  const list_id=hash([page_id,identity,outer.href,evidence]);
+  const initial=!!identity && await boundInitialTeacherList(page,frame,source,outer,identity);
+  const list_id=hash([page_id,identity,outer.href,evidence,initial]);
   const diagnostics={dom:stages,account_bound:!!identity,outer_same_origin:outer.origin===source.origin,
     outer_teacher_path:outer.pathname==='/mooc2-ans/mycourse/tch',links:{parsed:0,extra_keys:0},bindings:{},value_shapes:{},
     extra_key_shapes:[],extra_key_groups_omitted:0,pager_layout:pagerLayout,asset_policy:{stylesheet:{},script:{}}};
@@ -1321,7 +1344,7 @@ async function assignmentList(page,frame) {
     visible_rows.push({title,classes,pending,current_page:raw.current});
     if (exact) rows.push({...row,key,assignment_id:hash([list_id,key])});
     if (exact) probe.exact_template++;
-    if (!exact && nativeReadCandidate(row,source,outer,extraSlots[index],probe)) {
+    if (!exact && nativeReadCandidate(row,source,outer,extraSlots[index],probe,initial)) {
       const query=new URL(row.href).searchParams;
       const classBinding={};
       for (const [origin,scope,name] of [['outer',outer,'clazzid'],['frame',source,'clazzid'],['filter',source,'selectClassid']]) {
@@ -1333,6 +1356,7 @@ async function assignmentList(page,frame) {
       readOnly.push({...row,key,classBinding,assignment_id:hash(['readonly',list_id,key])});
     }
   }
+  if(initial)diagnostics.menu_response=true;
   probe.candidate=readOnly.length;
   const candidates=readOnly.filter(row=>{
     const uniqueTarget=visibleKeys.filter(k=>k[0]===row.key[0] && k[1]===row.key[1]).length===1;
@@ -8491,6 +8515,47 @@ async function courseMenuEvidence(context,plan,landing,current,scope,replay){
 
 // Reuse the already intercepted and verified teacher shell as an inert parent.
 // No second shell GET, signing, fallback URL, or script activation is permitted.
+// Fixed observations for the already intercepted official list. Parsed in
+// a scriptless iframe. No href, identifier, class, title, code or free text
+// is included in this receipt.
+function nativeListShape(){
+  const count=selector=>Math.min(500,document.querySelectorAll(selector).length);
+  const scripts=[...document.scripts].filter(n=>!n.src).slice(0,32).map(n=>n.textContent.slice(0,100000));
+  const has=re=>scripts.some(body=>re.test(body));
+  const text=(document.body?.textContent||'').slice(0,120000);
+  const selectors=['courseid','cpi','clazzid','selectClassid','topicid','perspectiveType','pages','v','status'];
+  const controls=[...document.querySelectorAll('input[type=hidden]')].slice(0,1200);
+  const fields=selectors.map(k=>{
+    const all=controls.filter(n=>n.id===k||n.name===k);
+    if(all.length!==1)return all.length?'REPEAT':'ABSENT';
+    const value=all[0].value;
+    return !value?'EMPTY':/^0+$/.test(value)?'ZERO':/^\d{1,20}$/.test(value)?'NUMERIC':'OTHER';
+  });
+  const entries=[...document.querySelectorAll('a[href]')].slice(0,1000);
+  const native={list:0,review:0,non_get:0,offsite:0,conflict:0,bound:0};
+  const scope=new URL(location.href);
+  for(const el of entries){
+    try{
+      const u=new URL(el.href,location.href);
+      if(u.pathname==='/mooc2-ans/work/list')native.list++;
+      if(u.pathname!=='/mooc2-ans/work/mark')continue;
+      native.review++;
+      if(u.origin!==scope.origin || u.username || u.password || u.hash){native.offsite++;continue;}
+      if(el.matches('[onclick],[download],[ping]')||el.closest('form'))native.non_get++;
+      if(['courseid','cpi'].every(k=>u.searchParams.getAll(k).length===1 &&
+        u.searchParams.get(k)===scope.searchParams.get(k)))native.bound++;else native.conflict++;
+    }catch{}
+  }
+  return {controls:fields,rows:count('ul > li[id]'),content:count('div.list_li_content'),actions:count('a.jb_btn.piyueBtn'),
+    pending:Math.min(500,(text.match(/待批(?:阅|改)?/g)||[]).length),review:Math.min(500,(text.match(/批阅/g)||[]).length),
+    frames:count('iframe'),tables:count('table'),items:count('li'),headers:count('div.banji_select_box'),
+    paging:count('div.pageDiv'),page_items:count('div.pageDiv > ul > li'),hidden:Math.min(1200,controls.length),
+    styles:count('link[rel=stylesheet]'),external:count('script[src]'),inline:scripts.length,
+    list_script:has(/\/mooc2-ans\/work\/list\b/),xhr:has(/\b(?:ajax|fetch|XMLHttpRequest)\s*\(/i),
+    pager_init:has(/(?:pageDiv|pageSize|\.paging\s*\(|\.pagination\s*\()/i),ajax_target:has(/\.(?:load|html)\s*\(/i),
+    login:/登录超星|扫码登录|账号登录|请先登录/.test(text),denied:/无权限|没有权限|无权访问|权限不足/.test(text),
+    loading:/正在加载|请稍候|加载中/.test(text),native,limited:document.scripts.length>32||entries.length===1000||controls.length===1200};
+}
 async function nativeMenuList(tab,client,landing,target,current,identity,raw){
   const proof={stage:'BINDING',list_get:0,closed:false,read_only:true,write_enabled:false};
   const context=tab.context();
@@ -8581,7 +8646,16 @@ async function nativeMenuList(tab,client,landing,target,current,identity,raw){
       if(!ready || proof.stage!=='HTML' || denied)return proof;
       await ready.waitForLoadState('domcontentloaded',{timeout:1800});
       await transport.send('Network.setBlockedURLs',{urls:['*']});
+      proof.structure=await ready.evaluate(nativeListShape);
+      initialTeacherLists.set(tab,{frame:ready,source:target,outer:landing,owner:identity,current});
       const list=await assignmentList(tab,ready);
+      const summary=list.summary,diagnostics=summary.diagnostics;
+      proof.readback={account:list.identity===identity,session:await current() && await session(context,tab)===identity,
+        shell:tab.url()===landing,frame:ready.url()===target && ready.parentFrame()===tab.mainFrame(),denied,
+        dom:diagnostics.dom,selection:diagnostics.native_selection,links:diagnostics.links,bindings:diagnostics.bindings,
+        visible:summary.visible_rows.length,candidates:list.candidates.length,exact:list.rows.length,
+        page:!!summary.current_page,pager:Math.min(50,summary.available_pages.length),assets:diagnostics.asset_policy,
+        menu_response:!!diagnostics.menu_response};
       if(list.identity!==identity || !await current() || await session(context,tab)!==identity || tab.url()!==landing ||
           ready.url()!==target || denied || !list.summary.visible_rows.length ||
           !list.candidates.length && !list.rows.length){proof.stage='ROWS_UNCONFIRMED';return proof;}
@@ -8775,7 +8849,7 @@ async function readBoundShell(page,bound,entry,identity,menuProbe=false,replay=f
   } catch {return result('NETWORK_UNCONFIRMED');}
   finally {
     raw=null;
-    if(!keep)await page.close({runBeforeUnload:false}).catch(()=>{});
+    if(!keep){initialTeacherLists.delete(page);await page.close({runBeforeUnload:false}).catch(()=>{});}
     counts.closed=page.isClosed();
     await cdp.detach().catch(()=>{});
   }
@@ -8799,6 +8873,7 @@ async function readNewCourse(page,role,args,mode) {
   if(args.course_shell_only){
     if(!bound || bound.identity!==identity.session)throw new BridgeError('COURSE_BINDING_CHANGED','Teacher identity changed');
     const shell=await readBoundShell(page,bound,entry,identity.session,args.assignment_menu_probe===true,args.assignment_menu_replay===true,args.assignment_menu_read===true);
+    if(shell.course_shell?.menu_probe?.list)shell.course_shell.menu_probe.list.closed=page.isClosed();
     return {...shell,course_shell:{...shell.course_shell,closed:page.isClosed()}};
   }
   // Tab-scoped interception only. Chrome pauses every HTTP redirect hop, too.

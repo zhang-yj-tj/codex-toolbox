@@ -635,3 +635,5 @@ chaoxing-teacher 与 chaoxing-student 均为本项目新增工作流，agents/op
 - 0.4.165: Verify the provider role binding through isolated runtime, native script and observed iframe agreement; continue blocking unverified targets and preserving grading locks. Root AGENTS.md and distribution templates reviewed; no rule change needed.
 
 - 0.4.166: Bind the observed native menu-generated read-only target to executed provider code, account and course fields; retain grading locks. Root AGENTS.md and templates reviewed; no rule change required.
+
+- 0.4.167: Bind native first-list row filters to the verified shell and classify incomplete list responses; close unsuccessful temporary pages. Existing grading protections retained. Root AGENTS.md and templates reviewed; no rule change required.
