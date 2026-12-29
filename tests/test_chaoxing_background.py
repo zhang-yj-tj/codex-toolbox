@@ -153,6 +153,23 @@ class BackgroundTests(unittest.TestCase):
         self.assertEqual(len(receipt_long.split(" fields=")[1].split(",")),20)
         self.assertLess(len(receipt_long),500)
 
+    def test_bound_teacher_shell_schema_is_explicit_and_isolated(self):
+        spec=importlib.util.spec_from_file_location("course_shell_tools",ROOT/"plugins/chaoxing-toolbox/main.py")
+        plugin=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(plugin)
+        def schema(role):
+            return next(t["inputSchema"] for t in plugin.tools(role) if t["name"]=="browse")
+        teacher=schema("teacher")
+        student=schema("student")
+        self.assertIs(teacher["additionalProperties"],False)
+        self.assertEqual(teacher["properties"]["course_shell_only"]["type"],"boolean")
+        self.assertEqual(teacher["properties"]["course_shell_only"]["enum"],[True])
+        self.assertEqual(teacher["properties"]["course_link_digest"]["pattern"],"^[a-f0-9]{64}$")
+        self.assertNotIn("course_shell_only",teacher["required"])
+        self.assertNotIn("course_shell_only",student["properties"])
+        self.assertNotIn("course_link_digest",student["properties"])
+        self.assertIs(student["additionalProperties"],False)
+
     def test_bound_course_diagnostic_is_enumerated_and_scoped(self):
         def run(stage,role="teacher",args=None,counts=None,card=None,common=None,gate=None,audit=None,structure=None):
             payload={"ok":False,"error":"private","code":"COURSE_LINK_UNCONFIRMED","course_stage":stage,"anchor_counts":counts,"card_shape":card,"card_common":common,"card_gate":gate,"card_audit":audit,"card_structure":structure}

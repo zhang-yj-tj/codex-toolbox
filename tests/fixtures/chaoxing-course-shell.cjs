@@ -1,0 +1,99 @@
+'use strict';
+// Synthetic authenticated pages; every request is intercepted, no school account.
+const assert = require('node:assert/strict');
+const {chromium} = require(process.argv[2]);
+const bridge = require('../../services/chaoxing-browser/bridge.cjs');
+(async()=>{
+  const fs=require('node:fs'),path=require('node:path'),sandbox=path.dirname(process.argv[4]),hits=[];
+  let course,portal,shell,destination,scenario='OK',other=0;
+  const type='text/html; charset=utf-8';
+  const server=require('node:https').createServer({key:fs.readFileSync(path.join(sandbox,'key')),cert:fs.readFileSync(path.join(sandbox,'cert'))},(req,res)=>{
+    const url='https://'+req.headers.host+req.url;
+    if(url===course){hits.push('ENTRY');res.writeHead(302,{location:scenario==='RELATIVE'?destination.slice(new URL(course).origin.length):destination});return res.end();}
+    if(url===portal){res.setHeader('Content-Type','text/html');return res.end('<iframe src="'+shell+'"></iframe>');}
+    if(url===shell){res.setHeader('Content-Type','text/html; charset=utf-8');return res.end('<div class=active>我教的课</div><li><span>教</span><a href="'+course+'">Fixture</a></li>');}
+    if(url!==destination){other++;res.writeHead(403);return res.end();}
+    hits.push('LANDED');
+    if(scenario==='MORE'){res.writeHead(302,{location:'/blocked-next'});return res.end();}
+    if(scenario==='ACCOUNT'){res.setHeader('Set-Cookie','_uid=changed-fixture; Secure; Path=/; Domain=.xuexitong.com');}
+    res.setHeader('Content-Type',scenario==='MIME'?'application/json':type);
+    res.end('<!doctype html><title>Fixture</title><input type=hidden id="courseId" value="'+(scenario==='MISMATCH'?'200':'100')+'">'+
+      '<input type=hidden id="cpi" value="345"><a href="/mooc2-ans/work/list?courseid=100&cpi=345">Private</a>'+
+      '<img src="/blocked-image"><iframe src="/blocked-frame"></iframe><script src="/blocked-script"></script>'+
+      '<form method=post action="/blocked-submit"><input type=submit></form><script>window.open("/blocked-popup");document.forms[0].submit();</script>');
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const port=server.address().port;
+  const browser=await chromium.launch({executablePath:process.argv[3],headless:true,args:['--no-proxy-server','--disable-background-networking','--host-resolver-rules=MAP *.xuexitong.com 127.0.0.1:'+port+', MAP * ~NOTFOUND']});
+  try{
+    const context=await browser.newContext({ignoreHTTPSErrors:true,serviceWorkers:'block'});
+    const source=await context.newPage();
+    await source.route('**/favicon.ico',r=>r.abort());
+      course='https://mooc1.xuexitong.com/course/isNewCourse?courseId=100&edit=true&v=2&cpi=345&pageHeader=-1&single=0';
+      await context.addCookies([{name:'_uid',value:'fixture-only',domain:'.xuexitong.com',path:'/',secure:true}]);
+      portal='https://i.xuexitong.com/base?t=course&folder=0';
+      shell='https://mooc2-ans.xuexitong.com/visit/interaction';
+      const pattern='/mooc-ans/mycourse/teachercourse';
+        destination=new URL(course).origin+pattern+'?moocId=100&clazzid=678&edit=true&v=2&cpi=345&pageHeader=-1&sampleDisplayOption=1&test_flag_123=1&x=1&perspectiveType=0';
+      await source.goto(portal);
+      const sourceId=(await bridge.inspect(source,context,'teacher')).page_id;
+      const digest=require('node:crypto').createHash('sha256').update(course,'utf8').digest('hex');
+      const pinned={new_page:true,page_id:sourceId,course_link_digest:digest};
+
+      const probe=await bridge.navigationPage(context,[source],{role:'teacher',browser_mode:'background',operation:'browse',args:pinned});
+      await assert.rejects(bridge.browse(probe,'teacher',pinned,'background'),e=>{
+        const report=bridge.failure(e);
+        assert.equal(report.code,'COURSE_REDIRECT_REFUSED',report.course_stage);
+        assert.equal(report.redirect_shape.directHop,true);
+        assert.equal(report.redirect_shape.sourceProof.frame,'UNIQUE');
+        return true;
+      });
+      assert.deepEqual(hits,['ENTRY']);
+      await probe.close();
+      const original=destination;
+      const request={...pinned,course_shell_only:true};
+      const open=(args=request,role='teacher')=>bridge.navigationPage(context,[source],
+        {role,browser_mode:'background',operation:'browse',args});
+      const run=async()=>{
+        hits.length=0;
+        const isolated=await open();
+        const result=await bridge.browse(isolated,'teacher',request,'background');
+        assert.equal(isolated.isClosed(),true);
+        assert.equal(result.write_enabled,false);
+        assert.equal(result.course_shell.closed,true);
+        assert.equal(source.url(),portal);
+        assert.doesNotMatch(JSON.stringify(result),/private|fixture-only|sampleDisplay|https:|courseId=|345/i);
+        return result.course_shell;
+      };
+      await assert.rejects(open({...request,url:course}));
+      await assert.rejects(open({...request,course_shell_only:false}));
+      await assert.rejects(open(request,'student'));
+      const shellResult=await run();
+      assert.deepEqual(hits,['ENTRY','LANDED'],JSON.stringify(shellResult));
+      assert.equal(shellResult.stage,'SHELL_READ',JSON.stringify(shellResult));
+      assert.equal(shellResult.assignments,'NATIVE');
+      scenario='RELATIVE';
+      assert.equal((await run()).stage,'SHELL_READ');
+      assert.deepEqual(hits,['ENTRY','LANDED']);
+      scenario='OK';
+      for(const value of [original.replace('/mycourse/','/alias/../mycourse/'),
+        original.replace('/mycourse/','/mycourse/./'),original.replace('mooc1.','MOOC1.'),
+        original.replace('.com/','.com:443/'),original.replace('sampleDisplayOption','deleteCourseSetting'),original.replace('cpi=345','cpi=123'),
+        original.replace('moocId=100','moocId=101'),original.replace('test_flag_123','post_flag_123'),
+        original.replace('test_flag_123','sampleDisplayOption'),original+'&save=1',original.replace('mooc1.','other.'),
+        original.replace('teachercourse','deletecourse'),original.replace('x=1','x=2'),original.replace('x=1','%78=1')]){
+        destination=value;
+        const r=await run();
+        assert.equal(r.shell_get,0);
+        assert.deepEqual(hits,['ENTRY']);
+      }
+      destination=original;
+      for(scenario of ['MORE','MIME','MISMATCH','ACCOUNT']){
+        const result=await run();
+        assert.notEqual(result.stage,'SHELL_READ');
+        assert.deepEqual(hits,['ENTRY','LANDED']);
+      }
+      assert.equal(other,0);
+      console.log('COURSE_SHELL_GET_OK');
+    }finally{await browser.close();server.close();}
+})().catch(e=>{console.error(e.stack);process.exitCode=1;});

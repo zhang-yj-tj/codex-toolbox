@@ -45,6 +45,8 @@ list_courses 获取课程页；browse 按原生“章节 / 作业 / 班级 / 批
 
 服务 0.4.129+ 可用 `browse(new_page=true,page_id=教师门户页,course_link_digest=原页面可见课程链接的 UTF-8 SHA-256)` 收集绑定来源的跳转诊断，不传 URL；该模式会阻止跳转目标及其他请求，结果不是课程或评分授权。
 
+服务 0.4.138+ 可在上述来源绑定参数中显式添加 `course_shell_only=true`，受限读取官方直接跳转的一次课程壳；输出仅为固定分类，不加载脚本和其他请求，不提供评分权限。未确认身份时不能继续评分。
+
 服务需 0.4.4+，health.page_resources=true、source_images=true、native_teacher_review=true、quiet_browser=true 与 empty_page_recovery=true。多标签、原生题名打开新页，或 PAGE_SELECTION_REQUIRED 时，先 list_pages 按标题/路径选择 page_id，再把它传给 inspect_page、browse、screenshot；避免按页面数组顺序猜测或因歧义要求重登。共享后台没有页面且 page_recovery_required=true 或 PAGE_REQUIRED 时，先使用 list_courses 或带受支持 URL 的 browse 恢复只读页，再绑定所需页面。教师预览 view-work 与批阅 review-work 已支持。
 
 inspect_page 的 resources 列出页面实际发现的图片/附件，code_blocks 保留代码换行与缩进。使用同一 page_id/resource_id 调用 read_resource：图片返回完整源图字节和摘要，UTF-8 文本附件返回内容，其他已支持小文件返回二进制资源；无需额外安装、上传或人工批准。编号绑定页面、角色与账号，过期后重新读取，不能自己构造 URL 或运行附件脚本。文件读取上限4MiB；未知来源、超限、非UTF-8或不支持的控件明确报告，不猜下载接口、不改成 HTTP、不外传 Cookie。

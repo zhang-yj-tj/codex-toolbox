@@ -822,7 +822,7 @@ class Browser:
         result = self._bridge(request)
         if isinstance(result,dict):
             result["account_generation"] = generation
-            if operation in {"inspect","browse","verify"} and not (operation=="browse" and args.get("view") in ("review_readonly","review_dynamic_readonly","review_class_readonly","review_class_option_readonly","review_roster_readonly","review_native_answer","review_native_grade")):
+            if operation in {"inspect","browse","verify"} and not (operation=="browse" and (args.get("course_shell_only") is True or args.get("view") in ("review_readonly","review_dynamic_readonly","review_class_readonly","review_class_option_readonly","review_roster_readonly","review_native_answer","review_native_grade"))):
                 try:
                     self._checkpoint(generation,request["endpoint"],result.get("page_id"))
                     result["session_checkpoint_saved"] = True
