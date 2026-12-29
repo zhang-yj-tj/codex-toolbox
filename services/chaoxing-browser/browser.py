@@ -933,13 +933,13 @@ class Browser:
                                 and audit[1]==[key for key in tests if key in audit[1]]):
                             extra+=" max_depth="+audit[0]+" failed="+"+".join(audit[1])
                         structure=result.get("card_structure")
-                        if isinstance(structure,dict) and set(structure)=={"controls","nested"}:
+                        if isinstance(structure,dict) and set(structure) in ({"controls","nested"},{"controls","nested","menu"}):
                             controls=structure["controls"]
                             nested=structure["nested"]
                             fixed=("FORM","HIDDEN_STATIC","HIDDEN_BOUND","INPUT_VISIBLE","INPUT_CONCEALED",
                                    "INPUT_UNCERTAIN","BUTTON","TEXTAREA","SELECT")
                             shapes=tuple(k+"_"+scope+"_"+gate for k in ("UL","OL","LI","COURSE_CARD","SEMANTIC")
-                                         for scope in ("TARGET","OUTSIDE") for gate in ("PASSIVE","REFUSED"))
+                                         for scope in ("TARGET","OUTSIDE") for gate in ("PASSIVE","ISOLATED","REFUSED"))
                             if (isinstance(controls,list) and len(controls)<=len(fixed)
                                     and all(isinstance(row,list) and len(row)==2 and row[0] in fixed
                                             and row[1] in ("ONE","MANY") for row in controls)
@@ -950,6 +950,12 @@ class Browser:
                                     and len({row[0] for row in nested})==len(nested)):
                                 extra+=" control_types="+(",".join(":".join(row) for row in controls) or "NONE")
                                 extra+=" nested_types="+(",".join(":".join(row) for row in nested) or "NONE")
+                                flags=structure.get("menu")
+                                dictionary=("ACTION","ANCHOR","BADGE","CONTROLS","CROSS","EVENT","GADGET","HIDDEN",
+                                            "MENU_ROLE","NESTED","SHAPE","TARGET","UNSET_LAYOUT","VISIBLE","WRAPPED")
+                                if (isinstance(flags,list) and 0<len(flags)<=len(dictionary)
+                                        and flags==[key for key in dictionary if key in flags]):
+                                    extra+=" menu_flags="+"+".join(flags)
                         common=result.get("card_common")
                         if (isinstance(common,list) and len(common)==5
                                 and common[0] in ("DIV","UL","OL","SECTION","BODY","LI","ARTICLE","MAIN","SPAN","TABLE","TR","TD","OTHER")

@@ -166,6 +166,10 @@ class BackgroundTests(unittest.TestCase):
                 "nested":[["UL_OUTSIDE_PASSIVE","ONE","ZERO"],["COURSE_CARD_TARGET_REFUSED","ONE","ONE"]]}
         self.assertIn("control_types=HIDDEN_STATIC:ONE,BUTTON:MANY nested_types=UL_OUTSIDE_PASSIVE:ONE:ZERO,COURSE_CARD_TARGET_REFUSED:ONE:ONE",
                       run("SOURCE_DUPLICATE",card="COMMON_DIV",structure=layout))
+        self.assertIn("menu_flags=ACTION+EVENT+HIDDEN",
+                      run("SOURCE_DUPLICATE",card="COMMON_DIV",structure={**layout,"menu":["ACTION","EVENT","HIDDEN"]}))
+        for bad in (["private"],["HIDDEN","HIDDEN"],["VISIBLE","EVENT"],[0],False,None):
+            self.assertNotIn("menu_flags=",run("SOURCE_DUPLICATE",card="COMMON_DIV",structure={**layout,"menu":bad}))
         for forged in ({"controls":[["private","ONE"]]}, {"nested":[["private","ONE","ZERO"]]}, {"nested":"private"},
                        {"controls":[["FORM","ONE"],["FORM","ONE"]]}, {"extra":"private"}):
             self.assertNotIn("control_types=",run("SOURCE_DUPLICATE",card="COMMON_DIV",structure={**layout,**forged}))

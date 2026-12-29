@@ -412,20 +412,39 @@ function coursePortalSnapshot({expected,entryOrigin,href}) {
         }
         controlKinds.set(code,(controlKinds.get(code)||0)+1);
       }
-      const ordinary=new Map();
-      function passiveList(list){
-        if(!list || !['UL','OL'].includes(list.tagName))return false;
-        if(ordinary.has(list))return ordinary.get(list);
+      // An auxiliary menu may have provider listeners. Never dispatch or
+      // inspect their bodies. This exception only removes a disjoint subtree
+      // from the nested-card test: all whole-card checks still see every node.
+      const lists=new Map(),menuFlags=new Set(),witness=[];
+      function listKind(list){
+        if(!list || !['UL','OL'].includes(list.tagName))return 'REFUSED';
+        if(lists.has(list))return lists.get(list);
         const descendants=[...list.querySelectorAll('*')];
-        const safe=descendants.length>0 && descendants.length<=100 &&
-          [...list.children].every(el=>el.tagName==='LI') &&
-          !list.closest('a,form,button,[role=grid],[inert],[contenteditable=true]') &&
-          !active(list) && !list.matches(selector) &&
-          descendants.every(el=>['LI','SPAN','B','I','EM','DIV','STRONG','SMALL','IMG'].includes(el.tagName) &&
-            !active(el) && !el.matches('article,.courseItem,.course-item,.course_item,[href],[disabled],[aria-disabled=true],[data-href],[data-url]') &&
-            (el.tagName!=='LI' || el.parentElement===list) && !['教','学'].includes(el.textContent.trim()));
-        ordinary.set(list,safe);
-        return safe;
+        const all=[list,...descendants],flags=new Set();
+        const mark=(key,bad)=>{if(bad)flags.add(key);};
+        mark('HIDDEN',state(list)==='HIDDEN');
+        mark('VISIBLE',state(list)==='VISIBLE');
+        mark('UNSET_LAYOUT',state(list)==='UNCERTAIN');
+        mark('EVENT',all.some(n=>[...n.attributes].some(attr=>/^on/i.test(attr.name))));
+        mark('ACTION',all.some(n=>n.matches('[data-action],[data-command],[role=button],[role=link],[data-href],[data-url]')));
+        mark('TARGET',items.some(([a])=>list.contains(a)));
+        mark('ANCHOR',all.some(n=>n.matches('a,area,[href],[data-href],[data-url],[ping],[formaction]')));
+        mark('CROSS',all.some(n=>n.matches('article,.courseItem,.course-item,.course_item,[role=list],[role=grid],[role=listitem],[role=row],[data-courseid],[data-course-id]')));
+        mark('BADGE',all.some(n=>['教','学'].includes(n.textContent.trim())));
+        mark('CONTROLS',all.some(n=>n.matches('form,input,textarea,select,button,iframe,object,embed')));
+        mark('WRAPPED',!!list.closest('a,form,button,[role=grid],[inert],[contenteditable=true]'));
+        mark('NESTED',descendants.some(n=>n.matches('ul,ol') || (n.tagName==='LI' && n.parentElement!==list)));
+        mark('SHAPE',!descendants.length || descendants.length>100 || ![...list.children].every(el=>el.tagName==='LI') ||
+          descendants.some(el=>!['LI','SPAN','B','I','EM','DIV','STRONG','SMALL','IMG'].includes(el.tagName)));
+        mark('GADGET',all.some(n=>n.matches('[contenteditable],[autofocus],[form],[formmethod],[popovertarget],[commandfor],[disabled],[aria-disabled=true],[inert],[download],[tabindex]') ||
+          (n.hasAttribute('role') && !['menu','menuitem','presentation','none'].includes(n.getAttribute('role'))) || n.shadowRoot));
+        mark('MENU_ROLE',all.some(n=>n.matches('[role=menu],[role=menuitem],[role=presentation],[role=none]')));
+        for(const flag of flags)menuFlags.add(flag);
+        const isolated=[...flags].every(k=>['EVENT','VISIBLE','HIDDEN','MENU_ROLE'].includes(k));
+        const kind=!isolated?'REFUSED':flags.has('EVENT') || flags.has('MENU_ROLE')?'ISOLATED':'PASSIVE';
+        if(isolated)witness.push(...all);
+        lists.set(list,kind);
+        return kind;
       }
       for(const n of nodes){
         const kind=n.matches('article,.courseItem,.course-item,.course_item')?'COURSE_CARD':
@@ -433,8 +452,8 @@ function coursePortalSnapshot({expected,entryOrigin,href}) {
         const inner=[...n.querySelectorAll('a[href]')];
         const urls=new Set(inner.filter(a=>a.origin===entryOrigin && a.pathname==='/course/isNewCourse').map(a=>a.href));
         const target=items.some(([a])=>n.contains(a));
-        const safe=(kind==='LI'?passiveList(n.parentElement):passiveList(n)) && !target && !urls.size;
-        const key=kind+'_'+(target?'TARGET':'OUTSIDE')+'_'+(safe?'PASSIVE':'REFUSED');
+        const status=kind==='LI'?listKind(n.parentElement):listKind(n);
+        const key=kind+'_'+(target?'TARGET':'OUTSIDE')+'_'+(target || urls.size?'REFUSED':status);
         if(!nestKinds.has(key))nestKinds.set(key,{count:0,urls:new Set()});
         const label=nestKinds.get(key);label.count++;
         for(const url of urls)label.urls.add(url);
@@ -443,8 +462,9 @@ function coursePortalSnapshot({expected,entryOrigin,href}) {
       const result={
         controls:[...controlKinds].map(([key,n])=>[key,bin(n)]),
         nested:[...nestKinds].map(([key,g])=>[key,bin(g.count),bin(g.urls.size)])};
-      return {result,safeLists:[...nestKinds.keys()].every(k=>k.endsWith('_PASSIVE')),
-        safeControls:[...controlKinds.keys()].every(k=>k==='HIDDEN_STATIC'),witness:[...controls,...nodes]};
+      if(menuFlags.size)result.menu=[...menuFlags].sort();
+      return {result,safeLists:[...nestKinds.keys()].every(k=>k.endsWith('_PASSIVE') || k.endsWith('_ISOLATED')),
+        safeControls:[...controlKinds.keys()].every(k=>k==='HIDDEN_STATIC'),witness:[...controls,...nodes,...witness]};
     }
     function divEvidence(items,card,owners) {
       const active=items.filter(m=>m[1]!=='HIDDEN');
