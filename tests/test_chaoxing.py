@@ -243,6 +243,37 @@ exports.chromium={async connectOverCDP(endpoint,options) {
                     invoke(5)
                 self.assertNotIn("private",str(failure.exception))
 
+    def test_teacher_snapshot_audit_rejects_unbound_or_sensitive_inputs(self):
+        browser=browser_module.Browser(self.temp.name)
+        args={"account_generation":"a"*32,"pairs":[{"page_id":"D"*32,"snapshot_id":"b"*64}]}
+        teacher={item["name"]:item for item in client.tools("teacher")}
+        self.assertTrue(teacher["audit_answer_snapshots"]["annotations"]["readOnlyHint"])
+        self.assertNotIn("audit_answer_snapshots",{item["name"] for item in client.tools("student")})
+        with patch.object(browser.accounts,"ready",return_value="a"*32), patch.object(browser,"_endpoint") as checked:
+            for role,packet in [("student",args),("teacher",{**args,"owned_socket":"private"}),
+                    ("teacher",{**args,"account_generation":"b"*32}),("teacher",{**args,"pairs":args["pairs"]*2}),
+                    ("teacher",{**args,"pairs":[{**args["pairs"][0],"endpoint":"private"}]})]:
+                with self.assertRaisesRegex(ValueError,"SNAPSHOT_AUDIT_"):
+                    browser.audit_answer_snapshots(role,packet)
+            checked.assert_not_called()
+        with self.assertRaisesRegex(ValueError,"Unexpected"):
+            client.dispatch(self.temp.name,"teacher","audit_answer_snapshots",{**args,"owned_socket":"private"})
+        safe={"requested":1,"metadata_only":1,"attached_or_unknown":0,"refused":0,"unavailable":0}
+        socket="ws://127.0.0.1:1234/devtools/browser/private"
+        endpoint=browser_module.BrowserEndpoint("http://127.0.0.1:1234","background",audit_socket=socket)
+        with patch.object(browser.accounts,"ready",return_value="a"*32), patch.object(browser,"_endpoint",return_value=endpoint), \
+                patch.object(browser,"node",return_value="node"),patch.object(browser_module.subprocess,"run") as run:
+            run.return_value=subprocess.CompletedProcess([],0,json.dumps(safe),"private")
+            self.assertEqual(browser.audit_answer_snapshots("teacher",args),safe)
+            self.assertNotIn("private",repr(run.call_args.args))
+            self.assertEqual(json.loads(run.call_args.kwargs["input"])["owned_socket"],socket)
+            run.return_value=subprocess.CompletedProcess([],0,json.dumps({**safe,"debug":socket}),"private")
+            with self.assertRaisesRegex(ValueError,"^SNAPSHOT_AUDIT_UNAVAILABLE$"):
+                browser.audit_answer_snapshots("teacher",args)
+        process=subprocess.run([browser.node(),str(ROOT / "tests/fixtures/chaoxing-snapshot-audit.cjs")],
+            capture_output=True,encoding="utf-8",timeout=20,creationflags=subprocess.CREATE_NO_WINDOW if os.name=="nt" else 0)
+        self.assertEqual(process.returncode,0,process.stderr)
+
     def test_bridge_failure_retains_safe_category_even_with_nonzero_exit(self):
         browser = browser_module.Browser(self.temp.name)
         for code in ("NAVIGATION_NOT_FOUND","PAGE_REQUIRED","PAGE_RECOVERY_FAILED","BROWSER_CONNECTION_FAILED",

@@ -7,7 +7,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VERSION = "0.4.145"
+VERSION = "0.4.146"
 VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 
 
@@ -96,6 +96,8 @@ def call(home, role, operation, arguments):
         raise ValueError("Update and restart chaoxing-browser for isolated class selection")
     if operation == "browse" and arguments.get("view") == "review_dynamic_readonly" and health.get("native_review_dynamic_readonly") is not True:
         raise ValueError("Update and restart chaoxing-browser for an isolated dynamic review read")
+    if operation=="audit_answer_snapshots" and (role!="teacher" or health.get("answer_snapshot_audit") is not True):
+        raise ValueError("Teacher browser snapshot audit unavailable; update the companion")
     return request("/call",{"role":role,"operation":operation,"arguments":arguments})["result"]
 
 
@@ -129,6 +131,12 @@ def tools(role):
         tool("relogin","Only on the user's explicit account-switch/relogin request: disconnect both roles and open a clean shared login window. Reuse request_id on retry.",
              {"request_id":STRING},["request_id"]),
         tool("list_courses","Read role courses using the native Chaoxing course page; recover a missing background tab when the shared session is present."),
+        *([tool("audit_answer_snapshots","Count exact static answer snapshot targets in the current background generation. Metadata only. No page content, navigation or closure.",
+            {"account_generation":{"type":"string","pattern":"^[a-f0-9]{32}$"},
+             "pairs":{"type":"array","minItems":1,"maxItems":256,"uniqueItems":True,
+                      "items":schema({"page_id":{"type":"string","pattern":"^[A-F0-9]{32}$"},
+                                      "snapshot_id":{"type":"string","pattern":"^[a-f0-9]{64}$"}},["page_id","snapshot_id"])}},
+            ["account_generation","pairs"],readonly=True)] if role=="teacher" else []),
         tool("list_pages","List owned Chaoxing pages with stable page_id values; does not focus, close or navigate tabs.",readonly=True),
         tool("browse","Open a recognized read-page URL or click a native course section. Returns chapters, homework, links and material text.",
              {"page_id":STRING,"url":STRING,

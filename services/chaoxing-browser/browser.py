@@ -306,9 +306,10 @@ def bridge_budget(operation):
 
 
 class BrowserEndpoint(str):
-    def __new__(cls, url, mode):
+    def __new__(cls, url, mode, *, audit_socket=None):
         value = super().__new__(cls, url)
         value.mode = mode
+        value.audit_socket = audit_socket
         return value
 
 
@@ -411,7 +412,7 @@ class Browser:
                 mode = "visible"
             else:
                 mode = "unknown"
-            return BrowserEndpoint(url, mode)
+            return BrowserEndpoint(url, mode, audit_socket=version["webSocketDebuggerUrl"])
         except (OSError, ValueError, KeyError, IndexError):
             raise ValueError("Shared browser is not running; call login from either role") from None
 
@@ -759,6 +760,45 @@ class Browser:
         state = self._mode_state()
         state["generations"][generation]["ready"] = True
         self._save_modes(state)
+
+    def audit_answer_snapshots(self, role, arguments):
+        """Read counts for exact, caller-bound static previews without attaching to any page."""
+        if role != "teacher" or not isinstance(arguments,dict) or set(arguments) != {"account_generation","pairs"}:
+            raise ValueError("SNAPSHOT_AUDIT_SCOPE_INVALID")
+        generation = self.accounts.ready()
+        if generation != arguments["account_generation"]:
+            raise ValueError("SNAPSHOT_AUDIT_GENERATION_CHANGED")
+        pairs = arguments["pairs"]
+        if not isinstance(pairs,list) or not 1 <= len(pairs) <= 256:
+            raise ValueError("SNAPSHOT_AUDIT_SCOPE_INVALID")
+        seen = set()
+        for pair in pairs:
+            if (not isinstance(pair,dict) or set(pair) != {"page_id","snapshot_id"} or
+                    not isinstance(pair["page_id"],str) or not re.fullmatch(r"[A-F0-9]{32}",pair["page_id"]) or
+                    not isinstance(pair["snapshot_id"],str) or not re.fullmatch(r"[a-f0-9]{64}",pair["snapshot_id"]) or
+                    pair["page_id"] in seen):
+                raise ValueError("SNAPSHOT_AUDIT_SCOPE_INVALID")
+            seen.add(pair["page_id"])
+        try:
+            # Do not open, restore, suspend or switch the existing browser.
+            endpoint = self._endpoint(generation)
+            if endpoint.mode != "background" or not endpoint.audit_socket:
+                raise ValueError()
+            payload = {"generation":generation,"expected_generation":arguments["account_generation"],
+                       "pairs":pairs,"owned_socket":endpoint.audit_socket}
+            process = subprocess.run([self.node(),str(ROOT / "snapshot-audit.cjs")],
+                input=json.dumps(payload), capture_output=True, encoding="utf-8", timeout=24,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+            counts = json.loads(process.stdout)
+            fields = {"requested","metadata_only","attached_or_unknown","refused","unavailable"}
+            if (process.returncode or not isinstance(counts,dict) or set(counts) != fields or
+                    any(type(n) is not int or not 0 <= n <= len(pairs) for n in counts.values()) or
+                    counts["requested"] != len(pairs) or sum(counts.values()) != 2*len(pairs) or
+                    self.accounts.ready() != generation or self._endpoint(generation).audit_socket != endpoint.audit_socket):
+                raise ValueError()
+            return counts
+        except (OSError,ValueError,AttributeError,TypeError,subprocess.TimeoutExpired):
+            raise ValueError("SNAPSHOT_AUDIT_UNAVAILABLE") from None
 
     def account_status(self):
         state = self.accounts.load()
