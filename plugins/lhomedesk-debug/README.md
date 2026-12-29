@@ -1,5 +1,7 @@
 # LHomeDesk 远程调试（实验版）
 
+0.1.21 在断开回执及已关闭连接的授权错误中附带可用的首个 `close_reason`。后台本地服务不可用为 `BINDING_CHECK_UNAVAILABLE`，其他绑定核验异常为 `BINDING_CHECK_FAILED`，已确认绑定变化为 `SERVICE_BINDING_CHANGED`。聊天活动核验失败为 `ACTIVITY_CHECK_FAILED`。SSH 可保留 `QUEUE_FULL`、`INPUT_QUEUE_FULL`、`PEER_DISCONNECTED` 或 `SSH_DISCONNECTED`。出现队列错误后仍需排查上游，不能据此重放输入。
+
 0.1.20 支持“允许你通过 SSH 连接「测试机」，继续排查更新问题。”这类明确指令。设备名或编号须与实时目录唯一匹配。也可用口语回答紧邻的明确授权问题，或明确说明上一条授权继续有效。
 
 0.1.19 新增签名宿主下的只读目录入口 `--local-devices`，支持同一句话中先明确设备再要求通过 SSH 连接这台电脑。相似名称先核对设备，再询问连接授权。

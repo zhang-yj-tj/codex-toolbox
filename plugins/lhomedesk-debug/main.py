@@ -11,7 +11,7 @@ import sys
 import threading
 import uuid
 
-from remotedebug import SSH_INPUT_LIMIT, VERSION
+from remotedebug import CLOSE_REASONS, SSH_CLOSE_REASONS, SSH_INPUT_LIMIT, VERSION
 from remotedebug.activation import ActivationManager, Bridge, activation_settings
 from remotedebug.approval import ApprovalError, ApprovalManager, thread_id_from_metadata
 from remotedebug.chat_approval import verify_instruction
@@ -21,7 +21,9 @@ from remotedebug.state import PrivateConfig, default_home, plain_path
 
 
 class DebugError(RuntimeError):
-    pass
+    def __init__(self, code, *, close_reason=None):
+        super().__init__(code)
+        self.close_reason = close_reason if isinstance(close_reason, str) and close_reason in CLOSE_REASONS else None
 
 
 def error_code(error):
@@ -116,9 +118,10 @@ class Engine:
             for row in self.connections.values():
                 if not row['closed']:
                     row['closed'] = True
+                    row.setdefault('close_reason', 'WORKER_FAILED')
                     self._release(row['target'])
 
-    def _close(self, ident):
+    def _close(self, ident, reason=None):
         with self.lock:
             row = self.connections.get(ident)
             if row is None:
@@ -126,6 +129,8 @@ class Engine:
             if row['closed']:
                 return row.get('close_result', self._closed_result(ident, row))
             row['closed'] = True
+            if isinstance(reason, str) and reason in CLOSE_REASONS:
+                row.setdefault('close_reason', reason)
             last = not any(not other['closed'] and other['grant'] == row['grant']
                            for other in self.connections.values())
         if last:
@@ -140,6 +145,11 @@ class Engine:
             self._worker_failed()
             result = {**self._closed_result(ident, row), 'worker_stopped': True}
         with self.lock:
+            transport = result.pop('close_reason', None)
+            if isinstance(transport, str) and transport in SSH_CLOSE_REASONS:
+                row.setdefault('close_reason', transport)
+            if 'close_reason' in row:
+                result['close_reason'] = row['close_reason']
             row['close_result'] = result
             self._release(row['target'])
         return result
@@ -149,14 +159,17 @@ class Engine:
         result = {'session': ident, 'state': 'closed'}
         if row['mode'] == 'watch':
             result['watch_leave'] = 'unverified'
+        if 'close_reason' in row:
+            result['close_reason'] = row['close_reason']
         return result
 
     def sweep(self):
-        revoked = self.approvals.sweep()
+        revoked = self.approvals.sweep_reasons()
         with self.lock:
-            targets = [ident for ident, row in self.connections.items() if row['grant'] in revoked and not row['closed']]
-        for ident in targets:
-            self._close(ident)
+            targets = [(ident, revoked[row['grant']]) for ident, row in self.connections.items()
+                       if row['grant'] in revoked and not row['closed']]
+        for ident, reason in targets:
+            self._close(ident, reason)
 
     def _monitor(self):
         while not self.stopped.wait(1):
@@ -167,7 +180,7 @@ class Engine:
                 with self.lock:
                     targets = list(self.connections)
                 for ident in targets:
-                    self._close(ident)
+                    self._close(ident, 'ACTIVITY_CHECK_FAILED')
 
     def _binding_monitor(self):
         # Slow network refresh must never hold up the inactivity watchdog.
@@ -177,12 +190,14 @@ class Engine:
                     active = any(not row['closed'] for row in self.connections.values())
                 if active:
                     self._prepared()
-            except Exception:
+            except Exception as error:
                 self.approvals.revoke_all()
+                reason = ('BINDING_CHECK_UNAVAILABLE' if getattr(error, 'code', None) == 'BRIDGE_UNAVAILABLE'
+                          else 'BINDING_CHECK_FAILED')
                 with self.lock:
                     targets = list(self.connections)
                 for ident in targets:
-                    self._close(ident)
+                    self._close(ident, reason)
 
     def _prepared(self):
         with self.binding_lock:
@@ -202,7 +217,14 @@ class Engine:
                         row['grant'].activation_identity != service or row['grant'].local_identity != identity]
         for ident, grant in obsolete:
             self.approvals.revoke(grant)
-            self._close(ident)
+            self._close(ident, 'SERVICE_BINDING_CHANGED')
+
+    def _session_result(self, row, result):
+        reason = result.get('error')
+        if result.get('state') == 'failed' and isinstance(reason, str) and reason in SSH_CLOSE_REASONS:
+            with self.lock:
+                row.setdefault('close_reason', reason)
+        return result
 
     def _owned(self, params, ident, *, check=True, local_thread=None):
         thread = local_thread or thread_id_from_metadata(params)
@@ -212,11 +234,11 @@ class Engine:
                 raise DebugError('CONNECTION_NOT_OWNED')
         if check:
             if row['closed'] or not self.approvals.valid(row['grant']):
-                self._close(ident)
-                raise DebugError('CONNECTION_APPROVAL_REQUIRED')
+                self._close(ident, self.approvals.revoked_reason(row['grant']))
+                raise DebugError('CONNECTION_APPROVAL_REQUIRED', close_reason=row.get('close_reason'))
             self._prepared()
             if row['closed'] or not self.approvals.valid(row['grant']):
-                raise DebugError('CONNECTION_APPROVAL_REQUIRED')
+                raise DebugError('CONNECTION_APPROVAL_REQUIRED', close_reason=row.get('close_reason'))
         return row
 
     def dispatch(self, params, approve, cancelled=None, *, local_thread=None):
@@ -311,7 +333,9 @@ class Engine:
         if name == 'read_ssh':
             if row['mode'] != 'ssh':
                 raise DebugError('SSH_CONNECTION_REQUIRED')
-            return self.worker.call('read', {'session': ident, 'offset': args.get('offset', 0), 'limit': args.get('limit', 16384)}, timeout=5)
+            result = self.worker.call('read', {'session': ident, 'offset': args.get('offset', 0),
+                                               'limit': args.get('limit', 16384)}, timeout=5)
+            return self._session_result(row, result)
         if name == 'capture_screen':
             if row['mode'] != 'watch':
                 raise DebugError('WATCH_CONNECTION_REQUIRED')
@@ -328,7 +352,7 @@ class Engine:
                 raise DebugError('INVALID_ARGUMENTS')
             return self.worker.call('ssh_click', {'session': ident, 'frame_id': frame, 'x': x, 'y': y, 'request_id': request}, timeout=25)
         if name == 'connection_status':
-            return self.worker.call('status', {'session': ident}, timeout=5)
+            return self._session_result(row, self.worker.call('status', {'session': ident}, timeout=5))
         raise DebugError('UNKNOWN_TOOL')
 
     def _connect(self, thread, target, mode, request, approve, cancelled):
@@ -366,7 +390,7 @@ class Engine:
                 self.connections[ident] = {'thread': thread, 'target': target, 'mode': mode, 'grant': grant, 'closed': False}
                 self.requests[key] = ident
         if existing:
-            return self.worker.call('status', {'session': existing}, timeout=5)
+            return self._session_result(row, self.worker.call('status', {'session': existing}, timeout=5))
         try:
             value = self.worker.call('connect', {'session': ident, 'target': target, 'mode': mode,
                 'expected_signal': config['signal_url'], 'expected_controller': identity,
@@ -431,6 +455,8 @@ class Stdio:
             except Exception as error:
                 code = error_code(error)
                 content = [{'type': 'text', 'text': code}]
+                if isinstance(error, DebugError) and error.close_reason:
+                    content.append({'type': 'text', 'text': json.dumps({'close_reason': error.close_reason})})
                 public_url = getattr(error, 'public_url', None)
                 if code == 'SSO_LOGIN_REQUIRED' and getattr(error, 'route', None) == 'public' and public_url:
                     # The attempted pair may not have been adopted yet. Give the

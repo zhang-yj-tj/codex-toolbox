@@ -229,6 +229,10 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
                 elif command.get('op') == 'input' and command['data'] != 'no-ack':
                     self.send_frame({'event':'output','data':'回显:' + command['data']})
                     self.send_frame({'event':'input_ack','bytes':len(command['data'].encode('utf-8'))})
+                    if command['data'] == 'queue-fixture':
+                        self.send_frame({'event':'output','data':'x' * 2253})
+                        self.send_frame({'event':'error','code':'queue_full','message':'private-fixture'})
+                        self.send_frame({'event':'error','code':'peer_disconnected'})
                 elif command.get('op') == 'desktop_capture':
                     # Synthetic JPEG header: tests metadata parsing, not image decoding.
                     image=bytes([255,216,255,192,0,8,8,0,2,0,4,1,255,217])
@@ -384,6 +388,23 @@ class WorkerFixture(unittest.TestCase):
         self.assertEqual(self.result('status',session='ssh1')['state'], 'failed')
         inputs = [e['command']['data'] for e in self.server.events if e.get('target') == '222222222' and e.get('command',{}).get('op') == 'input']
         self.assertEqual(inputs, ['中文🙂\r', 'no-ack'])
+
+    def test_ssh_retains_first_transport_error_on_close(self):
+        session = 'queue-after-output'
+        self.addCleanup(self.rpc, 'close', session=session)
+        self.result('connect', session=session, target='233333333', mode='ssh')
+        self.result('write', session=session, text='queue-fixture', request_id='queue')
+        for _ in range(50):
+            state = self.result('read', session=session)
+            if state['state'] == 'failed':
+                break
+            time.sleep(0.02)
+        self.assertEqual(state['error'], 'QUEUE_FULL')
+        self.assertEqual(state['dropped'], 0)
+        self.assertTrue(state['text'].endswith('x' * 2253))
+        for _ in range(2):
+            self.assertEqual(self.result('close', session=session),
+                             {'session': session, 'state': 'closed', 'close_reason': 'QUEUE_FULL'})
 
     def test_ssh_queue_limit_is_distinct_and_sanitized(self):
         self.addCleanup(self.rpc, 'close', session='busyqueue')

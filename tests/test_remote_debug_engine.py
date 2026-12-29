@@ -587,6 +587,53 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(self.call('disconnect', {'session': second}), result)
         self.assertTrue(self.worker.closed)
 
+    def test_binding_watchdog_stops_dispatch_and_preserves_first_reason(self):
+        session = self.connect()
+        self.bridge.error = 'BRIDGE_UNAVAILABLE'
+        with patch.object(self.engine.stopped, 'wait', side_effect=[False, True]):
+            self.engine._binding_monitor()
+        self.bridge.error = None
+        with self.assertRaisesRegex(entry.DebugError, '^CONNECTION_APPROVAL_REQUIRED$') as caught:
+            self.call('read_ssh', {'session': session})
+        self.assertEqual(caught.exception.close_reason, 'BINDING_CHECK_UNAVAILABLE')
+        self.assertEqual(self.worker.operations('read'), [])
+        self.assertEqual(self.worker.operations('close'), [{'session': session}])
+        self.worker.on_failure()
+        for _ in range(2):
+            result = self.call('disconnect', {'session': session})
+            self.assertEqual(result['close_reason'], 'BINDING_CHECK_UNAVAILABLE')
+            self.assertEqual(result['state'], 'closed')
+
+    def test_activity_loss_is_distinct_from_normal_revocation(self):
+        for index, sweep in enumerate((True, False)):
+            session = self.connect('source-' + str(index))
+            self.source.invalid.add(THREAD)
+            if sweep:
+                self.engine.sweep()
+            with self.assertRaisesRegex(entry.DebugError, '^CONNECTION_APPROVAL_REQUIRED$') as caught:
+                self.call('connection_status', {'session': session})
+            self.assertEqual(caught.exception.close_reason, 'ACTIVITY_CHECK_FAILED')
+            self.source.invalid.clear()
+            with self.assertRaisesRegex(entry.DebugError, '^CONNECTION_NOT_OWNED$'):
+                self.call('disconnect', {'session': session}, thread=OTHER)
+            self.assertEqual(self.call('disconnect', {'session': session})['close_reason'], 'ACTIVITY_CHECK_FAILED')
+        self.assertEqual(self.worker.operations('status'), [])
+
+    def test_observed_ssh_failure_survives_later_shutdown_and_untrusted_receipts(self):
+        session = self.connect()
+        with patch.object(self.worker, 'call', return_value={'state': 'failed', 'error': 'QUEUE_FULL'}):
+            self.call('read_ssh', {'session': session})
+        self.bridge.error = 'BRIDGE_UNAVAILABLE'
+        with patch.object(self.engine.stopped, 'wait', side_effect=[False, True]):
+            self.engine._binding_monitor()
+        self.bridge.error = None
+        self.assertEqual(self.call('disconnect', {'session': session})['close_reason'], 'QUEUE_FULL')
+        for reason in ('PEER_DISCONNECTED', 'SENSITIVE_RAW_DATA', ['QUEUE_FULL']):
+            session = self.connect('receipt-' + str(len(self.prompts)))
+            with patch.object(self.worker, 'call', return_value={'state': 'closed', 'close_reason': reason}):
+                receipt = self.call('disconnect', {'session': session})
+            self.assertEqual(receipt.get('close_reason'), 'PEER_DISCONNECTED' if reason == 'PEER_DISCONNECTED' else None)
+
     def test_identity_change_and_worker_failure_revoke_live_grants(self):
         session = self.connect()
         self.bridge.identity = 'fixture-other-controller'

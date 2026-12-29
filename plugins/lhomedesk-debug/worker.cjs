@@ -727,6 +727,10 @@ async function close(args) {
     retire(token);
   }
   const result = { session: token, state: 'closed' };
+  const reason = retired.get(token)?.error;
+  if (['QUEUE_FULL', 'INPUT_QUEUE_FULL', 'PEER_DISCONNECTED', 'SSH_DISCONNECTED'].includes(reason)) {
+    result.close_reason = reason;
+  }
   const receipt = retired.get(token)?.watch_leave;
   if (receipt) result.watch_leave = receipt;
   return result;

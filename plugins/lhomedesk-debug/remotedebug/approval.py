@@ -110,14 +110,14 @@ class ApprovalManager:
         self._threads: dict[str, _ThreadActivity] = {}
         self._grants: dict[GrantKey, _Grant] = {}
         self._pending: dict[str, object] = {}
-        self._revoked: set[GrantKey] = set()
+        self._revoked: dict[GrantKey, str] = {}
 
-    def _discard(self, key: GrantKey) -> None:
+    def _discard(self, key: GrantKey, reason: str = "APPROVAL_ENDED") -> None:
         grant = self._grants.pop(key, None)
         if grant is not None:
             if grant.lease is not None:
                 grant.lease.close()
-            self._revoked.add(key)
+            self._revoked[key] = reason
 
     def _thread_keys(self, thread_id: str) -> list[GrantKey]:
         return [key for key in self._grants if key.thread_id == thread_id]
@@ -128,7 +128,7 @@ class ApprovalManager:
 
     def _lose_source(self, thread_id: str) -> None:
         for key in self._thread_keys(thread_id):
-            self._discard(key)
+            self._discard(key, "ACTIVITY_CHECK_FAILED")
         self._threads.pop(thread_id, None)
         self._pending.pop(thread_id, None)
 
@@ -291,7 +291,14 @@ class ApprovalManager:
             return key in self._grants
 
     def sweep(self) -> set[GrantKey]:
-        """Expire grants and return connection identities for the watchdog to close."""
+        return set(self.sweep_reasons())
+
+    def revoked_reason(self, key: GrantKey) -> str:
+        with self._lock:
+            return self._revoked.get(key, "APPROVAL_ENDED")
+
+    def sweep_reasons(self) -> dict[GrantKey, str]:
+        """Consume the same revocations together with their fixed diagnostic codes."""
         with self._lock:
             thread_ids = {key.thread_id for key in self._grants} | set(self._pending)
             for thread_id in thread_ids:
@@ -301,7 +308,7 @@ class ApprovalManager:
                     continue
                 self._forget_if_idle(thread_id)
             revoked = self._revoked
-            self._revoked = set()
+            self._revoked = {}
             return revoked
 
     def revoke(self, key: GrantKey) -> None:

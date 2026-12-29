@@ -1,4 +1,10 @@
 {
+  "candidate_0_1_21": {
+    "version": "0.1.21",
+    "scope": "Sanitized first close reason on binding, activity and SSH transport failures.",
+    "device_connection_tested": false,
+    "upstream_queue_full_fixed": false
+  },
   "candidate_0_1_20": {
     "version": "0.1.20",
     "scope": "Direct device actions, scoped informal replies and explicit continuation of the immediately pending instruction.",

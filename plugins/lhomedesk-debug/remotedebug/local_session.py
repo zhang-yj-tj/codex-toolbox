@@ -7,7 +7,7 @@ import subprocess
 import sys
 import threading
 
-from . import SSH_INPUT_LIMIT
+from . import CLOSE_REASONS, SSH_INPUT_LIMIT
 from .activity import ActivityReader
 from .owned import process_alive
 
@@ -140,7 +140,11 @@ def run_local(engine_type, home, selection, request_id, error_code, upload_file=
                 if params['name'] == 'disconnect' or result.get('state') in ('closed', 'failed'):
                     break
             except Exception as exc:
-                emit({'error': error_code(exc)})
+                failure = {'error': error_code(exc)}
+                reason = getattr(exc, 'close_reason', None)
+                if isinstance(reason, str) and reason in CLOSE_REASONS:
+                    failure['close_reason'] = reason
+                emit(failure)
     finally:
         if not engine.stopped.is_set():
             engine.close()
