@@ -621,3 +621,5 @@ chaoxing-teacher 与 chaoxing-student 均为本项目新增工作流，agents/op
 - 0.4.158: Optional offline isolated replay captures only redacted native menu-navigation evidence; all business requests and grading remain blocked. Root AGENTS.md and templates reviewed; no rule change required.
 
 - 0.4.159: Redact and classify offline menu replay errors and listener/control presence. No network or grading access added. Root AGENTS.md and distribution templates reviewed; no rule change required.
+
+- 0.4.160: Replay the native menu in an isolated transient same-origin context with network blocked and verified storage cleanup. No business GET or grading access added. Root AGENTS.md and templates reviewed; no rule change required.

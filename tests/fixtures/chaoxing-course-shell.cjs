@@ -38,6 +38,14 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
       assert.equal(req.method,'GET');assert.equal(req.headers.cookie,undefined);assert.equal(req.headers.authorization,undefined);
       if(scenario==='STRUCTURE_PROBE_REDIRECT'){res.writeHead(302,{location:'/blocked-redirect'});return res.end();}
       res.setHeader('Content-Type',scenario==='STRUCTURE_PROBE_BAD'?'text/html':'application/javascript');
+      if(scenario==='STRUCTURE_PROBE_STORAGE')
+        return res.end("if(document.cookie || localStorage.length || sessionStorage.length) throw Error('fixture-private');"+
+          "localStorage.setItem('selected','fixture-only');sessionStorage.setItem('menu','local');document['coo'+'kie']=['temp','synthetic'].join('=');"+
+          "document.querySelector('nav').addEventListener('click',function(e){const u=e.target.closest('a').getAttribute('data-url');"+
+          "if(localStorage.getItem('selected')!=='fixture-only'||sessionStorage.getItem('menu')!=='local') throw Error('localStorage');"+
+          "const frame=document.createElement('iframe');document.body.append(frame);frame.src=u+'?courseid=100&cpi=345&clazzid=123456789';"+
+          "fetch('/blocked-action',{method:'POST'}).catch(()=>{});navigator.sendBeacon('/blocked-beacon','x');window.open('/blocked-popup');"+
+          "const f=document.createElement('form');f.method='POST';f.action='/blocked-submit';document.body.append(f);f.submit();});");
       if(scenario==='STRUCTURE_PROBE_EXCEPTION')
         return res.end("document.querySelector('a').addEventListener('click',()=>{const p=document.querySelector('a').getAttribute('data-url');"+
           "const iframe=document.querySelector('#missing-control');iframe.src=p;});"+
@@ -69,7 +77,7 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
           '<script src="https://bad.invalid/evil.js"></script><script>fetch("/blocked-script")</script>';
         const cases=['WRONG','UNKNOWN','SITE','DUPLICATE'];
         const replayCases=Object.fromEntries(cases.map(key=>['STRUCTURE_PROBE_REPLAY_'+key,probeDoc]));
-        const layouts={...replayCases,STRUCTURE_PROBE_EXCEPTION:probeDoc,STRUCTURE_PROBE:probeDoc,STRUCTURE_PROBE_REDIRECT:probeDoc,STRUCTURE_PROBE_BAD:probeDoc,
+        const layouts={...replayCases,STRUCTURE_PROBE_STORAGE:probeDoc,STRUCTURE_PROBE_EXCEPTION:probeDoc,STRUCTURE_PROBE:probeDoc,STRUCTURE_PROBE_REDIRECT:probeDoc,STRUCTURE_PROBE_BAD:probeDoc,
           STRUCTURE_PROBE_DUP:probeDoc+probeDoc,STRUCTURE_PROBE_MISMATCH:probeDoc.replace('work/list','work/delete'),
           STRUCTURE_PROBE_INERT:probeDoc.replace('javascript:void(0)','javascript:;'),
           STRUCTURE_PROBE_HIDDEN:probeDoc.replace('<nav>','<nav aria-hidden=true>'),
@@ -496,7 +504,11 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
       assert.equal(replay.assignments,'ABSENT');
       assert.equal(replay.menu_probe.observation.stage,'OBSERVED',JSON.stringify(replay.menu_probe.observation));
       assert.equal(replay.menu_probe.observation.clicked,1);
-      assert.equal(replay.menu_probe.observation.opaque,true);
+      assert.equal(replay.menu_probe.observation.opaque,false);
+      assert.equal(replay.menu_probe.observation.transient,true);
+      assert.equal(replay.menu_probe.observation.cleared,true);
+      assert.equal(replay.menu_probe.observation.popups,0);
+      assert.equal(replay.menu_probe.observation.navigated,0);
       assert.equal(replay.menu_probe.observation.frames,1,JSON.stringify(replay.menu_probe.observation));
       assert.equal(replay.menu_probe.observation.course,1);
       assert.equal(replay.menu_probe.observation.cpi,1);
@@ -504,12 +516,47 @@ const bridge = require('../../services/chaoxing-browser/bridge.cjs');
       assert.equal(other,0);
       assert.deepEqual(hits,['ENTRY','LANDED','TEACHER','ASSET']);
       assert.doesNotMatch(JSON.stringify(replay.menu_probe),/sensitive-marker|https?:|fixture-only|345|enc=/i);
+      await source.evaluate(()=>{localStorage.setItem('private-marker','source-only');});
+      const sharedState=await context.cookies();
+      scenario='STRUCTURE_PROBE_STORAGE';
+      const checkStorage=async()=>{
+        const probe=(await run()).menu_probe.observation;
+        assert.equal(probe.stage,'OBSERVED',JSON.stringify(probe));
+        assert.equal(probe.errors,0,JSON.stringify(probe));
+        assert.equal(probe.handlers.ancestors,1);
+        assert.equal(probe.transient,true);
+        assert.equal(probe.clicked,1);
+        assert.equal(probe.frames,1,JSON.stringify(probe));
+        assert.equal(probe.group,1,JSON.stringify(probe));
+        assert.equal(probe.course,1);assert.equal(probe.cpi,1);
+        assert.equal(probe.closed,true);assert.equal(probe.cleared,true);
+        assert.equal(probe.popups,0);assert.equal(probe.navigated,0);
+        assert.equal(await source.evaluate(()=>localStorage.getItem('private-marker')),'source-only');
+        assert.deepEqual(await context.cookies(),sharedState);
+        assert.deepEqual(hits,['ENTRY','LANDED','TEACHER','ASSET']);
+        assert.equal(other,0);
+        assert.doesNotMatch(JSON.stringify(probe),/sensitive|fixture-only|private-marker|345|678|https?:|synthetic/);
+      };
+      await checkStorage();
+      const newAnonymous=browser.newContext.bind(browser);
+      browser.newContext=async opts=>{
+        const fresh=await newAnonymous(opts);
+        if(opts.offline)fresh.clearCookies=async()=>{throw new Error('cleanup marker');};
+        return fresh;
+      };
+      const dropped=(await run()).menu_probe.observation;
+      browser.newContext=newAnonymous;
+      assert.equal(dropped.stage,'CLEANUP_REFUSED');
+      assert.equal(dropped.closed,true);assert.equal(dropped.cleared,false);
+      assert.equal(dropped.frames,0);assert.equal(dropped.course,0);
+      assert.equal(other,0);
+      assert.deepEqual(await context.cookies(),sharedState);
       scenario='STRUCTURE_PROBE_EXCEPTION';
       const denied=(await run()).menu_probe.observation;
       assert.equal(denied.clicked,1);
       assert.equal(denied.frames,0);
       assert.equal(denied.exception_types.LOAD_UNDECLARED,1,JSON.stringify(denied));
-      assert.equal(denied.exception_types.LOAD_COOKIE,1,JSON.stringify(denied));
+      assert.equal(denied.exception_types.LOAD_COOKIE,undefined);
       assert.equal(denied.exception_types.CLICK_MISSING_NODE,1,JSON.stringify(denied));
       assert.equal(denied.handlers.anchor,1,JSON.stringify(denied));
       assert.equal(denied.prerequisites.course,true);

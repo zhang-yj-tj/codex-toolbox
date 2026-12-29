@@ -7829,6 +7829,7 @@ async function offlineCourseMenu(browser,plan,bodies,origin,scope,current){
   const outcome={stage:'SETUP',clicked:0,opaque:false,offline:false,closed:false,
     frames:0,other:0,course:0,cpi:0,group:0,conflict:0,unsupported:0,errors:0,eligible:false};
   outcome.dependencies=plan.signals;
+  outcome.transient=false;outcome.cleared=false;outcome.popups=0;outcome.navigated=0;
   outcome.exception_types={};
   outcome.handlers={anchor:0,ancestors:0,document:0,window:0};
   outcome.prerequisites={};
@@ -7847,20 +7848,33 @@ async function offlineCourseMenu(browser,plan,bodies,origin,scope,current){
   };
   if(!plan.replica){outcome.stage='NO_TEMPLATE';return outcome;}
   const isolated=await browser.newContext({serviceWorkers:'block',acceptDownloads:false,offline:true});
-  // Use a fresh opaque top-level sandbox; no srcdoc child with site privileges.
+  // A top-level synthetic response has no parent with site privileges.
+  // Its fresh origin storage is limited to this offline context and one click.
   const nonce=crypto.randomBytes(24).toString('hex');
-  const policy="sandbox allow-scripts; default-src 'none'; script-src 'nonce-"+nonce+
+  const policy="sandbox allow-scripts allow-same-origin; default-src 'none'; script-src 'nonce-"+nonce+
     "'; form-action 'none'; base-uri 'none'; object-src 'none'; worker-src 'none'; frame-src 'none'; connect-src 'none'";
   const html='<!doctype html><meta charset=utf-8>'+plan.replica+
     bodies.map(b=>'<script nonce="'+nonce+'">'+b+'</script>').join('');
-  let once=false,live=false,main=null;
+  let once=false,live=false,main=null,client=null,world=null,pristine=false,dirty=false;
   try{
     const tab=await isolated.newPage();
-    const client=await isolated.newCDPSession(tab);
+    client=await isolated.newCDPSession(tab);
+    isolated.on('page',pop=>{
+      if(pop!==tab){
+        outcome.popups=Math.min(20,outcome.popups+1);
+        pop.close({runBeforeUnload:false}).catch(()=>{});
+      }
+    });
+    tab.on('framenavigated',frame=>{if(frame===tab.mainFrame() && frame.url()!==origin+'/')outcome.navigated++;});
+    client.on('Network.responseReceived',e=>{
+      if(e.type!=='Document' || e.response.url!==origin+'/' || e.response.status!==200)dirty=true;
+    });
+    await isolated.routeWebSocket('**/*',socket=>{outcome.other++;socket.close().catch(()=>{});});
     await isolated.route('**/*',async route=>{
       const r=route.request();
       if(!once && r.method()==='GET' && r.url()===origin+'/' && r.isNavigationRequest() && r.frame()===tab.mainFrame()){
         once=true;
+        // Offline mode, CSP and abort-only routing precede this memory response.
         return route.fulfill({status:200,contentType:'text/html; charset=utf-8',body:html,headers:{
           'Content-Security-Policy':policy,'Cache-Control':'no-store','Referrer-Policy':'no-referrer',
           'X-DNS-Prefetch-Control':'off','X-Content-Type-Options':'nosniff'}});
@@ -7874,6 +7888,7 @@ async function offlineCourseMenu(browser,plan,bodies,origin,scope,current){
     await client.send('Network.setBypassServiceWorker',{bypass:true});
     await client.send('Network.setCacheDisabled',{cacheDisabled:true});
     await isolated.setOffline(true);
+    await client.send('Network.emulateNetworkConditions',{offline:true,latency:0,downloadThroughput:0,uploadThroughput:0});
     client.on('Page.frameRequestedNavigation',e=>{
       if(!live || !e.url || e.url==='about:blank')return;
       if(e.frameId===main || e.reason!=='scriptInitiated'){outcome.other++;return;}
@@ -7892,15 +7907,17 @@ async function offlineCourseMenu(browser,plan,bodies,origin,scope,current){
         if(all.some(([k])=>!/^(?:courseid|moocid|cpi|clazzid|classid)$/i.test(k)))outcome.unsupported++;
       }catch{outcome.other++;}
     });
-    await tab.goto(origin+'/',{waitUntil:'domcontentloaded',timeout:2000});
+    if(!await current()){outcome.stage='RECHECK';return outcome;}
+    await tab.goto(origin+'/',{waitUntil:'domcontentloaded',timeout:2400});
     if(!once || !await current()){outcome.stage='RECHECK';return outcome;}
     await client.send('Network.setBlockedURLs',{urls:['*']});
     const {frameTree}=await client.send('Page.getFrameTree');main=frameTree.frame.id;
     const {executionContextId}=await client.send('Page.createIsolatedWorld',{frameId:main});
+    world=executionContextId;
     const proof=await client.send('Runtime.evaluate',{contextId:executionContextId,returnByValue:true,
-      expression:"window.origin==='null' && navigator.onLine===false && document.querySelectorAll('a[data-url]').length===1"});
+      expression:"window.origin==="+JSON.stringify(origin)+" && navigator.onLine===false && document.querySelectorAll('a[data-url]').length===1 && typeof localStorage.length==='number' && typeof sessionStorage.length==='number' && window.top===window && !window.opener" });
     if(proof.result?.value!==true){outcome.stage='SANDBOX';return outcome;}
-    outcome.opaque=true;outcome.offline=true;
+    outcome.transient=true;outcome.offline=true;
     const anchor=tab.locator('a[data-url="/mooc2-ans/work/list"]');
     if(await anchor.count()!==1 || !await current()){outcome.stage='BINDING';return outcome;}
     // A delegated initializer can run from DOM-ready after the markup
@@ -7929,16 +7946,35 @@ async function offlineCourseMenu(browser,plan,bodies,origin,scope,current){
     };
     await tab.waitForTimeout(125);
     await bounded(inspect(),650,'MENU_LISTENER_UNCONFIRMED').catch(()=>{});
-    if(!await current()){outcome.stage='RECHECK';return outcome;}
+    if(dirty || outcome.popups || outcome.navigated || isolated.pages().length!==1 || tab.url()!==origin+'/' || !await current()){
+      outcome.stage='RECHECK';return outcome;
+    }
     live=true;
     await anchor.click({timeout:950,noWaitAfter:true});
     outcome.clicked=1;
     await tab.waitForTimeout(200);
     live=false;
-    outcome.stage=await current()?'OBSERVED':'SESSION_CHANGED';
+    const intact=!dirty && !outcome.popups && !outcome.navigated && isolated.pages().length===1 && tab.url()===origin+'/';
+    outcome.stage=!intact?'BLOCKED_NAVIGATION':await current()?'OBSERVED':'SESSION_CHANGED';
     return outcome;
   }catch{outcome.stage='REFUSED';return outcome;}
-  finally{await isolated.close();outcome.closed=true;}
+  finally{
+    try{
+      if(client && world){
+        const cleared=await client.send('Runtime.evaluate',{contextId:world,returnByValue:true,
+          expression:"localStorage.clear();sessionStorage.clear();!localStorage.length && !sessionStorage.length"});
+        pristine=cleared.result?.value===true;
+      }
+      await isolated.clearCookies();
+      outcome.cleared=pristine;
+    }catch{outcome.cleared=false;}
+    await isolated.close();
+    outcome.closed=true;
+    if(!outcome.cleared){
+      outcome.stage='CLEANUP_REFUSED';
+      for(const k of ['course','cpi','group','frames'])outcome[k]=0;
+    }
+  }
 }
 async function menuScriptBytes(browser,url){
   // A temporary context without inherited storage acquires one declared JS
