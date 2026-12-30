@@ -59,6 +59,17 @@ class BackgroundTests(unittest.TestCase):
             self.assertIn("cause="+cause,run(scoped,"review_roster_readonly"))
             self.assertNotIn("cause=",run({**scoped,"stage":"ROSTER_FIRST_BIND"},"review_roster_readonly"))
             self.assertNotIn("cause=",run(scoped))
+        page={**roster,"stage":"ROSTER_PAGE_SCOPE","roster_cause":"NO_NATIVE_ROWS"}
+        shape=dict(layout="EMPTY_LABEL",cardinality="AT_BOUNDARY",position="LAST",active="ABSENT",private="private")
+        observed={**page,"page_shape":shape}
+        self.assertIn("layout=EMPTY_LABEL cardinality=AT_BOUNDARY position=LAST active=ABSENT",
+                      run(observed,"review_roster_readonly"))
+        for change in ({"stage":"ROSTER_FIRST_BIND"},{"roster_cause":"MEMBER_OVERLAP"},{"closed":0},{"page_shape":[]}):
+            self.assertNotIn("layout=",run({**observed,**change},"review_roster_readonly"))
+        self.assertNotIn("layout=",run(observed))
+        for key in ("layout","cardinality","position","active"):
+            for invalid in ("private",None,False,[],{}):
+                self.assertNotIn("layout=",run({**page,"page_shape":{**shape,key:invalid}},"review_roster_readonly"))
         for value in ("NO_NATIVE_ROWS private",False,None,[],{}):
             self.assertNotIn("cause=",run({**scoped,"roster_cause":value},"review_roster_readonly"))
         for cause in ("CDP_TIMEOUT private",[],None,False):

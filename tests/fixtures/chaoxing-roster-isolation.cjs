@@ -72,17 +72,18 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
         '<script src="'+scriptURL+'"></script>');
     };
     const pagerReadLog=[];
-    let currentEcho=2,copyFirst=false,pages=4,omitRows=false;
+    let currentEcho=2,copyFirst=false,pages=4,omitRows=false,bodyProbe='',reportedTotal=null;
     customRows=pairItem('测试甲',4111151,nativeDestination);
     const declaredRoster=(n,rows)=>rows+'<input type="hidden" name="pages" value="'+n+'">'+
       '<input type="hidden" name="size" value="20"><input type="hidden" name="totalPages" value="'+pages+'">'+
+      (reportedTotal===null?'':'<input type="hidden" name="total" value="'+reportedTotal+'">')+
       '<script>pageDiv.pagination();fetch("/unsafe",{method:"POST"})</script>';
     await context.route('**/mooc2-ans/work/mark-list*',r=>{
       const uri=r.request().url();
       pagerReadLog.push(r.request().method()+':'+(uri===actual?'FIRST':uri===actual.replace('&pages=1&size=','&pages=2&size=')?'SECOND':uri===actual.replace('&pages=1&size=','&pages=4&size=')?'FOURTH':'UNKNOWN'));
       const isFirst=uri===actual;
       return r.fulfill({contentType:'text/html; charset=utf-8',body:declaredRoster(isFirst?1:currentEcho,
-        omitRows && !isFirst?'':isFirst || copyFirst?customRows:pairItem('测试乙',4111152,otherDestination).replace('id="912333"','id="912334"'))});
+        omitRows && !isFirst?bodyProbe:isFirst || copyFirst?customRows:pairItem('测试乙',4111152,otherDestination).replace('id="912333"','id="912334"'))});
     });
     await context.route(scriptURL,r=>r.fulfill({contentType:'application/javascript',body:
       'function pageDiv(pages,size){return pages+size;}'+
@@ -133,9 +134,33 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
     pagerReadLog.length=0;
     currentEcho=4;
     omitRows=true;
-    await assert.rejects(navigate({...onlyArgs,roster_page:4}),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH' &&
-      e.review_probe?.roster_cause==='NO_NATIVE_ROWS');
-    assert.deepEqual(pagerReadLog,['GET:FIRST','GET:FOURTH']);
+    // The very same bound page-4 GET must still fail for every body.
+    // A label, login prompt, placeholder, or total never verifies a roster.
+    for(const [markup,total,layout,cardinality] of [
+      ['',null,'UNCLASSIFIED','UNAVAILABLE'],
+      ['<div>暂无待批阅的作业</div>',60,'EMPTY_LABEL','AT_BOUNDARY'],
+      ['<p>加载中...</p>',61,'LOADING_HINT','ROWS_EXPECTED'],
+      ['<div>请先登录</div>',51,'LOGIN_HINT','BELOW_WINDOW'],
+      ['<main>PRIVATE_PAYLOAD</main>',100,'OTHER_LAYOUT','OVER_CAPACITY'],
+      ['<ul><li>A</li><li>B</li><li>C</li><li>D</li><li>E</li></ul>',null,'ROW_MARKUP','UNAVAILABLE'],
+      ['<p>暂无数据</p><div role="progressbar"></div>',null,'MIXED_HINTS','UNAVAILABLE'],
+      ['<p hidden>暂无数据</p><pre>请先登录</pre>',null,'UNCLASSIFIED','UNAVAILABLE'],
+      ['<input type="hidden" name="totalcount" value="76"><input type="hidden" name="total" value="87">',null,'UNCLASSIFIED','CONFLICT']
+    ]){
+      bodyProbe=markup;
+      reportedTotal=total;
+      pagerReadLog.length=0;
+      await assert.rejects(navigate({...onlyArgs,roster_page:4}),e=>{
+        assert.equal(e.code,'ASSIGNMENT_TARGET_MISMATCH');
+        assert.equal(e.review_probe?.roster_cause,'NO_NATIVE_ROWS');
+        assert.deepEqual(e.review_probe.page_shape,{layout,cardinality,position:'LAST',active:'ABSENT'});
+        assert.doesNotMatch(JSON.stringify(e.review_probe),/PRIVATE_PAYLOAD|4111151|测试甲|暂无|https?:/);
+        return true;
+      });
+      assert.deepEqual(pagerReadLog,['GET:FIRST','GET:FOURTH']);
+      assert.equal(previewHits,0);
+    }
+    reportedTotal=null;
     omitRows=false;
     currentEcho=2;
     await assert.rejects(navigate({...onlyArgs,class_name:'not-bound'}),e=>e.code==='ASSIGNMENT_SELECTION_REQUIRED');

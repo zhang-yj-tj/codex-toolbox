@@ -51,6 +51,13 @@ def review_probe_summary(probe, *, option=False):
             "PAGER_INITIALIZATION","PAGER_SCRIPT","NO_NATIVE_ROWS","FIRST_MEMBERS_MISSING","PAGE_MEMBERS_MISSING",
             "MEMBER_OVERLAP","ROW_LIMIT"):
         receipt += " cause=" + probe["roster_cause"]
+    page = probe.get("page_shape")
+    if (option and probe["stage"]=="ROSTER_PAGE_SCOPE" and probe.get("roster_cause")=="NO_NATIVE_ROWS"
+            and probe["closed"]==1 and isinstance(page,dict)
+            and page.get("layout") in ("MIXED_HINTS","LOGIN_HINT","LOADING_HINT","ROW_MARKUP","EMPTY_LABEL","OTHER_LAYOUT","UNCLASSIFIED")
+            and page.get("cardinality") in ("CONFLICT","UNAVAILABLE","ZERO","BELOW_WINDOW","AT_BOUNDARY","OVER_CAPACITY","ROWS_EXPECTED")
+            and page.get("position") in ("LAST","INTERIOR") and page.get("active") in ("AMBIGUOUS","MATCH","ABSENT")):
+        receipt += " " + " ".join(key+"="+page[key] for key in ("layout","cardinality","position","active"))
     scope = probe.get("roster")
     if option and probe["stage"].startswith("ROSTER_") and isinstance(scope,dict):
         flags = ("title","label","title_leaf","class_leaf","selected")

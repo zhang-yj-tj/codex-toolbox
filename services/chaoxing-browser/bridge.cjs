@@ -4085,8 +4085,9 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
   if (!markup || markup.length>3000000) throw evaluationFailure('DOCUMENT_BOUNDS');
   const {result,exceptionDetails}=await cdp.send('Runtime.callFunctionOn',{
     executionContextId:world,returnByValue:true,timeout:1400,
-    arguments:[{value:markup},{value:doc},{value:args.assignment_title},{value:args.class_name},{value:selectedSource},{value:fragment},{value:assets},{value:requestedPage},{value:args.roster_filter==='graded'}],
-    functionDeclaration:String(function(body,expected,title,label,direct,fragment,assets,requestedPage,marked) {
+    arguments:[{value:markup},{value:doc},{value:args.assignment_title},{value:args.class_name},{value:selectedSource},{value:fragment},{value:assets},{value:requestedPage},{value:args.roster_filter==='graded'},
+      {value:args.view==='review_roster_readonly' && args.roster_only===true && !args.read_only_row && !args.roster_filter}],
+    functionDeclaration:String(function(body,expected,title,label,direct,fragment,assets,requestedPage,marked,listOnly) {
       if (location.href!==expected || window.origin!=='null') return {failure:'ROSTER_ORIGIN'};
       if (document.querySelector('input[type=password]')) return {failure:'AUTH'};
       const url=new URL(expected),qs=url.searchParams;
@@ -4763,7 +4764,8 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
         }
         const project=values=>new Set(values).size===1?values[0]:null;
         pagination.declared=Object.fromEntries(Object.entries(sourcePages).map(([k,values])=>[k,project(values)]));
-        if(marked){
+        const refusedShape=listOnly && requestedPage>1 && !records.length;
+        if(marked || refusedShape){
           // Preserve bounded structural facts only. Do not expose captions,
           // names, raw classes, IDs, onclick strings, row text or signed URLs.
           const items=[...root.querySelectorAll('ul,ol,article,tr,[role=row]')].slice(0,450);
@@ -4829,7 +4831,29 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
             candidates.length||allControls.some(nativeReader)||info.has_rows?'ROW_MARKUP':
               info.spinner?'LOADING':pagination.declared.total===0 && info.markers?'DECLARED_EMPTY':
               pagination.declared.total===0?'ZERO_ONLY':info.markers?'EMPTY_LABEL_ONLY':'UNRECOGNIZED';
-          evidence.fragment_shape=info;
+          if(marked) evidence.fragment_shape=info;
+          if(refusedShape){
+            // Detached fragment observations cannot prove visibility, an
+            // empty list, or session validity. Never project a row from them.
+            const labels=leaves.filter(el=>outsideRow(el) &&
+              !el.closest('table,ul,ol,pre,code,article,.stu_Answer,.student-answer,.mark_comment'));
+            const access=labels.some(el=>/^(?:请先登录|登录已失效|登录已过期|登录超星|请重新登录|会话已过期|请登录后再试)$/.test(clean(el))) ||
+              !!root.querySelector('form input[autocomplete=username],form input[autocomplete=current-password]');
+            const busy=labels.some(el=>/^(?:加载中|正在加载|请稍候|数据加载中)(?:\.{1,4}|…)?$/.test(clean(el))) ||
+              [...root.querySelectorAll('[aria-busy=true],[role=progressbar]')].slice(0,16).some(shown);
+            const marker=labels.some(el=>indicator.test(clean(el)) || /^(?:暂无|没有)(?:待批阅|待批改)(?:的)?(?:学生|作业|答卷|记录)?$/.test(clean(el)));
+            const shaped=!!(candidates.length || info.has_rows || allControls.some(nativeReader) || roster.length);
+            const mixed=Number(access)+Number(busy)+Number(marker)+Number(shaped)>1;
+            const layout=mixed?'MIXED_HINTS':access?'LOGIN_HINT':busy?'LOADING_HINT':shaped?'ROW_MARKUP':
+              marker?'EMPTY_LABEL':root.querySelector('form,nav,main,article,table,[role=grid]')?'OTHER_LAYOUT':'UNCLASSIFIED';
+            const {page,size,pages,total}=pagination.declared;
+            const cardinality=info.contradictory?'CONFLICT':total===null?'UNAVAILABLE':total===0?'ZERO':
+              total<(page-1)*size?'BELOW_WINDOW':total===(page-1)*size?'AT_BOUNDARY':
+              total>pages*size?'OVER_CAPACITY':'ROWS_EXPECTED';
+            pagination.refusal_shape={layout,cardinality,
+              position:page===pages?'LAST':'INTERIOR',
+              active:active.size>1 || pagers.length>1?'AMBIGUOUS':pagination.current===requestedPage?'MATCH':'ABSENT'};
+          }
         }
         pagination.inline_scripts=Math.min(30,root.querySelectorAll('script:not([src])').length);
         pagination.native_scripts=Math.min(30,declarations.filter(js=>/\bpages\b/.test(js) &&
@@ -6819,6 +6843,8 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
               if (refusal) {
                 const error=missingPage();
                 error.roster_cause=refusal;
+                if(refusal==='NO_NATIVE_ROWS' && args.roster_only===true && !args.roster_filter &&
+                   selected.roster.pagination.refusal_shape)error.page_shape=selected.roster.pagination.refusal_shape;
                 throw error;
               }
               proof.verified=1;
@@ -6970,6 +6996,8 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
       const counts=traffic.summary;
       failed.review_probe={stage:probe.closed ? blockedStage||stage : 'CLOSE',...probe,
         ...(probe.closed && !blockedStage && failed.roster_cause ? {roster_cause:failed.roster_cause} : {}),
+        ...(probe.closed && !blockedStage && stage==='ROSTER_PAGE_SCOPE' && failed.roster_cause==='NO_NATIVE_ROWS' &&
+          failed.page_shape?{page_shape:failed.page_shape}:{}),
         scripts:counts.received_script,styles:counts.received_stylesheet,excluded:counts.blocked_asset_template,
         security:counts.security_error,errors:counts.script_error,
         blocked:counts.denied_requests.reduce((n,group)=>n+group.count,counts.omitted),
