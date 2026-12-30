@@ -4893,6 +4893,61 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
                    gradedLabel.test(clean(actions[0])) && /^(?:退回|打回|发回重做)$/.test(clean(actions[1])))unresolved.view_return++;
               };
               const nativeControls=allControls.filter(nativeReader);
+              // Passive counts only, restricted to the unbound completed
+              // caption. No form field, score, callback, link or student key
+              // is returned. These maps die with this isolated evaluation.
+              const signals={data:0,bound:0,answer:0,person:0,answer_pair:0,person_pair:0,
+                row_echo:0,duplicate:0,conflict:0,both_unique:0};
+              const seenAnswers=new Map(),seenPeople=new Map(),observations=[];
+              const inspectKeys=(row,cells,a)=>{
+                if(!a?.matches('a[data][onclick]') || !shown(a) || !cells[9]?.contains(a) ||
+                   !gradedLabel.test(clean(a)))return;
+                // Restrict to static data metadata. Never dereference this
+                // destination or inspect a checkbox, answer or grade value.
+                const raw=a.getAttribute('data').trim();
+                if(!raw || raw.length>3800 || /[\\#\s]/.test(raw) || !URL.canParse(raw,expected))return;
+                const target=new URL(raw,expected),q=target.searchParams;
+                if(target.origin!==url.origin || target.protocol!=='https:' || target.username || target.password ||
+                   target.pathname!=='/mooc2-ans/work/library/review-work' ||
+                   /save|submit|delete|logout|post|action|publish|remove|update|write|upload|score|grade|reset|dispatch|send|edit|callback|redirect|login|token|password/i.test([...q.keys()].join(' ')))return;
+                signals.data++;
+                const one=keys=>{
+                  const values=keys.flatMap(k=>q.getAll(k));
+                  return values.length===1 && /^[1-9]\d{0,19}$/.test(values[0])?values[0]:null;
+                };
+                const answerKeys=['workAnswerId','workAnswerid','workanswerid','answerid','answerId'];
+                const personKeys=['userId','userid','uid','studentId','stuId'];
+                const keys=[...q.keys()].map(k=>k.toLowerCase());
+                const answer=one(answerKeys),person=one(personKeys);
+                const repeated=keys.length!==new Set(keys).size ||
+                  [answerKeys,personKeys].some(names=>names.flatMap(k=>q.getAll(k)).length>1);
+                const consistent=!repeated && listScope && !!rosterWork && !!group && !!qs.get('courseid') &&
+                  one(['courseid','courseId'])===qs.get('courseid') &&
+                  one(['clazzid','clazzId','classId'])===group && one(['workid','workId'])===rosterWork &&
+                  (!keys.includes('cpi') || one(['cpi'])===qs.get('cpi'));
+                if(!consistent){signals.conflict++;return;}
+                signals.bound++;
+                if(answer)signals.answer++;
+                if(person)signals.person++;
+                // Only typed attributes on the inert row count as independent
+                // signals. A generic checkbox, opaque field or link is not one.
+                const compare=(names,id)=>{
+                  const tags=[...row.attributes].filter(t=>names.includes(t.name.toLowerCase().replace(/^data-/,'').replace(/[-_]/g,'')));
+                  if(!tags.length || !id)return 0;
+                  return tags.length===1 && tags[0].value===id?1:-1;
+                };
+                const proof=compare(['workanswerid','answerid'],answer);
+                const personProof=compare(['userid','uid','studentid','stuid'],person);
+                if(answer && row.id===answer)signals.row_echo++;
+                if(proof===1)signals.answer_pair++;
+                if(personProof===1)signals.person_pair++;
+                const conflict=proof<0 || personProof<0 || !!(answer && answer===person) ||
+                  [answer,person].some(v=>v && [rosterWork,group,qs.get('courseid'),qs.get('cpi')].includes(v));
+                if(conflict)signals.conflict++;
+                if(answer)seenAnswers.set(answer,(seenAnswers.get(answer)||0)+1);
+                if(person)seenPeople.set(person,(seenPeople.get(person)||0)+1);
+                observations.push({answer,person,paired:!conflict && proof===1 && personProof===1});
+              };
               const preflight=(row,cells)=>{
                 const status=cells[5]?.matches('li') && shown(cells[5])?cells[5].innerText.trim():'';
                 if(/^(?:待批|待批阅|待批改|未批阅|未批改|待评阅)$/.test(status))precheck.pending++;
@@ -4900,6 +4955,7 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
                 else {precheck.unknown++;explainStatus(row,cells,status);}
                 const readers=nativeControls.filter(el=>el.closest('ul,ol,article,tr,[role=row]')===row);
                 const a=readers.length===1?readers[0]:null;
+                if(status==='已完成')inspectKeys(row,cells,a);
                 const label=a?.innerText?.trim()||'';
                 if(gradedLabel.test(label) || /^查看(?:答卷|作业|作答)$/.test(label))precheck.view++;
                 else if(review.test(label))precheck.review++;
@@ -4948,6 +5004,13 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
               pagination.refusal_shape.row_signals=evidenceRows;
               if(evidenceRows.student_shape)pagination.refusal_shape.precheck=precheck;
               if(precheck.unknown)pagination.refusal_shape.unresolved_state=unresolved;
+              if(unresolved.finished){
+                for(const item of observations){
+                  if(seenAnswers.get(item.answer)>1 || seenPeople.get(item.person)>1)signals.duplicate++;
+                  else if(item.paired)signals.both_unique++;
+                }
+                pagination.refusal_shape.row_keys=signals;
+              }
             }
           }
         }

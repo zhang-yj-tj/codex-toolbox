@@ -141,7 +141,29 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
     const batch=(n,status,label)=>Array.from({length:n},(_,i)=>modeled(status,label,i)).join('');
     const viewRows=batch(11,'已批阅','查看');
     const waiting=batch(11,'待批阅','批阅');
-    for(const [markup,total,layout,cardinality,rowFacts,diagnosis,states] of [
+    // Provider-like static row attributes are the only independent signals
+    // in this diagnostic. Opaque fields and checkbox values carry no authority.
+    const keyed=(i,answer,person,extra='',adjust=url=>url)=>{
+      const dst=adjust(nativeDestination.replace('4111151',String(answer))+'&userid='+person);
+      return modeled('已完成','查看',i).replace('<ul ','<ul '+extra+' ')
+        .replace('<a href="javascript:;"','<a data="'+dst+'" href="javascript:;"')
+        .replace('</a></p>','</a><a onclick="saveGrade(this)">退回</a></p>');
+    };
+    const paired=(i,answer,person,adjust)=>keyed(i,answer,person,
+      'data-workanswerid="'+answer+'" data-userid="'+person+'"',adjust);
+    const anonymous=paired(0,961001,971001)+paired(1,961002,971002)+paired(2,961002,971003)+
+      paired(3,961003,971004)+paired(4,961004,971004)+
+      keyed(5,961005,971005,'data-answerid="961005"')+
+      keyed(6,961006,971006,'data-workanswerid="961006" data-uid="970000"')+
+      paired(7,961007,971007,url=>url.replace('clazzid=76543219','clazzid=99999999'))+
+      paired(8,961008,971008,url=>url.replace(host,'https://not-the-provider.invalid'))+
+      paired(9,961009,971009,url=>url+'&answerId=961009')+
+      keyed(10,961010,971010,'data-opaque="961010"');
+    for(const [markup,total,layout,cardinality,rowFacts,diagnosis,states,counts] of [
+      [anonymous,null,'ROW_MARKUP','UNAVAILABLE',{student_shape:11,native_calls:11},
+        {unknown:11,view:11,caption:11},{finished:11,sixth:11,ten_cells:11,score_widget:11,view_return:11},
+        {data:10,bound:8,answer:8,person:8,answer_pair:7,person_pair:5,row_echo:0,duplicate:4,conflict:3,both_unique:1}],
+
       ['',null,'UNCLASSIFIED','UNAVAILABLE'],
       [batch(11,'已提交','查看'),null,'ROW_MARKUP','UNAVAILABLE',{student_shape:11,native_calls:11},
         {unknown:11,view:11,caption:11},{submitted:11,sixth:11,ten_cells:11,score_widget:11,view_return:0}],
@@ -193,7 +215,7 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
       await assert.rejects(navigate({...onlyArgs,roster_page:4}),e=>{
         assert.equal(e.code,'ASSIGNMENT_TARGET_MISMATCH');
         assert.equal(e.review_probe?.roster_cause,'NO_NATIVE_ROWS');
-        const {row_signals,precheck,unresolved_state,...shape}=e.review_probe.page_shape;
+        const {row_signals,precheck,unresolved_state,row_keys,...shape}=e.review_probe.page_shape;
         assert.deepEqual(shape,{layout,cardinality,position:'LAST',active:'ABSENT'});
         if(rowFacts){
           for(const [key,value] of Object.entries(rowFacts))assert.equal(row_signals?.[key],value,key);
@@ -210,7 +232,10 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
           assert.equal(Object.values(unresolved_state).slice(11,14).reduce((a,b)=>a+b),precheck.unknown);
           for(const [key,value] of Object.entries(states))assert.equal(unresolved_state[key],value,key);
         }else if(!precheck?.unknown)assert.equal(unresolved_state,undefined);
-        assert.doesNotMatch(JSON.stringify(e.review_probe),/已完成|已批阅|已提交|已退回|查看|样例|未提交|批阅|5111151|8111100|PRIVATE_PAYLOAD|4111151|测试甲|暂无|https?:/);
+        if(counts)assert.deepEqual(row_keys,counts);
+        else if(!unresolved_state?.finished)assert.equal(row_keys,undefined);
+        else assert.ok(Object.values(row_keys).every(n=>n===0));
+        assert.doesNotMatch(JSON.stringify(e.review_probe),/96100|97100|970000|opaque|workanswerid=|uid=|not-the-provider|已完成|已批阅|已提交|已退回|查看|样例|未提交|批阅|5111151|8111100|PRIVATE_PAYLOAD|4111151|测试甲|暂无|https?:/);
         return true;
       });
       assert.deepEqual(pagerReadLog,['GET:FIRST','GET:FOURTH']);

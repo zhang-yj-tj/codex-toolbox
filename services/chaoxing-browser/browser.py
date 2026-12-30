@@ -82,6 +82,16 @@ def review_probe_summary(probe, *, option=False):
                         sum(state[k] for k in kinds[:11])==sum(state[k] for k in kinds[11:14])==precheck["unknown"] and
                         max(state["score_widget"],state["view_return"])<=state["ten_cells"]):
                     receipt += " state=" + ",".join(k+":"+str(state[k]) for k in kinds if state[k])
+                    signals = page.get("row_keys")
+                    slots = ("data","bound","answer","person","answer_pair","person_pair","row_echo","duplicate","conflict","both_unique")
+                    if (state["finished"] and isinstance(signals,dict) and
+                            all(type(signals.get(k)) is int and 0<=signals[k]<=state["finished"] for k in slots) and
+                            signals["bound"]<=signals["data"] and signals["conflict"]<=signals["data"] and
+                            signals["duplicate"]+signals["both_unique"]<=signals["bound"] and
+                            max(signals["answer_pair"],signals["row_echo"])<=signals["answer"]<=signals["bound"] and
+                            signals["person_pair"]<=signals["person"]<=signals["bound"] and
+                            signals["both_unique"]<=min(signals["answer_pair"],signals["person_pair"])):
+                        receipt += " keys=" + ",".join(k+":"+str(signals[k]) for k in slots)
             receipt += " " + " ".join(k+"="+str(counters[k]) for k in keys)
     scope = probe.get("roster")
     if option and probe["stage"].startswith("ROSTER_") and isinstance(scope,dict):

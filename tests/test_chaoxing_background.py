@@ -97,6 +97,17 @@ class BackgroundTests(unittest.TestCase):
         for invalid in ({"submitted":True},{"submitted":0},{"submitted":"private"},{"elsewhere":1},{"several":[]},
                         {"ten_cells":0},{"view_return":2},{"score_widget":-1},{"graded":"private","sixth":{}}):
             self.assertNotIn(" state=",diagnose({**status_facts,**invalid}))
+        key_counts=dict(data=1,bound=1,answer=1,person=1,answer_pair=1,person_pair=1,row_echo=0,
+                        duplicate=0,conflict=0,both_unique=1,extra="private")
+        def report_keys(values):
+            note={**shape,"layout":"ROW_MARKUP","row_signals":counts,"row_keys":values,
+                  "precheck":{**classifications,"graded":0,"unknown":1},
+                  "unresolved_state":{**status_facts,"submitted":0,"finished":1}}
+            return run({**page,"page_shape":note},"review_roster_readonly")
+        self.assertIn("keys=data:1,bound:1,answer:1,person:1,answer_pair:1,person_pair:1",report_keys(key_counts))
+        for invalid in ({"answer":0},{"person_pair":0},{"bound":False},{"conflict":2},{"row_echo":"private"},
+                        {"person":[]},{"data":0},{"duplicate":1},{"both_unique":-1}):
+            self.assertNotIn(" keys=",report_keys({**key_counts,**invalid}))
         self.assertIn("empty_label=1",summary(counts))
         self.assertNotIn("empty_label=",summary(counts,closed=0))
         self.assertNotIn("empty_label=",summary(counts,roster_cause="MEMBER_OVERLAP"))
