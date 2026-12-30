@@ -361,6 +361,13 @@ exports.chromium={async connectOverCDP(endpoint,options) {
                 run.return_value=subprocess.CompletedProcess([],1,json.dumps({**result,"setup_phase":phase}),"private")
                 with browser_module.bridge_budget("browse"),self.assertRaisesRegex(ValueError,"ROSTER_SETUP_TIMEOUT: stage="+phase):
                     browser._bridge(packet)
+            picked={"view":"review_roster_readonly","read_only_row":"a"*64}
+            run.return_value=subprocess.CompletedProcess([],1,json.dumps({**result,"setup_phase":"SHELL_ATTACH"}),"private")
+            with browser_module.bridge_budget("browse"),self.assertRaisesRegex(ValueError,"ROSTER_SETUP_TIMEOUT: stage=SHELL_ATTACH"):
+                browser._bridge({**packet,"args":picked})
+            for change in ({"view":"review_native_grade"},{"view":"review_native_answer"},{"read_only_row":"private"}):
+                with browser_module.bridge_budget("browse"),self.assertRaisesRegex(ValueError,"UNSUPPORTED_PAGE"):
+                    browser._bridge({**packet,"args":{**picked,**change}})
             run.return_value=subprocess.CompletedProcess([],1,json.dumps({**result,"setup_phase":"private"}),"private")
             with browser_module.bridge_budget("browse"),self.assertRaisesRegex(ValueError,"UNSUPPORTED_PAGE") as error:
                 browser._bridge(packet)

@@ -76,6 +76,15 @@ class BackgroundTests(unittest.TestCase):
         def summary(fields,**extra):
             note={**shape,"layout":"ROW_MARKUP","row_signals":fields}
             return run({**page,"page_shape":note,**extra},"review_roster_readonly")
+        classifications=dict(pending=0,graded=1,unknown=0,review=0,view=1,other=0,
+            scope=0,grid=0,limit=0,missing=0,multiple=0,element=0,concealed=0,caption=1,container=0,
+            parsed=0,excluded=0,secret="private")
+        def classify(values):
+            note={**shape,"layout":"ROW_MARKUP","row_signals":counts,"precheck":values}
+            return run({**page,"page_shape":note},"review_roster_readonly")
+        self.assertIn("precheck=graded:1,view:1,caption:1",classify(classifications))
+        for bad in ({"pending":True},{"caption":0},{"other":1},{"parsed":100},{"graded":"private"},{"view":[]},{"unknown":-1}):
+            self.assertNotIn("precheck=",classify({**classifications,**bad}))
         self.assertIn("empty_label=1",summary(counts))
         self.assertNotIn("empty_label=",summary(counts,closed=0))
         self.assertNotIn("empty_label=",summary(counts,roster_cause="MEMBER_OVERLAP"))

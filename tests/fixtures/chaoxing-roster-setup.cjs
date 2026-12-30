@@ -10,7 +10,7 @@ const make=new Function('require','module',fs.readFileSync(file,'utf8')+
   '\nreturn (checked,mark)=>{ checkedList=checked; rosterStage=mark; const original=rosterSetup; rosterSetup=args=>original(args,35); return {readNativeReview,readBoundRoster,requestedRosterRefusal,failure}; };');
 const args={view:'review_roster_readonly',roster_only:true,class_name:'synthetic',assignment_title:'offline',
     assignment_id:'fixture',course_name:'offline'};
-async function simulate(stop) {
+async function simulate(stop,request=args) {
   const calls=[];
   let closed=false,late;
   const source=new URL('https://mooc1.chaoxing.com/synthetic?clazzid=1&selectClassid=1');
@@ -30,7 +30,7 @@ async function simulate(stop) {
   const context={newPage:async()=>tab,newCDPSession:async()=>gate('SHELL_ATTACH',session)};
   const sourcePage={context:()=>context,url:()=>source.href,evaluate:async()=>true};
   let report;
-  try {await readNativeReview(sourcePage,list,args,'background');}
+  try {await readNativeReview(sourcePage,list,request,'background');}
   catch(error){report=failure(error);}
   assert.equal(report.code,'ROSTER_SETUP_TIMEOUT',JSON.stringify({stop,calls,code:report?.code}));
   assert.equal(report.setup_phase,stop);
@@ -46,6 +46,13 @@ async function simulate(stop) {
 }
 (async()=>{
   for(const phase of ['SHELL_ATTACH','SHELL_FRAME','SHELL_WEBSOCKET','SHELL_ROUTE','SHELL_FETCH','SHELL_BIND_LIST'])await simulate(phase);
+  // Selected-row shells and native-entry shells must also refuse
+  // late CDP sessions and never fall back to a shared socket binding.
+  for(const view of ['review_roster_readonly','review_native_answer','review_native_grade']){
+    const {roster_only,...rest}=args;
+    for(const phase of ['SHELL_ATTACH','SHELL_WEBSOCKET'])
+      await simulate(phase,{...rest,view,read_only_row:'a'.repeat(64)});
+  }
   const {readBoundRoster}=make(createRequire(file),{})(null,()=>{});
   for(const [cause,reply] of [
     ['DOCUMENT_BOUNDS',null],

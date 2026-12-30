@@ -4862,6 +4862,38 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
                 native_calls:Math.min(99,info.actions.native),bound_links:Math.min(99,roster.length),
                 ambiguous:Math.min(99,facts.ambiguous),conflicts:Math.min(99,facts.conflict),blocked:Math.min(99,facts.blocked),
                 limited:Number(items.length===450 || candidates.length>99 || options.length===1400)};
+              // Sixth-column state and native action must belong to the
+              // same sampled row. Never infer a row identity from a caption.
+              const precheck={pending:0,graded:0,unknown:0,review:0,view:0,other:0,
+                scope:0,grid:0,limit:0,missing:0,multiple:0,element:0,concealed:0,caption:0,
+                container:0,parsed:0,excluded:0};
+              const nativeControls=allControls.filter(nativeReader);
+              const preflight=(row,cells)=>{
+                const status=cells[5]?.matches('li') && shown(cells[5])?cells[5].innerText.trim():'';
+                if(/^(?:待批|待批阅|待批改|未批阅|未批改|待评阅)$/.test(status))precheck.pending++;
+                else if(gradedState.test(status))precheck.graded++;
+                else precheck.unknown++;
+                const readers=nativeControls.filter(el=>el.closest('ul,ol,article,tr,[role=row]')===row);
+                const a=readers.length===1?readers[0]:null;
+                const label=a?.innerText?.trim()||'';
+                if(gradedLabel.test(label) || /^查看(?:答卷|作业|作答)$/.test(label))precheck.view++;
+                else if(review.test(label))precheck.review++;
+                else precheck.other++;
+                // Mirror the first list-entry refusal without invoking any
+                // callback. Reaching the parser still conveys no authority.
+                if(!listScope)return 'scope';
+                if(tables.length)return 'grid';
+                if(controls.length>200)return 'limit';
+                if(!readers.length)return 'missing';
+                if(!a)return 'multiple';
+                if(!a.matches('a,button,[role=button]'))return 'element';
+                if(!shown(a))return 'concealed';
+                if(!review.test(label))return 'caption';
+                if(!controls.includes(a))return 'excluded';
+                const li=a.closest('li,[role=listitem],article,div[role=row]');
+                if(!li || li.closest('form,[contenteditable],template,textarea') || !shown(li))return 'container';
+                return 'parsed';
+              };
               for(const row of candidates.slice(0,99)){
                 const list=row.matches('ul,ol,article');
                 evidenceRows[list?'list_rows':row.matches('tr')?'table_rows':'role_rows']++;
@@ -4881,11 +4913,15 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
                   if(/^(?:加载中|正在加载|请稍候|数据加载中)(?:\.{1,4}|…)?$/.test(label)){evidenceRows.loading++;continue;}
                 }
                 const status=captions.some(text=>state.test(text));
-                if(status && cells.length>=3 && signal)evidenceRows.student_shape++;
+                if(status && cells.length>=3 && signal){
+                  evidenceRows.student_shape++;
+                  precheck[preflight(row,cells)]++;
+                }
                 else if(status)evidenceRows.status_only++;
                 else evidenceRows.unmatched++;
               }
               pagination.refusal_shape.row_signals=evidenceRows;
+              if(evidenceRows.student_shape)pagination.refusal_shape.precheck=precheck;
             }
           }
         }
@@ -6180,8 +6216,7 @@ function reviewSelectionRefusal(step) {
 }
 // The shell is still blank here. A late setup acknowledgement must never
 // resume the navigation, so bound individual awaits, not the whole reader.
-function rosterSetup(args,budget=20000) {
-  const enabled=args.view==='review_roster_readonly' && args.roster_only===true;
+function rosterSetup(enabled,budget=20000) {
   const deadline=performance.now()+budget;
   return async (phase,start)=>{
     if(!enabled)return start();
@@ -6284,7 +6319,9 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
   let scriptBudget=3000000;
   let stage='SETUP',blockedStage=null,failed=null,transition=null;
   const probe={get_allowed:0,document:0,http_class:0,html:0,closed:0,cookie_header:0,policy_seen:0};
-  const isolatedRoster=args.roster_only===true && args.view==='review_roster_readonly';
+  // Only the disposable list shell receives this policy. Native answers
+  // and provider grading controls open on a separate, independently gated tab.
+  const isolatedRoster=roster && (args.roster_only===true || !!args.read_only_row);
   const sandboxPolicy=reviewSandboxPolicy(origin,isolatedRoster);
   function block(reason) {
     denied=true;
@@ -6293,8 +6330,8 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
   try {
     // Ignore service workers and cache. Only the exact native top-level GET
     // and declared static assets may leave this tab. Never follow redirects.
-    const setup=rosterSetup(args);
-    if(args.roster_only!==true)rosterStage('SHELL_ATTACH');
+    const setup=rosterSetup(isolatedRoster);
+    if(!isolatedRoster)rosterStage('SHELL_ATTACH');
     const cdp=await setup('SHELL_ATTACH',()=>context.newCDPSession(tab));
     let probeFrame='';
     if (dynamic) {

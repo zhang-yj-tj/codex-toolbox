@@ -64,6 +64,15 @@ def review_probe_summary(probe, *, option=False):
         if (page["layout"] in ("ROW_MARKUP","MIXED_HINTS") and isinstance(counters,dict)
                 and all(type(counters.get(k)) is int and 0<=counters[k]<=(1 if k=="limited" else 99) for k in keys)
                 and sum(counters[k] for k in keys[:8]) == sum(counters[k] for k in keys[8:11]) <= 99):
+            precheck = page.get("precheck")
+            gates = ("pending","graded","unknown","review","view","other","scope","grid","limit","missing",
+                     "multiple","element","concealed","caption","container","parsed","excluded")
+            if (isinstance(precheck,dict) and counters["student_shape"] and
+                    all(type(precheck.get(k)) is int and 0<=precheck[k]<=99 for k in gates) and
+                    all(sum(precheck[k] for k in group)==counters["student_shape"]
+                        for group in (gates[:3],gates[3:6],gates[6:]))):
+                # Put the bounded, nonzero classifications before the longer structural receipt.
+                receipt += " precheck=" + ",".join(k+":"+str(precheck[k]) for k in gates if precheck[k])
             receipt += " " + " ".join(k+"="+str(counters[k]) for k in keys)
     scope = probe.get("roster")
     if option and probe["stage"].startswith("ROSTER_") and isinstance(scope,dict):
@@ -1016,7 +1025,9 @@ class Browser:
             }
             if (slow_read and request.get("role")=="teacher" and request.get("operation")=="browse"
                     and request.get("args",{}).get("view")=="review_roster_readonly"
-                    and request["args"].get("roster_only") is True and result.get("code")=="ROSTER_SETUP_TIMEOUT"
+                    and (request["args"].get("roster_only") is True or
+                         re.fullmatch("[a-f0-9]{64}",str(request["args"].get("read_only_row",""))))
+                    and result.get("code")=="ROSTER_SETUP_TIMEOUT"
                     and result.get("setup_phase") in _ROSTER_SETUP_PHASES):
                 raise ValueError("ROSTER_SETUP_TIMEOUT: stage="+result["setup_phase"]+"; no roster navigation was dispatched")
             code = result.get("code") if result.get("code") in messages else "UNSUPPORTED_PAGE"

@@ -136,8 +136,23 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
     omitRows=true;
     // The very same bound page-4 GET must still fail for every body.
     // A label, login prompt, placeholder, or total never verifies a roster.
-    for(const [markup,total,layout,cardinality,rowFacts] of [
+    const modeled=(status,label,i)=>nativeItem('样例',status,5111151+i)
+      .replace('34564222',String(8111100+i)).replace('>批阅</a>','>'+label+'</a>');
+    const batch=(n,status,label)=>Array.from({length:n},(_,i)=>modeled(status,label,i)).join('');
+    const viewRows=batch(11,'已批阅','查看');
+    const waiting=batch(11,'待批阅','批阅');
+    for(const [markup,total,layout,cardinality,rowFacts,diagnosis] of [
       ['',null,'UNCLASSIFIED','UNAVAILABLE'],
+      [viewRows,null,'ROW_MARKUP','UNAVAILABLE',{student_shape:11,native_calls:11,blocked:0},
+        {graded:11,view:11,caption:11,parsed:0}],
+      [batch(11,'待批阅','查看'),null,'ROW_MARKUP','UNAVAILABLE',{student_shape:11,native_calls:11},
+        {pending:11,view:11,caption:11,parsed:0}],
+      ['<form>'+waiting+'</form>',null,'ROW_MARKUP','UNAVAILABLE',{student_shape:11,native_calls:0},
+        {pending:11,missing:11,parsed:0}],
+      [viewRows+batch(3,'待批阅','非标准入口'),null,'ROW_MARKUP','UNAVAILABLE',{student_shape:14,native_calls:14},
+        {pending:3,graded:11,view:11,other:3,caption:14,parsed:0}],
+      ['<table></table>'+waiting,null,'ROW_MARKUP','UNAVAILABLE',{student_shape:11,native_calls:11,blocked:0},
+        {pending:11,review:11,grid:11,parsed:0}],
       ['<div>暂无待批阅的作业</div>',60,'EMPTY_LABEL','AT_BOUNDARY'],
       ['<p>加载中...</p>',61,'LOADING_HINT','ROWS_EXPECTED'],
       ['<div>请先登录</div>',51,'LOGIN_HINT','BELOW_WINDOW'],
@@ -167,19 +182,38 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
       await assert.rejects(navigate({...onlyArgs,roster_page:4}),e=>{
         assert.equal(e.code,'ASSIGNMENT_TARGET_MISMATCH');
         assert.equal(e.review_probe?.roster_cause,'NO_NATIVE_ROWS');
-        const {row_signals,...shape}=e.review_probe.page_shape;
+        const {row_signals,precheck,...shape}=e.review_probe.page_shape;
         assert.deepEqual(shape,{layout,cardinality,position:'LAST',active:'ABSENT'});
         if(rowFacts){
           for(const [key,value] of Object.entries(rowFacts))assert.equal(row_signals?.[key],value,key);
           assert.ok(Object.values(row_signals).every(n=>Number.isInteger(n) && n>=0 && n<=99));
         }else assert.equal(row_signals,undefined);
-        assert.doesNotMatch(JSON.stringify(e.review_probe),/PRIVATE_PAYLOAD|4111151|测试甲|暂无|https?:/);
+        if(precheck){
+          assert.equal(precheck.pending+precheck.graded+precheck.unknown,row_signals.student_shape);
+          assert.equal(precheck.review+precheck.view+precheck.other,row_signals.student_shape);
+          assert.equal(Object.values(precheck).slice(6).reduce((a,b)=>a+b),row_signals.student_shape);
+          for(const [key,value] of Object.entries(diagnosis||{}))assert.equal(precheck[key],value,key);
+        }else assert.equal(diagnosis,undefined);
+        assert.doesNotMatch(JSON.stringify(e.review_probe),/样例|未提交|批阅|5111151|8111100|PRIVATE_PAYLOAD|4111151|测试甲|暂无|https?:/);
         return true;
       });
       assert.deepEqual(pagerReadLog,['GET:FIRST','GET:FOURTH']);
       assert.equal(previewHits,0);
     }
+    // Existing identity and native action gates are still the sole authority.
+    // A mixed fragment may only expose the previously eligible pending subset.
     reportedTotal=null;
+    for(const [body,expected] of [[waiting,11],[batch(3,'待批阅','批阅')+viewRows,3]]){
+      bodyProbe=body;
+      pagerReadLog.length=0;
+      const result=await navigate({...onlyArgs,roster_page:4});
+      assert.equal(result.roster.native_rows.length,expected);
+      assert.equal(result.roster.visible_pending.length,expected);
+      assert.equal(result.roster.pagination.refusal_shape,undefined);
+      assert.equal(result.dynamic_evidence.bootstrap.requested_page.verified,1);
+      assert.deepEqual(pagerReadLog,['GET:FIRST','GET:FOURTH']);
+      assert.equal(previewHits,0);
+    }
     omitRows=false;
     currentEcho=2;
     await assert.rejects(navigate({...onlyArgs,class_name:'not-bound'}),e=>e.code==='ASSIGNMENT_SELECTION_REQUIRED');
@@ -194,7 +228,97 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
     const unchanged=await navigate({...filteredArgs,roster_page:2});
     assert.equal(unchanged.answer_preview.display_name,'测试乙');
     assert.ok(kinds.length>0);
+    kinds.length=0;
     assert.equal(previewHits,1);
+    assert.equal(context.pages().length,1);
+    const readers=require('../../services/chaoxing-browser/readers.cjs');
+    const answerReads=[];
+    await context.route(nativeDestination,r=>{
+      answerReads.push(r.request().method());
+      return r.fulfill({contentType:'text/html; charset=utf-8',body:
+        '<h1>循环作业</h1><span>Python 1班</span><span>测试甲</span>'+
+        '<input type="hidden" name="courseid" value="121"><input type="hidden" name="cpi" value="322">'+
+        '<input type="hidden" name="workid" value="3000333"><input type="hidden" name="clazzid" value="76543219">'+
+        '<input type="hidden" name="workAnswerId" value="4111151"><div class="questionLi">'+
+        '<h3 class="question-title">列出结果</h3><div class="student-answer"><pre>print(13)</pre></div></div>'});
+    });
+    const dual=await navigate({...filteredArgs,read_only_row:first.roster.visible_pending[0].read_only_row});
+    assert.equal(dual.roster.selected_row,first.roster.visible_pending[0].read_only_row);
+    assert.equal(dual.answer_preview.write_enabled,false);
+    assert.deepEqual(answerReads,['GET']);
+    await assert.rejects(navigate({...filteredArgs,read_only_row:'a'.repeat(64)}));
+    assert.deepEqual(answerReads,['GET']);
+    await context.unroute(scriptURL);
+    await context.route(scriptURL,r=>r.fulfill({contentType:'application/javascript',body:
+      'function toMarkWork(obj){window.open(obj.getAttribute("data"))}'+
+      'function initialRoster(){var xhr=new XMLHttpRequest();xhr.open("GET","'+actual+'");xhr.send()}initialRoster();'}));
+    let injectDuplicate=false;
+    await context.unroute(nativeDestination);
+    const activeCalls=[], sideEffects=[];
+    await context.route('**/fixture/review-write',r=>{sideEffects.push('write');return r.abort();});
+    await context.route('**/danger',r=>{sideEffects.push('unexpected');return r.abort();});
+    const officialJS=host+'/mooc2-ans/work/js/teacherEntry.js';
+    await context.route(officialJS,r=>r.fulfill({contentType:'application/javascript',body:'function updateObjectiveScore(num,max,status){document.getElementById("score"+num).value=status==="right"?String(max):"0";}function markScoreItem(){}function markAction(){throw new Error("Never submit during preflight")}'}));
+    await context.route(nativeDestination,r=>{
+      activeCalls.push(r.request().method());
+      return r.fulfill({headers:{'Content-Security-Policy':"object-src 'none'","Content-Type":"text/html; charset=utf-8"},body:
+        '<script src="'+officialJS+'"></script><input type="hidden" name="courseid" value="121"><input type="hidden" name="clazzid" value="76543219">'+
+        '<form id="form1" action="/fixture/review-write"><input type="hidden" id="fullScore" value="20">'+
+        '<input type="hidden" id="passingStandard" value="12"><input id="tmpscore" type="text" value="12">'+
+        '<div class="mark_item"><div class="mark_name">程序题</div><div class="mark_answer"><div class="student-answer">safe answer'+
+        (injectDuplicate?'<img src="/copied" onerror="markAction(1)">':'')+
+        '<script>fetch("/danger",{method:"POST"})</script><img src="/work/delete"  onerror="document.body.innerHTML=123"></div></div>'+
+        '<div class="mark_answer_score"><label>题目评分<input id="testScore" name="score" type="text" class="questionScore" onblur="markScoreItem(this,8);" max="8" value="0"></label></div></div>'+
+        '<div class="mark_item"><h3 class="mark_name">2（单选题，6.7分）</h3><div class="mark_answer"><div class="mark_answer_score">'+
+        '<div class="totalScore"><input type="text" id="score226" name="score226" readonly value="0"></div>'+
+        '<div><span>点击修改</span><ul hidden><li onclick="updateObjectiveScore(226,6.7,&quot;right&quot;,0,0)"></li>'+
+        '<li onclick="updateObjectiveScore(226,6.7,&quot;wrong&quot;,0,0)"></li></ul></div></div></div></div>'+
+        '<iframe src="/no-frame"></iframe><a onclick="markAction(1)">提交</a></form>'});
+    });
+    customRows=pairItem('测试甲',4111151,nativeDestination);
+    const openingArgs={...filteredArgs,view:'review_native_answer',read_only_row:dual.roster.selected_row};
+    const nativePage=await navigate(openingArgs);
+    assert.equal(nativePage.prepared,false);
+    assert.equal(nativePage.submitted,false);
+    assert.equal(nativePage.official_action_count,1);
+    assert.equal(nativePage.native_form_bound,1);
+    assert.equal(nativePage.write_enabled,false);
+    const gradePage=await readers.selectById(context.pages(),nativePage.page_id);
+    const snapshot=await bridge.inspect(gradePage,context,'teacher');
+    assert.equal(snapshot.frames[0].controls.some(c=>c.writable),false);
+    assert.deepEqual(snapshot.frames[0].actions,[]);
+    assert.doesNotMatch(await gradePage.locator('body').innerText(),/测试甲|循环作业|研究课程/);
+    assert.deepEqual(activeCalls,['GET']);
+    await gradePage.close();
+    const submission=await navigate({...openingArgs,view:'review_native_grade'});
+    assert.equal(submission.official_action_count,1,JSON.stringify(submission.control_probe));
+    const officialTab=await readers.selectById(context.pages(),submission.page_id);
+    assert.equal(submission.prepared,false);
+    assert.equal(submission.submitted,false);
+    assert.equal(await officialTab.evaluate(()=>typeof window.markAction),'function');
+    // Engine.encode serializes snapshots with sort_keys=True before prepare.
+    const originalReceipt=submission.source_binding;
+    const sortedReceipt=JSON.parse(JSON.stringify(originalReceipt,(_,x)=>x && x.constructor===Object ?
+      Object.fromEntries(Object.entries(x).sort(([a],[b])=>a.localeCompare(b))) : x));
+    assert.notDeepEqual(Object.keys(originalReceipt.source_context),Object.keys(sortedReceipt.source_context));
+    assert.equal(await bridge.assertNativeReview(officialTab,context,sortedReceipt),true);
+    assert.equal((await bridge.inspect(officialTab,context,'teacher')).native_receipt_required,true);
+    assert.deepEqual(activeCalls,['GET','GET']);
+    await assert.rejects(bridge.assertNativeReview(officialTab,context,{...submission.source_binding,account:'wrong'}));
+    assert.deepEqual(sideEffects,[]);
+    assert.deepEqual(kinds,[]);
+    assert.deepEqual(outsiders,[]);
+    assert.equal(await page.evaluate(()=>typeof WebSocket),'function');
+    await officialTab.close();
+    injectDuplicate=true;
+    const tainted=await navigate({...openingArgs,view:'review_native_grade'});
+    assert.equal(tainted.control_probe.phase,'PROVIDER_CALLBACKS');
+    assert.equal(tainted.control_probe.closed,1);
+    assert.equal(tainted.submitted,false);
+    assert.equal(tainted.page_id,undefined);
+    assert.deepEqual(sideEffects,[]);
+    assert.deepEqual(kinds,[]);
+    assert.deepEqual(outsiders,[]);
     assert.equal(context.pages().length,1);
     console.log('END_TO_END_ROSTER_ONLY_OK');
  }finally{await browser.close();}
