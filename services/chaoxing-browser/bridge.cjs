@@ -4867,12 +4867,37 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
               const precheck={pending:0,graded:0,unknown:0,review:0,view:0,other:0,
                 scope:0,grid:0,limit:0,missing:0,multiple:0,element:0,concealed:0,caption:0,
                 container:0,parsed:0,excluded:0};
+              const unresolved={submitted:0,finished:0,not_submitted:0,returned:0,pending_alias:0,
+                compact_pending:0,compact_graded:0,missing_cell:0,hidden_cell:0,blank_cell:0,other_cell:0,
+                sixth:0,elsewhere:0,several:0,ten_cells:0,score_widget:0,view_return:0};
+              // The pending and graded parsers keep their exact literals.
+              // Compare only fixed status words on unbound, list-only rows.
+              const explainStatus=(row,cells,status)=>{
+                const compact=status.replace(/\s+/g,'');
+                const bucket=!cells[5]?.matches('li')?'missing_cell':!shown(cells[5])?'hidden_cell':
+                  !compact?'blank_cell':/^(?:已交|已提交)$/.test(compact)?'submitted':compact==='已完成'?'finished':
+                  /^(?:未交|未提交|未完成)$/.test(compact)?'not_submitted':/^(?:已退回|已打回)$/.test(compact)?'returned':
+                  compact==='待批复'?'pending_alias':gradedState.test(compact)?'compact_graded':
+                  /^(?:待批|待批阅|待批改|未批阅|未批改|待评阅)$/.test(compact)?'compact_pending':'other_cell';
+                unresolved[bucket]++;
+                const slots=cells.filter(cell=>shown(cell) && state.test(clean(cell)));
+                unresolved[slots.length>1?'several':slots[0]===cells[5]?'sixth':'elsewhere']++;
+                if(!row.matches('ul') || row.children.length!==10 || cells.length!==10 ||
+                   !cells.every(cell=>cell.matches('li') && shown(cell)))return;
+                unresolved.ten_cells++;
+                const editors=cells[8].querySelectorAll('input:not([type=hidden]),select,textarea,[contenteditable]');
+                if(editors.length===1 && shown(editors[0]) && editors[0].matches('input[type=text],input[type=number],input[name=score]'))
+                  unresolved.score_widget++;
+                const actions=cells[9].querySelectorAll('a,button,[role=button],input[type=button]');
+                if(actions.length===2 && [...actions].every(shown) && nativeReader(actions[0]) &&
+                   gradedLabel.test(clean(actions[0])) && /^(?:退回|打回|发回重做)$/.test(clean(actions[1])))unresolved.view_return++;
+              };
               const nativeControls=allControls.filter(nativeReader);
               const preflight=(row,cells)=>{
                 const status=cells[5]?.matches('li') && shown(cells[5])?cells[5].innerText.trim():'';
                 if(/^(?:待批|待批阅|待批改|未批阅|未批改|待评阅)$/.test(status))precheck.pending++;
                 else if(gradedState.test(status))precheck.graded++;
-                else precheck.unknown++;
+                else {precheck.unknown++;explainStatus(row,cells,status);}
                 const readers=nativeControls.filter(el=>el.closest('ul,ol,article,tr,[role=row]')===row);
                 const a=readers.length===1?readers[0]:null;
                 const label=a?.innerText?.trim()||'';
@@ -4922,6 +4947,7 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
               }
               pagination.refusal_shape.row_signals=evidenceRows;
               if(evidenceRows.student_shape)pagination.refusal_shape.precheck=precheck;
+              if(precheck.unknown)pagination.refusal_shape.unresolved_state=unresolved;
             }
           }
         }

@@ -141,8 +141,19 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
     const batch=(n,status,label)=>Array.from({length:n},(_,i)=>modeled(status,label,i)).join('');
     const viewRows=batch(11,'已批阅','查看');
     const waiting=batch(11,'待批阅','批阅');
-    for(const [markup,total,layout,cardinality,rowFacts,diagnosis] of [
+    for(const [markup,total,layout,cardinality,rowFacts,diagnosis,states] of [
       ['',null,'UNCLASSIFIED','UNAVAILABLE'],
+      [batch(11,'已提交','查看'),null,'ROW_MARKUP','UNAVAILABLE',{student_shape:11,native_calls:11},
+        {unknown:11,view:11,caption:11},{submitted:11,sixth:11,ten_cells:11,score_widget:11,view_return:0}],
+      [batch(2,'未交','查看')+batch(2,'已退回','查看')+batch(2,'已 批阅','查看')+
+        batch(1,'待批复','查看')+batch(1,'已完成','查看')+batch(1,'待 批阅','查看')+
+        batch(2,'已提交','查看').replaceAll('</a></p>','</a><a onclick="saveGrade(this)">退回</a></p>'),
+        null,'ROW_MARKUP','UNAVAILABLE',{student_shape:11,native_calls:11},
+        {unknown:11,view:11,caption:11},{not_submitted:2,returned:2,compact_graded:2,pending_alias:1,
+          finished:1,compact_pending:1,submitted:2,sixth:11,view_return:2}],
+      [viewRows.replaceAll('<li><span>已批阅</span></li>', '<li>PRIVATE_PAYLOAD</li><li><span>已批阅</span></li>'),
+        null,'ROW_MARKUP','UNAVAILABLE',{student_shape:11,native_calls:11},
+        {unknown:11,view:11,caption:11},{other_cell:11,elsewhere:11,ten_cells:0}],
       [viewRows,null,'ROW_MARKUP','UNAVAILABLE',{student_shape:11,native_calls:11,blocked:0},
         {graded:11,view:11,caption:11,parsed:0}],
       [batch(11,'待批阅','查看'),null,'ROW_MARKUP','UNAVAILABLE',{student_shape:11,native_calls:11},
@@ -182,7 +193,7 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
       await assert.rejects(navigate({...onlyArgs,roster_page:4}),e=>{
         assert.equal(e.code,'ASSIGNMENT_TARGET_MISMATCH');
         assert.equal(e.review_probe?.roster_cause,'NO_NATIVE_ROWS');
-        const {row_signals,precheck,...shape}=e.review_probe.page_shape;
+        const {row_signals,precheck,unresolved_state,...shape}=e.review_probe.page_shape;
         assert.deepEqual(shape,{layout,cardinality,position:'LAST',active:'ABSENT'});
         if(rowFacts){
           for(const [key,value] of Object.entries(rowFacts))assert.equal(row_signals?.[key],value,key);
@@ -194,7 +205,12 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
           assert.equal(Object.values(precheck).slice(6).reduce((a,b)=>a+b),row_signals.student_shape);
           for(const [key,value] of Object.entries(diagnosis||{}))assert.equal(precheck[key],value,key);
         }else assert.equal(diagnosis,undefined);
-        assert.doesNotMatch(JSON.stringify(e.review_probe),/样例|未提交|批阅|5111151|8111100|PRIVATE_PAYLOAD|4111151|测试甲|暂无|https?:/);
+        if(states){
+          assert.equal(Object.values(unresolved_state).slice(0,11).reduce((a,b)=>a+b),precheck.unknown);
+          assert.equal(Object.values(unresolved_state).slice(11,14).reduce((a,b)=>a+b),precheck.unknown);
+          for(const [key,value] of Object.entries(states))assert.equal(unresolved_state[key],value,key);
+        }else if(!precheck?.unknown)assert.equal(unresolved_state,undefined);
+        assert.doesNotMatch(JSON.stringify(e.review_probe),/已完成|已批阅|已提交|已退回|查看|样例|未提交|批阅|5111151|8111100|PRIVATE_PAYLOAD|4111151|测试甲|暂无|https?:/);
         return true;
       });
       assert.deepEqual(pagerReadLog,['GET:FIRST','GET:FOURTH']);

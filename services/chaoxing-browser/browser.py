@@ -73,6 +73,15 @@ def review_probe_summary(probe, *, option=False):
                         for group in (gates[:3],gates[3:6],gates[6:]))):
                 # Put the bounded, nonzero classifications before the longer structural receipt.
                 receipt += " precheck=" + ",".join(k+":"+str(precheck[k]) for k in gates if precheck[k])
+                state = page.get("unresolved_state")
+                kinds = ("submitted","finished","not_submitted","returned","pending_alias","compact_pending",
+                         "compact_graded","missing_cell","hidden_cell","blank_cell","other_cell",
+                         "sixth","elsewhere","several","ten_cells","score_widget","view_return")
+                if (precheck["unknown"] and isinstance(state,dict) and
+                        all(type(state.get(k)) is int and 0<=state[k]<=precheck["unknown"] for k in kinds) and
+                        sum(state[k] for k in kinds[:11])==sum(state[k] for k in kinds[11:14])==precheck["unknown"] and
+                        max(state["score_widget"],state["view_return"])<=state["ten_cells"]):
+                    receipt += " state=" + ",".join(k+":"+str(state[k]) for k in kinds if state[k])
             receipt += " " + " ".join(k+"="+str(counters[k]) for k in keys)
     scope = probe.get("roster")
     if option and probe["stage"].startswith("ROSTER_") and isinstance(scope,dict):

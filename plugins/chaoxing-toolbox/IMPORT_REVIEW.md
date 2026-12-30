@@ -669,3 +669,5 @@ chaoxing-teacher 与 chaoxing-student 均为本项目新增工作流，agents/op
 - 0.4.182: Passively classify bounded roster row structures without exposing identities or weakening any refusal. Root AGENTS.md and distribution templates reviewed; no rule change required.
 
 - 0.4.183: Isolate selected-row roster shells and classify refused page status without weakening identity or write gates. Root AGENTS.md and distribution templates reviewed; no rule change required.
+
+- 0.4.184: Passively classify unknown roster status fragments without exposing personal data or granting grading authority. Root AGENTS.md and distribution templates reviewed; no rule change required.

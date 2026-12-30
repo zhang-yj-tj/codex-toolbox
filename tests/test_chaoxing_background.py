@@ -85,6 +85,18 @@ class BackgroundTests(unittest.TestCase):
         self.assertIn("precheck=graded:1,view:1,caption:1",classify(classifications))
         for bad in ({"pending":True},{"caption":0},{"other":1},{"parsed":100},{"graded":"private"},{"view":[]},{"unknown":-1}):
             self.assertNotIn("precheck=",classify({**classifications,**bad}))
+        status_facts=dict(submitted=1,finished=0,not_submitted=0,returned=0,pending_alias=0,compact_pending=0,
+            compact_graded=0,missing_cell=0,hidden_cell=0,blank_cell=0,other_cell=0,
+            sixth=1,elsewhere=0,several=0,ten_cells=1,score_widget=1,view_return=1,private="private")
+        def diagnose(flags,precheck=None):
+            note={**shape,"layout":"ROW_MARKUP","row_signals":counts,
+                  "precheck":precheck or {**classifications,"graded":0,"unknown":1},"unresolved_state":flags}
+            return run({**page,"page_shape":note},"review_roster_readonly")
+        self.assertIn("state=submitted:1,sixth:1,ten_cells:1,score_widget:1,view_return:1",diagnose(status_facts))
+        self.assertNotIn(" state=",diagnose(status_facts,classifications))
+        for invalid in ({"submitted":True},{"submitted":0},{"submitted":"private"},{"elsewhere":1},{"several":[]},
+                        {"ten_cells":0},{"view_return":2},{"score_widget":-1},{"graded":"private","sixth":{}}):
+            self.assertNotIn(" state=",diagnose({**status_facts,**invalid}))
         self.assertIn("empty_label=1",summary(counts))
         self.assertNotIn("empty_label=",summary(counts,closed=0))
         self.assertNotIn("empty_label=",summary(counts,roster_cause="MEMBER_OVERLAP"))
