@@ -72,10 +72,10 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
         '<script src="'+scriptURL+'"></script>');
     };
     const pagerReadLog=[];
-    let currentEcho=2,copyFirst=false;
+    let currentEcho=2,copyFirst=false,pages=4;
     customRows=pairItem('测试甲',4111151,nativeDestination);
     const declaredRoster=(n,rows)=>rows+'<input type="hidden" name="pages" value="'+n+'">'+
-      '<input type="hidden" name="size" value="20"><input type="hidden" name="totalPages" value="4">'+
+      '<input type="hidden" name="size" value="20"><input type="hidden" name="totalPages" value="'+pages+'">'+
       '<script>pageDiv.pagination();fetch("/unsafe",{method:"POST"})</script>';
     await context.route('**/mooc2-ans/work/mark-list*',r=>{
       const uri=r.request().url();
@@ -116,8 +116,15 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
     assert.equal(only.answer_preview,undefined);
     assert.equal(previewHits,0);
     assert.deepEqual(pagerReadLog,['GET:FIRST','GET:SECOND']);
+    pagerReadLog.length=0;
+    pages=1;
+    await assert.rejects(navigate(onlyArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH' &&
+      e.review_probe?.stage==='ROSTER_FIRST_DECLARATION');
+    assert.deepEqual(pagerReadLog,['GET:FIRST']);
+    pages=4;
     currentEcho=1;
-    await assert.rejects(navigate(onlyArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
+    await assert.rejects(navigate(onlyArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH' &&
+      e.review_probe?.stage==='ROSTER_PAGE_SCOPE');
     currentEcho=2;
     copyFirst=true;
     await assert.rejects(navigate(onlyArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');

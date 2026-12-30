@@ -31,6 +31,8 @@ def review_probe_summary(probe, *, option=False):
     phases = ("SETUP","SOURCE","GET_GATE","RESPONSE","BODY_READ","CONTINUE","RESPONSE_GATE",
               "HTTP_STATUS","REDIRECT","HTML_POLICY","DOCUMENT","SESSION","CSP_HEADER","ORIGIN_CHECK","URL_CHANGED","ORIGIN","NAVIGATION",
               "POPUP","EVALUATE","AUTH","MARKERS","SESSION_RECHECK","CLOSE","ROSTER_FREEZE","ROSTER_EVALUATE","ROSTER_BODY",
+              "ROSTER_SHELL_BIND","ROSTER_CAPTURE","ROSTER_FILTER","ROSTER_FIRST_GET","ROSTER_FIRST_BIND",
+              "ROSTER_FIRST_DECLARATION","ROSTER_FIRST_SCRIPT","ROSTER_FIRST_TEMPLATE","ROSTER_PAGE_GET","ROSTER_PAGE_SCOPE",
               "ROSTER_SOURCE","ROSTER_SESSION","ROSTER_ORIGIN","ROSTER_BASE","ROSTER_BINDING","ROSTER_LIMIT","ROSTER_DUPLICATE")
     if not isinstance(probe,dict) or probe.get("stage") not in phases:
         return ""
@@ -39,6 +41,10 @@ def review_probe_summary(probe, *, option=False):
     if any(type(probe.get(k)) is not int or not 0 <= probe[k] <= limit for k,limit in fields.items()):
         return ""
     receipt = "stage=" + probe["stage"] + " " + " ".join(f"{k}={probe[k]}" for k in fields)
+    if option and probe["stage"] in ("ROSTER_SHELL_BIND","ROSTER_FIRST_BIND","ROSTER_PAGE_SCOPE","ROSTER_BODY") and (
+            probe.get("roster_cause") in ("DOCUMENT_BOUNDS","CDP_TERMINATED","CDP_TIMEOUT","CDP_REFUSED",
+                                          "SCRIPT_EXCEPTION","EMPTY_RESULT")):
+        receipt += " cause=" + probe["roster_cause"]
     scope = probe.get("roster")
     if option and probe["stage"].startswith("ROSTER_") and isinstance(scope,dict):
         flags = ("title","label","title_leaf","class_leaf","selected")

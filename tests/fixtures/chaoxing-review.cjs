@@ -318,11 +318,69 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
     const trace={changed:2,grade_click:0,provider_posts:0,receipt:0};
     await extraPage.setContent(twoWrong.replace(afterState,afterState+mutation));
     await assert.rejects(bridge.setFields(extraPage,pending,trace));
-    assert.deepEqual(trace,{stage:'BLANK_READBACK',field:multiple.key,changed:2,grade_click:0,
+    const {score,...guard}=trace.blank;
+    assert.deepEqual({...trace,blank:guard},{stage:'BLANK_READBACK',field:multiple.key,changed:2,grade_click:0,
       provider_posts:0,receipt:0,blank:{when:phase,first,settled}});
+    assert.equal(!!score,[...first,...settled].includes('TARGET_SCORE_VALUE'));
+    if(score){
+      assert.equal(score.before,'BOOLEAN');
+      assert.equal(score.stable,phase==='AFTER' && settled.length?'SAME':'CHANGED');
+    }
     assert.equal(await extraPage.evaluate(()=>window.touched),clicks);
     assert.ok(!JSON.stringify(trace).includes(sentinel));
   }
+  // Synthetic first/fourth slots. Even a provider-local score equal
+  // to the declared points and native total delta is not proof of consent.
+  let ordinal=0;
+  const model=twoWrong.replace(/<dd>.*?<\/dd>/g,()=>{
+    ordinal++;
+    return frame0.replace('data-mark="sample"','data-mark="'+(ordinal===1?'1.4':'1.3')+'"')
+      .replace('value="right"','value="'+([1,4].includes(ordinal)?'wrong':'right')+'"')
+      .replace('value="false"','value="0"');
+  }).replace('readonly value="4.0"','readonly value="4"');
+  const finish='document.getElementById("score9941").value=window.touched===1?"5.4":"6.7";';
+  const neighbor='<input type="text" readonly id="neighbor" name="neighbor" value="2.2">';
+  const example=model.replace('</form>',
+    '<div class="totalScore">'+neighbor+'</div></form>');
+  await extraPage.setContent(example);
+  const watching=(await bridge.inspect(extraPage,context,'teacher')).frames[0].controls.find(c=>c.binding?.objective_menu);
+  assert.equal(watching.binding.blank_positions,'1,4');
+  const distinct={...scoreOnly(watching),native_scope:{selection:{view:'review_native_grade'}}};
+  const setTarget='node.closest("dd").querySelectorAll("input")[1].value=';
+  const requests=[];
+  const collect=req=>requests.push(req.method());
+  extraPage.on('request',collect);
+  const previousWrites=writes;
+  for(const [action,phase,step,kind,relation,stable] of [
+    [setTarget+'"1.4";','AFTER','FIRST','NUMBER','MATCH','SAME'],
+    [setTarget+'"3.1";','AFTER','FIRST','NUMBER','DIFFERENT','SAME'],
+    [setTarget+'"'+sentinel+'";','AFTER','FIRST','WORD','UNAVAILABLE','SAME'],
+    ['if(window.touched===2)'+setTarget+'"1.3";','AFTER','LAST','NUMBER','MATCH','SAME'],
+    ['setTimeout(()=>'+setTarget+'"1.4",30);','SETTLED','FIRST','NUMBER','MATCH','CHANGED'],
+    [setTarget+'"1.4";setTimeout(()=>'+setTarget+'"0",30);','AFTER','FIRST','NUMBER','DIFFERENT','CHANGED']
+  ]){
+    const trace={changed:0,grade_click:0,provider_posts:0,receipt:0};
+    await extraPage.setContent(example.replace(finish,finish+action));
+    await assert.rejects(bridge.setFields(extraPage,distinct,trace));
+    assert.equal(trace.stage,'BLANK_READBACK');
+    assert.equal(trace.blank.when,phase);
+    assert.deepEqual(trace.blank.score,{step,before:'NUMBER',immediate:kind,settled:kind,
+      stable,hint:relation,total_delta:relation,field_delta:relation});
+    assert.equal(await extraPage.evaluate(()=>window.touched),step==='FIRST'?1:2);
+    assert.equal(await extraPage.locator('#neighbor').inputValue(),'2.2');
+    assert.equal(trace.grade_click+trace.provider_posts+trace.receipt+trace.changed,0);
+    assert.doesNotMatch(JSON.stringify(trace),/fixtureOnlyPrivateMarker|9941|scoreF|1\.4|1\.3|6\.7|5\.4/);
+  }
+  await extraPage.setContent(example.replace(finish,finish+'document.getElementById("neighbor").value="0";'));
+  const drift={changed:0};
+  await assert.rejects(bridge.setFields(extraPage,distinct,drift));
+  assert.deepEqual(drift.blank.first,['NEIGHBOR_VALUE']);
+  assert.deepEqual(drift.blank.settled,['NEIGHBOR_VALUE']);
+  assert.equal(drift.blank.score,undefined);
+  assert.equal(await extraPage.evaluate(()=>window.touched),1);
+  extraPage.off('request',collect);
+  assert.deepEqual(requests,[]);
+  assert.equal(writes,previousWrites);
   await extraPage.close();
   const scorePlan={native_scope:{},kind:'grade',expected:[{control_id:menu.key,binding:menu.binding,before:'0'}],
     changes:[{control_id:menu.key,value:'6.7'}]};

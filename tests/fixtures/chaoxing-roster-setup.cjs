@@ -7,7 +7,7 @@ const file=require.resolve('../../services/chaoxing-browser/bridge.cjs');
 // All browser and CDP methods below are offline fixtures.
 process.argv[2]='node:assert';
 const make=new Function('require','module',fs.readFileSync(file,'utf8')+
-  '\nreturn (checked,mark)=>{ checkedList=checked; rosterStage=mark; const original=rosterSetup; rosterSetup=args=>original(args,35); return {readNativeReview,failure}; };');
+  '\nreturn (checked,mark)=>{ checkedList=checked; rosterStage=mark; const original=rosterSetup; rosterSetup=args=>original(args,35); return {readNativeReview,readBoundRoster,failure}; };');
 const args={view:'review_roster_readonly',roster_only:true,class_name:'synthetic',assignment_title:'offline',
     assignment_id:'fixture',course_name:'offline'};
 async function simulate(stop) {
@@ -46,5 +46,27 @@ async function simulate(stop) {
 }
 (async()=>{
   for(const phase of ['SHELL_ATTACH','SHELL_FRAME','SHELL_WEBSOCKET','SHELL_ROUTE','SHELL_FETCH','SHELL_BIND_LIST'])await simulate(phase);
+  const {readBoundRoster}=make(createRequire(file),{})(null,()=>{});
+  for(const [cause,reply] of [
+    ['DOCUMENT_BOUNDS',null],
+    ['CDP_TERMINATED',new Error('Execution was terminated PRIVATE')],
+    ['CDP_TIMEOUT',new Error('Protocol timeout PRIVATE')],
+    ['CDP_REFUSED',new Error('PRIVATE')],
+    ['SCRIPT_EXCEPTION',{exceptionDetails:{text:'PRIVATE'}}],
+    ['EMPTY_RESULT',{result:{type:'undefined'}}]
+  ]){
+    let sent=0;
+    const cdp={send:async(method,spec)=>{
+      sent++;
+      assert.equal(method,'Runtime.callFunctionOn');
+      assert.equal(spec.timeout,1400);
+      if(reply instanceof Error)throw reply;
+      return reply;
+    }};
+    await assert.rejects(readBoundRoster(cdp,42,reply?'<main></main>':'','offline',args,'offline',true),error=>
+      error.code==='ASSIGNMENT_TARGET_MISMATCH' && error.roster_cause===cause &&
+      !JSON.stringify(error).includes('PRIVATE'));
+    assert.equal(sent,Number(!!reply));
+  }
   console.log('ROSTER_SETUP_OFFLINE_OK');
 })().catch(e=>{console.error(e.stack);process.exitCode=1;});

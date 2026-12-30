@@ -200,7 +200,9 @@ class PreinputTests(unittest.TestCase):
  def test_local_blank_readback_is_never_an_unwritten_claim(self):
   for phase in ['BEFORE','AFTER','SETTLED']:
    trace={'stage':'BLANK_READBACK','field':'f0:o11','changed':2,'grade_click':0,'provider_posts':0,'receipt':0,
-          'blank':{'when':phase,'first':['TARGET_SCORE_VALUE'],'settled':[]}}
+          'blank':{'when':phase,'first':['TARGET_SCORE_VALUE'],'settled':[],
+                    'score':{'step':'FIRST','before':'NUMBER','immediate':'NUMBER','settled':'NUMBER',
+                             'stable':'SAME','hint':'MATCH','total_delta':'MATCH','field_delta':'MATCH'}}}
    failure=dict(self.fail,execution_trace=trace)
    self.assertFalse(core.stopped_before_input(failure))
    with self.engine.db() as db:

@@ -659,3 +659,5 @@ chaoxing-teacher 与 chaoxing-student 均为本项目新增工作流，agents/op
 - 0.4.177: Isolate roster-only socket blocking to its own CDP session with a stricter connect-src policy; preserve binding and native GET gates. Root AGENTS.md and distribution templates reviewed; no rule change required.
 
 - 0.4.178: Extend passive objective-score diagnostics to uniquely bound questions without a menu; no new grading or write ability. Root AGENTS.md and distribution templates reviewed; no rule change required.
+
+- 0.4.179: Add bounded, sanitized roster-stage and failed multi-blank readback diagnostics; preserve all grading and identity gates. Root AGENTS.md and distribution templates reviewed; no rule change required.

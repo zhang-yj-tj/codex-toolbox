@@ -45,6 +45,14 @@ class BackgroundTests(unittest.TestCase):
         self.assertIn("stage=MARKERS get_allowed=1 document=1 http_class=2 html=1 closed=1",run(probe))
         for phase in ("CSP_HEADER","URL_CHANGED","ORIGIN_CHECK","ORIGIN"):
             self.assertIn("stage="+phase+" ",run({**probe,"stage":phase}))
+        for phase in ("ROSTER_SHELL_BIND","ROSTER_CAPTURE","ROSTER_FILTER","ROSTER_FIRST_GET","ROSTER_FIRST_BIND",
+                      "ROSTER_FIRST_DECLARATION","ROSTER_FIRST_SCRIPT","ROSTER_FIRST_TEMPLATE","ROSTER_PAGE_GET","ROSTER_PAGE_SCOPE"):
+            self.assertIn("stage="+phase+" ",run({**probe,"stage":phase},"review_roster_readonly"))
+        roster={**probe,"stage":"ROSTER_FIRST_BIND","roster_cause":"CDP_TERMINATED"}
+        self.assertIn("cause=CDP_TERMINATED",run(roster,"review_roster_readonly"))
+        self.assertNotIn("cause=",run(roster))
+        for cause in ("CDP_TIMEOUT private",[],None,False):
+            self.assertNotIn("cause=",run({**roster,"roster_cause":cause},"review_roster_readonly"))
         self.assertNotIn("stage=",run(probe,"review_readonly"))
         for change in ({"stage":"private"},{"stage":[]},{"closed":True},{"get_allowed":2},
                        {"http_class":6},{"errors":-1},{"blocked":"private"}):

@@ -4052,7 +4052,13 @@ function sameRosterFilter(first,observed,wire){
 }
 
 async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSource,fragment=null,assets=[],requestedPage=1) {
-  if (!markup || markup.length>3000000) throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Roster document unavailable');
+  // Keep protocol descriptions and page-world exceptions inside this process.
+  const evaluationFailure=cause=>{
+    const error=new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Native roster evaluation failed');
+    error.roster_cause=cause;
+    return error;
+  };
+  if (!markup || markup.length>3000000) throw evaluationFailure('DOCUMENT_BOUNDS');
   const {result,exceptionDetails}=await cdp.send('Runtime.callFunctionOn',{
     executionContextId:world,returnByValue:true,timeout:1400,
     arguments:[{value:markup},{value:doc},{value:args.assignment_title},{value:args.class_name},{value:selectedSource},{value:fragment},{value:assets},{value:requestedPage},{value:args.roster_filter==='graded'}],
@@ -4829,8 +4835,14 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
       if (new Set(roster.map(row=>row.href)).size!==roster.length) return {failure:'ROSTER_DUPLICATE',evidence};
       return {roster,records,table_seen:Number(tables.length>0),structure,evidence,pagination,entry};
     })
+  }).catch(error=>{
+    const text=String(error?.message||'');
+    if(/execution was terminated/i.test(text))throw evaluationFailure('CDP_TERMINATED');
+    if(/timed out|timeout/i.test(text))throw evaluationFailure('CDP_TIMEOUT');
+    throw evaluationFailure('CDP_REFUSED');
   });
-  if (exceptionDetails || !result?.value) throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Native roster evaluation failed');
+  if (exceptionDetails) throw evaluationFailure('SCRIPT_EXCEPTION');
+  if (!result?.value) throw evaluationFailure('EMPTY_RESULT');
   if (result.value.failure) return {failure:result.value.failure,evidence:result.value.evidence};
   const pageKey=requestedPage===1?sourceKey:hash([sourceKey,requestedPage]);
   const nativeRows=(result.value.records||[]).map((item,i)=>({position:i+1,display_name:item.name,
@@ -6649,7 +6661,7 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
       stage='ROSTER_FREEZE';
       frozen=true;
       await cdp.send('Network.setBlockedURLs',{urls:['*']});
-      stage=sourceBody ? 'ROSTER_EVALUATE' : 'ROSTER_BODY';
+      stage=sourceBody ? 'ROSTER_SHELL_BIND' : 'ROSTER_BODY';
       let receipt=await readBoundRoster(cdp,reviewWorld,sourceBody,row.href,args,list.identity,selectedSource);
       const second=args.roster_filter?bootstrap.forFilter():null;
       const refuseGraded=async(proof)=>{
@@ -6660,6 +6672,7 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
         return {review_read_only:true,tab_closed:true,session_confirmed:true,verified:false,
           roster:{visible_pending:[],visible_graded:[],native_rows:[],load_state:'FILTER_UNCONFIRMED',marking_filter:proof}};
       };
+      stage='ROSTER_CAPTURE';
       let observed=bootstrap.take();
       if (!receipt.failure && selectedSource && observed && !receipt.roster.table_seen && !receipt.roster.visible_pending.length) {
         const facts=receipt.roster.binding;
@@ -6707,6 +6720,7 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
               for(const k of ['requestWillBeSentExtraInfo','responseReceived','responseReceivedExtraInfo','dataReceived','loadingFinished','requestServedFromCache'])
                 cdp.on('Network.'+k,second.external);
             }
+            stage='ROSTER_FILTER';
             const {proof,wire}=await inspectRosterFilter(cdp,reviewWorld,sourceBody,row.href,!!second);
             bootstrap.result.marking_filter=proof;
             if(second){
@@ -6748,22 +6762,25 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
               observed=filtered;
             }
           }
-          stage='ROSTER_SESSION';
+          stage='ROSTER_FIRST_GET';
           rosterStage('FIRST_GET');
           const fragment=await receiveRoster(context,observed,row.href,list.identity,guard,bootstrap.result);
           if (fragment) {
             rosterStage('FIRST_BIND');
-            stage='ROSTER_EVALUATE';
+            stage='ROSTER_FIRST_BIND';
             receipt=await readBoundRoster(cdp,reviewWorld,sourceBody,row.href,args,list.identity,selectedSource,fragment,candidateScripts);
             // Only the observed, script-declared, initially captured GET is
             // a paging template. Preserve the signed spelling of every other
             // field byte for byte. Never execute student fragment scripts.
             if (rosterPage>1 && !receipt.failure) {
+              stage='ROSTER_FIRST_DECLARATION';
               const first=receipt.roster.pagination,declared=first.declared;
               const missingPage=()=>new BridgeError('ASSIGNMENT_TARGET_MISMATCH','The requested provider list page could not be confirmed');
-              if (declared?.page!==1 || declared.size!==bootstrap.result.page_limit || declared.pages<rosterPage ||
-                  !first.native_scripts || !first.initialized || !/^https:/.test(observed) ||
-                  !/&pages=1&size=[1-9]\d{0,2}$/.test(observed)) throw missingPage();
+              if (declared?.page!==1 || declared.size!==bootstrap.result.page_limit || declared.pages<rosterPage) throw missingPage();
+              stage='ROSTER_FIRST_SCRIPT';
+              if (!first.native_scripts || !first.initialized) throw missingPage();
+              stage='ROSTER_FIRST_TEMPLATE';
+              if (!/^https:/.test(observed) || !/&pages=1&size=[1-9]\d{0,2}$/.test(observed)) throw missingPage();
               const actual=observed.replace(/&pages=1&size=/,'&pages='+rosterPage+'&size=');
               const proof=bootstrap.result.requested_page={number:rosterPage,read_get:0,closed:0,verified:0};
               rosterStage('PAGE_GET');
@@ -6930,6 +6947,7 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
     if (dynamic && failed?.code==='ASSIGNMENT_TARGET_MISMATCH') {
       const counts=traffic.summary;
       failed.review_probe={stage:probe.closed ? blockedStage||stage : 'CLOSE',...probe,
+        ...(probe.closed && !blockedStage && failed.roster_cause ? {roster_cause:failed.roster_cause} : {}),
         scripts:counts.received_script,styles:counts.received_stylesheet,excluded:counts.blocked_asset_template,
         security:counts.security_error,errors:counts.script_error,
         blocked:counts.denied_requests.reduce((n,group)=>n+group.count,counts.omitted),
@@ -7310,13 +7328,33 @@ function objectiveMenu({index,selection=null}) {
           }
           return [...codes];
         };
-        const report=(target,when,first,next)=>advance=>{
-          const settled=failures(target);
-          if(advance){
-            if(first.length || settled.length || !next)return fail('BLANK_READBACK');
-            return next();
-          }
-          return {when:first.length?when:'SETTLED',first,settled,more:!!next};
+        const report=(target,when,first,next,baseline)=>{
+          const immediate=target.scoreField.value;
+          return advance=>{
+            const settled=failures(target);
+            if(advance){
+              if(first.length || settled.length || !next)return fail('BLANK_READBACK');
+              return next();
+            }
+            const result={when:first.length?when:'SETTLED',first,settled,more:!!next};
+            // Classify a refused target only. These comparisons never bind
+            // a new score, reconcile a failed step or permit another click.
+            if(when!=='BEFORE' && (first.includes('TARGET_SCORE_VALUE') || settled.includes('TARGET_SCORE_VALUE'))){
+              const final=target.scoreField.value;
+              const shape=v=>/^(true|false)$/i.test(v)?'BOOLEAN':valueTag(v);
+              const units=v=>valueTag(v)==='NUMBER'?Math.round(Number(v)*1000):null;
+              const points=units(final),before=units(target.score),total=units(box.value);
+              const evidence=['data-score','data-mark'].map(k=>target.widget.getAttribute(k)).filter(v=>v!==null);
+              const compare=n=>points===null || n===null?'UNAVAILABLE':points===n?'MATCH':'DIFFERENT';
+              result.score={before:shape(target.score),immediate:shape(immediate),settled:shape(final),
+                stable:immediate===final?'SAME':'CHANGED',
+                hint:compare(evidence.length===1?units(evidence[0]):null),
+                total_delta:compare(total===null?null:total-Math.round(baseline*1000)),
+                field_delta:before===null || points===null || total===null?'UNAVAILABLE':
+                  points-before===total-Math.round(baseline*1000)?'MATCH':'DIFFERENT'};
+            }
+            return result;
+          };
         };
         // The next provider action stays in the original document. The host
         // must acknowledge a quiet, unchanged interval before each advance.
@@ -7326,11 +7364,12 @@ function objectiveMenu({index,selection=null}) {
           if(before.length && selection.watch)return report(w,'BEFORE',before);
           if(before.length || !w.right.isConnected || !w.widget.contains(w.right) ||
              w.right.outerHTML!==provider[step][0] || w.right.onclick!==provider[step][1])return fail("BLANK_NODE");
+          const baseline=previous;
           w.right.click();
           initial[w.index-1]='right';
           expectedText=box.value;
           const after=failures(w);
-          if(after.length)return selection.watch?report(w,'AFTER',after):fail("BLANK_READBACK");
+          if(after.length)return selection.watch?report(w,'AFTER',after,null,baseline):fail("BLANK_READBACK");
           const current=Number(box.value);
           if(!box.isConnected || !box.readOnly || box.disabled || !/^\d{1,3}(?:\.\d{1,3})?$/.test(box.value) ||
              current<=previous || (step+1===wrong.length ? current!==Number(maximum) : current>=Number(maximum)))
@@ -7342,7 +7381,7 @@ function objectiveMenu({index,selection=null}) {
             if(!box.isConnected || box.disabled || !box.readOnly || box.value!==stable)return fail('BLANK_SCORE');
             return mark(step+1);
           } : null;
-          return report(w,'SETTLED',[],next);
+          return report(w,'SETTLED',[],next,baseline);
         };
         if(wrong.length>1 && !selection.watch)return fail('BLANK_NODE');
         recheck=mark(0);
@@ -9607,6 +9646,17 @@ async function setFields(page, plan,trace={changed:0}) {
             if(Array.isArray(report?.first) && Array.isArray(report?.settled))
               trace.blank={when:['BEFORE','AFTER','SETTLED'].includes(report.when)?report.when:'UNKNOWN',
                 first:codes(report.first),settled:codes(report.settled)};
+            // Rebuild from a closed vocabulary, even for a malformed reply.
+            const facts=report?.score,shapes=['EMPTY','BOOLEAN','NUMBER','WORD','OTHER'];
+            const relations=['MATCH','DIFFERENT','UNAVAILABLE'];
+            if(trace.blank && facts && [...trace.blank.first,...trace.blank.settled].includes('TARGET_SCORE_VALUE') &&
+               [facts.before,facts.immediate,facts.settled].every(v=>shapes.includes(v)) &&
+               ['SAME','CHANGED'].includes(facts.stable) &&
+               [facts.hint,facts.total_delta,facts.field_delta].every(v=>relations.includes(v))){
+              trace.blank.score={step:step===0?'FIRST':step===steps-1?'LAST':'INTERMEDIATE',
+                before:facts.before,immediate:facts.immediate,settled:facts.settled,stable:facts.stable,
+                hint:facts.hint,total_delta:facts.total_delta,field_delta:facts.field_delta};
+            }
             throw Error('Native blank evidence changed');
           }
           if(report.more!==(step+1<steps))throw Error('Native blank count changed');

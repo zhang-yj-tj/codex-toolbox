@@ -9,7 +9,7 @@ import threading
 import time
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
-VERSION = "0.4.176"
+VERSION = "0.4.177"
 KINDS = {"teacher": {"grade", "return"}, "student": {"draft", "submit"}}
 
 
