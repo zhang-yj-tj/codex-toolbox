@@ -175,6 +175,48 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
   assert.equal(firstProbe.modify.edit_input,0);
   assert.equal(firstProbe.peers,0);
   assert.equal(firstProbe.routes,0);
+  // Synthetic handlers only. Never activate a callback to learn its
+  // behavior, even on an example that looks consistent with a native update.
+  const staticProbe=async script=>{
+    await extraPage.setContent(fillBody.replace('</script>',';'+script+'</script>'));
+    const before=await extraPage.content(),requests=[],seen=writes;
+    const listen=r=>requests.push(r.method());
+    extraPage.on('request',listen);
+    const result=await extraPage.evaluate(bridge.passiveBlankHandlers);
+    extraPage.off('request',listen);
+    assert.deepEqual(requests,[]);
+    assert.equal(writes,seen);
+    assert.equal(await extraPage.evaluate(()=>window.touched),0);
+    assert.equal(before,await extraPage.content());
+    assert.doesNotMatch(JSON.stringify(result),/https?:|9941|opaqueSecret|fixtureCode|scoreF|modifyBlank|student|\d+\.\d+/);
+    return result;
+  };
+  const hiddenPair='const fields=node.closest("dd").querySelectorAll("input[type=hidden]");';
+  const sumField='const total=node.closest(".mark_item").querySelector(".totalScore input");';
+  const stateOnly='fields[0].value=node.getAttribute("data");';
+  const perPoint='fields[1].value=node.closest("dd").firstElementChild.getAttribute("data-mark");';
+  const accumulate='total.value=Number(total.value)+Number(fields[1].value);';
+  const handler=body=>'function modifyBlank(node){'+hiddenPair+sumField+body+'}';
+  const passiveMatch=await staticProbe(handler(stateOnly+perPoint+accumulate)+
+    'function updateObjectiveScore(n,max,status){document.getElementById("score"+n).value=status==="right"?String(max):"0";}');
+  assert.deepEqual(passiveMatch.modify,{state:'SYNTAX_ONLY',state_write:1,second_write:1,source:'WIDGET_POINTS',
+    aggregate:'ADD_SECOND',order:'SECOND_FIRST'});
+  assert.equal(passiveMatch.update.aggregate,'STATE_SELECTS_CEILING');
+  assert.equal((await staticProbe(handler(accumulate+perPoint))).modify.order,'SUM_FIRST');
+  assert.equal((await staticProbe(handler(stateOnly))).modify.second_write,0);
+  assert.equal((await staticProbe(handler('fields[1].value=node.getAttribute("data");'))).modify.source,'STATE_ATTRIBUTE');
+  assert.equal((await staticProbe(handler('fields[1].value=node.getAttribute("data-score");'))).modify.source,'ACTION_POINTS');
+  for(const code of [
+    'if(node){'+perPoint+'}', 'const opaqueSecretMarker=1;'+perPoint,
+    'fields[1].value=node.innerText;', 'fields[1].value=node.getAttribute("da ta-score");',
+    'fields[1].value=fetch("/fixtureCode");', 'setTimeout(()=>{'+perPoint+'},30);',
+    '/*'+perPoint+'*/'+stateOnly,'let alias=fields;alias[1].value=1;',
+    'window.touched++;'+perPoint,'fields[2].value=1;','fields[1].value=1;fields[1].value=2;']){
+    assert.deepEqual((await staticProbe(handler(code))).modify,{state:'UNPROVEN'});
+  }
+  const accessor=await staticProbe('Object.defineProperty(window,"modify_blank",{configurable:true,get(){window.touched++;return function fake(){}}});');
+  assert.deepEqual(accessor.modify_alias,{state:'ACCESSOR'});
+  assert.equal(await staticProbe('window.name="teacher-static-native-read";'),null);
   const inlineBody=inertBody.replace('class="totalScore">','class="totalScore"><button type="button" onclick="editScore(this)">修改得分</button>'+
     '<input type=number step="0.1" disabled>')
     .replace('function modifyBlank(node){','function editScore(el){window.touched++;let field=el.nextElementSibling;'+

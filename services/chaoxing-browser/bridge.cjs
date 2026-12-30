@@ -7233,6 +7233,85 @@ async function frozenTeacherPage(page) {
   // provider JS. Even the inspect/prepare path must not offer actions.
   return await page.evaluate(()=>window.name==='teacher-static-native-read');
 }
+// Only the already-bound live teacher inspect path requests this static
+// classification. The handler text never leaves the evaluation world. A
+// recognized statement is syntax evidence, not proof of DOM or grade effects.
+function passiveBlankHandlers(){
+  if(window.name!=='teacher-live-native-grade')return null;
+  const source=Function.prototype.toString;
+  function classify(name,blank){
+    const descriptor=Object.getOwnPropertyDescriptor(window,name);
+    if(!descriptor)return {state:'ABSENT'};
+    if(!('value' in descriptor))return {state:'ACCESSOR'};
+    if(typeof descriptor.value!=='function')return {state:'NON_FUNCTION'};
+    const unknown={state:'UNPROVEN'};
+    let text;
+    try{text=source.call(descriptor.value);}catch{return unknown;}
+    if(!text || text.length>24000 || /[\\`]|\[native code\]|\/\*|\/\//.test(text))return unknown;
+    // Recognize only named, straight-line functions with simple formals.
+    // No execution, source reconstruction, string interpolation or eval.
+    const fn=/^function\s+([a-zA-Z_$][\w$]{0,60})\s*\(([^()]*)\)\s*\{([^{}]*)\}$/.exec(text.trim());
+    if(!fn || fn[1]!==name)return unknown;
+    const params=fn[2].split(',').map(k=>k.trim());
+    if(params.length!==(blank?1:3) || new Set(params).size!==params.length ||
+       params.some(k=>!/^[a-zA-Z_$][\w$]{0,40}$/.test(k) || ['Number','String','document','window'].includes(k)))return unknown;
+    const statements=fn[3].trim().replace(/;$/,'').split(';');
+    if(!statements.length || statements.length>10)return unknown;
+    const [item,maximum,mode]=params;
+    const symbols=new Set(params);
+    let fields=null,total=null,stateWrite=0,second=0,sum=0,origin='NOT_OBSERVED',aggregate='NOT_OBSERVED';
+    for(const [i,line] of statements.entries()){
+      // Disallow automatic semicolon insertion, comments, string escapes,
+      // selector concatenation and token merging inside literals.
+      if(/[\n\r\u2028\u2029]/.test(line.trim()))return unknown;
+      const stmt=line.trim().replace(/"[^"]*"|'[^']*'|[ \t]+/g,t=>t.trim()?t:'');
+      if(!blank){
+        const lhs='document.getElementById("score"+'+item+').value=';
+        if(statements.length!==1 || !stmt.replace("'score'",'"score"').startsWith(lhs))return unknown;
+        const rhs=stmt.slice(lhs.length);
+        if(rhs===maximum)aggregate='CEILING_ARG';
+        else if(rhs===mode)aggregate='STATE_ARG';
+        else if(rhs===mode+'==="right"?String('+maximum+'):"0"' ||
+                rhs===mode+"==='right'?String("+maximum+"):'0'")aggregate='STATE_SELECTS_CEILING';
+        else return unknown;
+        continue;
+      }
+      const local=/^(?:const|var|let)\s+([a-zA-Z_$][\w$]{0,40})\s*=/.exec(line.trim());
+      if(local){
+        const key=local[1],expr=stmt.slice(stmt.indexOf('=')+1);
+        if(symbols.has(key) || ['Number','String','document','window'].includes(key))return unknown;
+        symbols.add(key);
+        if(!fields && [item+'.closest("dd").querySelectorAll("input[type=hidden]")',
+                      item+".closest('dd').querySelectorAll('input[type=hidden]')"].includes(expr))fields=key;
+        else if(!total && [item+'.closest(".mark_item").querySelector(".totalScore input")',
+                           item+".closest('.mark_item').querySelector('.totalScore input')"].includes(expr))total=key;
+        else return unknown;
+        continue;
+      }
+      const value=stmt.slice(stmt.indexOf('=')+1);
+      if(fields && stmt.startsWith(fields+'[0].value=') && !stateWrite &&
+         (value===item+'.getAttribute("data")' || value===item+".getAttribute('data')"))stateWrite=i+1;
+      else if(fields && stmt.startsWith(fields+'[1].value=') && !second){
+        second=i+1;
+        if(value===item+'.getAttribute("data")' || value===item+".getAttribute('data')")origin='STATE_ATTRIBUTE';
+        else if(value===item+'.getAttribute("data-score")' || value===item+".getAttribute('data-score')")origin='ACTION_POINTS';
+        else if(value===item+'.closest("dd").firstElementChild.getAttribute("data-mark")' ||
+                value===item+".closest('dd').firstElementChild.getAttribute('data-mark')")origin='WIDGET_POINTS';
+        else if(/^['"]?[0-9]{1,3}(?:\.[0-9]{1,3})?['"]?$/.test(value))origin='LITERAL';
+        else return unknown;
+      }else if(total && !sum && fields && stmt===total+'.value=Number('+total+'.value)+Number('+fields+'[1].value)'){
+        sum=i+1;
+        aggregate='ADD_SECOND';
+      }else return unknown;
+    }
+    if(blank && !second && !stateWrite)return unknown;
+    return {state:'SYNTAX_ONLY',state_write:Number(!!stateWrite),second_write:Number(!!second),source:origin,
+      aggregate,order:sum && second?(second<sum?'SECOND_FIRST':'SUM_FIRST'):'UNPROVEN'};
+  }
+  return {modify:classify('modifyBlank',true),modify_alias:classify('modify_blank',true),
+    update:classify('updateObjectiveScore',false),update_alias:classify('update_objective_score',false)};
+}
+
 // The platform's objective field is a read-only receipt. A writable
 // capability can refer only to the original, unique, semantically labelled
 // pair of local grade menu options on this same platform document.
@@ -10464,6 +10543,11 @@ async function main() {
     }
     if(request.args?.native_scope?.correction)await correctionDocument(page,request.args.native_scope.correction);
     result = await inspect(page,context,request.role);
+    if(request.args?.native_scope && !request.args.native_scope.correction &&
+       result.frames[0]?.objective_menus?.some(item=>item.partial_probe?.mode==='NATIVE_GRADE' &&
+         item.blanks?.length>1 && item.blanks.every(slot=>slot.native_pair===1))){
+      result.blank_handler_probe=await page.evaluate(passiveBlankHandlers);
+    }
     if(request.args?.native_scope && (hash(result.url)!==request.args.native_scope.destination ||
        result.page_id!==request.args.native_scope.page_id || result.session!==request.args.native_scope.account ||
        await nativeReviewStamp(page)!==request.args.native_scope.document))throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','The inspected answer changed');
@@ -10533,5 +10617,5 @@ function failure(error) {
   if (transientFrame(error)) return {ok:false,code:'PAGE_NOT_READY',error:'A frame navigated while being read; no automatic write retry'};
   return {ok:false,code:'UNSUPPORTED_PAGE',error:'The browser operation failed on the current page; inspect the template and role browser'};
 }
-module.exports = {reviewSandboxPolicy,installRosterSocketGuard,reviewTraffic,correctionRoute,correctionDocument,reviewReceiptFields,providerReceipt,assertNativeReview,rosterRequests,reviewAssetResponse,reviewReplay,allowed,readURL,inspect,browse,setFields,verify,execute,failure,readViewReady,selectPage,navigationPage,accountDetails,inactivePage};
+module.exports = {passiveBlankHandlers,reviewSandboxPolicy,installRosterSocketGuard,reviewTraffic,correctionRoute,correctionDocument,reviewReceiptFields,providerReceipt,assertNativeReview,rosterRequests,reviewAssetResponse,reviewReplay,allowed,readURL,inspect,browse,setFields,verify,execute,failure,readViewReady,selectPage,navigationPage,accountDetails,inactivePage};
 if (require.main === module) main().catch(error => { process.stdout.write(JSON.stringify(failure(error)));process.exit(1); });
