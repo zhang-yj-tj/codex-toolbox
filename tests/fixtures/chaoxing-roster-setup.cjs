@@ -7,7 +7,7 @@ const file=require.resolve('../../services/chaoxing-browser/bridge.cjs');
 // All browser and CDP methods below are offline fixtures.
 process.argv[2]='node:assert';
 const make=new Function('require','module',fs.readFileSync(file,'utf8')+
-  '\nreturn (checked,mark)=>{ checkedList=checked; rosterStage=mark; const original=rosterSetup; rosterSetup=args=>original(args,35); return {readNativeReview,readBoundRoster,failure}; };');
+  '\nreturn (checked,mark)=>{ checkedList=checked; rosterStage=mark; const original=rosterSetup; rosterSetup=args=>original(args,35); return {readNativeReview,readBoundRoster,requestedRosterRefusal,failure}; };');
 const args={view:'review_roster_readonly',roster_only:true,class_name:'synthetic',assignment_title:'offline',
     assignment_id:'fixture',course_name:'offline'};
 async function simulate(stop) {
@@ -68,5 +68,32 @@ async function simulate(stop) {
       !JSON.stringify(error).includes('PRIVATE'));
     assert.equal(sent,Number(!!reply));
   }
+  const {requestedRosterRefusal:refuse}=make(createRequire(file),{})(null,()=>{});
+  const declared={page:1,pages:4,size:20,total:61};
+  const fixture=()=>({members:new Set(['last']),roster:{native_rows:[{}],
+    pagination:{initialized:1,native_scripts:1,declared:{...declared,page:4}}}});
+  const first=new Set(['first']);
+  assert.equal(refuse(fixture(),declared,4,first),null);
+  for(const field of ['page','pages','size','total']){
+    const scope=fixture();
+    scope.roster.pagination.declared[field]=null;
+    assert.equal(refuse(scope,declared,4,first),'DECLARED_'+field.toUpperCase());
+  }
+  for(const [expected,mutate] of [
+    ['ACTIVE_PAGE',s=>{s.failure='ROSTER_BINDING';s.active_mismatch=true;}],
+    ['ROSTER_BINDING',s=>{s.failure='ROSTER_BINDING';}],
+    ['FRAGMENT_REFUSED',s=>{s.failure='private';}],
+    ['PAGER_INITIALIZATION',s=>{s.roster.pagination.initialized=0;}],
+    ['PAGER_SCRIPT',s=>{s.roster.pagination.native_scripts=0;}],
+    ['NO_NATIVE_ROWS',s=>{s.roster.native_rows=[];s.members.clear();}],
+    ['PAGE_MEMBERS_MISSING',s=>s.members.clear()],
+    ['MEMBER_OVERLAP',s=>s.members.add('first')],
+    ['ROW_LIMIT',s=>{s.roster.native_rows=Array(21).fill({});}]
+  ]){
+    const scope=fixture();
+    mutate(scope);
+    assert.equal(refuse(scope,declared,4,first),expected);
+  }
+  assert.equal(refuse(fixture(),declared,4,new Set()),'FIRST_MEMBERS_MISSING');
   console.log('ROSTER_SETUP_OFFLINE_OK');
 })().catch(e=>{console.error(e.stack);process.exitCode=1;});

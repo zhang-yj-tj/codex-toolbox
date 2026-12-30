@@ -51,6 +51,16 @@ class BackgroundTests(unittest.TestCase):
         roster={**probe,"stage":"ROSTER_FIRST_BIND","roster_cause":"CDP_TERMINATED"}
         self.assertIn("cause=CDP_TERMINATED",run(roster,"review_roster_readonly"))
         self.assertNotIn("cause=",run(roster))
+        for cause in ("ROSTER_ORIGIN","AUTH","ROSTER_BASE","ROSTER_BINDING","ROSTER_LIMIT","ROSTER_DUPLICATE",
+                      "ROSTER_ROW_CHANGED","ACTIVE_PAGE","FRAGMENT_REFUSED","DECLARED_PAGE","DECLARED_SIZE",
+                      "DECLARED_PAGES","DECLARED_TOTAL","PAGER_INITIALIZATION","PAGER_SCRIPT","NO_NATIVE_ROWS",
+                      "FIRST_MEMBERS_MISSING","PAGE_MEMBERS_MISSING","MEMBER_OVERLAP","ROW_LIMIT"):
+            scoped={**roster,"stage":"ROSTER_PAGE_SCOPE","roster_cause":cause}
+            self.assertIn("cause="+cause,run(scoped,"review_roster_readonly"))
+            self.assertNotIn("cause=",run({**scoped,"stage":"ROSTER_FIRST_BIND"},"review_roster_readonly"))
+            self.assertNotIn("cause=",run(scoped))
+        for value in ("NO_NATIVE_ROWS private",False,None,[],{}):
+            self.assertNotIn("cause=",run({**scoped,"roster_cause":value},"review_roster_readonly"))
         for cause in ("CDP_TIMEOUT private",[],None,False):
             self.assertNotIn("cause=",run({**roster,"roster_cause":cause},"review_roster_readonly"))
         self.assertNotIn("stage=",run(probe,"review_readonly"))

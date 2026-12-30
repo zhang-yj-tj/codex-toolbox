@@ -45,6 +45,12 @@ def review_probe_summary(probe, *, option=False):
             probe.get("roster_cause") in ("DOCUMENT_BOUNDS","CDP_TERMINATED","CDP_TIMEOUT","CDP_REFUSED",
                                           "SCRIPT_EXCEPTION","EMPTY_RESULT")):
         receipt += " cause=" + probe["roster_cause"]
+    if option and probe["stage"]=="ROSTER_PAGE_SCOPE" and probe.get("roster_cause") in (
+            "ROSTER_ORIGIN","AUTH","ROSTER_BASE","ROSTER_BINDING","ROSTER_LIMIT","ROSTER_DUPLICATE","ROSTER_ROW_CHANGED",
+            "ACTIVE_PAGE","FRAGMENT_REFUSED","DECLARED_PAGE","DECLARED_SIZE","DECLARED_PAGES","DECLARED_TOTAL",
+            "PAGER_INITIALIZATION","PAGER_SCRIPT","NO_NATIVE_ROWS","FIRST_MEMBERS_MISSING","PAGE_MEMBERS_MISSING",
+            "MEMBER_OVERLAP","ROW_LIMIT"):
+        receipt += " cause=" + probe["roster_cause"]
     scope = probe.get("roster")
     if option and probe["stage"].startswith("ROSTER_") and isinstance(scope,dict):
         flags = ("title","label","title_leaf","class_leaf","selected")

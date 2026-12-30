@@ -4051,6 +4051,30 @@ function sameRosterFilter(first,observed,wire){
     fields.every((field,i)=>field.startsWith('status=') ? other[i].startsWith('status=') : field===other[i]);
 }
 
+// First refusal only. No values, identities, request details or page-authored
+// strings leave this gate. Zero recognized rows never establish an empty page.
+function requestedRosterRefusal(selected,declared,requestedPage,firstMembers) {
+  if (selected.failure) {
+    if(selected.active_mismatch===true && selected.failure==='ROSTER_BINDING')return 'ACTIVE_PAGE';
+    return ['ROSTER_ORIGIN','AUTH','ROSTER_BASE','ROSTER_BINDING','ROSTER_LIMIT','ROSTER_DUPLICATE','ROSTER_ROW_CHANGED']
+      .includes(selected.failure)?selected.failure:'FRAGMENT_REFUSED';
+  }
+  const pagination=selected.roster.pagination,decl=pagination.declared;
+  if (decl?.page!==requestedPage) return 'DECLARED_PAGE';
+  if (decl.size!==declared.size) return 'DECLARED_SIZE';
+  if (decl.pages!==declared.pages) return 'DECLARED_PAGES';
+  if (decl.total!==declared.total) return 'DECLARED_TOTAL';
+  if (!pagination.initialized) return 'PAGER_INITIALIZATION';
+  if (!pagination.native_scripts) return 'PAGER_SCRIPT';
+  const rows=selected.roster.native_rows;
+  if (!rows.length) return 'NO_NATIVE_ROWS';
+  if (!firstMembers?.size) return 'FIRST_MEMBERS_MISSING';
+  if (!selected.members?.size) return 'PAGE_MEMBERS_MISSING';
+  if ([...selected.members].some(k=>firstMembers.has(k))) return 'MEMBER_OVERLAP';
+  if (rows.length>declared.size) return 'ROW_LIMIT';
+  return null;
+}
+
 async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSource,fragment=null,assets=[],requestedPage=1) {
   // Keep protocol descriptions and page-world exceptions inside this process.
   const evaluationFailure=cause=>{
@@ -4813,7 +4837,7 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
         pagination.initialized=Number([...root.querySelectorAll('script:not([src])')].some(el=>
           /pageDiv|xlPaging|pagination|paging/i.test(el.textContent)));
       }
-      if (fragment && pagination.current!==null && pagination.current!==requestedPage) return {failure:'ROSTER_BINDING',evidence};
+      if (fragment && pagination.current!==null && pagination.current!==requestedPage) return {failure:'ROSTER_BINDING',active_mismatch:true,evidence};
       const entry={declared:0,href:0,delegated:0,placeholder:0,library:0,other:0,answer:0,class:0,course:0,work:0,cpi:0};
       for (const a of controls) {
         entry.declared++;
@@ -4843,7 +4867,7 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
   });
   if (exceptionDetails) throw evaluationFailure('SCRIPT_EXCEPTION');
   if (!result?.value) throw evaluationFailure('EMPTY_RESULT');
-  if (result.value.failure) return {failure:result.value.failure,evidence:result.value.evidence};
+  if (result.value.failure) return {failure:result.value.failure,evidence:result.value.evidence,active_mismatch:result.value.active_mismatch===true};
   const pageKey=requestedPage===1?sourceKey:hash([sourceKey,requestedPage]);
   const nativeRows=(result.value.records||[]).map((item,i)=>({position:i+1,display_name:item.name,
     status:item.status,entry_kind:item.answer_entry?'DECLARED_REVIEW':item.control?'NATIVE_MARK_CONTROL':'NATIVE_ROW',
@@ -6791,14 +6815,12 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
               stage='ROSTER_PAGE_SCOPE';
               const selected=await readBoundRoster(cdp,reviewWorld,sourceBody,row.href,args,list.identity,selectedSource,
                 part,candidateScripts,rosterPage);
-              if (selected.failure) throw missingPage();
-              const other=selected.roster.pagination,decl=other.declared;
-              if (decl?.page!==rosterPage || decl.size!==declared.size || decl.pages!==declared.pages ||
-                  decl.total!==declared.total || !other.initialized || !other.native_scripts) throw missingPage();
-              const firstBindings=receipt.members;
-              const returned=selected.roster.native_rows;
-              const overlap=!firstBindings?.size || !selected.members?.size || [...selected.members].some(k=>firstBindings.has(k));
-              if (overlap || !returned.length || returned.length>declared.size) throw missingPage();
+              const refusal=requestedRosterRefusal(selected,declared,rosterPage,receipt.members);
+              if (refusal) {
+                const error=missingPage();
+                error.roster_cause=refusal;
+                throw error;
+              }
               proof.verified=1;
               receipt=selected;
             }

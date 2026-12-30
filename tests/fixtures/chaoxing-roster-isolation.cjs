@@ -72,17 +72,17 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
         '<script src="'+scriptURL+'"></script>');
     };
     const pagerReadLog=[];
-    let currentEcho=2,copyFirst=false,pages=4;
+    let currentEcho=2,copyFirst=false,pages=4,omitRows=false;
     customRows=pairItem('测试甲',4111151,nativeDestination);
     const declaredRoster=(n,rows)=>rows+'<input type="hidden" name="pages" value="'+n+'">'+
       '<input type="hidden" name="size" value="20"><input type="hidden" name="totalPages" value="'+pages+'">'+
       '<script>pageDiv.pagination();fetch("/unsafe",{method:"POST"})</script>';
     await context.route('**/mooc2-ans/work/mark-list*',r=>{
       const uri=r.request().url();
-      pagerReadLog.push(r.request().method()+':'+(uri===actual?'FIRST':uri===actual.replace('&pages=1&size=','&pages=2&size=')?'SECOND':'UNKNOWN'));
+      pagerReadLog.push(r.request().method()+':'+(uri===actual?'FIRST':uri===actual.replace('&pages=1&size=','&pages=2&size=')?'SECOND':uri===actual.replace('&pages=1&size=','&pages=4&size=')?'FOURTH':'UNKNOWN'));
       const isFirst=uri===actual;
       return r.fulfill({contentType:'text/html; charset=utf-8',body:declaredRoster(isFirst?1:currentEcho,
-        isFirst || copyFirst?customRows:pairItem('测试乙',4111152,otherDestination).replace('id="912333"','id="912334"'))});
+        omitRows && !isFirst?'':isFirst || copyFirst?customRows:pairItem('测试乙',4111152,otherDestination).replace('id="912333"','id="912334"'))});
     });
     await context.route(scriptURL,r=>r.fulfill({contentType:'application/javascript',body:
       'function pageDiv(pages,size){return pages+size;}'+
@@ -124,11 +124,20 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
     pages=4;
     currentEcho=1;
     await assert.rejects(navigate(onlyArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH' &&
-      e.review_probe?.stage==='ROSTER_PAGE_SCOPE');
+      e.review_probe?.stage==='ROSTER_PAGE_SCOPE' && e.review_probe.roster_cause==='DECLARED_PAGE');
     currentEcho=2;
     copyFirst=true;
-    await assert.rejects(navigate(onlyArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
+    await assert.rejects(navigate(onlyArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH' &&
+      e.review_probe?.roster_cause==='MEMBER_OVERLAP');
     copyFirst=false;
+    pagerReadLog.length=0;
+    currentEcho=4;
+    omitRows=true;
+    await assert.rejects(navigate({...onlyArgs,roster_page:4}),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH' &&
+      e.review_probe?.roster_cause==='NO_NATIVE_ROWS');
+    assert.deepEqual(pagerReadLog,['GET:FIRST','GET:FOURTH']);
+    omitRows=false;
+    currentEcho=2;
     await assert.rejects(navigate({...onlyArgs,class_name:'not-bound'}),e=>e.code==='ASSIGNMENT_SELECTION_REQUIRED');
     assert.equal(previewHits,0);
     const prior=pagerReadLog.length;
