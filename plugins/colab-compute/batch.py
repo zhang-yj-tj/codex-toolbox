@@ -218,7 +218,7 @@ def run(client, journal, payload, result, save, next_items=None):
     result.update(state='completed', phase='saved')
 
 
-def worker(home, request_id, lock, *, reconcile=False, disconnected=None, watch=None):
+def worker(home, request_id, lock, *, reconcile=False, disconnected=None, watch=None, closing_thread=None):
     """An OS lease belongs only to this request; it is released on process exit."""
     folder = home / 'batches' / request_id
     receipt = folder / 'progress.dpapi'
@@ -233,10 +233,14 @@ def worker(home, request_id, lock, *, reconcile=False, disconnected=None, watch=
             digest = task_digest(digest, payload['idle_seconds'], payload['thread_hash'])
         if digest != data.with_suffix('.claim').read_bytes():
             raise ValueError('BATCH_REQUEST_MISMATCH')
+        if closing_thread is not None and (not reconcile or payload.get('thread_hash') != closing_thread):
+            raise ValueError('WRONG_SESSION_OWNER')
         task = 'idle_seconds' in payload
         plan_path = folder / 'plan.dpapi'
         if task and reconcile and plan_path.exists():
             payload = auth.load(plan_path)
+            if closing_thread is not None and payload.get('thread_hash') != closing_thread:
+                raise ValueError('WRONG_SESSION_OWNER')
         if receipt.exists():
             if not reconcile:
                 return status(home, request_id)
@@ -255,7 +259,7 @@ def worker(home, request_id, lock, *, reconcile=False, disconnected=None, watch=
                 # No worker owns the lease. Do not submit any code on restart.
                 result['total'] = len(payload['items'])
                 if result['state'] in ('waiting', 'running', 'preparing'):
-                    result['end_reason'] = 'worker_interrupted'
+                    result['end_reason'] = 'session_end' if task and ended(folder, payload) else 'worker_interrupted'
                     result['state'] = 'completed' if result['completed'] == result['total'] else 'interrupted'
                 if result.get('marker'):
                     record = journal.get(result['id'])

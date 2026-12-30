@@ -13,6 +13,8 @@ description: Run user-authorized Python tasks using a dedicated Google Colab run
 
 ### 管理本机结束通知
 
+0.1.10 的兼容命令带 `--recover` 和安装目录，需要本人在宿主重新审阅。更新时只迁移摘要和配置均与已知旧版精确相符的入口。先标记匹配线程，再经原请求摘要和独占锁核对尝试保存并清理。SessionEnd 最长三秒，关闭可能延后至下一次 MCP 启动。主动交付前使用 task_finish，核验所有结果和 cleanup=closed。未读回时报告待回收，保留原编号。
+
 安装、更新、核查会话收尾或移除该插件时先查宿主已加载挂钩。原生插件已提供 SessionEnd 时沿用一份。若宿主忽略便携包的挂钩，按用户授权使用已经验证的安装包 `python -B main.py session-hook install`，用 `session-hook status` 核对本机登记、脚本摘要及宿主 Hooks 列表。插件更新登记沿用已启用的同一兼容入口。重复安装按精确命令去重，脚本仅标记对应聊天的收尾。主机的信任审查由用户在 /hooks 或桌面设置的 Hooks 中完成。只读检查不等同信任，不能替用户伪造信任。明确卸载插件或移除钩子时先收尾当前任务，再从已核验的原包运行 `python -B main.py session-hook remove`，核对原命令消失，保留其他设置和备份。只在插件维护时管理挂钩，普通计算不改用户配置。
 
 ### 同一对话任务分次计算

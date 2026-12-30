@@ -357,7 +357,7 @@ def serve():
         try:
             value = json.loads(line.decode('utf-8')); ident = value.get('id'); method = value.get('method')
             if ident is None: continue
-            if method == 'initialize': result = {'protocolVersion': '2025-03-26', 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'colab-compute', 'version': '0.1.9'}}
+            if method == 'initialize': result = {'protocolVersion': '2025-03-26', 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'colab-compute', 'version': '0.1.10'}}
             elif method == 'ping': result = {}
             elif method == 'tools/list': result = {'tools': schemas()}
             elif method == 'tools/call':
@@ -375,9 +375,38 @@ def serve():
         sys.stdout.buffer.write((json.dumps(response, ensure_ascii=False) + '\n').encode('utf-8')); sys.stdout.buffer.flush()
 
 
-def session_end():
-    event = json.loads(sys.stdin.buffer.read(1024 * 1024).decode('utf-8'))
-    batch.end_session(HOME, event)
+def session_end(event=None):
+    if event is None:
+        event = json.loads(sys.stdin.buffer.read(1024 * 1024).decode('utf-8'))
+    pending = batch.end_session(HOME, event)
+    if not pending:
+        return
+    owner = batch.thread_folder(HOME, event['session_id']).name
+    # The host can terminate the complete MCP job, including its monitor.
+    # Keep recovery inside the reviewed hook. Never launch another execution.
+    deadline = time.monotonic() + 2.5
+    failed = False
+    while pending and time.monotonic() < deadline:
+        retry = []
+        for request_id in pending:
+            try:
+                result = batch.worker(HOME, request_id, operation_lock,
+                                      reconcile=True, closing_thread=owner)
+                if result['cleanup'] not in ('closed', 'not_created'):
+                    retry.append(request_id)
+            except ValueError as exc:
+                if str(exc) in ('BUSY', 'BATCH_RECEIPT_MISSING'):
+                    retry.append(request_id)
+                else:
+                    failed = True
+            except (OSError, RuntimeError):
+                # Durable receipts remain available for startup reconciliation.
+                failed = True
+        pending = retry
+        if pending:
+            time.sleep(0.1)
+    if pending or failed:
+        raise RuntimeError('SESSION_CLEANUP_PENDING')
 
 
 def mcp():

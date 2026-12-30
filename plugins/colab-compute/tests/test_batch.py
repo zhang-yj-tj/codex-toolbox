@@ -176,6 +176,41 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(len(self.client.cells), 1)
         self.assertEqual(self.client.runtimes, {'runtimes/unrelated'})
 
+    def test_host_kills_entire_mcp_job_before_session_end(self):
+        self.start_task()
+        def lose_job(*args, **kwargs):
+            raise SystemExit()
+        # A process tree kill does not run the worker's Python finally block.
+        with patch.object(batch, 'wait_next', side_effect=lose_job), \
+                patch.object(colab, 'close_owned', side_effect=SystemExit), self.assertRaises(SystemExit):
+            batch.worker(self.root, self.ident, main.operation_lock, disconnected=threading.Event())
+        self.assertTrue((self.root / 'out0').exists())
+        self.assertEqual(len(self.client.runtimes), 2)
+        event = {'hook_event_name': 'SessionEnd', 'session_id': self.thread}
+        foreign = batch.thread_folder(self.root, 'other')
+        foreign.mkdir(parents=True)
+        (foreign / (self.ident + '.active')).touch()
+        with self.assertRaisesRegex(RuntimeError, 'SESSION_CLEANUP_PENDING'):
+            main.session_end(dict(event, session_id='other'))
+        self.assertEqual(len(self.client.runtimes), 2)
+        main.session_end(event)
+        main.session_end(event)
+        report = main.job_status(self.ident)
+        self.assertEqual((report['end_reason'], report['cleanup'], report['completed']),
+                         ('session_end', 'closed', 1))
+        self.assertEqual(len(self.client.cells), 1)
+        self.assertEqual(self.client.calls.count('delete_runtime'), 1)
+        self.assertEqual(self.client.runtimes, {'runtimes/unrelated'})
+
+    def test_hard_deadline_preserves_pending_lease_for_startup(self):
+        self.start_task()
+        event = {'hook_event_name': 'SessionEnd', 'session_id': self.thread}
+        with patch.object(main.time, 'monotonic', side_effect=[1, 5]), \
+                self.assertRaisesRegex(RuntimeError, 'SESSION_CLEANUP_PENDING'):
+            main.session_end(event)
+        self.assertTrue((batch.thread_folder(self.root, self.thread) / (self.ident + '.ended')).exists())
+        self.assertFalse(self.client.cells)
+
     def test_resource_filter_uses_eligibility_and_memory(self):
         specs = {'runtimeSpecs': [{'eligible': name != 'H100', 'key': {
             'variant': 'VARIANT_GPU', 'accelerator': name, 'shape': 'SHAPE_STANDARD'}}

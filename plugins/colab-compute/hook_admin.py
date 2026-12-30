@@ -8,8 +8,16 @@ import sys
 import tempfile
 import uuid
 
-# This standalone entry is independent of cache lifetimes. Its name binds its contents.
-SOURCE = Path(__file__).parent / 'session_end.py'
+SOURCE = Path(__file__).resolve().parent / 'session_end.py'
+LEGACY_SHA = '90e4e1d7470434592539f15cc936b3b1b391f2fbda9f8dda833caa9a209b98ca'
+
+
+def command_entry(script, *, legacy=False):
+    args = [sys.executable, '-I', '-B', str(script)]
+    if not legacy:
+        args.extend(['--recover', str(SOURCE.parent)])
+    return {'hooks': [{'type': 'command', 'command': subprocess.list2cmdline(args),
+                       'timeout': 3, 'statusMessage': 'Colab 结束本聊天算力任务'}]}
 
 
 def write_config(path, saved, body):
@@ -51,22 +59,27 @@ def manage(action, home, codex):
         raise ValueError('UNRECOGNIZED_HOOK_CONFIG')
     source = SOURCE.read_bytes().replace(b'\r\n', b'\n')
     digest = hashlib.sha256(source).hexdigest()[:12]
-    script = home / 'hooks' / f'session_end_017_{digest}.py'
+    script = home / 'hooks' / f'session_end_010_{digest}.py'
     if script.is_symlink() or script.parent.is_symlink():
         raise ValueError('HOOK_TARGET_LINK')
-    command = subprocess.list2cmdline([sys.executable, '-I', '-B', str(script)])
-    entry = {'hooks': [{'type': 'command', 'command': command, 'timeout': 3,
-                        'statusMessage': 'Colab 结束本聊天算力任务'}]}
+    entry = command_entry(script)
+    # Only migrate the exact shipped signal-only handler. Never copy its trust.
+    previous = None
+    for candidate in (home / 'hooks').glob('session_end_017_*.py'):
+        old = command_entry(candidate, legacy=True)
+        if (old in handlers and candidate.name == f'session_end_017_{LEGACY_SHA[:12]}.py'
+                and not candidate.is_symlink() and hashlib.sha256(candidate.read_bytes()).hexdigest() == LEGACY_SHA):
+            previous = old
     present = entry in handlers
     valid = script.is_file() and script.read_bytes() == source
-    if action == 'status' or (action == 'sync' and not present):
-        return {'registered': present, 'script_verified': valid, 'changed': False}
+    if action == 'status' or (action == 'sync' and not present and not previous):
+        return {'registered': present, 'script_verified': valid, 'legacy_signal_only': bool(previous), 'changed': False}
     if action == 'remove':
         if not present:
             return {'registered': False, 'changed': False}
         handlers.remove(entry)
     else:
-        if any('session_end_017_' in str(row) and row != entry for row in handlers):
+        if any('session_end_01' in str(row) and row not in (entry, previous) for row in handlers):
             raise ValueError('HOOK_ENTRY_CONFLICT')
         if not valid:
             script.parent.mkdir(parents=True, exist_ok=True)
@@ -76,7 +89,10 @@ def manage(action, home, codex):
                 raise ValueError('HOOK_SCRIPT_MISMATCH')
         if present:
             return {'registered': True, 'script_verified': True, 'changed': not valid}
-        handlers.append(entry)
+        if previous:
+            handlers[handlers.index(previous)] = entry
+        else:
+            handlers.append(entry)
     body = json.dumps(doc, ensure_ascii=False, indent=2).encode('utf-8')
     write_config(path, saved, body)
     if path.read_bytes() != body:
