@@ -65,14 +65,22 @@ RETRY_APPROVAL = re.compile(
 )
 RELEASE_AND_DEBUG = re.compile(r'你(?:自己|自行)更新[、，, \t]*发布(?:与|并|、)调试[。！!]?')
 SHORT_DEVICE = r'[A-Za-z][A-Za-z0-9_-]{2,63}'
+PLUGIN_VERSION = r'[vV]?[0-9]{1,4}(?:\.[0-9]{1,4}){2}'
+PLUGIN_UPDATE_ACTION = (
+    rf'(?:(?:更新|升级)(?:插件)?(?:[ \t]*(?:至|到)[ \t]*{PLUGIN_VERSION})?|登记(?:插件)?)'
+)
 CONTINUE_SHORT_DEVICE = re.compile(
-    r'(?:(?:请)?你?(?:自己|自行)?(?:先)?(?:完成)?(?:插件)?'
-    r'(?:更新|登记)(?:插件)?(?:(?:并|和|与|及|、)(?:更新|登记)(?:插件)?)?'
-    r'(?:后[，,]?[ \t]*(?:然后|接着|再)?|[，,][ \t]*(?:然后|接着|再))[ \t]*)?'
+    r'(?:(?:请)?你?(?:自己|自行)?(?:先)?(?:完成)?[ \t]*(?:插件[ \t]*)?'
+    rf'(?:(?:版本[ \t]*)?{PLUGIN_VERSION}[ \t]*(?:(?:版本|版)[ \t]*)?(?:的[ \t]*)?)?'
+    rf'{PLUGIN_UPDATE_ACTION}(?:[ \t]*(?:并|和|与|及|、)[ \t]*{PLUGIN_UPDATE_ACTION})?'
+    r'[ \t]*(?:后[，,]?|[，,；;])[ \t]*)?'
+    r'(?:(?:然后|接着|再)[ \t]*)?'
     r'(?:请你?)?(?:继续|重新)(?:(?:通过|使用)[ \t]*(?i:SSH)[ \t]*)?连接[ \t]*'
-    r'(?P<short_name>' + SHORT_DEVICE + r')'
+    rf'(?P<short_name>{SHORT_DEVICE})'
     r'(?:[ \t]*(?:测试|检查|调试|验证)(?:一下)?)?'
-    r'(?:[，,][ \t]*(?:确认正常|验证通过|测试通过)(?:之后|后)(?:请)?关闭[ \t]*(?i:issue))?[。！!]?'
+    r'(?:[，,][ \t]*(?:待)?(?:确认(?:正常|(?:问题|故障)(?:已)?(?:修复|解决))'
+    r'|(?:验证|测试|复测)(?:通过|正常))(?:之后|后)[，,]?[ \t]*(?:请|再)?关闭'
+    r'[ \t]*(?:(?:该|这个)[ \t]*)?(?i:issue)(?:[ \t]*#[1-9][0-9]{0,9})?)?[。！!.]?'
 )
 CONSENT_STYLE = re.compile(
     r'(?:授权|许可)(?:表达|措辞|的说法|方式)?(?:可以|能|用|可以用|说得)?'
@@ -108,6 +116,13 @@ class Instruction(NamedTuple):
     natural: tuple[str, str] | None = None
     device_id: str | None = None
     short_name: str | None = None
+    short_name_required: bool = False
+
+
+class DeviceIdentity(NamedTuple):
+    name: str
+    device_id: str
+    short_name: str
 
 
 def _has_short_name(name, short_name):
@@ -115,6 +130,12 @@ def _has_short_name(name, short_name):
         return False
     prefix = name[:len(short_name)]
     return prefix.isascii() and prefix.lower() == short_name
+
+
+def _unique_short_name_matches(instruction, devices):
+    matches = [device for device in devices if _has_short_name(device.get('name'), instruction.short_name)]
+    return (len(matches) == 1 and matches[0].get('target') == instruction.device_id
+            and matches[0].get('name') in instruction.names)
 
 
 def _device_names(value):
@@ -258,6 +279,7 @@ class ChatReader(ActivityReader):
         self.latest_uses_short_name = False
         self.question = None
         self.retry_candidate = self.retry_confirmed = None
+        self.expired_identity = None
 
     def _message(self, record):
         stamp = super()._message(record)
@@ -265,7 +287,16 @@ class ChatReader(ActivityReader):
         if stamp is not None:
             if self.last is not None and stamp < self.last:
                 raise ActivityError('Non-monotonic message times.')
-            if (self.last is not None and stamp - self.last >= IDLE_SECONDS) or revoked(record):
+            expired = self.last is not None and stamp - self.last >= IDLE_SECONDS
+            withdrawn = revoked(record)
+            if withdrawn:
+                self.expired_identity = None
+            elif expired and self.latest:
+                pending = self.instructions[self.latest][1]
+                if pending.mode == 'ssh' and pending.device_id and pending.short_name:
+                    name, = pending.names
+                    self.expired_identity = DeviceIdentity(name, pending.device_id, pending.short_name)
+            if expired or withdrawn:
                 self.instructions.clear()
                 self.latest = None
                 self.latest_uses_short_name = False
@@ -289,6 +320,7 @@ class ChatReader(ActivityReader):
             self.latest_uses_short_name = False
             retry_candidate, retry_confirmed = self.retry_candidate, self.retry_confirmed
             self.retry_candidate = self.retry_confirmed = None
+            expired_identity, self.expired_identity = self.expired_identity, None
         ids = [self.thread_id, payload.get('turn_id'), item.get('id')]
         parts = item.get('content')
         if (stamp is None or not all(isinstance(v, str) and v.strip() for v in ids)
@@ -311,6 +343,7 @@ class ChatReader(ActivityReader):
                     self.question = Instruction(None, {name}, device_id=candidate['device_id'], short_name=short_name)
                 if self.question:
                     self.retry_candidate = self.retry_confirmed = None
+                    self.expired_identity = None
                     if self.latest and self.instructions[self.latest][1].short_name:
                         self.latest = None
                         self.latest_uses_short_name = False
@@ -319,6 +352,7 @@ class ChatReader(ActivityReader):
                 or part.get('text_elements', []) != [] or not isinstance(part.get('text'), str)):
             return stamp
         text = part['text'].strip()
+        instruction = None
         if not question:
             if previous and _continues_consent(text):
                 self.latest = previous
@@ -334,17 +368,26 @@ class ChatReader(ActivityReader):
             if retry_confirmed and retry_confirmed == previous and RELEASE_AND_DEBUG.fullmatch(text):
                 self.latest = previous
                 return stamp
-            if previous and (resume := CONTINUE_SHORT_DEVICE.fullmatch(text)):
-                pending = self.instructions[previous][1]
-                if pending.short_name is not None:
-                    if pending.mode == 'ssh' and pending.short_name == resume['short_name'].lower():
-                        self.latest = previous
-                        self.latest_uses_short_name = True
-                    # A scoped continuation cannot be repurposed to select a different target.
+            if (previous or expired_identity) and (resume := CONTINUE_SHORT_DEVICE.fullmatch(text)):
+                short_name = resume['short_name'].lower()
+                if previous:
+                    pending = self.instructions[previous][1]
+                    if pending.short_name is not None:
+                        if pending.mode == 'ssh' and pending.short_name == short_name:
+                            self.latest = previous
+                            self.latest_uses_short_name = True
+                        # A scoped continuation cannot be repurposed to select a different target.
+                        return stamp
+                elif expired_identity.short_name == short_name:
+                    instruction = Instruction('ssh', {expired_identity.name}, device_id=expired_identity.device_id,
+                                              short_name=short_name, short_name_required=True)
+                else:
                     return stamp
-        instruction = _instruction(text, question)
+        instruction = instruction or _instruction(text, question)
         if instruction:
-            key = hashlib.sha256(json.dumps(ids).encode()).hexdigest()
+            # After expiry, the current user's event supplies the authorization and its timestamp.
+            key_input = [*ids, stamp] if instruction.short_name_required else ids
+            key = hashlib.sha256(json.dumps(key_input).encode()).hexdigest()
             self.latest = key
             self.instructions[key] = (stamp, instruction)
             if instruction.device_id is not None and instruction.mode == 'ssh':
@@ -359,12 +402,13 @@ class ChatReader(ActivityReader):
             raise ApprovalError('CHAT_APPROVAL_EXPIRED', 'This conversation is inactive.')
 
     def _check_short_name_scope(self, mode, target, devices):
-        if not self.latest_uses_short_name:
+        if not self.latest:
             return
         instruction = self.instructions[self.latest][1]
-        matches = [device for device in devices if _has_short_name(device.get('name'), instruction.short_name)]
-        if (mode != instruction.mode or target != instruction.device_id or len(matches) != 1
-                or matches[0].get('target') != target or matches[0].get('name') not in instruction.names):
+        if not (self.latest_uses_short_name or instruction.short_name_required):
+            return
+        if (mode != instruction.mode or target != instruction.device_id
+                or not _unique_short_name_matches(instruction, devices)):
             raise ApprovalError('CHAT_APPROVAL_REQUIRED', 'The shortened device name does not identify the approved device.')
 
     def acquire(self, prompt, devices):
@@ -378,7 +422,7 @@ class ChatReader(ActivityReader):
         scope = [self.thread_id, prompt['activation_identity'], prompt['local_identity'], target, mode]
         digest = hashlib.sha256(json.dumps(scope).encode()).hexdigest()
         for key, (stamp, instruction) in reversed(self.instructions.items()):
-            kind, names, legacy_name, natural, device_id, _ = instruction
+            kind, names, legacy_name, natural, device_id, _, short_name_required = instruction
             if mode != kind or (device_id is not None and device_id != target):
                 continue
             def aliases(device):
@@ -393,6 +437,8 @@ class ChatReader(ActivityReader):
             if device_id is not None and (
                     matches[0].get('name') not in names
                     or sum(device.get('target') == device_id for device in devices) != 1):
+                continue
+            if short_name_required and not _unique_short_name_matches(instruction, devices):
                 continue
             if natural and not any(
                 value in names or _names_direct_device(natural[1], value, mode)

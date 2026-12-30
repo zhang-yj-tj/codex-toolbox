@@ -21,6 +21,9 @@ class ChatApprovalTests(unittest.TestCase):
     repair_plugin = '你看看失败原因，修复插件到不会再出现类似问题'
     retry_approval = '授权核验失败重试，不必停止'
     release_and_debug = '你自己更新发布与调试'
+    versioned_continuation = (
+        '你自己完成 0.1.25 的更新和登记，继续连接 WIN-TEST 测试，确认问题修复后关闭 issue。'
+    )
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -462,6 +465,125 @@ class ChatApprovalTests(unittest.TestCase):
         self.write('撤销远控授权')
         self.assertFalse(self.consume())
 
+    def test_versioned_continuation_keeps_original_consent_through_multiple_updates(self):
+        self.authorize_candidate()
+        self.rows[1]['name'] = 'WIN-OTHER02'
+        self.ask('授权核验失败，原连接未建立。')
+        self.write(self.repair_plugin)
+        self.write(self.retry_approval)
+        self.write(self.release_and_debug)
+        self.write('你自己完成插件更新和登记，然后继续连接 WIN-TEST 测试，确认正常后关闭 issue。')
+        self.ask('请按原范围继续。')
+        self.write(self.versioned_continuation)
+        self.assertFalse(self.consume('watch'))
+        self.assertFalse(self.consume(target='987654321'))
+        self.assertTrue(self.consume())
+
+    def test_after_inactivity_explicit_versioned_request_creates_a_new_scope(self):
+        self.authorize_candidate()
+        self.rows[1]['name'] = 'WIN-OTHER02'
+        self.ask('授权核验失败，原连接未建立。')
+        self.write(self.repair_plugin)
+        self.write(self.retry_approval)
+        self.write(self.release_and_debug)
+        self.write('你自己完成插件更新和登记，然后继续连接 WIN-TEST 测试，确认正常后关闭 issue。')
+        self.assertTrue(self.consume())
+        directory = self.home / 'lhomedesk-consumed'
+        previous = {path.name for path in directory.iterdir() if not path.suffix}
+        self.assertEqual(len(previous), 1)
+
+        self.clock.advance(IDLE_SECONDS)
+        with self.assertRaises(ApprovalError) as error:
+            self.acquire()
+        self.assertEqual(error.exception.code, 'CHAT_APPROVAL_EXPIRED')
+        self.write(self.versioned_continuation)
+        self.assertFalse(self.consume('watch'))
+        self.assertFalse(self.consume(target='987654321'))
+        binding = dict(local_identity='current-controller', activation_identity='current-service')
+        lease = self.acquire(**binding)
+        try:
+            self.assertEqual(lease.last_stamp, self.clock.wall)
+            with self.assertRaises(ApprovalError) as error:
+                self.acquire(**binding)
+            self.assertEqual(error.exception.code, 'CHAT_APPROVAL_BUSY')
+        finally:
+            lease.close()
+        self.assertEqual(len({path.name for path in directory.iterdir() if not path.suffix} - previous), 1)
+        with self.assertRaises(ApprovalError) as error:
+            self.acquire()
+        self.assertEqual(error.exception.code, 'CHAT_SCOPE_CHANGED')
+
+    def test_expired_identity_cannot_create_or_restore_consent_without_explicit_request(self):
+        for message in ('继续', 'WIN-TEST', '继续测试 WIN-TEST', '先不要继续连接 WIN-TEST',
+                        self.retry_approval, self.release_and_debug, '刚才的授权仍然有效',
+                        '继续只读查看 WIN-TEST', '重新连接 WIN-OTHER02 检查'):
+            self.authorize_candidate()
+            self.rows[1]['name'] = 'WIN-OTHER02'
+            self.clock.advance(IDLE_SECONDS)
+            self.write(message)
+            self.assertFalse(self.consume(), message)
+            self.assertFalse(self.consume('watch'), message)
+            self.assertFalse(self.consume(target='987654321'), message)
+            self.write(self.versioned_continuation)
+            self.assertFalse(self.consume(), message)
+
+    def test_expired_identity_is_cleared_by_revocation_or_new_scope(self):
+        for before_gap in ('撤销远控授权', '先不要连接', '换个话题', '只读查看 WIN-TEST01', '连接 WIN-OTHER02'):
+            self.authorize_candidate()
+            self.rows[1]['name'] = 'WIN-OTHER02'
+            self.write(before_gap)
+            self.clock.advance(IDLE_SECONDS)
+            self.write(self.versioned_continuation)
+            self.assertFalse(self.consume(), before_gap)
+        self.authorize_candidate()
+        self.rows[1]['name'] = 'WIN-OTHER02'
+        self.clock.advance(IDLE_SECONDS)
+        self.write('撤销远控授权')
+        self.write(self.versioned_continuation)
+        self.assertFalse(self.consume())
+        self.authorize_candidate()
+        self.rows[1]['name'] = 'WIN-OTHER02'
+        self.clock.advance(IDLE_SECONDS)
+        self.ask('允许我只读查看「WIN-TEST01」吗？')
+        self.rollout.append('response_item', dict(type='function_call_output', output='合成'))
+        self.write(self.versioned_continuation)
+        self.assertFalse(self.consume())
+
+    def test_new_request_after_expiry_needs_genuine_user_and_unique_live_directory(self):
+        for fields in (dict(client_id=''), dict(thread='other'), dict(turn=''),
+                       dict(content=[dict(type='text', text=self.versioned_continuation, text_elements=[{}])])):
+            self.authorize_candidate()
+            self.rows[1]['name'] = 'WIN-OTHER02'
+            self.clock.advance(IDLE_SECONDS)
+            self.write(self.versioned_continuation, **fields)
+            with self.assertRaises(ApprovalError) as error:
+                self.acquire()
+            self.assertIn(error.exception.code, ('CHAT_APPROVAL_REQUIRED', 'CHAT_APPROVAL_EXPIRED'), fields)
+        for rows in (
+            [{'name': 'WIN-TEST01', 'target': '123456789'}, {'name': 'WIN-TEST02', 'target': '987654321'}],
+            [{'name': 'WIN-TEST02', 'target': '123456789'}],
+            [{'name': 'WIN-TEST01', 'target': '987654321'}],
+        ):
+            self.authorize_candidate()
+            self.clock.advance(IDLE_SECONDS)
+            self.write(self.versioned_continuation)
+            self.rows = rows
+            self.assertFalse(self.consume(), rows)
+            self.assertFalse(self.consume(target='987654321'), rows)
+
+    def test_short_name_stays_required_when_retrying_new_request(self):
+        self.authorize_candidate()
+        self.rows[1]['name'] = 'WIN-OTHER02'
+        self.clock.advance(IDLE_SECONDS)
+        self.write(self.versioned_continuation)
+        self.assertTrue(self.consume())
+        self.rows[1]['name'] = 'WIN-TEST02'
+        self.write(self.repair_plugin)
+        self.write(self.retry_approval)
+        self.assertFalse(self.consume())
+        self.write('换个话题')
+        self.assertFalse(self.consume())
+
     def test_short_name_continuation_supports_explicit_connection_wording(self):
         for directive in (
             '继续连接 win-test 测试',
@@ -469,6 +591,10 @@ class ChatApprovalTests(unittest.TestCase):
             '更新插件并登记后重新连接 WiN-TeSt 验证',
             '请你先完成更新、登记后，再继续通过 SSH 连接 WIN-TEST 检查',
             '自行登记后继续连接 WIN-TEST，验证通过后关闭 ISSUE',
+            '完成插件 v1.10.3 版的更新与登记后，继续连接 WIN-TEST 检查，确认问题已解决后关闭该 issue。',
+            '请先更新插件至 2.4.31 并登记；重新通过 SSH 连接 WIN-TEST 验证，复测通过后再关闭 Issue #42.',
+            '登记和升级到 v0.1.8 后再继续连接 WIN-TEST，测试正常后关闭这个 issue',
+            '完成版本 3.2.1 的登记，接着重新连接 WIN-TEST，确认故障已修复之后，请关闭 issue',
         ):
             self.authorize_candidate()
             self.rows[1]['name'] = 'WIN-OTHER02'
@@ -503,8 +629,50 @@ class ChatApprovalTests(unittest.TestCase):
         self.authorize_candidate()
         self.rows[1]['name'] = 'WIN-OTHER02'
         self.clock.advance(IDLE_SECONDS)
-        self.write(directive)
+        self.write('继续')
         self.assertFalse(self.consume())
+
+    def test_versioned_continuation_never_weakens_the_original_scope(self):
+        message = self.versioned_continuation
+        self.write(message)
+        self.assertFalse(self.consume())
+        for directive in (
+            '不要' + message,
+            '如果可以，' + message,
+            '“' + message + '”',
+            message.replace('继续连接', '允许但暂时不要继续连接'),
+            message.replace('继续连接', '继续只读查看'),
+            message.replace('WIN-TEST', 'WIN-OTHER02'),
+            message.replace('WIN-TEST', 'WIN-TES'),
+            message.replace('WIN-TEST', 'WIN-TEST 和 WIN-OTHER02'),
+            message.replace('继续连接 WIN-TEST 测试', 'WIN-TEST'),
+            message.replace('问题修复后关闭 issue', '问题修复后再连备用机'),
+            message.replace('关闭 issue。', '关闭 issue 后换成另一台。'),
+        ):
+            self.authorize_candidate()
+            self.rows[1]['name'] = 'WIN-OTHER02'
+            self.write(directive)
+            self.assertFalse(self.consume(), directive)
+            self.assertFalse(self.consume('watch'), directive)
+            self.assertFalse(self.consume(target='987654321'), directive)
+        for interruption in ('撤销远控授权', '先不要连接', '换成只读查看', '我们聊聊别的'):
+            self.authorize_candidate()
+            self.rows[1]['name'] = 'WIN-OTHER02'
+            self.write(interruption)
+            self.write(message)
+            self.assertFalse(self.consume(), interruption)
+        self.authorize_candidate()
+        self.rows[1]['name'] = 'WIN-OTHER02'
+        self.clock.advance(IDLE_SECONDS)
+        self.write('继续测试 WIN-TEST')
+        self.assertFalse(self.consume())
+        self.authorize_candidate()
+        self.write(message)
+        self.assertFalse(self.consume())  # Both directory names start with WIN-TEST.
+        self.rows[1]['name'] = 'WIN-OTHER02'
+        self.rows[0]['target'] = '111111111'
+        self.assertFalse(self.consume())
+        self.assertFalse(self.consume(target='111111111'))
 
     def test_short_name_continuation_requires_current_unique_name_and_matching_id(self):
         directive = '继续连接 WIN-TEST 测试'
@@ -552,7 +720,7 @@ class ChatApprovalTests(unittest.TestCase):
         self.authorize_candidate()
 
         def encrypt(proof, label, decrypt=False):
-            self.write('继续连接 WIN-TEST 测试')
+            self.write(self.versioned_continuation)
             return proof[::-1]
 
         with patch('remotedebug.chat_approval.seal', side_effect=encrypt):
