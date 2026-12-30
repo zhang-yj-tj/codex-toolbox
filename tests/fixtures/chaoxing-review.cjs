@@ -164,7 +164,7 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
     assert.equal(writes,writesBefore);
     assert.equal(await extraPage.evaluate(()=>window.touched),0);
     assert.equal(await extraPage.content(),before);
-    assert.doesNotMatch(JSON.stringify(probe),/9941|scoreF|opaqueSecretMarker|fixtureCode|https:|markScoreItem|modifyBlank|5\.4|1\.7/);
+    assert.doesNotMatch(JSON.stringify(probe??{}),/9941|scoreF|opaqueSecretMarker|fixtureCode|https:|markScoreItem|modifyBlank|5\.4|1\.7/);
     assert.equal(snapshot.controls.some(c=>c.platform_choices?.includes('1.7')),false);
     return probe;
   };
@@ -187,6 +187,41 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
   assert.equal(alternative.local[0].edit_input,1);
   assert.equal(alternative.local[0].decimal,1);
   assert.equal(alternative.local[0].side,1);
+  assert.equal(alternative.disabled_peers,1);
+  assert.equal(alternative.decimal_editors,0);
+  // A no-menu objective receipt still has passive evidence. Never grant
+  // arbitrary points based on decimal metadata, visibility or a local link.
+  const noMenu=realCard.replace('<div class="mark_item" hidden>','<div class="mark_item">')
+    .replace(/<ul hidden>.*?<\/ul>/,'').replace('readonly value="0"','readonly value="6.7"');
+  const peer='<input type="number" step="0.1" aria-controls="score9941" id="opaqueSecretMarker">';
+  const nearby=noMenu.replace('class="totalScore">','class="totalScore">'+peer);
+  const focused=await passiveProbe(nearby);
+  assert.equal(focused.mode,'NATIVE_GRADE');
+  assert.equal(focused.decimal_editors,1);
+  assert.equal(focused.receipt_linked,1);
+  assert.equal(focused.aggregate_editors,0);
+  assert.equal((await passiveProbe(noMenu)).decimal_editors,0);
+  const disabled=await passiveProbe(nearby.replace(peer,'<fieldset disabled>'+peer+'</fieldset>'));
+  assert.equal(disabled.disabled_peers,1);
+  assert.equal(disabled.decimal_editors,0);
+  const foreign=await passiveProbe(nearby.replace(peer,peer.replace('<input','<input form="elsewhere"')));
+  assert.equal(foreign.foreign_form,1);
+  assert.equal(foreign.decimal_editors,0);
+  const adjacent=await passiveProbe(noMenu.replace('</form>',
+    '<div class="mark_item"><div class="mark_answer_score">'+peer+'</div></div></form>'));
+  assert.equal(adjacent.peers,0);
+  const forged=await passiveProbe(noMenu.replace('<div class="mark_answer_score">','<dd>'+peer+'</dd><div class="mark_answer_score">'));
+  assert.equal(forged.decimal_editors,0);
+  const noLink=await passiveProbe(nearby.replace('aria-controls="score9941"','aria-controls="unrelated"'));
+  assert.equal(noLink.receipt_linked,0);
+  assert.equal((await passiveProbe(nearby.replace(peer,peer.replace('<input','<input hidden')))).decimal_editors,0);
+  const wrongForm=await passiveProbe(nearby.replace('id="form1"','id="other"'));
+  assert.equal(wrongForm,undefined);
+  const passiveStatic=await passiveProbe(nearby.replace('teacher-live-native-grade','teacher-static-native-read'));
+  assert.equal(passiveStatic.mode,'STATIC_INERT');
+  assert.equal(passiveStatic.local,undefined);
+  const foreignRole=await passiveProbe(nearby.replace('teacher-live-native-grade','unbound'));
+  assert.equal(foreignRole,undefined);
   const disguised=await passiveProbe(inertBody.replace('<dd>','<dd><button onclick="fakeScore(this)">学生内容</button>')
     .replace('function modifyBlank(node){','Object.defineProperty(window,"modify_blank",{configurable:true,get(){window.touched++;}});'+
       'function fakeScore(el){window.touched++;el.readOnly=false}; function modifyBlank(node){'));

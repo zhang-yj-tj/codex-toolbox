@@ -7117,6 +7117,19 @@ function objectiveMenu({index,selection=null}) {
         !n.closest('dd,dt,pre,code,.mark_name,.stu_Answer,.student-answer,[contenteditable],.mark_comment')).slice(0,36);
     const textFields=near.filter(n=>n.matches('input[type=text],input[type=number],input:not([type]),textarea'));
     const decimal=el=>/^(?:any|0\.\d{1,3})$/i.test(el.getAttribute('step')||'') || el.inputMode==='decimal';
+    // Structural hints only. A sibling editor is never itself a receipt.
+    // Exclude controls delegated to another form and controls from answers.
+    const editable=n=>!n.matches(':disabled') && !n.readOnly && n.form===box.form;
+    const sameSlot=n=>n.closest('.mark_answer_score')===owner &&
+      n.closest('.mark_answer')===box.closest('.mark_answer') && n.form===box.form;
+    const candidates=textFields.filter(n=>sameSlot(n) && decimal(n) && editable(n) && visible(n));
+    const scope={mode:trusted?'NATIVE_GRADE':'STATIC_INERT',
+      decimal_editors:candidates.length,
+      receipt_linked:candidates.filter(n=>n.getAttribute('aria-controls')===box.id).length,
+      aggregate_editors:candidates.filter(n=>terms.includes(n)).length,
+      disabled_peers:textFields.filter(n=>n.matches(':disabled')).length,
+      foreign_form:textFields.filter(n=>n.form!==box.form).length};
+    if(!trusted)return scope;
     const events=['onclick','ondblclick','onfocus','onblur','oninput','onchange','onkeyup','onkeydown'];
     const entry=[box,...near].filter(n=>events.some(k=>n.hasAttribute(k)));
     const names=new Set();
@@ -7146,8 +7159,8 @@ function objectiveMenu({index,selection=null}) {
         side:bit(/\b(?:fetch|ajax|submit|submitForm|requestSubmit|post|saveScore|markAction|open|XMLHttpRequest|location|sendBeacon|eval|send)\b/i)};
     };
     const inline=[...names].slice(0,6).map(read);
-    return {entry_events:events.map(k=>Number(box.hasAttribute(k))),step:Number(!!decimal(box)),
-      peers:Math.min(12,textFields.length),writable:textFields.filter(n=>!n.disabled&&!n.readOnly&&n.form===box.form).length,
+    return {...scope,entry_events:events.map(k=>Number(box.hasAttribute(k))),step:Number(!!decimal(box)),
+      peers:Math.min(12,textFields.length),writable:textFields.filter(editable).length,
       decimal_peers:textFields.filter(decimal).length,visible_peers:textFields.filter(visible).length,
       routes:Math.min(12,entry.length),overflow:Number(near.length===36 || names.size>6),
       local:inline,modify:read('modifyBlank'),alias:read('modify_blank'),update:read('updateObjectiveScore'),
@@ -7232,7 +7245,9 @@ function objectiveMenu({index,selection=null}) {
       operations.length===2 && operations[0].parentElement===operations[1].parentElement &&
       ['FULL','ZERO'].every(k=>pairs.filter(r=>r.option===k && Number(r.max)===Number(maximum)).length===1);
     diagnosis.push({question:i+1,menu:pairs.map(r=>r.info),enabled:Number(valid),blanks:blankFacts,
-      ...(!selection && trusted && blankGroup && distinctBinding && box.form===document.getElementById('form1')?
+      ...(!selection && (trusted || window.name==='teacher-static-native-read') &&
+          distinctBinding && box.form?.matches('form#form1') && box.closest('form')===box.form &&
+          document.querySelectorAll('[id="form1"]').length===1 && owner.closest('.mark_item,.mark_item1')===section?
         {partial_probe:partialEvidence(section,owner,box)}:{}),
       source_limits:{header_points:headers.length,declared:maximum||null,options:literalMax.map(compareScore),
         equal:Number(literalMax.length===2 && !!literalMax[0] && literalMax[0]===literalMax[1]),
