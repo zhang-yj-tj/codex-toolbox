@@ -48,6 +48,19 @@ class BackgroundTests(unittest.TestCase):
         for phase in ("ROSTER_SHELL_BIND","ROSTER_CAPTURE","ROSTER_FILTER","ROSTER_FIRST_GET","ROSTER_FIRST_BIND",
                       "ROSTER_FIRST_DECLARATION","ROSTER_FIRST_SCRIPT","ROSTER_FIRST_TEMPLATE","ROSTER_PAGE_GET","ROSTER_PAGE_SCOPE"):
             self.assertIn("stage="+phase+" ",run({**probe,"stage":phase},"review_roster_readonly"))
+        captured={**probe,"stage":"ROSTER_CAPTURE"}
+        def note(values,**extra):
+            return run({**captured,"capture":values,**extra},"review_roster_readonly")
+        for cause,stop in (("UNOBSERVED","ROW_UNBOUND"),("BINDING","PAGE_UNVERIFIED"),("SHELL_REFUSED","PRECHECK"),
+                           ("SHELL_TABLE","PAGE_UNVERIFIED"),("SHELL_PENDING","ROW_UNBOUND"),("OBSERVED","GUARD_SOURCE"),
+                           ("OBSERVED","GUARD_SESSION"),("CONTROL_SCOPE","ROW_UNBOUND")):
+            pair=dict(gate=cause,stop=stop,private="private")
+            self.assertIn("capture="+cause+" stop="+stop,note(pair))
+            self.assertNotIn("capture=",note(pair,closed=0))
+            self.assertNotIn("capture=",note(pair,stage="ROSTER_PAGE_SCOPE"))
+            self.assertNotIn("capture=",run({**captured,"capture":pair}))
+        for bad in ({"gate":"private"},{"stop":"private"},{"stop":False},{"gate":[]},{"stop":{}}):
+            self.assertNotIn("capture=",note({**pair,**bad}))
         roster={**probe,"stage":"ROSTER_FIRST_BIND","roster_cause":"CDP_TERMINATED"}
         self.assertIn("cause=CDP_TERMINATED",run(roster,"review_roster_readonly"))
         self.assertNotIn("cause=",run(roster))

@@ -6407,6 +6407,7 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
   const candidateScripts=[];
   let scriptBudget=3000000;
   let stage='SETUP',blockedStage=null,failed=null,transition=null;
+  let captureGate='TAKE',captureStop='PRECHECK';
   const probe={get_allowed:0,document:0,http_class:0,html:0,closed:0,cookie_header:0,policy_seen:0};
   // Only the disposable list shell receives this policy. Native answers
   // and provider grading controls open on a separate, independently gated tab.
@@ -6882,14 +6883,29 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
       };
       stage='ROSTER_CAPTURE';
       let observed=bootstrap.take();
+      // Never reveal a request, row, role value or raw protocol message.
+      // The first missing proof and the eventual refusal can differ.
+      const fixedCapture=['UNOBSERVED','AMBIGUOUS','DECLARATION','ROUTE','SHAPE','BINDING','EXTENSION','FILTER',
+        'TRANSPORT_SEEN','ROUTE_MISSING','ROUTE_AMBIGUOUS','ROUTE_MISMATCH','ROUTE_UNCONFIRMED'];
+      if(receipt.failure)captureGate='SHELL_REFUSED';
+      else if(!selectedSource)captureGate='SOURCE_UNBOUND';
+      else if(receipt.roster.table_seen)captureGate='SHELL_TABLE';
+      else if(receipt.roster.visible_pending.length)captureGate='SHELL_PENDING';
+      else if(!observed)captureGate=fixedCapture.includes(bootstrap.result.gate)?bootstrap.result.gate:'GET_UNCONFIRMED';
+      else captureGate='OBSERVED';
       if (!receipt.failure && selectedSource && observed && !receipt.roster.table_seen && !receipt.roster.visible_pending.length) {
         const facts=receipt.roster.binding;
         const confirmed=[facts.raw,facts.live].every(x=>['course','cpi','work_id','clazz','filter'].every(k=>
           ['match','repeat'].includes(x[k])));
-        if (!confirmed) bootstrap.result.gate='CONTROL_SCOPE';
+        if (!confirmed) {
+          captureGate='CONTROL_SCOPE';
+          bootstrap.result.gate='CONTROL_SCOPE';
+        }
         else {
           const guard=async()=>{
+            if(stage==='ROSTER_CAPTURE')captureStop='GUARD_SOURCE';
             await bound();
+            if(stage==='ROSTER_CAPTURE')captureStop='GUARD_SESSION';
             if (denied || tab.url()!==row.href || await session(context,tab)!==list.identity) {
               throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','Roster source changed before native list read');
             }
@@ -7080,9 +7096,11 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
           source_bound:Number(!!selectedSource),initial_valid:Number(!receipt.failure),captured:Number(!!observed)});
       }
       if (rosterPage>1 && !bootstrap.result.requested_page?.verified) {
+        captureStop='PAGE_UNVERIFIED';
         throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','The native roster page is unavailable');
       }
       if (args.read_only_row && !receipt.failure && !receipt.boundControl) {
+        captureStop='ROW_UNBOUND';
         throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','The selected answer is no longer on the native list');
       }
       rosterStage('SOURCE_RECHECK');
@@ -7156,6 +7174,8 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
       const counts=traffic.summary;
       failed.review_probe={stage:probe.closed ? blockedStage||stage : 'CLOSE',...probe,
         ...(probe.closed && !blockedStage && failed.roster_cause ? {roster_cause:failed.roster_cause} : {}),
+        ...(probe.closed && !blockedStage && stage==='ROSTER_CAPTURE' && roster ?
+          {capture:{gate:captureGate,stop:captureStop}}:{}),
         ...(probe.closed && !blockedStage && stage==='ROSTER_PAGE_SCOPE' && failed.roster_cause==='NO_NATIVE_ROWS' &&
           failed.page_shape?{page_shape:failed.page_shape}:{}),
         scripts:counts.received_script,styles:counts.received_stylesheet,excluded:counts.blocked_asset_template,

@@ -261,7 +261,20 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
     assert.equal(previewHits,0);
     const prior=pagerReadLog.length;
     emitted=actual.replace('courseid=121','courseid=123');
-    await assert.rejects(navigate(onlyArgs),e=>e.code==='ASSIGNMENT_TARGET_MISMATCH');
+    // The same pre-GET refusal used to cover both a missing page proof
+    // and a failed selected-row lookup on the first page.
+    for(const [request,stop] of [[onlyArgs,'PAGE_UNVERIFIED'],
+        [{...filteredArgs,read_only_row:first.roster.visible_pending[0].read_only_row},'ROW_UNBOUND']]){
+      await assert.rejects(navigate(request),e=>{
+        assert.equal(e.code,'ASSIGNMENT_TARGET_MISMATCH');
+        assert.equal(e.review_probe?.stage,'ROSTER_CAPTURE');
+        assert.deepEqual(e.review_probe.capture,{gate:'BINDING',stop});
+        assert.equal(e.review_probe.closed,1);
+        assert.doesNotMatch(JSON.stringify(e.review_probe),/https?:|PRIVATE_PAYLOAD|5111151|测试甲/);
+        return true;
+      });
+      assert.equal(previewHits,0);
+    }
     assert.equal(pagerReadLog.length,prior);
     emitted=actual;
     assert.deepEqual(kinds,[]);

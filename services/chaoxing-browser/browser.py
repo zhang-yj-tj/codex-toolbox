@@ -41,6 +41,13 @@ def review_probe_summary(probe, *, option=False):
     if any(type(probe.get(k)) is not int or not 0 <= probe[k] <= limit for k,limit in fields.items()):
         return ""
     receipt = "stage=" + probe["stage"] + " " + " ".join(f"{k}={probe[k]}" for k in fields)
+    capture = probe.get("capture")
+    if (option and probe["stage"]=="ROSTER_CAPTURE" and probe["closed"]==1 and isinstance(capture,dict)
+            and capture.get("gate") in ("TAKE","SHELL_REFUSED","SOURCE_UNBOUND","SHELL_TABLE","SHELL_PENDING",
+                "UNOBSERVED","AMBIGUOUS","DECLARATION","ROUTE","SHAPE","BINDING","EXTENSION","FILTER","TRANSPORT_SEEN",
+                "ROUTE_MISSING","ROUTE_AMBIGUOUS","ROUTE_MISMATCH","ROUTE_UNCONFIRMED","GET_UNCONFIRMED","OBSERVED","CONTROL_SCOPE")
+            and capture.get("stop") in ("PRECHECK","GUARD_SOURCE","GUARD_SESSION","PAGE_UNVERIFIED","ROW_UNBOUND")):
+        receipt += " capture=" + capture["gate"] + " stop=" + capture["stop"]
     if option and probe["stage"] in ("ROSTER_SHELL_BIND","ROSTER_FIRST_BIND","ROSTER_PAGE_SCOPE","ROSTER_BODY") and (
             probe.get("roster_cause") in ("DOCUMENT_BOUNDS","CDP_TERMINATED","CDP_TIMEOUT","CDP_REFUSED",
                                           "SCRIPT_EXCEPTION","EMPTY_RESULT")):

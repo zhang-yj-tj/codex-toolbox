@@ -675,3 +675,5 @@ chaoxing-teacher 与 chaoxing-student 均为本项目新增工作流，agents/op
 - 0.4.185: Report anonymous, bounded native roster identity evidence without exposing identifiers or changing any scoring gates. Root AGENTS.md and distribution templates reviewed; no rule change required.
 
 - 0.4.186: Classify native blank callback semantics passively within bound teacher inspections; no callback execution or scoring-gate changes. Root AGENTS.md and distribution templates reviewed; no rule change required.
+
+- 0.4.187: Classify roster capture refusal stages without altering requests, binding or write gates. Root AGENTS.md and distribution templates reviewed; no rule change required.
