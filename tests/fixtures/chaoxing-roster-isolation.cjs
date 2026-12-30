@@ -136,13 +136,27 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
     omitRows=true;
     // The very same bound page-4 GET must still fail for every body.
     // A label, login prompt, placeholder, or total never verifies a roster.
-    for(const [markup,total,layout,cardinality] of [
+    for(const [markup,total,layout,cardinality,rowFacts] of [
       ['',null,'UNCLASSIFIED','UNAVAILABLE'],
       ['<div>暂无待批阅的作业</div>',60,'EMPTY_LABEL','AT_BOUNDARY'],
       ['<p>加载中...</p>',61,'LOADING_HINT','ROWS_EXPECTED'],
       ['<div>请先登录</div>',51,'LOGIN_HINT','BELOW_WINDOW'],
       ['<main>PRIVATE_PAYLOAD</main>',100,'OTHER_LAYOUT','OVER_CAPACITY'],
-      ['<ul><li>A</li><li>B</li><li>C</li><li>D</li><li>E</li></ul>',null,'ROW_MARKUP','UNAVAILABLE'],
+      ['<ul><li>A</li><li>B</li><li>C</li><li>D</li><li>E</li></ul>',null,'ROW_MARKUP','UNAVAILABLE',{list_rows:1,unmatched:1}],
+      ['<table><tbody><tr><td colspan="10"><span>暂无数据</span></td></tr></tbody></table>',null,'ROW_MARKUP','UNAVAILABLE',
+        {table_rows:1,empty_label:1,student_shape:0}],
+      ['<table><tr><td>正在加载…</td></tr><tr hidden><td>暂无数据</td></tr><tr><td></td></tr></table>',null,'ROW_MARKUP','UNAVAILABLE',
+        {table_rows:3,loading:1,hidden:1,blank:1,empty_label:0}],
+      ['<input type="checkbox" name="selectAll">',null,'ROW_MARKUP','UNAVAILABLE',
+        {table_rows:0,list_rows:0,indicators:1,student_shape:0}],
+      ['<div role="row"><div role="cell">未提交</div></div>',null,'ROW_MARKUP','UNAVAILABLE',
+        {role_rows:1,status_only:1,student_shape:0}],
+      ['<ul><li><input type="checkbox"></li><li>PRIVATE_PAYLOAD</li><li>待批阅</li><li></li><li>未知操作</li></ul>',
+        null,'ROW_MARKUP','UNAVAILABLE',{list_rows:1,indicators:1,student_shape:1,bound_links:0}],
+      ['<div onclick="toMarkWork(this)">未知操作</div>',null,'ROW_MARKUP','UNAVAILABLE',
+        {native_calls:1,list_rows:0,student_shape:0}],
+      ['<table>'+'<tr><td>暂无记录</td></tr>'.repeat(101)+'</table>',null,'ROW_MARKUP','UNAVAILABLE',
+        {table_rows:99,empty_label:99,limited:1}],
       ['<p>暂无数据</p><div role="progressbar"></div>',null,'MIXED_HINTS','UNAVAILABLE'],
       ['<p hidden>暂无数据</p><pre>请先登录</pre>',null,'UNCLASSIFIED','UNAVAILABLE'],
       ['<input type="hidden" name="totalcount" value="76"><input type="hidden" name="total" value="87">',null,'UNCLASSIFIED','CONFLICT']
@@ -153,7 +167,12 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
       await assert.rejects(navigate({...onlyArgs,roster_page:4}),e=>{
         assert.equal(e.code,'ASSIGNMENT_TARGET_MISMATCH');
         assert.equal(e.review_probe?.roster_cause,'NO_NATIVE_ROWS');
-        assert.deepEqual(e.review_probe.page_shape,{layout,cardinality,position:'LAST',active:'ABSENT'});
+        const {row_signals,...shape}=e.review_probe.page_shape;
+        assert.deepEqual(shape,{layout,cardinality,position:'LAST',active:'ABSENT'});
+        if(rowFacts){
+          for(const [key,value] of Object.entries(rowFacts))assert.equal(row_signals?.[key],value,key);
+          assert.ok(Object.values(row_signals).every(n=>Number.isInteger(n) && n>=0 && n<=99));
+        }else assert.equal(row_signals,undefined);
         assert.doesNotMatch(JSON.stringify(e.review_probe),/PRIVATE_PAYLOAD|4111151|测试甲|暂无|https?:/);
         return true;
       });

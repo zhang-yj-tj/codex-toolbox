@@ -58,6 +58,13 @@ def review_probe_summary(probe, *, option=False):
             and page.get("cardinality") in ("CONFLICT","UNAVAILABLE","ZERO","BELOW_WINDOW","AT_BOUNDARY","OVER_CAPACITY","ROWS_EXPECTED")
             and page.get("position") in ("LAST","INTERIOR") and page.get("active") in ("AMBIGUOUS","MATCH","ABSENT")):
         receipt += " " + " ".join(key+"="+page[key] for key in ("layout","cardinality","position","active"))
+        counters = page.get("row_signals")
+        keys = ("hidden","header","empty_label","loading","blank","student_shape","status_only","unmatched",
+                "table_rows","list_rows","role_rows","indicators","native_calls","bound_links","ambiguous","conflicts","blocked","limited")
+        if (page["layout"] in ("ROW_MARKUP","MIXED_HINTS") and isinstance(counters,dict)
+                and all(type(counters.get(k)) is int and 0<=counters[k]<=(1 if k=="limited" else 99) for k in keys)
+                and sum(counters[k] for k in keys[:8]) == sum(counters[k] for k in keys[8:11]) <= 99):
+            receipt += " " + " ".join(k+"="+str(counters[k]) for k in keys)
     scope = probe.get("roster")
     if option and probe["stage"].startswith("ROSTER_") and isinstance(scope,dict):
         flags = ("title","label","title_leaf","class_leaf","selected")

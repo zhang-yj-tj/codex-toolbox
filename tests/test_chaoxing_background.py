@@ -70,6 +70,18 @@ class BackgroundTests(unittest.TestCase):
         for key in ("layout","cardinality","position","active"):
             for invalid in ("private",None,False,[],{}):
                 self.assertNotIn("layout=",run({**page,"page_shape":{**shape,key:invalid}},"review_roster_readonly"))
+        counts=dict(hidden=0,header=0,empty_label=1,loading=0,blank=0,student_shape=1,status_only=0,unmatched=0,
+                    table_rows=1,list_rows=1,role_rows=0,indicators=1,native_calls=0,bound_links=0,
+                    ambiguous=0,conflicts=0,blocked=0,limited=0,private="private")
+        def summary(fields,**extra):
+            note={**shape,"layout":"ROW_MARKUP","row_signals":fields}
+            return run({**page,"page_shape":note,**extra},"review_roster_readonly")
+        self.assertIn("empty_label=1",summary(counts))
+        self.assertNotIn("empty_label=",summary(counts,closed=0))
+        self.assertNotIn("empty_label=",summary(counts,roster_cause="MEMBER_OVERLAP"))
+        for update in ({"student_shape":2},{"hidden":True},{"native_calls":"private"},{"limited":2},{"blocked":100},
+                       {"bound_links":-1},{"role_rows":[]},{"status_only":{}}):
+            self.assertNotIn("empty_label=",summary({**counts,**update}))
         for value in ("NO_NATIVE_ROWS private",False,None,[],{}):
             self.assertNotIn("cause=",run({**scoped,"roster_cause":value},"review_roster_readonly"))
         for cause in ("CDP_TIMEOUT private",[],None,False):

@@ -4853,6 +4853,40 @@ async function readBoundRoster(cdp,world,markup,doc,args,sourceKey,selectedSourc
             pagination.refusal_shape={layout,cardinality,
               position:page===pages?'LAST':'INTERIOR',
               active:active.size>1 || pagers.length>1?'AMBIGUOUS':pagination.current===requestedPage?'MATCH':'ABSENT'};
+            if(shaped){
+              // Observe structure only. Structural resemblance cannot bind
+              // a student, prove an empty page or authorize any answer GET.
+              const evidenceRows={hidden:0,header:0,empty_label:0,loading:0,blank:0,student_shape:0,
+                status_only:0,unmatched:0,table_rows:0,list_rows:0,role_rows:0,
+                indicators:Math.min(99,root.querySelectorAll('input[type=checkbox],input[name=score],[data-workanswerid],input[workanswerid]').length),
+                native_calls:Math.min(99,info.actions.native),bound_links:Math.min(99,roster.length),
+                ambiguous:Math.min(99,facts.ambiguous),conflicts:Math.min(99,facts.conflict),blocked:Math.min(99,facts.blocked),
+                limited:Number(items.length===450 || candidates.length>99 || options.length===1400)};
+              for(const row of candidates.slice(0,99)){
+                const list=row.matches('ul,ol,article');
+                evidenceRows[list?'list_rows':row.matches('tr')?'table_rows':'role_rows']++;
+                if(!shown(row)){evidenceRows.hidden++;continue;}
+                const cells=[...row.children].filter(cell=>cell.matches('td,li,[role=cell]'));
+                if(row.closest('thead') || row.querySelector(':scope > th,:scope > [role=columnheader]')){
+                  evidenceRows.header++;continue;
+                }
+                const signal=row.querySelector('input[type=checkbox],input[name=score],[data-workanswerid],input[workanswerid],a[href],[onclick],[role=button],button');
+                const captions=cells.filter(shown).map(clean).filter(Boolean);
+                if(!signal && captions.length<=1){
+                  const label=captions[0]||'';
+                  if(!label && !row.querySelector('img,svg,input,select,textarea')){evidenceRows.blank++;continue;}
+                  if(indicator.test(label) || /^(?:暂无|没有)(?:待批阅|待批改)(?:的)?(?:学生|作业|答卷|记录)?$/.test(label)){
+                    evidenceRows.empty_label++;continue;
+                  }
+                  if(/^(?:加载中|正在加载|请稍候|数据加载中)(?:\.{1,4}|…)?$/.test(label)){evidenceRows.loading++;continue;}
+                }
+                const status=captions.some(text=>state.test(text));
+                if(status && cells.length>=3 && signal)evidenceRows.student_shape++;
+                else if(status)evidenceRows.status_only++;
+                else evidenceRows.unmatched++;
+              }
+              pagination.refusal_shape.row_signals=evidenceRows;
+            }
           }
         }
         pagination.inline_scripts=Math.min(30,root.querySelectorAll('script:not([src])').length);
