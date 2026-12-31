@@ -2345,6 +2345,14 @@ async function checkResponseReplay(context) {
       emptyItem(28,'',upload(digest(29)))+
       emptyItem(29,'').replace('参考源码',upload(digest(30))+'参考源码')+
       emptyItem(30,upload(digest(31))).replace('</dd></dl>','</dd></dl><dl><dt><i>学生答案：</i></dt><dd></dd></dl>');
+    const sampleFrame=(field,n,path)=>'<div><iframe '+field+'="'+digest(n)+'" src="'+path+'"></iframe></div>';
+    paperSlots+=emptyItem(31,sampleFrame('objectid',41,'/file/'+digest(41)+'/submitted.py'))+
+      emptyItem(32,sampleFrame('data-object-id',42,'/file/preview.html?objectId='+digest(42)+'&amp;filename=PRIVATE_FILE&amp;unknownKey=PRIVATE_PARAMETER'))+
+      emptyItem(33,sampleFrame('data-objectid',43,'/file/private_'+digest(43)+'.png?fid='+digest(44)))+
+      emptyItem(34,sampleFrame('data',45,'/file/'+digest(45)+'?objectid='+digest(45)+'&amp;fileId='+digest(46)))+
+      emptyItem(35,sampleFrame('objectid',47,'/file/'+digest(47)+'/'+digest(48)+'.ipynb'))+
+      emptyItem(36,sampleFrame('objectid',49,'/file/'+digest(49)+'.py').replace('objectid=','data-objectid="'+digest(50)+'" objectid='))+
+      emptyItem(37,'<iframe src="/files/PRIVATE_LEAF.odd9?signature=PRIVATE_SIGNATURE"></iframe>');
     const whole=(await navigate(filteredArgs)).answer_preview;
     assert.equal(whole.questions[14].material_binding.embedded.editor,1);
     assert.equal(whole.questions[14].image_count,1);
@@ -2354,6 +2362,16 @@ async function checkResponseReplay(context) {
     assert.equal(whole.questions[17].material_binding.embedded.source_shape.origin,'OTHER');
     assert.equal(whole.questions[21].material_binding.embedded.source_shape.id_matches,0);
     assert.equal(whole.questions[22].material_binding.embedded.source_shape.duplicate,1);
+    const evidence=whole.questions.slice(30).map(q=>q.material_binding.embedded.source_shape);
+    assert.deepEqual(evidence.map(t=>t.object_field),['OBJECTID','DATA_OBJECT_ID','DATA_OBJECTID','DATA','OBJECTID','AMBIGUOUS','NONE']);
+    assert.deepEqual(evidence.map(t=>t.path_object),['SEGMENT','NONE','EMBEDDED','LEAF','MULTIPLE','UNBOUND','UNBOUND']);
+    assert.deepEqual(evidence.map(t=>t.suffix),['PYTHON','PAGE','IMAGE','NONE','NOTEBOOK','PYTHON','OTHER']);
+    assert.deepEqual(evidence.map(t=>t.query_object),['ABSENT','MATCH','DIFFERENT','MULTIPLE','ABSENT','ABSENT','ABSENT']);
+    assert.deepEqual(evidence[1].query_types,['METADATA','OBJECT','OTHER']);
+    assert.deepEqual(evidence[6].query_types,['ACCESS']);
+    assert.equal(evidence[0].path_layout,'TRIPLE');
+    assert.doesNotMatch(JSON.stringify(whole),/PRIVATE_|unknownKey|aaaaaa|submitted[.]py/);
+    assert.doesNotMatch(JSON.stringify(evidence),/data-objectid|data-object-id|objectid|[/]|[?]|unknownKey|filename|signature|PRIVATE_|submitted|[a-f0-9]{32}/);
     assert.ok(whole.questions.slice(17).every(q=>!q.file_count && !q.image_count));
     assert.doesNotMatch(JSON.stringify(whole),/aaaaaaaaaaa|unknown[.]invalid|wrong[/]grade/);
     const current=whole.questions[4].material_binding.submission_check;

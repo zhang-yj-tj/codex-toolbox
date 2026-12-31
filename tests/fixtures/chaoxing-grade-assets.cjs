@@ -8,6 +8,16 @@ const asset=host+'/mooc2-ans/work/js/teacherEntry.js';
 const src='function modifyBlank(a){throw Error("synthetic-marker");}function updateObjectiveScore(x,y,z){throw Error("synthetic-marker");}';
 const success={state:'SNAPSHOT_MATCH',scope:'TWO_CHECKPOINTS_ONLY'};
 const failure={state:'UNPROVEN',scope:'TWO_CHECKPOINTS_ONLY'};
+const expected={
+  STREAM_END:['late_stale','no_end'],LOAD_ORDER:['duplicate_end'],FAMILY_MISSING:['missing_family'],
+  NAME_REFERENCES:['ordinary_reference','duplicate_name'],NO_PAUSE_POLICY:['no_skip'],DEBUGGER:['timeout'],
+  INTRINSIC:['patched','exception'],LOCATION:['replace','bound'],DESCRIPTOR:['getter'],
+  SCRIPT_LOADER:['frame','loader'],SCRIPT_REQUEST:['redirect','dynamic','cross_origin','undeclared'],
+  CACHE_OR_WORKER:['memory','cache','sw'],SCRIPT_RESPONSE:['mime'],LOAD_FAILED:['failed'],
+  STREAM_BYTES:['truncated','pending'],SCRIPT_MAPPING:['context','source_url','duplicate_script'],
+  STREAM_UNAVAILABLE:['unsupported'],SCRIPT_BYTES:['different','drift'],DECLARATION_SHAPE:['wrapper'],
+  ALIAS_AMBIGUOUS:['alias']
+};
 // Mutate only the diagnostic's local evidence; the real browser still sees
 // exactly the two synthetic responses. No provider accepts a connection.
 function evidence(cdp,mode,commands){
@@ -31,6 +41,13 @@ function evidence(cdp,mode,commands){
             if(mode==='mime')e={...e,response:{...e.response,headers:{'Content-Type':'text/html'}}};
           }
           if(event==='Network.loadingFinished' && mode==='no_end')return;
+          if(event==='Network.loadingFinished' && mode==='late_end'){
+            setTimeout(()=>fn(e),95);return;
+          }
+          if(event==='Network.loadingFinished' && mode==='late_stale'){
+            setTimeout(()=>fn(e),600);return;
+          }
+          if(event==='Network.loadingFinished' && mode==='duplicate_end')fn(e);
           if(event==='Network.loadingFinished' && mode==='failed')cdp.emit('Network.loadingFailed',{requestId:request});
           if(event==='Network.dataReceived' && mode==='truncated')e={...e,data:undefined};
         }
@@ -54,6 +71,7 @@ function evidence(cdp,mode,commands){
       if(mode==='exception' && method==='Runtime.getProperties')throw Error('synthetic-marker');
       if(mode==='pending' && method==='Network.streamResourceContent')return new Promise(()=>{});
       const r=await cdp.send(method,args);
+      if(mode==='late_buffer' && method==='Network.streamResourceContent')await new Promise(resolve=>setTimeout(resolve,100));
       if(mode==='truncated' && method==='Network.streamResourceContent')return {bufferedData:''};
       if(mode==='different' && method==='Debugger.getScriptSource')return {scriptSource:src+' '};
       if(mode==='drift' && method==='Debugger.getScriptSource'){
@@ -73,7 +91,10 @@ async function fixture(browser,mode){
     const calls=[],commands=[];
     let pauses=0;
     cdp.on('Debugger.paused',()=>{pauses++;cdp.send('Debugger.resume').catch(()=>{});});
-    const source=mode==='duplicate_name'?src+'function modifyBlank(a){return a;}':
+    const source=mode==='missing_family'?src.split('function updateObjectiveScore')[0]:
+      mode==='ordinary_reference'?src+'function wrapped(){return modifyBlank(1)}':
+      mode==='aliases_only'?src.replace('modifyBlank','modify_blank').replace('updateObjectiveScore','update_objective_score'):
+      mode==='duplicate_name'?src+'function modifyBlank(a){return a;}':
       mode==='wrapper'?src+"window['modify'+'Blank']=function(v){return v}":
       mode==='bound'?src+"window['modify'+'Blank']=window['modify'+'Blank'].bind(null)":
       mode==='alias'?src+'function modify_blank(a){return a;}':src;
@@ -111,7 +132,12 @@ async function fixture(browser,mode){
     if(['normal','timeout','no_skip'].includes(mode))assert.equal(await tab.evaluate(()=>{debugger;return 88;}),88);
     assert.deepEqual(calls,[['GET','doc'],['GET','script']]);
     assert.equal(await tab.evaluate(()=>!!window.changed),false);
-    assert.deepEqual(result,['normal','restored'].includes(mode)?success:failure);
+    if(['normal','restored','late_buffer','late_end','aliases_only'].includes(mode))assert.deepEqual(result,success);
+    else{
+      const cause=Object.keys(expected).find(key=>expected[key].includes(mode));
+      assert.ok(cause);
+      assert.deepEqual(result,{...failure,cause});
+    }
     if(mode==='normal'){
       // Positive control on a separate session after the observer detached:
       // our offline browser actually pauses with an unguarded debugger.
@@ -130,7 +156,7 @@ async function fixture(browser,mode){
   const browser=await chromium.launch({executablePath:process.argv[3],headless:true,args:['--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND']});
   try{
     // A change undone before observation remains intentionally invisible.
-    const modes=['normal','no_skip','timeout','patched','restored','replace','getter','frame','loader','redirect','dynamic','cross_origin',
+    const modes=['normal','late_end','late_stale','late_buffer','duplicate_end','missing_family','ordinary_reference','aliases_only','no_skip','timeout','patched','restored','replace','getter','frame','loader','redirect','dynamic','cross_origin',
       'memory','cache','sw','mime','no_end','failed','truncated','context','source_url','duplicate_script',
       'unsupported','exception','pending','different','drift','duplicate_name','wrapper','bound','alias','undeclared'];
     for(const mode of modes)await fixture(browser,mode).catch(()=>{throw Error('Synthetic case failed '+mode);});

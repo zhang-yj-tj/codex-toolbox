@@ -5429,6 +5429,37 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
         const shape={origin,family,object_attribute:Number(!!id),direct_media:Number(!!direct),id_matches:Number(matched),
           id_query:Number(!!url && [...url.searchParams.keys()].some(k=>/^(?:object_?id|file_?id|attach_?id)$/i.test(k))),
           declared_data:Number(el.hasAttribute('data')),json_data:Number(/^\s*[{[]/.test(token))};
+        // Fixed comparisons only. These diagnostics cannot supply an ID,
+        // construct a URL, relax the direct-media gate or authorize a read.
+        if(rosterOnlyRead){
+          const parts=(url?.pathname||'').split('/').filter(Boolean);
+          const leaf=parts.at(-1)||'';
+          const ext=/[.]([a-z0-9]{1,12})$/i.exec(leaf)?.[1].toLowerCase();
+          const suffix=!ext?'NONE':ext==='py'?'PYTHON':ext==='ipynb'?'NOTEBOOK':
+            /^(?:png|jpe?g|gif|webp)$/.test(ext)?'IMAGE':/^(?:txt|md|csv)$/.test(ext)?'TEXT':
+            /^(?:zip|7z|tar|gz|rar)$/.test(ext)?'ARCHIVE':/^(?:html?|jsp|aspx?|do)$/.test(ext)?'PAGE':
+            /^(?:pdf|docx?|pptx?|xlsx?)$/.test(ext)?'DOCUMENT':'OTHER';
+          const object_field=!attrs.length?'NONE':attrs.length!==1?'AMBIGUOUS':
+            attrs[0]==='data'?'DATA':attrs[0]==='objectid'?'OBJECTID':attrs[0]==='data-objectid'?'DATA_OBJECTID':'DATA_OBJECT_ID';
+          const ids=parts.flatMap(p=>p.match(/[0-9a-f]{32}/ig)||[]);
+          const path_object=!id?'UNBOUND':!ids.length?'NONE':ids.length!==1?'MULTIPLE':
+            ids[0]!==id?'DIFFERENT':leaf===id?'LEAF':leaf.startsWith(id+'.')?'STEM':parts.includes(id)?'SEGMENT':'EMBEDDED';
+          const query=new Set(),declared=[];
+          for(const [key,value] of url?.searchParams||[]){
+            const category=/^object[-_]?id$/i.test(key)?'OBJECT':
+              /^(?:file|attach|resource|attachment)[-_]?id$/i.test(key)?'FILE':
+              /^(?:id|oid|fid|object)$/i.test(key)?'GENERIC':
+              /^(?:name|file_?name|title|type|file_?type|ext|suffix|mime|size)$/i.test(key)?'METADATA':
+              /^(?:preview|view|mode|width|height|page|download|zoom)$/i.test(key)?'DISPLAY':
+              /^(?:sig|sign|signature|token|expires?|expiretime|auth|key|timestamp)$/i.test(key)?'ACCESS':'OTHER';
+            query.add(category);
+            if(['OBJECT','FILE','GENERIC'].includes(category))declared.push(value);
+          }
+          Object.assign(shape,{object_field,path_object,suffix,
+            path_layout:!parts.length?'ROOT':parts.length===1?'LEAF':parts.length===2?'PAIR':parts.length===3?'TRIPLE':'DEEP',
+            query_types:[...query].sort(),query_object:!declared.length?'ABSENT':!id?'UNBOUND':
+              declared.length!==1?'MULTIPLE':declared[0]===id?'MATCH':'DIFFERENT'});
+        }
         return {shape,
           asset:matched && clean && !/^(?:\/images?\/.*\.(?:py|txt))$/i.test(url.pathname)?
             {kind:/^(?:py|txt)$/i.test(direct[2])?'file':'image',source:url.href}:null,id};
@@ -6180,38 +6211,45 @@ async function nativeReviewStamp(tab,diagnosis={}) {
 // Neither a new request nor a second copy of the document is made. This is
 // diagnostic only: two observations cannot prove continuous noninterference.
 async function watchGradeAssets(cdp,target,declared){
-  const unresolved=()=>({state:'UNPROVEN',scope:'TWO_CHECKPOINTS_ONLY'});
+  let step='DECLARE',reason=null,signal=null;
+  const unresolved=()=>({state:'UNPROVEN',scope:'TWO_CHECKPOINTS_ONLY',cause:reason||step});
   const channels=['modifyBlank','modify_blank','updateObjectiveScore','update_objective_score'];
   const assets=new Map(),requests=new Map(),scripts=new Map(),worlds=new Map();
   const origin=new URL(target).origin;
   let loader=null,world=null,invalid=false,budget=3000000,first,open=true;
   let runtime=false,debuggerStarted=false,shutdown;
-  const deny=()=>{invalid=true;};
-  const listen=(event,fn)=>cdp.on(event,data=>{if(open)try{fn(data);}catch{deny();}});
+  // Only fixed literals from this observer. Never propagate CDP error text.
+  const deny=(cause=step)=>{invalid=true;reason??=cause;signal?.();};
+  const listen=(event,fn)=>cdp.on(event,data=>{if(open)try{fn(data);}catch{deny('PROTOCOL');}});
   const append=(asset,encoded)=>{
     if(!encoded || invalid)return;
-    if(typeof encoded!=='string' || encoded.length>1400000)return deny();
+    if(typeof encoded!=='string' || encoded.length>1400000)return deny('STREAM_LIMIT');
     const bytes=Buffer.from(encoded,'base64');
-    if(bytes.toString('base64')!==encoded || bytes.length>budget || asset.size+bytes.length>1000000)return deny();
+    if(bytes.toString('base64')!==encoded || bytes.length>budget || asset.size+bytes.length>1000000)return deny('STREAM_LIMIT');
     budget-=bytes.length;asset.size+=bytes.length;
     return bytes;
   };
   const observe=async()=>{
     if(invalid || !loader || !world || !assets.size || !declared.size || declared.size!==assets.size)return null;
+    step='FRAME';
     const {frameTree}=await cdp.send('Page.getFrameTree');
     if(frameTree.frame.id!==root || frameTree.frame.loaderId!==loader || frameTree.frame.url!==target ||
        frameTree.childFrames?.length || !worlds.has(world))return null;
     for(const item of assets.values()){
+      step='SCRIPT_MAPPING';
       if(!item.done||!item.response||!item.streaming||!item.script||item.world!==world)return null;
+      step='STREAM_BYTES';
       await item.streaming;
       if(invalid||!open||!item.size||item.size!==item.received)return null;
       const bytes=Buffer.concat([item.start,...item.pieces].filter(Boolean));
+      step='SCRIPT_BYTES';
       const {scriptSource}=await cdp.send('Debugger.getScriptSource',{scriptId:item.script});
       if(!scriptSource || scriptSource.includes('\uFFFD') || !Buffer.from(scriptSource,'utf8').equals(bytes))return null;
       item.source=scriptSource;
     }
     // Keep a handle to the native intrinsic. An accessor, proxy or JS
     // replacement of the descriptor reader is not a trusted reader.
+    step='INTRINSIC';
     const handle=expression=>cdp.send('Runtime.evaluate',{uniqueContextId:worlds.get(world),expression,
       throwOnSideEffect:true,disableBreaks:true,returnByValue:false,generatePreview:false,
       silent:true,objectGroup:'native-grade-snapshot'});
@@ -6224,6 +6262,7 @@ async function watchGradeAssets(cdp,target,declared){
        builtin.internalProperties.some(e=>/FunctionLocation|BoundTarget|ProxyTarget|TargetFunction/.test(e.name)))return null;
     const bindings=[];
     for(const name of channels){
+      step='DESCRIPTOR';
       // The only application object passed to this intrinsic is the top
       // window. Inspect the returned descriptor itself, never invoke a getter.
       const info=await cdp.send('Runtime.callFunctionOn',{objectId:reader.result.objectId,
@@ -6237,6 +6276,7 @@ async function watchGradeAssets(cdp,target,declared){
       if(descriptor.exceptionDetails || descriptor.result.some(p=>p.get||p.set||p.name==='get'||p.name==='set'))return null;
       const fn=descriptor.result.find(p=>p.name==='value' && p.isOwn)?.value;
       if(fn?.type!=='function'||!fn.objectId || fn.subtype)return null;
+      step='LOCATION';
       const meta=await cdp.send('Runtime.getProperties',{objectId:fn.objectId,ownProperties:true,generatePreview:false});
       const pos=meta.internalProperties?.filter(e=>e.name==='[[FunctionLocation]]');
       if(meta.exceptionDetails || pos?.length!==1 || meta.internalProperties.some(e=>/BoundTarget|ProxyTarget|TargetFunction/.test(e.name)))return null;
@@ -6245,6 +6285,7 @@ async function watchGradeAssets(cdp,target,declared){
       // A simple named declaration at the actual function location only.
       // An extra named reference, alias, direct assignment, bound
       // function or mismatched definition location remains unproven.
+      step='DECLARATION_SHAPE';
       const {lineNumber:line,columnNumber:col}=loc;
       if(!Number.isSafeInteger(line)||!Number.isSafeInteger(col)||line<0||col<0)return null;
       const row=asset.source.split(/\r\n?|\n|\u2028|\u2029/)[line];
@@ -6253,11 +6294,17 @@ async function watchGradeAssets(cdp,target,declared){
       bindings.push({fn:fn.objectId,asset,script:loc.scriptId,line,col});
     }
     // One implementation per family; never silently choose an alias.
-    if(Number(!!bindings[0])+Number(!!bindings[1])!==1 || Number(!!bindings[2])+Number(!!bindings[3])!==1)return null;
+    if((bindings[0] && bindings[1]) || (bindings[2] && bindings[3])){
+      step='ALIAS_AMBIGUOUS';return null;
+    }
+    step='FAMILY_MISSING';
+    if(!(bindings[0] || bindings[1]) || !(bindings[2] || bindings[3]))return null;
+    step='NAME_REFERENCES';
     for(const [i,name] of channels.entries()){
       const defs=new RegExp('\\b'+name+'\\b','g');
       if([...assets.values()].reduce((n,a)=>n+(a.source.match(defs)||[]).length,0)!==Number(!!bindings[i]))return null;
     }
+    if(!invalid)step='IDENTITY';
     return invalid?null:bindings;
   };
   let root;
@@ -6265,59 +6312,61 @@ async function watchGradeAssets(cdp,target,declared){
     root=(await cdp.send('Page.getFrameTree')).frameTree.frame.id;
     listen('Network.requestWillBeSent',e=>{
       if(e.type==='Document' && (e.request.url===target || e.frameId===root)){
-        if(loader || e.frameId!==root || !e.loaderId || e.redirectResponse || e.request.url!==target || e.request.method!=='GET' || e.request.hasPostData || e.request.postData)return deny();
+        if(loader || e.frameId!==root || !e.loaderId || e.redirectResponse || e.request.url!==target || e.request.method!=='GET' || e.request.hasPostData || e.request.postData)return deny('DOCUMENT_LOADER');
         loader=e.loaderId;return;
       }
       if(e.type!=='Script' && !declared.has(e.request.url) && !requests.has(e.requestId))return;
       const href=e.request.url;
-      if(!loader || e.loaderId!==loader || e.frameId!==root || !declared.has(href) || e.type!=='Script' ||
+      if(!loader || e.loaderId!==loader || e.frameId!==root)return deny('SCRIPT_LOADER');
+      if(!declared.has(href) || e.type!=='Script' ||
          e.request.method!=='GET' || e.request.hasPostData || e.request.postData || e.redirectResponse ||
          e.initiator?.type!=='parser' || e.initiator.url!==target || !e.requestId ||
-         reviewAssetPolicy(href,'script',origin)!=='permitted' || assets.has(href) || requests.has(e.requestId))return deny();
+         reviewAssetPolicy(href,'script',origin)!=='permitted' || assets.has(href) || requests.has(e.requestId))return deny('SCRIPT_REQUEST');
       const asset={pieces:[],size:0,received:0,world:null,done:false,response:false};
       assets.set(href,asset);requests.set(e.requestId,asset);
       asset.streaming=cdp.send('Network.streamResourceContent',{requestId:e.requestId}).then(r=>{
         if(open)asset.start=append(asset,r.bufferedData);
         return asset.start;
-      }).catch(deny);
+      }).catch(()=>deny('STREAM_UNAVAILABLE'));
     });
-    listen('Network.requestServedFromCache',e=>{if(requests.has(e.requestId))deny();});
-    listen('Network.loadingFailed',e=>{if(requests.has(e.requestId))deny();});
+    listen('Network.requestServedFromCache',e=>{if(requests.has(e.requestId))deny('CACHE_OR_WORKER');});
+    listen('Network.loadingFailed',e=>{if(requests.has(e.requestId))deny('LOAD_FAILED');});
     listen('Network.responseReceived',e=>{
       const asset=requests.get(e.requestId);
       if(!asset)return;
       const r=e.response;
+      if(r.fromDiskCache || r.fromPrefetchCache || r.fromServiceWorker || r.serviceWorkerResponseSource || r.fromEarlyHints)return deny('CACHE_OR_WORKER');
       if(e.frameId!==root || e.loaderId!==loader || e.type!=='Script' || asset.response || assets.get(r.url)!==asset ||
-         r.fromDiskCache || r.fromPrefetchCache || r.fromServiceWorker || r.serviceWorkerResponseSource || r.fromEarlyHints ||
-         !reviewAssetResponse('script',{method:'GET'},r.status,Object.entries(r.headers).map(([name,value])=>({name,value}))))return deny();
+         !reviewAssetResponse('script',{method:'GET'},r.status,Object.entries(r.headers).map(([name,value])=>({name,value}))))return deny('SCRIPT_RESPONSE');
       asset.response=true;
     });
     listen('Network.dataReceived',e=>{
       const asset=requests.get(e.requestId);
       if(!asset)return;
-      if(asset.done || !Number.isSafeInteger(e.dataLength) || e.dataLength<0 || (asset.received+=e.dataLength)>1000000)return deny();
+      if(asset.done || !Number.isSafeInteger(e.dataLength) || e.dataLength<0 || (asset.received+=e.dataLength)>1000000)return deny('STREAM_LIMIT');
       if(e.data && asset.pieces.length<1600)asset.pieces.push(append(asset,e.data));
-      else if(e.data)deny();
+      else if(e.data)deny('STREAM_LIMIT');
     });
     listen('Network.loadingFinished',e=>{
       const asset=requests.get(e.requestId);
       if(!asset)return;
-      if(asset.done || !asset.response)return deny();
+      if(asset.done || !asset.response)return deny('LOAD_ORDER');
       asset.done=true;
+      if(signal && [...assets.values()].every(a=>a.done))signal();
     });
     listen('Runtime.executionContextCreated',({context:c})=>{
       if(!c.auxData?.isDefault || c.auxData.frameId!==root || c.origin!==origin)return;
-      if(world!==null || !c.id || !c.uniqueId)return deny();
+      if(world!==null || !c.id || !c.uniqueId)return deny('WORLD');
       world=c.id;worlds.set(world,c.uniqueId);
     });
-    listen('Runtime.executionContextDestroyed',e=>{if(world && e.executionContextId===world)deny();});
-    listen('Runtime.executionContextsCleared',()=>{if(world)deny();});
-    listen('Debugger.scriptFailedToParse',()=>deny());
+    listen('Runtime.executionContextDestroyed',e=>{if(world && e.executionContextId===world)deny('WORLD');});
+    listen('Runtime.executionContextsCleared',()=>{if(world)deny('WORLD');});
+    listen('Debugger.scriptFailedToParse',()=>deny('SCRIPT_PARSE'));
     listen('Debugger.scriptParsed',e=>{
       if(!e.url || e.url===target)return;
       const asset=assets.get(e.url);
       if(!asset || asset.script || !e.scriptId || scripts.has(e.scriptId) || e.isModule || e.hasSourceURL ||
-         e.startLine!==0 || e.startColumn!==0 || e.executionContextId!==world)return deny();
+         e.startLine!==0 || e.startColumn!==0 || e.executionContextId!==world)return deny('SCRIPT_MAPPING');
       asset.script=e.scriptId;asset.world=e.executionContextId;scripts.set(e.scriptId,asset);
     });
     return {
@@ -6326,14 +6375,29 @@ async function watchGradeAssets(cdp,target,declared){
           // Enable readback only after the normal document and its browser
           // policy were accepted. This requests no source from the provider.
           if(!open || invalid || !assets.size || assets.size!==declared.size)return;
+          // An async script may finish just after DOMContentLoaded. Wait
+          // only for already observed, approved responses. Never re-fetch,
+          // infer end-of-stream or wait outside the existing first deadline.
+          const pending=[...assets.values()].filter(a=>!a.done);
+          if(pending.length){
+            step='STREAM_END';
+            if(pending.some(a=>!a.response))return;
+            await new Promise(resolve=>{
+              const timer=setTimeout(resolve,160);
+              signal=()=>{clearTimeout(timer);resolve();};
+            });
+            signal=null;
+            if(!open || invalid || pending.some(a=>!a.done))return;
+          }
+          step='NO_PAUSE_POLICY';
           // The only target is our newly-created page. Set the no-pause
           // policy BEFORE enabling the debugger; unsupported => no debugger.
           await cdp.send('Debugger.setSkipAllPauses',{skip:true});
           if(!open || invalid)return;
-          runtime=true;
+          step='WORLD';runtime=true;
           await cdp.send('Runtime.enable');
           if(!open || invalid)return;
-          debuggerStarted=true;
+          step='DEBUGGER';debuggerStarted=true;
           await cdp.send('Debugger.enable',{maxScriptsCacheSize:4000000});
           if(!open || invalid)return;
           first=await observe();
@@ -6358,7 +6422,7 @@ async function watchGradeAssets(cdp,target,declared){
       },
       close(){
         if(shutdown)return shutdown;
-        open=false;
+        open=false;signal?.();
         for(const item of assets.values()){
           item.pieces.length=0;item.start=null;item.source=null;
         }
@@ -6388,7 +6452,8 @@ async function openNativeAnswer(context,bound,identity,args,guard) {
   const tab=await context.newPage();
   let kept=false,served=false,navigationFailure=null,witness=null;
   const declared=new Set();
-  let provenance={state:'UNPROVEN',scope:'TWO_CHECKPOINTS_ONLY'};
+  const unavailable=cause=>({state:'UNPROVEN',scope:'TWO_CHECKPOINTS_ONLY',cause});
+  let provenance=unavailable('ATTACH'),firstTimedOut=false;
   try {
     await guard();
     const base=new URL(target).origin,assets=new Set();
@@ -6451,7 +6516,7 @@ async function openNativeAnswer(context,bound,identity,args,guard) {
         for(const [href,kind] of approved)if((kind==='stylesheet'||grading) && reviewAssetPolicy(href,kind,base)==='permitted')assets.add(href);
         if(grading)for(const [href,kind] of approved){
           if(kind!=='script' || !assets.has(href))continue;
-          if(declared.has(href)){witness?.close();witness=null;break;}
+          if(declared.has(href)){witness?.close();witness=null;provenance=unavailable('DUPLICATE_DECLARATION');break;}
           declared.add(href);
         }
         evidenceReady=verified;
@@ -6512,7 +6577,9 @@ async function openNativeAnswer(context,bound,identity,args,guard) {
       submit:Number(!!document.querySelector('[onclick*="markAction"]')),password:Number(!!document.querySelector('input[type=password]'))}));
     if(shape.password || !shape.items || shape.answers!==evidenceReady.exam.mark_answer)throw mismatch();
     live=shape;
-    if(witness && stamp)await bounded(witness.first(),1400,'BROWSER_TIMEOUT').catch(()=>{void witness.close();});
+    if(witness && stamp)await bounded(witness.first(),1400,'BROWSER_TIMEOUT').catch(()=>{
+      provenance=unavailable('FIRST_TIMEOUT');firstTimedOut=true;void witness.close();
+    });
     phase='PLATFORM_CONTROLS';
     const evidence=await inspect(tab,context,'teacher');
     const doc=evidence.frames[0];
@@ -6524,8 +6591,8 @@ async function openNativeAnswer(context,bound,identity,args,guard) {
     if (tab.url()!==target || await session(context,tab)!==identity)throw mismatch();
     const page_id=evidence.page_id;
     if(witness){
-      provenance=await bounded(witness.last(),1400,'BROWSER_TIMEOUT').catch(()=>provenance);
-      if(!await bounded(witness.close(),600,'BROWSER_TIMEOUT').catch(()=>false))provenance={state:'UNPROVEN',scope:'TWO_CHECKPOINTS_ONLY'};
+      if(!firstTimedOut)provenance=await bounded(witness.last(),1400,'BROWSER_TIMEOUT').catch(()=>unavailable('LAST_TIMEOUT'));
+      if(!await bounded(witness.close(),600,'BROWSER_TIMEOUT').catch(()=>false))provenance=unavailable('DETACH');
     }
     await cdp.send('Fetch.disable');
     await cdp.detach();

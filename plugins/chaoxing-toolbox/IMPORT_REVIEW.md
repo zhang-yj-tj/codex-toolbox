@@ -679,3 +679,5 @@ chaoxing-teacher 与 chaoxing-student 均为本项目新增工作流，agents/op
 - 0.4.187: Classify roster capture refusal stages without altering requests, binding or write gates. Root AGENTS.md and distribution templates reviewed; no rule change required.
 
 - 0.4.188: Recover only uniquely bound direct student frame assets and classify bound grading callback provenance at two checkpoints; neither grants new scoring authority. Root AGENTS.md and distribution templates reviewed; no rule change required.
+
+- 0.4.189: Add bounded source-frame shape and script-observation failure categories, with short guarded completion wait; no additional scoring authority. Root AGENTS.md and distribution templates reviewed; no rule change required.
