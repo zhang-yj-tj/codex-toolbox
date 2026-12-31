@@ -238,6 +238,32 @@ class RemoteDebugApprovalTests(unittest.TestCase):
         self.clock.wall -= 15000
         self.assertEqual(self.manager.sweep(), {key})
 
+    def test_brief_registry_contention_rechecks_activity_and_revocation(self):
+        key = self.ensure()
+        for revoke in (False, True):
+            with self.subTest(revoke=revoke), closing(sqlite3.connect(
+                    self.home / "state_5.sqlite", check_same_thread=False)) as writer:
+                writer.execute("BEGIN EXCLUSIVE")
+                if revoke:
+                    self.rollout.item("UserMessage", client_id="client",
+                                      content=[dict(type="text", text="撤销远控授权")])
+                release = threading.Timer(0.75, writer.rollback)
+                release.start()
+                try:
+                    self.assertEqual(self.manager.valid(key), not revoke)
+                    self.assertFalse(writer.in_transaction)
+                finally:
+                    release.join()
+        self.assertEqual(self.manager.revoked_reason(key), "APPROVAL_ENDED")
+
+    def test_persistent_registry_contention_revokes_grant(self):
+        key = self.ensure()
+        with closing(sqlite3.connect(self.home / "state_5.sqlite")) as writer:
+            writer.execute("BEGIN EXCLUSIVE")
+            self.assertFalse(self.manager.valid(key))
+        self.assertEqual(self.manager.revoked_reason(key), "ACTIVITY_CHECK_FAILED")
+        self.assertFalse(self.manager.valid(key))
+
     def test_unknown_and_unavailable_source_fail_closed(self):
         key = self.ensure()
         self.rollout.append("unrecognized_record_schema", {"content": "private body"})

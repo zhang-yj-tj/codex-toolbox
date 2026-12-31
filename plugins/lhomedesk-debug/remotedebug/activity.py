@@ -166,7 +166,9 @@ class ActivityReader:
         _ordinary_path(self.home, directory=True)
         db_path = self.home / "state_5.sqlite"
         _ordinary_path(db_path)
-        with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True, timeout=0.2)) as db:
+        # Give a short registry write time to finish inside the live scan budget.
+        # Every poll still requires a fresh mapping before reading any activity.
+        with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True, timeout=1.25)) as db:
             db.execute("PRAGMA query_only = ON")
             cursor = db.execute("SELECT rollout_path FROM threads WHERE id = ? LIMIT 2", (self.thread_id,))
             rows = cursor.fetchall()

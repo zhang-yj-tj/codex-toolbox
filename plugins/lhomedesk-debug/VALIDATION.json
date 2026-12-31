@@ -1,4 +1,11 @@
 {
+  "candidate_0_1_34": {
+    "version": "0.1.34",
+    "scope": "Allow short SQLite write contention within the existing activity scan budget. Verify fresh revocations and fail closed on persistent contention.",
+    "synthetic_tests": "181 non-browser remote debug tests: 179 passed, 2 skipped. The temporary 750 ms exclusive lock reproduced ACTIVITY_CHECK_FAILED on 0.1.33.",
+    "actual_remote_device_tested": false,
+    "native_chat_tools_verified": false
+  },
   "candidate_0_1_33": {
     "version": "0.1.33",
     "scope": "Verify immediate SSH test consent after an exact device name and number in a directory clarification.",
