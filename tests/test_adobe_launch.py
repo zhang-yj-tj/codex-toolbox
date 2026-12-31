@@ -27,10 +27,34 @@ class LaunchTests(unittest.TestCase):
         temp = self.enterContext(tempfile.TemporaryDirectory())
         self.path = Path(temp)
         self.enterContext(patch.dict(os.environ, {"ProgramW6432": temp, "LOCALAPPDATA": temp}))
+        self.enterContext(patch.object(host, "start_entries", return_value=[]))
         self.plugin = "adobe-photoshop"
         self.exe = self.path / "Adobe/Adobe Photoshop 2026/Photoshop.exe"
         self.exe.parent.mkdir(parents=True)
         self.exe.touch()
+
+    def test_start_menu_discovery_checks_name_path_and_preserves_signature_notice(self):
+        custom = self.path / "custom" / "Adobe Animate 2023" / "Animate.exe"
+        custom.parent.mkdir(parents=True)
+        custom.touch()
+        entries = [
+            {"name": "Adobe Animate 2023", "path": str(custom), "signature": "HashMismatch"},
+            {"name": "Adobe Animate Helper 2023", "path": str(custom), "signature": "Valid"},
+            {"name": "Adobe Animate 2023", "path": str(self.exe), "signature": "Valid"},
+        ]
+        self.assertEqual(host.registered_installations("adobe-animate", entries), [(2023, custom, "HashMismatch")])
+        with patch.object(host, "start_entries", return_value=entries), patch.object(host, "observe", return_value={"state": "not_observed"}):
+            self.assertEqual(host.installations("adobe-animate"), [custom])
+            info = host.host_action("adobe-animate", False)
+        self.assertEqual(info["signature_status"][0]["status"], "HashMismatch")
+        self.assertIn("signature_notice", info)
+        self.assertFalse(info["dispatched"])
+
+    def test_failed_registration_probe_is_not_reported_as_absent(self):
+        with patch.object(host, "start_entries", return_value=None):
+            info = host.host_action("adobe-animate", False)
+        self.assertEqual(info["state"], "discovery_incomplete")
+        self.assertEqual(info["registration_probe"], "unavailable")
 
     def test_packages_and_tools_without_prepared_runtime(self):
         for plugin, (name, suffix) in host.PRODUCTS.items():

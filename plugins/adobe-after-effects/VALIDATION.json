@@ -1,5 +1,5 @@
 {
-  "version": "0.3.0",
+  "version": "0.3.1",
   "plugin": "adobe-after-effects",
   "entrypoints": [
     "main.py app-status",
@@ -65,5 +65,15 @@
     "runtime_skills_implicit_invocation_preserved": true,
     "manual_approval_gates_added": 0,
     "live_host_scope": "Preserve package-specific limitations and pending host acceptance below/above; repository tests do not prove every third-party GUI or live service."
+  },
+  "custom_install_discovery": {
+    "version": "0.3.1",
+    "automated": "tests/test_adobe_launch.py: 9 passed on Windows",
+    "real_readback": "Source adapter found registered custom installations for Animate, Illustrator and After Effects; Photoshop and Premiere had no matching entry. Animate was launched with a shared background controller and its owned process/window was observed. Signature status was reported without blocking.",
+    "repository_regression": "Windows full suite: 1096 tests, 3 failures, 8 errors, 11 skipped; failures in Chaoxing, isolated-browser, Git and update-all tests. Not a full pass.",
+    "limitations": [
+      "Native panel connection and document operations were not verified.",
+      "Published package, native registration and current-session tool loading are separate checks."
+    ]
   }
 }

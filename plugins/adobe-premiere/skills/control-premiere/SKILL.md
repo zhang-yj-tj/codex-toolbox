@@ -5,6 +5,8 @@ description: Open Premiere Pro in the background, check running windows and cont
 
 # Premiere Pro · 剪辑与导出控制
 
+Windows 宿主发现支持标准产品目录及开始菜单登记的匹配安装；数字签名异常或不可校验时如实提示，按用户授权正常操作，不能把提示当作桥接成功。发现探测失败应报告未知。
+
 ## 打开 Premiere Pro
 
 用户要求打开 Premiere Pro 或已授权的应用内任务需要启动时，用 `premiere_open_app`，CLI 等价入口为 `python -B main.py open-app`。只读查找用 `premiere_app_status` 或 `python -B main.py app-status`。启动不需要提前安装面板。只检查安装、连接、目录或列工具时不启动应用。已运行时复用现有宿主，优先用本包文档或项目 API 核验目标，随后再操作并读回。

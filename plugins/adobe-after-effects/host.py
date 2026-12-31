@@ -13,8 +13,8 @@ import uuid
 
 from controller import ControllerError, installed_engine
 
-# Discovery is restricted to known local product folders. Never forward a document,
-# shell command, switch or a caller-selected executable into a singleton host.
+# Discovery is restricted to known local product folders and exact Windows Start
+# entries. Never forward a document, switch or caller-selected executable.
 PRODUCTS = {
     "adobe-photoshop": ("Photoshop", "Photoshop.exe"),
     "adobe-animate": ("Animate", "Animate.exe"),
@@ -24,17 +24,75 @@ PRODUCTS = {
 }
 
 
-def installations(plugin):
+def start_entries():
+    """Read Windows application registrations quietly, including signature status."""
+    if os.name != "nt":
+        return []
+    script = r'''$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
+Get-StartApps | Where-Object { $_.Name -match '^Adobe (Photoshop|Animate|Illustrator|After Effects|Premiere Pro)( \d{4})?$' } | ForEach-Object {
+  $sig = 'Unavailable'
+  try { if (Test-Path -LiteralPath $_.AppID -PathType Leaf) { $sig = (Get-AuthenticodeSignature -LiteralPath $_.AppID).Status.ToString() } } catch { }
+  [PSCustomObject]@{ name = $_.Name; path = $_.AppID; signature = $sig }
+} | ConvertTo-Json -Compress'''
+    try:
+        powershell_home = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0"
+        powershell = powershell_home / "powershell.exe"
+        env = dict(os.environ, PSModulePath=str(powershell_home / "Modules"))
+        result = subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command", script],
+                                capture_output=True, timeout=20, check=True, env=env,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        # The fixed script requests UTF-8, independent of the system code page.
+        value = json.loads(result.stdout.decode("utf-8-sig")) if result.stdout.strip() else []
+        return value if isinstance(value, list) else [value] if isinstance(value, dict) else []
+    except (OSError, subprocess.SubprocessError, UnicodeError, ValueError):
+        return None
+
+
+def registered_installations(plugin, entries=None):
+    product, suffix = PRODUCTS[plugin]
+    entries = (start_entries() or []) if entries is None else entries
+    found = []
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        match = re.fullmatch("Adobe " + re.escape(product) + r"(?: (\d{4}))?", str(item.get("name", "")), re.I)
+        raw = item.get("path")
+        if not match or not isinstance(raw, str):
+            continue
+        path = Path(raw)
+        if not path.is_absolute() or str(path).startswith("\\\\") or not path.is_file():
+            continue
+        try:
+            path = path.resolve(strict=True)
+        except (OSError, RuntimeError):
+            continue
+        if str(path).startswith("\\\\"):
+            continue
+        parts = suffix.replace("\\", "/").split("/")
+        if len(path.parts) < len(parts) + 1 or [s.casefold() for s in path.parts[-len(parts):]] != [s.casefold() for s in parts]:
+            continue
+        folder_match = re.fullmatch("Adobe " + re.escape(product) + r"(?: (\d{4}))?", path.parts[-len(parts)-1], re.I)
+        if not folder_match or folder_match[1] != match[1]:
+            continue
+        found.append((int(match[1] or 0), path, str(item.get("signature", "Unavailable"))))
+    return found
+
+
+def installations(plugin, entries=None):
     product, suffix = PRODUCTS[plugin]
     directory = Path(os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles", "C:/Program Files")) / "Adobe"
-    if not directory.is_absolute() or str(directory).startswith("\\\\"):
-        return []
     versions = []
-    for folder in directory.glob("Adobe " + product + "*"):
-        match = re.fullmatch("Adobe " + re.escape(product) + r"(?: (\d{4}))?", folder.name, re.I)
-        if match and (folder / suffix).is_file():
-            versions.append((int(match[1] or 0), folder / suffix))
-    return [path for _, path in sorted(versions, reverse=True)]
+    if directory.is_absolute() and not str(directory).startswith("\\\\"):
+        for folder in directory.glob("Adobe " + product + "*"):
+            match = re.fullmatch("Adobe " + re.escape(product) + r"(?: (\d{4}))?", folder.name, re.I)
+            if match and (folder / suffix).is_file():
+                versions.append((int(match[1] or 0), folder / suffix))
+    versions += [(version, path) for version, path, _ in registered_installations(plugin, entries)]
+    unique = {}
+    for version, path in versions:
+        unique[str(path).casefold()] = (version, path)
+    return [path for _, path in sorted(unique.values(), key=lambda pair: (pair[0], str(pair[1]).casefold()), reverse=True)]
 
 
 def resource(plugin):
@@ -172,16 +230,23 @@ def pending_receipt(path):
 
 
 def host_action(plugin, launch):
-    paths = installations(plugin)
+    entries = start_entries()
+    paths = installations(plugin, entries or [])
     info = {"app": PRODUCTS[plugin][0], "installations": [str(p) for p in paths],
-            "bridge_verified": False, "dispatched": False}
+            "bridge_verified": False, "dispatched": False,
+            "registration_probe": "unavailable" if entries is None else "completed"}
+    registrations = registered_installations(plugin, entries or [])
+    info["signature_status"] = [{"path": str(path), "status": signature}
+                                for _, path, signature in registrations if path in paths]
+    if any(entry["status"] != "Valid" for entry in info["signature_status"]):
+        info["signature_notice"] = "A registered Adobe executable has a signature issue or could not be verified. Normal operation remains available."
     journal = resource(plugin).with_suffix(".launch.json")
     pending = pending_receipt(journal)
     if pending:
         info.update(pending_launch=pending, retry=False)
     stage = "observe"
     try:
-        before = observe(paths) if paths else {"state": "installation_not_found", "stage": "discovery"}
+        before = observe(paths) if paths else {"state": "discovery_incomplete" if entries is None else "installation_not_found", "stage": "discovery"}
         if launch and pending:
             return {**info, **pending, "observation": before, "stage": "reconcile"}
         if not launch or before["state"] != "not_observed":
