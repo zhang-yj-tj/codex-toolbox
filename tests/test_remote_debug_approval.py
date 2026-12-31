@@ -261,8 +261,40 @@ class RemoteDebugApprovalTests(unittest.TestCase):
         with closing(sqlite3.connect(self.home / "state_5.sqlite")) as writer:
             writer.execute("BEGIN EXCLUSIVE")
             self.assertFalse(self.manager.valid(key))
-        self.assertEqual(self.manager.revoked_reason(key), "ACTIVITY_CHECK_FAILED")
+        self.assertEqual(self.manager.revoked_reason(key), "ACTIVITY_DB_BUSY" if hasattr(sqlite3, "SQLITE_BUSY") else "ACTIVITY_DB_ERROR")
         self.assertFalse(self.manager.valid(key))
+
+    def test_live_diagnostics_distinguish_file_changes_without_exposing_data(self):
+        key = self.ensure()
+        metadata = self.rollout.path.stat()
+        os.utime(self.rollout.path, ns=(metadata.st_atime_ns, metadata.st_mtime_ns + 2_000_000_000))
+        self.assertEqual(self.manager.sweep_reasons(), {key: "ACTIVITY_MTIME_CHANGED"})
+        key = self.ensure()
+        with self.rollout.path.open("rb+") as stream:
+            stream.truncate(metadata.st_size - 1)
+        self.assertFalse(self.manager.valid(key))
+        self.assertEqual(self.manager.revoked_reason(key), "ACTIVITY_FILE_SHRANK")
+
+    def test_live_scan_diagnostics_and_limits(self):
+        key = self.ensure()
+        with patch("remotedebug.activity.monotonic", side_effect=[0, 8]):
+            self.assertEqual(self.manager.sweep_reasons(), {key: "ACTIVITY_SCAN_TIMEOUT"})
+        key = self.ensure()
+        self.rollout.append("response_item", {"fake": "x" * 4096})
+        with patch("remotedebug.activity.MAX_LINE_BYTES", 1024):
+            self.assertEqual(self.manager.sweep_reasons(), {key: "ACTIVITY_LINE_TOO_LARGE"})
+        key = self.ensure()
+        self.rollout.user()
+        with patch("remotedebug.activity.MAX_EVENTS_PER_POLL", 0):
+            self.assertEqual(self.manager.sweep_reasons(), {key: "ACTIVITY_EVENT_LIMIT"})
+
+    def test_activity_errors_never_copy_external_text_to_diagnostics(self):
+        for error, expected in [(sqlite3.OperationalError("private fixture path"), "ACTIVITY_DB_ERROR"),
+                                (PermissionError("private fixture path"), "ACTIVITY_ACCESS_DENIED"),
+                                (OSError("private fixture path"), "ACTIVITY_IO_ERROR")]:
+            key = self.ensure()
+            with patch.object(ActivityReader, "_lookup_path", side_effect=error):
+                self.assertEqual(self.manager.sweep_reasons(), {key: expected})
 
     def test_unknown_and_unavailable_source_fail_closed(self):
         key = self.ensure()

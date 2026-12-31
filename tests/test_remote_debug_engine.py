@@ -663,6 +663,18 @@ class EngineTests(unittest.TestCase):
             self.assertEqual(self.call('disconnect', {'session': session})['close_reason'], 'ACTIVITY_CHECK_FAILED')
         self.assertEqual(self.worker.operations('status'), [])
 
+    def test_activity_close_reason_accepts_only_fixed_categories(self):
+        for index, reason in enumerate((activity.ActivityFailure.SCAN_TIMEOUT, 'PRIVATE_TEXT', ['ACTIVITY_DB_BUSY'])):
+            session = self.connect('diagnostic-' + str(index))
+            failure = ActivityError('private fixture path', reason=reason)
+            with patch.object(self.approvals._threads[THREAD].reader, 'poll', side_effect=failure):
+                with self.assertRaises(entry.DebugError) as caught:
+                    self.call('connection_status', {'session': session})
+            expected = 'ACTIVITY_SCAN_TIMEOUT' if index == 0 else 'ACTIVITY_CHECK_FAILED'
+            self.assertEqual(caught.exception.close_reason, expected)
+            self.assertEqual(str(caught.exception), 'CONNECTION_APPROVAL_REQUIRED')
+            self.assertEqual(self.call('disconnect', {'session': session})['close_reason'], expected)
+
     def test_observed_ssh_failure_survives_later_shutdown_and_untrusted_receipts(self):
         session = self.connect()
         with patch.object(self.worker, 'call', return_value={'state': 'failed', 'error': 'QUEUE_FULL'}):

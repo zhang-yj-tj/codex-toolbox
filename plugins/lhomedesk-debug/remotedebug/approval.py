@@ -14,6 +14,7 @@ from itertools import chain
 from pathlib import Path
 from typing import Callable, Iterable
 
+from . import ActivityFailure
 from .activity import ActivityError, ActivityReader
 
 
@@ -129,9 +130,10 @@ class ApprovalManager:
         if thread_id not in self._pending and not self._thread_keys(thread_id):
             self._threads.pop(thread_id, None)
 
-    def _lose_source(self, thread_id: str) -> None:
+    def _lose_source(self, thread_id: str, reason: ActivityFailure | None) -> None:
+        code = reason.value if isinstance(reason, ActivityFailure) else "ACTIVITY_CHECK_FAILED"
         for key in self._thread_keys(thread_id):
-            self._discard(key, "ACTIVITY_CHECK_FAILED")
+            self._discard(key, code)
         self._threads.pop(thread_id, None)
         self._pending.pop(thread_id, None)
 
@@ -156,8 +158,8 @@ class ApprovalManager:
             try:
                 state = self._new_activity(thread_id)
                 initial_events = state.reader.poll()
-            except ActivityError as error:
-                raise ApprovalError("NO_ACTIVITY_SOURCE", str(error)) from None
+            except ActivityError:
+                raise ApprovalError("NO_ACTIVITY_SOURCE", "The chat activity could not be verified.") from None
 
             with self._lock:
                 if self._scanning.get(thread_id) is not ticket:
@@ -184,7 +186,7 @@ class ApprovalManager:
             for event in chain(initial_events, events):
                 stamp = event.timestamp
                 if stamp > now_wall + 60 or (state.last_stamp is not None and stamp < state.last_stamp):
-                    raise ActivityError("Activity message times are inconsistent.")
+                    raise ActivityError("Activity message times are inconsistent.", reason=ActivityFailure.INVALID_TIME)
                 if event.revoke:
                     state.revocations += 1
                     self._pending.pop(thread_id, None)
@@ -204,11 +206,11 @@ class ApprovalManager:
                 if now_mono - self._grants[key].last_mono >= IDLE_SECONDS:
                     self._discard(key)
             if state.last_stamp is None:
-                raise ActivityError("No genuine completed message was found for this chat.")
+                raise ActivityError("No genuine completed message was found for this chat.", reason=ActivityFailure.NO_MESSAGES)
             return state
         except ActivityError as error:
-            self._lose_source(thread_id)
-            raise ApprovalError("NO_ACTIVITY_SOURCE", str(error)) from None
+            self._lose_source(thread_id, error.reason)
+            raise ApprovalError("NO_ACTIVITY_SOURCE", "The chat activity could not be verified.") from None
 
     def check_activity(self, thread_id: str) -> None:
         """Check the same source and timestamps without consuming any live reader or grant."""

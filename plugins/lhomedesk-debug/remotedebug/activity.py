@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 from time import monotonic
 
-from . import VERSION
+from . import ActivityFailure, VERSION
 
 
 MAX_LINE_BYTES = 16 * 1024 * 1024
@@ -26,6 +26,10 @@ MAX_SCAN_SECONDS = 5
 
 class ActivityError(RuntimeError):
     """The thread's activity source cannot be trusted at this time."""
+
+    def __init__(self, message: str, *, reason: ActivityFailure | None = None):
+        super().__init__(message)
+        self.reason = reason if isinstance(reason, ActivityFailure) else None
 
 
 class ActivityScanTimeout(ActivityError):
@@ -71,9 +75,11 @@ def _local_path(value: str | Path) -> Path:
         if raw.startswith("\\\\?\\"):
             raw = raw[4:]
             if not re.match(r"^[A-Za-z]:\\", raw):
-                raise ActivityError("Activity storage is not a local drive path.")
+                raise ActivityError("Activity storage is not a local drive path.",
+                                    reason=ActivityFailure.INVALID_PATH)
         if raw.startswith(("\\\\", "//")):
-            raise ActivityError("Activity storage is not a local drive path.")
+            raise ActivityError("Activity storage is not a local drive path.",
+                                reason=ActivityFailure.INVALID_PATH)
     return Path(raw)
 
 
@@ -81,10 +87,12 @@ def _ordinary_path(path: Path, *, directory: bool = False) -> os.stat_result:
     info = path.lstat()
     # Windows junctions and other reparse points also redirect pathname access.
     if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
-        raise ActivityError("Activity storage contains a redirected path.")
+        raise ActivityError("Activity storage contains a redirected path.",
+                            reason=ActivityFailure.INVALID_PATH)
     expected = stat.S_ISDIR if directory else stat.S_ISREG
     if not expected(info.st_mode):
-        raise ActivityError("Activity storage has an invalid file type.")
+        raise ActivityError("Activity storage has an invalid file type.",
+                            reason=ActivityFailure.INVALID_PATH)
     return info
 
 
@@ -119,25 +127,30 @@ def _record(line: bytes) -> dict:
     try:
         obj = json.loads(line)
     except (ValueError, UnicodeError, RecursionError):
-        raise ActivityError("Activity storage has an unreadable record.") from None
+        raise ActivityError("Activity storage has an unreadable record.",
+                            reason=ActivityFailure.UNREADABLE_RECORD) from None
     if not isinstance(obj, dict) or not isinstance(obj.get("payload"), dict):
-        raise ActivityError("Activity storage has an unknown record format.")
+        raise ActivityError("Activity storage has an unknown record format.",
+                            reason=ActivityFailure.UNKNOWN_SCHEMA)
     return obj
 
 
 def _legacy_timestamp(record: dict) -> float:
     value = record.get("timestamp")
     if not isinstance(value, str):
-        raise ActivityError("Activity message has no valid completion time.")
+        raise ActivityError("Activity message has no valid completion time.",
+                            reason=ActivityFailure.INVALID_TIME)
     try:
         result = datetime.fromisoformat(value.replace("Z", "+00:00"))
         if result.tzinfo is None:
             raise ValueError
         timestamp = result.timestamp()
     except (ValueError, OverflowError, OSError):
-        raise ActivityError("Activity message has no valid completion time.") from None
+        raise ActivityError("Activity message has no valid completion time.",
+                            reason=ActivityFailure.INVALID_TIME) from None
     if not math.isfinite(timestamp) or timestamp <= 0:
-        raise ActivityError("Activity message has no valid completion time.")
+        raise ActivityError("Activity message has no valid completion time.",
+                            reason=ActivityFailure.INVALID_TIME)
     return timestamp
 
 
@@ -173,7 +186,8 @@ class ActivityReader:
             cursor = db.execute("SELECT rollout_path FROM threads WHERE id = ? LIMIT 2", (self.thread_id,))
             rows = cursor.fetchall()
         if len(rows) != 1 or not isinstance(rows[0][0], str) or not rows[0][0]:
-            raise ActivityError("No rollout is registered for this chat.")
+            raise ActivityError("No rollout is registered for this chat.",
+                                reason=ActivityFailure.SOURCE_MISSING)
         candidate = _local_path(rows[0][0])
         if not candidate.is_absolute():
             candidate = self.home / candidate
@@ -194,23 +208,27 @@ class ActivityReader:
             if not candidate.resolve(strict=True).is_relative_to(directory.resolve(strict=True)):
                 break
             return candidate
-        raise ActivityError("The registered rollout is outside Codex session storage.")
+        raise ActivityError("The registered rollout is outside Codex session storage.",
+                            reason=ActivityFailure.INVALID_PATH)
 
     def _header(self, stream, opening_size) -> tuple[tuple, int, bool]:
         line = stream.readline(min(MAX_LINE_BYTES + 1, opening_size))
         if not line.endswith(b"\n") or len(line) > MAX_LINE_BYTES:
-            raise ActivityError("Activity storage has an incomplete header.")
+            raise ActivityError("Activity storage has an incomplete header.",
+                                reason=ActivityFailure.HEADER_CHANGED)
         record = _record(line)
         payload = record["payload"]
         if record.get("type") != "session_meta" or payload.get("id") != self.thread_id:
-            raise ActivityError("Activity storage belongs to a different chat.")
+            raise ActivityError("Activity storage belongs to a different chat.",
+                                reason=ActivityFailure.HEADER_CHANGED)
         # These header fields distinguish the modern item_completed format from
         # older rollouts which reported genuine messages directly as event_msg.
         session = payload.get("session_id")
         modern = isinstance(session, str) and bool(session)
         identity = (self.thread_id, session, payload.get("creator_user_id"), payload.get("creator_account_id"))
         if any(value is not None and not isinstance(value, str) for value in identity):
-            raise ActivityError("Activity storage has an unknown session header.")
+            raise ActivityError("Activity storage has an unknown session header.",
+                                reason=ActivityFailure.HEADER_CHANGED)
         return identity, stream.tell(), modern
 
     def _message(self, record: dict) -> float | None:
@@ -222,17 +240,21 @@ class ActivityReader:
         ):
             return None
         if kind != "event_msg":
-            raise ActivityError("Activity storage has an unknown record type.")
+            raise ActivityError("Activity storage has an unknown record type.",
+                                reason=ActivityFailure.UNKNOWN_SCHEMA)
         event_type = payload.get("type")
         if not isinstance(event_type, str) or not event_type:
-            raise ActivityError("Activity storage has an unknown event format.")
+            raise ActivityError("Activity storage has an unknown event format.",
+                                reason=ActivityFailure.UNKNOWN_SCHEMA)
         if event_type == "item_completed":
             item = payload.get("item")
             if not isinstance(item, dict) or not isinstance(item.get("type"), str):
-                raise ActivityError("Activity storage has an unknown completed item format.")
+                raise ActivityError("Activity storage has an unknown completed item format.",
+                                    reason=ActivityFailure.UNKNOWN_SCHEMA)
             thread_id = payload.get("thread_id")
             if not isinstance(thread_id, str) or not thread_id:
-                raise ActivityError("Activity storage has an unbound completed item.")
+                raise ActivityError("Activity storage has an unbound completed item.",
+                                    reason=ActivityFailure.UNBOUND_ITEM)
             if thread_id != self.thread_id:
                 return None
             self._modern = True
@@ -246,7 +268,8 @@ class ActivityReader:
                 return None
             milliseconds = payload.get("completed_at_ms")
             if type(milliseconds) is not int or milliseconds <= 0 or milliseconds > 253402300799999:
-                raise ActivityError("Activity message has no valid completion time.")
+                raise ActivityError("Activity message has no valid completion time.",
+                                    reason=ActivityFailure.INVALID_TIME)
             return milliseconds / 1000
         if self._modern or event_type not in ("user_message", "agent_message"):
             return None
@@ -266,30 +289,48 @@ class ActivityReader:
         except ActivityError:
             self._failed = True
             raise
-        except (OSError, ValueError, TypeError, sqlite3.Error):
+        except (OSError, ValueError, TypeError, sqlite3.Error) as error:
             self._failed = True
-            raise ActivityError("The local activity source is unavailable.") from None
+            if isinstance(error, sqlite3.Error):
+                # Extended SQLite codes use the low byte for the primary result.
+                code = getattr(error, "sqlite_errorcode", 0)
+                busy = isinstance(code, int) and (code & 0xff) in (5, 6)  # SQLITE_BUSY, SQLITE_LOCKED
+                reason = ActivityFailure.DB_BUSY if busy else ActivityFailure.DB_ERROR
+            elif isinstance(error, PermissionError):
+                reason = ActivityFailure.ACCESS_DENIED
+            elif isinstance(error, FileNotFoundError):
+                reason = ActivityFailure.SOURCE_MISSING
+            elif isinstance(error, OSError):
+                reason = ActivityFailure.IO_ERROR
+            else:
+                reason = ActivityFailure.INVALID_PATH
+            raise ActivityError("The local activity source is unavailable.", reason=reason) from None
 
     def _poll(self) -> list[ActivityEvent]:
         deadline = monotonic() + (INITIAL_SCAN_SECONDS if self._path is None else MAX_SCAN_SECONDS)
         path = self._lookup_path()
         if self._path is not None and path != self._path:
-            raise ActivityError("The activity rollout moved.")
+            raise ActivityError("The activity rollout moved.",
+                                reason=ActivityFailure.FILE_MOVED)
         before = _ordinary_path(path)
         with path.open("rb") as stream:
             info = os.fstat(stream.fileno())
             identity = (info.st_dev, info.st_ino)
             if identity != (before.st_dev, before.st_ino):
-                raise ActivityError("The activity rollout changed while opening.")
+                raise ActivityError("The activity rollout changed while opening.",
+                                    reason=ActivityFailure.FILE_REPLACED)
             if self._file_identity is not None and self._file_identity != identity:
-                raise ActivityError("The activity rollout was replaced.")
-            if info.st_size < self._previous_size or (
-                self._previous_size == info.st_size and self._previous_mtime != info.st_mtime_ns
-            ):
-                raise ActivityError("The activity rollout was modified outside its append stream.")
+                raise ActivityError("The activity rollout was replaced.",
+                                    reason=ActivityFailure.FILE_REPLACED)
+            if info.st_size < self._previous_size:
+                raise ActivityError("The activity rollout shrank.", reason=ActivityFailure.FILE_SHRANK)
+            if self._previous_size == info.st_size and self._previous_mtime != info.st_mtime_ns:
+                raise ActivityError("The activity rollout was modified outside its append stream.",
+                                    reason=ActivityFailure.MTIME_CHANGED)
             header, header_end, modern = self._header(stream, info.st_size)
             if self._header_identity is not None and (header != self._header_identity or header_end > self._offset):
-                raise ActivityError("The activity rollout header changed.")
+                raise ActivityError("The activity rollout header changed.",
+                                    reason=ActivityFailure.HEADER_CHANGED)
             if self._path is None:
                 self._path = path
                 self._file_identity = identity
@@ -312,10 +353,12 @@ class ActivityReader:
                 # turn a polling operation into an unbounded scan.
                 line = stream.readline(min(MAX_LINE_BYTES + 1, info.st_size - start))
                 if len(line) > MAX_LINE_BYTES:
-                    raise ActivityError("An activity record exceeds the supported size.")
+                    raise ActivityError("An activity record exceeds the supported size.",
+                                        reason=ActivityFailure.LINE_TOO_LARGE)
                 if not line.endswith(b"\n"):
                     if len(line) >= MAX_LINE_BYTES:
-                        raise ActivityError("An activity record exceeds the supported size.")
+                        raise ActivityError("An activity record exceeds the supported size.",
+                                            reason=ActivityFailure.LINE_TOO_LARGE)
                     # A writer may have appended only part of a record. Retry
                     # from this offset on the next poll without using the data.
                     break
@@ -323,14 +366,17 @@ class ActivityReader:
                 timestamp = self._message(record)
                 if timestamp is not None:
                     if len(events) >= MAX_EVENTS_PER_POLL:
-                        raise ActivityError("The activity rollout has too many unread message events.")
+                        raise ActivityError("The activity rollout has too many unread message events.",
+                                            reason=ActivityFailure.EVENT_LIMIT)
                     events.append(ActivityEvent(timestamp, start, revoked(record)))
                 self._offset = stream.tell()
             after = os.fstat(stream.fileno())
             if after.st_size < info.st_size:
-                raise ActivityError("The activity rollout was truncated while being read.")
+                raise ActivityError("The activity rollout was truncated while being read.",
+                                    reason=ActivityFailure.TRUNCATED_DURING_READ)
             if after.st_size == info.st_size and after.st_mtime_ns != info.st_mtime_ns:
-                raise ActivityError("The activity rollout was modified while being read.")
+                raise ActivityError("The activity rollout was modified while being read.",
+                                    reason=ActivityFailure.MTIME_DURING_READ)
             self._check_deadline(deadline)
             self._previous_size = info.st_size
             self._previous_mtime = info.st_mtime_ns
@@ -339,4 +385,5 @@ class ActivityReader:
     @staticmethod
     def _check_deadline(deadline):
         if monotonic() >= deadline:
-            raise ActivityScanTimeout("The activity rollout could not be verified within the scan budget.")
+            raise ActivityScanTimeout("The activity rollout could not be verified within the scan budget.",
+                                      reason=ActivityFailure.SCAN_TIMEOUT)

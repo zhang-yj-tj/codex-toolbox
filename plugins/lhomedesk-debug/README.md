@@ -1,5 +1,7 @@
 # LHomeDesk 远程调试（实验版）
 
+0.1.35 连接因活动核验失败而关闭时，`close_reason` 会给出固定分类。索引忙或锁冲突为 `ACTIVITY_DB_BUSY`，其他数据库错误为 `ACTIVITY_DB_ERROR`。扫描超时、单行过大和事件超限分别为 `ACTIVITY_SCAN_TIMEOUT`、`ACTIVITY_LINE_TOO_LARGE` 和 `ACTIVITY_EVENT_LIMIT`。两次核验间文件缩短或同大小修改时间变化为 `ACTIVITY_FILE_SHRANK`、`ACTIVITY_MTIME_CHANGED`，读取过程中对应为 `ACTIVITY_TRUNCATED_DURING_READ`、`ACTIVITY_MTIME_DURING_READ`。无法分类时仍为 `ACTIVITY_CHECK_FAILED`。回执只给原因码，授权核验和断开条件沿用原规则。
+
 0.1.34 当本地聊天索引正被写入时，活动检查允许 SQLite 在每次读取时等待最多 1.25 秒。仍须读回当前聊天的登记路径并核验新增记录。索引持续不可读时关闭受影响连接。
 
 0.1.33 支持在助手列出一台设备的名称和编号、说明 SSH 测试及断开方式后，识别本人紧接着确认该设备并明确允许连接测试的答复。连接前仍按实时目录核对完整名称和编号。
