@@ -1,4 +1,11 @@
 {
+  "candidate_0_1_32": {
+    "version": "0.1.32",
+    "scope": "Preserve allowlisted SSH upload close diagnostics and the original transfer failure when cleanup fails.",
+    "synthetic_tests": "Nine local session tests passed. Four failing diagnostic cases reproduced on 0.1.31 and passed after repair.",
+    "actual_remote_device_tested": false,
+    "native_chat_tools_verified": false
+  },
   "candidate_0_1_31": {
     "version": "0.1.31",
     "scope": "Document task-required transfers under a valid SSH grant. Exercise the local upload entry with a synthetic authorized device and denied connection.",

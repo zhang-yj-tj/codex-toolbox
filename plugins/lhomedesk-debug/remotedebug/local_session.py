@@ -115,11 +115,26 @@ def run_local(engine_type, home, selection, request_id, error_code, upload_file=
         session = connected['session']
         emit({'event': 'connection', 'state': connected['state']})
         if upload_file is not None:
+            transfer_error = None
             try:
                 transfer(call, session, artifact, emit)
+            except Exception as exc:
+                transfer_error = exc
+                raise
             finally:
-                result = call({'name': 'disconnect', 'arguments': {'session': session}})
-                emit({'event': 'disconnect', 'state': result['state']})
+                try:
+                    result = call({'name': 'disconnect', 'arguments': {'session': session}})
+                except Exception:
+                    if transfer_error is None:
+                        raise
+                    # Cleanup must not mask the initial failure or claim a confirmed close.
+                    result = {'state': 'unknown'}
+                receipt = {'event': 'disconnect', 'state': result['state']}
+                for reason in (getattr(transfer_error, 'close_reason', None), result.get('close_reason')):
+                    if isinstance(reason, str) and reason in CLOSE_REASONS:
+                        receipt['close_reason'] = reason
+                        break
+                emit(receipt)
             return
         while True:
             raw = sys.stdin.buffer.readline(LOCAL_LINE_LIMIT + 1)

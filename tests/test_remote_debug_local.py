@@ -148,6 +148,38 @@ class LocalSessionTests(unittest.TestCase):
         self.assertEqual([row.args[0]['state'] for row in emit.call_args_list], ['waiting', 'connected', 'closed'])
         self.assertTrue(engine.stopped.is_set())
 
+    def test_upload_reports_only_safe_close_reason_and_preserves_transfer_error(self):
+        for error_reason, disconnect_reason, expected in [
+                (None, 'ACTIVITY_CHECK_FAILED', 'ACTIVITY_CHECK_FAILED'),
+                ('BINDING_CHECK_FAILED', 'APPROVAL_ENDED', 'BINDING_CHECK_FAILED'),
+                ('private text', 'PEER_DISCONNECTED', 'PEER_DISCONNECTED'),
+                (['untrusted'], 'private text', None),
+                ('WORKER_FAILED', RuntimeError('private text'), 'WORKER_FAILED')]:
+            with self.subTest(expected=expected):
+                engine = Mock()
+                engine.stopped = threading.Event()
+                engine.close.side_effect = engine.stopped.set
+                engine.dispatch.side_effect = [
+                    {}, {'devices': [{'name': 'fixture', 'target': '123456789'}]},
+                    {'state': 'connected', 'session': 'owned'},
+                    disconnect_reason if isinstance(disconnect_reason, Exception) else
+                    {'state': 'closed', 'close_reason': disconnect_reason, 'text': 'private text'}]
+                failure = RuntimeError('CONNECTION_APPROVAL_REQUIRED')
+                failure.close_reason = error_reason
+                with patch.object(local, 'verify_host', return_value=('fixture-chat', 123)), \
+                        patch.object(local, 'process_alive', return_value=True), patch.object(local, 'emit') as emit, \
+                        patch('remotedebug.upload.source', return_value=('fixture.zip', b'fixture')), \
+                        patch('remotedebug.upload.transfer', side_effect=failure), \
+                        self.assertRaises(RuntimeError) as caught:
+                    local.run_local(lambda _: engine, None, 'fixture', 'upload', str, Path('fixture.zip'))
+                self.assertIs(caught.exception, failure)
+                state = 'unknown' if isinstance(disconnect_reason, Exception) else 'closed'
+                receipt = {'event': 'disconnect', 'state': state}
+                if expected:
+                    receipt['close_reason'] = expected
+                self.assertEqual(emit.call_args.args[0], receipt)
+                self.assertTrue(engine.stopped.is_set())
+
     def test_missing_or_mismatched_session_never_opens_window(self):
         with patch.dict(os.environ, {'CODEX_THREAD_ID': '12345678-1234-1234-1234-123456789000',
                                      'CODEX_SESSION_ID': 'other'}), self.assertRaisesRegex(RuntimeError, 'NO_THREAD_ID'):
