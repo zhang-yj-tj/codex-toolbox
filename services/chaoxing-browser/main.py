@@ -2,6 +2,7 @@
 from pathlib import Path
 import argparse
 import hmac
+import importlib.util
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -11,6 +12,10 @@ import threading
 
 from browser import Browser, bridge_budget
 from core import Engine, VERSION
+_stage_spec = importlib.util.spec_from_file_location("chaoxing_service_resource_stage", Path(__file__).with_name("resource_stage.py"))
+_stage = importlib.util.module_from_spec(_stage_spec)
+_stage_spec.loader.exec_module(_stage)
+DOWNLOAD_LIMIT, download_arguments, download_status_arguments = _stage.DOWNLOAD_LIMIT, _stage.download_arguments, _stage.download_status_arguments
 
 SERVICE = "chaoxing-browser"
 
@@ -97,7 +102,8 @@ def main(argv=None):
             self.send_json(200, {"service":SERVICE,"version":VERSION,"instance":instance,"ok":True,
                                  "account_scope":"shared","background_browser":True,"automatic_background":True,"page_resources":True,"source_images":True,"native_teacher_review":True,"quiet_browser":True,"empty_page_recovery":True,
                                  "official_site_families":["chaoxing.com","xuexitong.com"],
-                                 "student_list_navigation":True,"teacher_course_navigation":True,"teacher_assignment_navigation":True,
+                                 "student_list_navigation":True,"student_resource_download":True,"student_resource_download_max_bytes":DOWNLOAD_LIMIT,
+                                 "teacher_course_navigation":True,"teacher_assignment_navigation":True,
                                  "assignment_menu_read":True,"assignment_menu_replay":True,"assignment_menu_evidence":True,"bound_course_shell":True,"bound_course_diagnostic":True,"independent_course_page":True,"native_teacher_course_page":True,"independent_teacher_portal":True,
                                  "answer_snapshot_retirement":True,"answer_snapshot_audit":True,"native_review_readonly":True,"native_review_dynamic_readonly":True,"native_review_class_readonly":True,"native_review_class_option_readonly":True,"native_review_roster_only":True,"native_review_roster_readonly":True,"native_review_grade":True,"native_assignment_class_filter":True})
 
@@ -118,6 +124,14 @@ def main(argv=None):
                 role, operation, arguments = body["role"], body["operation"], body.get("arguments", {})
                 if role not in {"teacher", "student"} or not isinstance(arguments, dict):
                     raise ValueError("Invalid role or arguments")
+                if operation == "download_resource":
+                    if set(body) != {"role", "operation", "arguments"}:
+                        raise ValueError("RESOURCE_DOWNLOAD_ARGUMENTS: unexpected request fields")
+                    download_arguments(role, arguments)
+                if operation == "download_status":
+                    if set(body) != {"role", "operation", "arguments"}:
+                        raise ValueError("RESOURCE_DOWNLOAD_ARGUMENTS: unexpected request fields")
+                    download_status_arguments(role, arguments)
                 # Serialize both roles and account switching against every write.
                 with engine.lock, bridge_budget(operation):
                     if operation == "login":
@@ -142,7 +156,7 @@ def main(argv=None):
                         result = getattr(engine, operation)(role, arguments)
                     elif operation=="browse" and arguments.get("view")=="review_native_grade":
                         result = engine.open_native_review(role,arguments)
-                    elif operation in {"browse", "screenshot", "list_pages", "read_resource"}:
+                    elif operation in {"browse", "screenshot", "list_pages", "read_resource", "download_resource", "download_status"}:
                         result = engine.browser.call(role, operation, arguments)
                     else:
                         raise ValueError("Unknown operation")

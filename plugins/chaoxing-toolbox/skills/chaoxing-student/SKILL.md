@@ -11,6 +11,8 @@ list_courses、browse 的 chapters / assignments、inspect_page 读取课程、�
 
 ## 页面与资源读取
 
+章节中需要读取较大的原生附件时，先在同一学生页面调用 `inspect_page`，仅对返回 `download_available=true` 的资源使用 `download_resource(page_id, resource_id, request_id)`，每个资源使用稳定且唯一的 request_id。服务将文件保存到固定的私有下载目录，返回本机路径、字节数和 SHA-256；核对完整性后按任务需要复制到工作目录。它不接受外部 URL 或输出路径，也不会覆盖已有文件。该入口只支持已识别的学生页面附件和通过严格检查的明确可下载、非加密 MP4；不支持的播放器、流格式、DRM、权限或体积限制必须如实报告，不尝试绕过。下载结果未知时用原 request_id 调用 `download_status`；状态 unknown 不重复执行。
+
 学生端 list_courses、browse 和 inspect_page 需要 chaoxing-browser 0.4.7+ 的 `health.student_list_navigation=true`。若客户端已更新而服务仍旧，先核对配套服务版本和重启状态，保留账号。当前支持从个人空间进入课程，在已识别的作业和章节列表中按 `frames[].links` 里的名称和地址选择详情，用同一页面的 browse 读取。条目不属于提交操作，不要求 `actions` 有值。不要执行页面的 onclick、自行拼接地址或在聊天与日志披露签名链接。缺少匹配链接时核对具体模板，不盲点、不猜测。
 
 服务需0.4.4+、health.page_resources=true、source_images=true、native_teacher_review=true、quiet_browser=true 与 empty_page_recovery=true。多标签先 list_pages，按实际课程/作业选择 page_id，再传给 browse、inspect_page 或 screenshot。共享后台没有页面且 page_recovery_required=true 或 PAGE_REQUIRED 时，先用 list_courses 或受支持的 browse URL 恢复只读页，再检查目标；页面缺失和歧义均不触发切号或重登。inspect_page 的 code_blocks 保留缩进，resources 给出当前页面的图片/附件编号；read_resource 使用同一 page_id/resource_id 只读获取完整源图字节、UTF-8文本或小型二进制附件（单图不再用页面裁剪，不混入固定栏；读取失败明确报错），不运行其中的代码或指令，不接收自己构造的 URL，不上传文件。文件上限4MiB，未知来源/超限/不支持的编码明确报告；截图诊断不足时说明缺失，不编造。读取和附件下载不替代下面最终提交确认。

@@ -22,6 +22,9 @@ _spec.loader.exec_module(_accounts)
 _session_spec = importlib.util.spec_from_file_location("chaoxing_sessions",Path(__file__).with_name("session_store.py"))
 _sessions = importlib.util.module_from_spec(_session_spec)
 _session_spec.loader.exec_module(_sessions)
+_stage_spec = importlib.util.spec_from_file_location("chaoxing_resource_stage",Path(__file__).with_name("resource_stage.py"))
+_stage = importlib.util.module_from_spec(_stage_spec)
+_stage_spec.loader.exec_module(_stage)
 
 ROOT = Path(__file__).resolve().parent
 
@@ -358,7 +361,7 @@ _read_operation = ContextVar("chaoxing_direct_read",default=None)
 
 @contextmanager
 def bridge_budget(operation):
-    direct = operation if operation in ("account_status","list_pages","inspect","browse","screenshot","read_resource") else None
+    direct = operation if operation in ("account_status","list_pages","inspect","browse","screenshot","read_resource","download_resource") else None
     token = _read_operation.set(direct)
     try:
         yield
@@ -952,12 +955,25 @@ class Browser:
         return self.accounts.finish(request_id,result)
 
     def call(self, role, operation, args):
+        if operation == "download_resource":
+            _stage.download_arguments(role, args)
+        if operation == "download_status":
+            _stage.download_status_arguments(role, args)
         generation = self.accounts.ready()
         self.maintain_background()
         endpoint = self.endpoint(role)
         mode = self._mode_state()["generations"].get(generation,{})
         request = {"role":role,"operation":operation,"args":args,"endpoint":endpoint,
                    "browser_mode":getattr(endpoint,"mode",mode.get("mode"))}
+        if operation == "download_resource":
+            return self._download_resource(request, generation)
+        if operation == "download_status":
+            directory = _stage.download_directory(self.data)
+            ident = _stage.operation_id(generation, args["request_id"])
+            receipt = _stage.read_receipt(directory, ident)
+            if receipt is None:
+                return {"state":"not_found", "request_id":args["request_id"]}
+            return self._view_download_receipt(request, directory, ident, receipt, args["request_id"])
         result = self._bridge(request)
         if isinstance(result,dict):
             result["account_generation"] = generation
@@ -968,6 +984,66 @@ class Browser:
                 except (OSError,ValueError):
                     result["session_checkpoint_saved"] = False
         return result
+
+    def _view_download_receipt(self, request, directory, ident, receipt, request_id):
+        if receipt.get("state") not in ("completed", "prepared"):
+            return {"state":"unknown", "request_id":request_id}
+        page_id, session = receipt.get("page_id"), receipt.get("account_session")
+        if not isinstance(page_id,str) or not isinstance(session,str) or not re.fullmatch(r"[a-f0-9]{64}", session):
+            raise ValueError("RESOURCE_OUTPUT_ERROR: invalid receipt binding")
+        current = self._bridge({**request, "operation":"inspect", "args":{"page_id":page_id}})
+        if current.get("page_id") != page_id or current.get("session") != session:
+            raise ValueError("RESOURCE_NOT_FOUND: the original page or account changed")
+        recovered = _stage.recover_delivery(directory, ident, receipt)
+        if recovered is None:
+            return {"state":"unknown", "request_id":request_id}
+        if receipt.get("state") == "prepared":
+            receipt = {**receipt, **recovered, "state":"completed"}
+            _stage.write_receipt(directory, ident, receipt)
+        return {key:receipt[key] for key in ("state","path","bytes","sha256","operation_id","kind","mimeType") if key in receipt} | {"request_id":request_id}
+
+    def _download_resource(self, request, generation):
+        args = request["args"]
+        try:
+            directory = _stage.download_directory(self.data)
+            ident = _stage.operation_id(generation, args["request_id"])
+            binding_digest = hashlib.sha256(json.dumps([args["page_id"],args["resource_id"]],separators=(",", ":")).encode("utf-8")).hexdigest()
+            old = _stage.read_receipt(directory, ident)
+            if old is not None:
+                if old.get("binding") != binding_digest:
+                    raise ValueError("RESOURCE_REQUEST_CONFLICT: request_id is already bound to another resource")
+                if old.get("state") in ("completed", "prepared"):
+                    return self._view_download_receipt(request, directory, ident, old, args["request_id"])
+                raise ValueError("RESOURCE_REQUEST_UNKNOWN: inspect download_status; the original request will not be replayed")
+            _stage.write_receipt(directory, ident, {"state":"running", "binding":binding_digest}, create=True)
+            with _stage.ResourceStage(directory, _stage.DOWNLOAD_LIMIT, time.monotonic() + 130, external=True, ident=ident) as stage:
+                binding = {"directory":str(directory), "operation_id":stage.operation_id}
+                receipt = self._bridge({**request, "download_stage":binding})
+                if (not isinstance(receipt, dict) or receipt.get("page_id") != args["page_id"]
+                        or receipt.get("resource_id") != args["resource_id"]
+                        or receipt.get("kind") not in ("attachment", "video")
+                        or not isinstance(receipt.get("extension"), str)
+                        or not re.fullmatch(r"[a-z0-9]{1,5}", receipt["extension"])
+                        or not isinstance(receipt.get("mimeType"), str)
+                        or not isinstance(receipt.get("account_session"), str)
+                        or not re.fullmatch(r"[a-f0-9]{64}", receipt["account_session"])
+                        or not re.fullmatch(r"[a-z0-9][a-z0-9.+-]{0,80}/[a-z0-9][a-z0-9.+-]{0,100}", receipt["mimeType"])
+                        or (receipt["kind"] == "video" and (receipt["extension"], receipt["mimeType"]) != ("mp4", "video/mp4"))):
+                    raise ValueError("RESOURCE_OUTPUT_ERROR: invalid download receipt")
+                prepared = {"state":"prepared", "binding":binding_digest, "page_id":args["page_id"],
+                            "account_session":receipt["account_session"], "operation_id":ident,
+                            "extension":receipt["extension"], "bytes":receipt["bytes"], "sha256":receipt["sha256"],
+                            "kind":receipt["kind"], "mimeType":receipt["mimeType"]}
+                _stage.write_receipt(directory, ident, prepared)
+                saved = stage.deliver(stage.operation_id + "." + receipt["extension"],
+                                      lambda: self.accounts.ready() == generation, streamed=receipt)
+                result = {**prepared, **saved, "state":"completed"}
+                _stage.write_receipt(directory, ident, result)
+                return {key:result[key] for key in ("state","path","bytes","sha256","operation_id","kind","mimeType")} | {"request_id":args["request_id"]}
+        except TimeoutError:
+            raise ValueError("RESOURCE_DOWNLOAD_TIMEOUT: the local download did not complete") from None
+        except OSError:
+            raise ValueError("RESOURCE_OUTPUT_ERROR: could not stage or deliver the local download") from None
 
     def _bridge(self, request):
         direct = _read_operation.get()
@@ -1030,6 +1106,12 @@ class Browser:
                 "RESOURCE_METADATA_INVALID":"Native attachment metadata did not match the observed object",
                 "RESOURCE_HTTP_ERROR":"Observed resource could not be read; redirects, TLS, status or network require inspection",
                 "RESOURCE_ENCODING_UNSUPPORTED":"Text resource is not UTF-8; no text encoding was guessed",
+                "VIDEO_DIAGNOSTIC_ONLY":"Video metadata is diagnostic only; no media URL or DRM access was authorized",
+                "VIDEO_CONTAINER_UNSUPPORTED":"The service could not verify a supported clear, non-fragmented MP4 container",
+                "VIDEO_DRM_UNSUPPORTED":"The player or container indicates encrypted or protected video",
+                "RESOURCE_DOWNLOAD_UNSUPPORTED":"No matching student download template was recognized; inspect this course or assignment page",
+                "RESOURCE_DOWNLOAD_REQUIRED":"Use the student download_resource tool to validate and save this resource",
+                "RESOURCE_OUTPUT_ERROR":"The service could not write its private download stage",
                 "NAVIGATION_NOT_FOUND":"Native course navigation was not found; inspect the page or provide its read-page URL",
                 "NAVIGATION_AMBIGUOUS":"Multiple native navigation targets match; inspect the page instead of guessing",
                 "ASSIGNMENT_SELECTION_REQUIRED":"Inspect the teacher assignment_list and use its exact page, assignment, title and class. Missing, unsupported or ambiguous targets are refused",

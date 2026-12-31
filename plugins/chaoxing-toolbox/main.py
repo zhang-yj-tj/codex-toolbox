@@ -3,11 +3,12 @@ from pathlib import Path
 import argparse
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
 
-VERSION = "0.4.190"
+VERSION = "0.4.191"
 VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 
 
@@ -32,7 +33,7 @@ def call(home, role, operation, arguments):
         req = urllib.request.Request(f"http://127.0.0.1:{runtime['port']}" + path,headers=headers,
             data=json.dumps(body).encode() if body is not None else None)
         try:
-            direct_read = path=="/call" and operation in ("account_status","list_pages","inspect","browse","screenshot","read_resource")
+            direct_read = path=="/call" and operation in ("account_status","list_pages","inspect","browse","screenshot","read_resource","download_resource")
             with opener.open(req,timeout=145 if direct_read else 100) as response:
                 return json.load(response)
         except urllib.error.HTTPError as exc:
@@ -68,6 +69,8 @@ def call(home, role, operation, arguments):
         return health
     if role == "student" and operation in {"browse","inspect"} and health.get("student_list_navigation") is not True:
         raise ValueError("Update chaoxing-browser to 0.4.7+ and restart it for student portal, assignment and chapter navigation")
+    if operation in {"download_resource", "download_status"} and (role != "student" or health.get("student_resource_download") is not True):
+        raise ValueError("Student local download requires chaoxing-browser 0.4.189+ with student_resource_download")
     if role == "teacher" and operation == "browse" and arguments.get("view") == "taught_courses" and health.get("teacher_course_navigation") is not True:
         raise ValueError("Update chaoxing-browser to 0.4.8+ and restart it for the native teaching tab")
     if role == "teacher" and operation == "browse" and ("assignment_list_id" in arguments or arguments.get("view")=="assignment_page") and health.get("teacher_assignment_navigation") is not True:
@@ -127,9 +130,9 @@ STRING = {"type":"string"}
 
 
 def tools(role):
-    def tool(name, description, properties=None, required=None, readonly=False):
+    def tool(name, description, properties=None, required=None, readonly=False, *, destructive=None):
         return {"name":name,"description":description,"inputSchema":schema(properties,required),
-                "annotations":{"readOnlyHint":readonly,"destructiveHint":not readonly,
+                "annotations":{"readOnlyHint":readonly,"destructiveHint":not readonly if destructive is None else destructive,
                                "idempotentHint":name in {"operation_status","execute_plan","inspect_page","health","logout","relogin","login","account_status","set_browser_mode"},
                                "openWorldHint":name != "health"}}
     result = [
@@ -175,10 +178,16 @@ def tools(role):
                   "roster_page":{"type":"integer","minimum":1,"maximum":1000,"description":"review_roster_readonly, review_native_answer or review_native_grade. Select within pagination.declared.pages, default 1. Recheck the native page declaration and returned rows."},
                   "read_only_row":{"type":"string","pattern":"^[a-f0-9]{64}$","description":"review_roster_readonly, review_native_answer or review_native_grade. Use the exact row from the same assignment, class and account. review_native_answer and review_native_grade require visible_pending; visible_graded requires review_roster_readonly or the explicit correction_of workflow. A graded preview cannot submit."},
                   "course_name":STRING,"assignment_title":STRING,"class_name":STRING} if role == "teacher" else {})}),
-        tool("inspect_page","Read a selected/current role page with text, media/resource IDs and a bound snapshot_id. Use page_id from list_pages when multiple tabs exist.",{"page_id":STRING},readonly=True),
+        tool("inspect_page","Read a selected/current role page with text, resource IDs and a bound snapshot_id. Student resources can report download_available. Video diagnostics describe unsupported players. Use page_id from list_pages when multiple tabs exist.",{"page_id":STRING},readonly=True),
         tool("screenshot","Capture selected/current page without waiting indefinitely for fonts. Returns rendering diagnostics with the image.",{"page_id":STRING},readonly=True),
         tool("read_resource","Read original image bytes or an attachment discovered on this page/account; never substitutes a composited page crop. No caller URL, JavaScript, file overwrite or final submission.",
              {"page_id":STRING,"resource_id":STRING},["page_id","resource_id"],True),
+        *([tool("download_resource","Save a page-bound native student attachment or verify and save a supported clear MP4 in the service's fixed download directory. Returns a local path, byte count and SHA-256. Use inspect_page IDs; no URL, destination or overwrite.",
+                {"page_id":{"type":"string","pattern":"^[a-zA-Z0-9_-]{8,128}$"},
+                 "resource_id":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                 "request_id":{"type":"string","pattern":"^[a-zA-Z0-9_-]{8,128}$"}},["page_id","resource_id","request_id"],destructive=False),
+            tool("download_status","Read the original download receipt without replaying a request.",
+                 {"request_id":{"type":"string","pattern":"^[a-zA-Z0-9_-]{8,128}$"}},["request_id"],readonly=True)] if role=="student" else []),
         tool("execute_plan","Execute a prepared plan once. Teacher: only within an explicit requested write scope. Student final submit requires real user approval after preview.",
              {"operation_id":STRING,"confirmation":{"type":"string","enum":["user-approved-final-submission"] + (["user-approved-teacher-return","user-approved-zero-grade","user-approved-zero-grade-and-return"] if role == "teacher" else [])}},["operation_id"]),
         tool("operation_status","Read/reconcile an operation with a fresh platform readback; never clicks a submission button.",
@@ -203,6 +212,11 @@ def dispatch(home, role, name, arguments):
     definition = definitions[name]
     if set(arguments) - set(definition["properties"]) or set(definition["required"]) - set(arguments):
         raise ValueError("Unexpected or missing tool arguments")
+    if name in {"download_resource", "download_status"} and any(
+        not isinstance(value, str) or not re.fullmatch(definition["properties"][key]["pattern"], value)
+        for key, value in arguments.items()
+    ):
+        raise ValueError("RESOURCE_DOWNLOAD_ARGUMENTS: use IDs from the same student page inspection")
     operation = {"inspect_page":"inspect","prepare_plan":"prepare","execute_plan":"execute",
                  "operation_status":"reconcile","list_courses":"browse"}.get(name,name)
     return call(home,role,operation,{"view":"courses"} if name == "list_courses" else arguments)
@@ -210,12 +224,14 @@ def dispatch(home, role, name, arguments):
 
 def serve(home, role):
     initialized = False
-    for line in sys.stdin:
+    reader = getattr(sys.stdin, "buffer", sys.stdin)
+    writer = getattr(sys.stdout, "buffer", None)
+    for line in reader:
         request = None
         try:
             if len(line) > 3 * 1024 * 1024:
                 raise ValueError("MCP message limit exceeded")
-            request = json.loads(line)
+            request = json.loads(line.decode("utf-8") if isinstance(line, bytes) else line)
             if not isinstance(request,dict) or request.get("jsonrpc") != "2.0" or not isinstance(request.get("method"),str):
                 raise ValueError("Invalid JSON-RPC")
             method = request["method"]
@@ -252,7 +268,12 @@ def serve(home, role):
         except (ValueError, KeyError, TypeError, AttributeError):
             response = {"jsonrpc":"2.0","id":request.get("id") if isinstance(request,dict) else None,
                         "error":{"code":-32700,"message":"Invalid JSON-RPC input"}}
-        print(json.dumps(response,ensure_ascii=False),flush=True)
+        encoded = json.dumps(response,ensure_ascii=False) + "\n"
+        if writer is None:
+            print(encoded, end="", flush=True)
+        else:
+            writer.write(encoded.encode("utf-8"))
+            writer.flush()
 
 
 def main():

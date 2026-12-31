@@ -3,6 +3,7 @@
 const crypto=require('node:crypto');
 const https=require('node:https');
 const dns=require('node:dns');
+const net=require('node:net');
 const LIMIT=4*1024*1024;
 class ReadError extends Error {constructor(code,message){super(message);this.code=code;}}
 // In the portal's schedule frame Playwright can return undefined for objects
@@ -47,6 +48,20 @@ function directFileURL(raw){
  if(!owned(raw))return false;
  const u=new URL(raw);
  return /^\/(?:resources?|downloads?|files?|ananas\/(?:download|file|origin)|star\/origin|ueditorupload\/download)(?:\/|$)/i.test(u.pathname)&&!/delete|remove|submit|save|update|logout|markscore|returnwork|publish/i.test(u.pathname+u.search);
+}
+function studentResourceOrigin(raw){
+ if(!owned(raw))return false;
+ const u=new URL(raw), family=platformFamily(u.hostname);
+ return ['mooc1.'+family,'mooc2-ans.'+family].includes(u.hostname);
+}
+function studentResourcePage(raw){
+ return studentResourceOrigin(raw)&&/^\/(?:mycourse\/studentstudy|visit\/stucoursemiddle|mooc2-ans\/mycourse\/studentcourse|mooc2\/work\/list|mooc-ans\/mooc2\/work\/task)\/?$/.test(new URL(raw).pathname);
+}
+function progressiveVideoURL(raw,frameURL){
+ if(!studentResourceOrigin(frameURL)||!directFileURL(raw))return false;
+ const u=new URL(raw);
+ return u.origin===new URL(frameURL).origin&&!u.search&&!u.hash&&
+   /^\/[a-z0-9_./-]+\.mp4$/i.test(u.pathname);
 }
 const ids=new WeakMap();
 async function pageId(page){
@@ -167,6 +182,20 @@ async function resources(page,role,expectedIdentity){
  if(expectedIdentity!==undefined&&identity!==expectedIdentity)throw new ReadError('PAGE_NOT_READY','Account identity changed while reading the page');
  for(const [frame_index,frame] of page.frames().entries()){
   if(!owned(frame.url()))continue;
+  // A child document may have visible elements even when its iframe is hidden.
+  let frameVisible=true;
+  for(let f=frame;role==='student'&&f!==page.mainFrame();f=f.parentFrame()){
+   if(!f){frameVisible=false;break;}
+   try{
+    const element=await f.frameElement();
+    try{
+     if(!await element.evaluate(el=>!!el.getClientRects().length&&getComputedStyle(el).visibility==='visible'&&
+       (!el.checkVisibility||el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})))){
+      frameVisible=false;break;
+     }
+    }finally{await element.dispose();}
+   }catch{frameVisible=false;break;}
+  }
   if(role==='teacher'&&identity&&frame===page.mainFrame()&&/^#review-snapshot-[a-f0-9]{64}$/.test(new URL(frame.url()).hash)){
    const doc=frameData(await frame.evaluate(()=>document.querySelector('template#review-materials')?.content.textContent),
       x=>Array.isArray(x.list)&&x.list.length<=100);
@@ -181,25 +210,75 @@ async function resources(page,role,expectedIdentity){
    }
    continue;
   }
-  const rows=frameData(await frame.evaluate(()=>{
-   const visible=el=>!!el.getClientRects().length&&getComputedStyle(el).visibility!=='hidden';const out=[];
+  const rows=frameData(await frame.evaluate(includeVideo=>{
+   const visible=el=>!!el.getClientRects().length&&getComputedStyle(el).visibility==='visible';const out=[];
+   const downloadVisible=el=>visible(el)&&(!el.checkVisibility||el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}));
    [...document.images].forEach((el,index)=>{const r=el.getBoundingClientRect();if(visible(el)&&r.width>=32&&r.height>=20)out.push({kind:'image',index,source:el.currentSrc||el.src,label:el.alt||'图片',loaded:el.complete&&el.naturalWidth>0,width:el.naturalWidth,height:el.naturalHeight});});
    [...document.querySelectorAll('.attach[data],.attachNew span[data],.attachment-generate-div .attach-item[data]')].forEach((el,index)=>{
     const object_id=el.getAttribute('data');if(visible(el)&&/^[a-zA-Z0-9_-]{8,128}$/.test(object_id||''))out.push({kind:'attachment',index,object_id,label:(el.innerText||el.textContent||el.getAttribute('title')||'附件').trim().slice(0,250)});
    });
-   [...document.querySelectorAll('a[href]')].forEach((el,index)=>{if(visible(el)&&(el.hasAttribute('download')||/\.(txt|csv|json|pdf|docx?|xlsx?|pptx?|zip)(?:$|[?#])/i.test(el.textContent||'')||/attachment|download/i.test(el.className)))out.push({kind:'file',index,source:el.href,label:(el.innerText||el.getAttribute('download')||'附件').trim().slice(0,250)});});
+   const links=[...document.querySelectorAll('a[href]')];
+   links.forEach((el,index)=>{if(visible(el)&&(el.hasAttribute('download')||/\.(txt|csv|json|pdf|docx?|xlsx?|pptx?|zip)(?:$|[?#])/i.test(el.textContent||'')||/attachment|download/i.test(el.className)))out.push({kind:'file',index,source:el.href,label:(el.innerText||el.getAttribute('download')||'附件').trim().slice(0,250)});});
+   // The native file module carries the objectid on the iframe itself. Its
+   // static viewer is never treated as the file or fetched as a download.
+   if(includeVideo) [...document.querySelectorAll('iframe[objectid][src]')].forEach((el,index)=>{
+    const raw=el.getAttribute('src')||'', id=el.getAttribute('objectid')||'';
+    if(!downloadVisible(el)||el.hasAttribute('srcdoc')||!/^\/[a-z0-9_./-]+$/i.test(raw)||
+       !/^\/ananas\/(?:common-)?modules\/file\/[a-z0-9_-]{1,64}\.html?$/i.test(raw)||
+       !/^[a-zA-Z0-9_-]{8,128}$/.test(id))return;
+    out.push({kind:'attachment',index:'file-frame-'+index,object_id:id,viewer:el.src,chapter:true,label:'附件'});
+   });
+   // The native chapter downloadfile component reads a JSON data attribute
+   // from its containing iframe; never execute the provider's attribute text.
+   if(includeVideo) [...document.querySelectorAll('iframe[data][src]')].forEach((el,index)=>{
+    let u, data;
+    try { u=new URL(el.getAttribute('src'),location.href); data=JSON.parse(el.getAttribute('data')); } catch { return; }
+    if(!downloadVisible(el)||el.hasAttribute('srcdoc')||u.origin!==location.origin||
+       u.pathname!=='/ananas/modules/downloadfile/index-pc.html'||
+       !data||typeof data!=='object'||Array.isArray(data)||
+       !/^[a-zA-Z0-9_-]{8,128}$/.test(data.objectid||'')||
+       (Object.hasOwn(data,'download')&&Number(data.download)!==1)||
+       (el.getAttribute('module')==='insertdoc'&&Number(data.download)!==1))return;
+    out.push({kind:'attachment',index:'download-frame-'+index,object_id:data.objectid,
+      viewer:u.origin+u.pathname,chapter:true,label:typeof data.name==='string'?data.name.slice(0,250):'附件'});
+   });
+   // A visible native download link for the same direct source is required.
+   // This is only a candidate until the downloaded container is validated.
+   if(includeVideo) [...document.querySelectorAll('video')].forEach((el,index)=>{
+    if(!visible(el))return;
+    const source=el.currentSrc||(el.getAttribute('src')?el.src:el.querySelector('source')?.src)||'';
+    const shape=!source?'none':source.startsWith('blob:')?'blob':source.startsWith('data:')?'inline':
+      /\.m3u8(?:[?#]|$)/i.test(source)?'hls':/\.mpd(?:[?#]|$)/i.test(source)?'dash':
+      /^https?:/i.test(source)?'http':'other';
+    const encrypted=!!(el.mediaKeys||el.webkitKeys);
+    const direct=shape==='http'&&!encrypted&&el.controls&&!el.srcObject&&!!el.getAttribute('src')&&
+      el.src===source&&!el.querySelector('source')&&!el.controlsList?.contains('nodownload')&&
+      downloadVisible(el)&&links.some(a=>a.hasAttribute('download')&&a.href===source&&downloadVisible(a));
+    out.push({kind:'video_diagnostic',index,shape,encrypted,ready:el.readyState,...(direct?{source}:{})});
+   });
    return JSON.stringify(out.slice(0,200));
-  }),Array.isArray);
+  },role==='student'&&!!identity&&frameVisible),Array.isArray);
   for(const row of rows){
+   const studentDownload=role==='student'&&!!identity&&frameVisible&&studentResourcePage(page.url())&&studentResourceOrigin(frame.url())&&
+     platformFamily(new URL(frame.url()).hostname)===platformFamily(new URL(page.url()).hostname);
+   if(row.kind==='video_diagnostic'){
+    if(studentDownload&&progressiveVideoURL(row.source,frame.url()))row.kind='video';
+    else delete row.source;
+    row.label=row.kind==='video'?'视频（可检验的 MP4 下载）':'视频播放器（仅诊断）';
+    row.resource_id=hash([pid,role,identity,page.url(),frame.url(),frame_index,row.kind,row.index,row.shape,row.encrypted,row.source]);
+    result.push({...row,frame,frame_index,page_id:pid});continue;
+   }
    if(row.kind==='image'&&new URL(frame.url()).pathname.startsWith('/ananas/common-modules/attachment/'))continue;
    if(row.kind==='file'&&!directFileURL(row.source))continue;
-   row.resource_id=hash([pid,role,identity,frame.url(),row.kind,row.index,row.source||row.object_id]);
-   result.push({...row,frame,frame_index,page_id:pid});
+   row.resource_id=hash([pid,role,identity,frame.url(),frame_index,row.kind,row.index,row.source||row.object_id,
+     ...(role==='student'&&row.kind==='attachment'?[page.url(),row.viewer]:[])]);
+   result.push({...row,frame,frame_index,page_id:pid,download_available:studentDownload&&row.kind==='attachment'&&
+     (!row.viewer||new URL(row.viewer).origin===new URL(frame.url()).origin)});
   }
  }
  return result;
 }
-function publicResources(rows){return rows.map(r=>({resource_id:r.resource_id,page_id:r.page_id,frame_index:r.frame_index,kind:r.kind,label:r.label,...(r.snapshot?{number:r.number,part:r.part}:r.kind==='image'?{loaded:r.loaded,width:r.width,height:r.height}:{})}));}
+function publicResources(rows){return rows.map(r=>({resource_id:r.resource_id,page_id:r.page_id,frame_index:r.frame_index,kind:r.kind,label:r.label,...(r.snapshot?{number:r.number,part:r.part}:r.kind==='video_diagnostic'||r.kind==='video'?{source_shape:r.shape,media_keys_present:r.encrypted,ready_state:r.ready,download_available:r.kind==='video'}:r.kind==='image'?{loaded:r.loaded,width:r.width,height:r.height}:r.download_available?{download_available:true}:{})}));}
 async function bounded(promise,ms,code){let timer;try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new ReadError(code,'The selected page render did not respond in time; no operation was retried')),ms);})]);}finally{clearTimeout(timer);}}
 async function capture(page,clip){
  if(page.isClosed())throw new ReadError('PAGE_NOT_FOUND','The selected page was closed');
@@ -243,8 +322,23 @@ function cdnURL(raw,staticAnswerImage=false){
  if(u.protocol!=='https:'||u.username||u.password||(u.port&&u.port!=='443')||u.hostname.startsWith('.')||!(u.hostname==='d0.cldisk.com'||platformFamily(u.hostname)))throw new ReadError('RESOURCE_ORIGIN_UNSUPPORTED','The download origin is not an inspected HTTPS Chaoxing resource provider');
  return u;
 }
+const blockedIPv4=new net.BlockList(), globalIPv6=new net.BlockList(), blockedIPv6=new net.BlockList();
+for(const [address,bits] of [['0.0.0.0',8],['10.0.0.0',8],['100.64.0.0',10],['127.0.0.0',8],['169.254.0.0',16],
+ ['172.16.0.0',12],['192.0.0.0',24],['192.0.2.0',24],['192.88.99.0',24],['192.168.0.0',16],['198.18.0.0',15],
+ ['198.51.100.0',24],['203.0.113.0',24],['224.0.0.0',3]])blockedIPv4.addSubnet(address,bits);
+globalIPv6.addSubnet('2000::',3,'ipv6');
+for(const [address,bits] of [['2001::',23],['2001:db8::',32],['2002::',16],['3fff::',20]])blockedIPv6.addSubnet(address,bits,'ipv6');
 function privateAddress(address){
- return /^(?:127\.|10\.|0\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(address)||/^(?:::1$|::$|f[cd]|fe[89ab]|::ffff:(?:127\.|10\.|192\.168\.))/i.test(address);
+ const family=net.isIP(address);
+ return family===4?blockedIPv4.check(address):
+   family!==6||address.includes('%')||!globalIPv6.check(address,'ipv6')||blockedIPv6.check(address,'ipv6');
+}
+function publicResourceLookup(name,options,callback){
+ dns.lookup(name,{all:true},(error,addresses)=>{
+  if(error)return callback(error);
+  if(!addresses.length||addresses.some(a=>privateAddress(a.address)))return callback(new Error('Private resource address refused'));
+  if(options.all)callback(null,addresses);else callback(null,addresses[0].address,addresses[0].family);
+ });
 }
 function anonymousGet(raw,limit=LIMIT,redirects=0,family,staticAnswerImage=false){
  const u=cdnURL(raw,staticAnswerImage && redirects===0);
@@ -253,11 +347,7 @@ function anonymousGet(raw,limit=LIMIT,redirects=0,family,staticAnswerImage=false
   const fail=code=>reject(new ReadError(code,'The observed HTTPS download failed; credentials and signed URLs were not exposed'));
   // The observed CDN enforces browser-compatible UA/origin hotlink checks.
   // Send only a public platform origin, never account cookies or signed Referer.
-  const request=https.get(u,{headers:{'User-Agent':'Mozilla/5.0','Referer':'https://mooc1.'+family+'/'},lookup:(name,options,callback)=>dns.lookup(name,{all:true},(error,addresses)=>{
-   if(error)return callback(error);
-   if(!addresses.length||addresses.some(a=>privateAddress(a.address)))return callback(new Error('Private resource address refused'));
-   if(options.all)callback(null,addresses);else callback(null,addresses[0].address,addresses[0].family);
-  })},response=>{
+  const request=https.get(u,{headers:{'User-Agent':'Mozilla/5.0','Referer':'https://mooc1.'+family+'/'},lookup:publicResourceLookup},response=>{
    if([301,302,303,307,308].includes(response.statusCode)){
     response.resume();if(nativePicture(u)||redirects>=3)return fail('RESOURCE_HTTP_ERROR');
     try{const next=cdnURL(new URL(response.headers.location,u).href);anonymousGet(next.href,limit,redirects+1,family).then(resolve,reject);}catch(error){reject(error);}return;
@@ -301,6 +391,9 @@ async function readResource(page,role,id,download=anonymousGet){
  const item=(await resources(page,role)).find(r=>r.resource_id===id);
  if(!item)throw new ReadError('RESOURCE_NOT_FOUND','The resource is not on this page/account anymore; inspect again');
  const family=platformFamily(new URL(item.frame.url()).hostname);
+ if(item.chapter)throw new ReadError('RESOURCE_DOWNLOAD_REQUIRED','Use download_resource for native chapter attachments');
+ if(item.kind==='video_diagnostic')throw new ReadError('VIDEO_DIAGNOSTIC_ONLY','Player metadata does not authorize media retrieval');
+ if(item.kind==='video')throw new ReadError('RESOURCE_DOWNLOAD_REQUIRED','Use download_resource to validate and save the MP4');
  if(item.kind==='image'){
   if(!item.snapshot&&!item.loaded)throw new ReadError('IMAGE_NOT_LOADED','The image has not loaded; inspect the page network/template rather than inventing its content');
   if(!item.snapshot&&(!Number.isSafeInteger(item.width)||!Number.isSafeInteger(item.height)||item.width<1||item.height<1||item.width*item.height>16000000))throw new ReadError('RESOURCE_TOO_LARGE','Source image dimensions exceed the bounded read limit');
@@ -348,4 +441,4 @@ async function readResource(page,role,id,download=anonymousGet){
  }
  return {...base,data:result.bytes.toString('base64')};
 }
-module.exports={answerSnapshot,ReadError,frameData,pageId,selectById,listPages,resources,publicResources,capture,readResource,cdnURL,privateAddress,anonymousGet,platformFamily,owned,providerCookies,uidCookies,accountIdentity,pageSession};
+module.exports={answerSnapshot,ReadError,frameData,pageId,selectById,listPages,resources,publicResources,capture,readResource,cdnURL,privateAddress,publicResourceLookup,anonymousGet,platformFamily,owned,providerCookies,uidCookies,accountIdentity,pageSession,directFileURL,studentResourceOrigin,studentResourcePage,progressiveVideoURL};

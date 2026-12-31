@@ -10879,7 +10879,11 @@ async function main() {
   // The service marks direct read operations. An inspect nested inside a
   // write must retain its original budget, even before the first interaction.
   const slowRead = request.slow_read===true &&
-    ['account_status','list_pages','inspect','browse','screenshot','read_resource'].includes(request.operation);
+    ['account_status','list_pages','inspect','browse','screenshot','read_resource','download_resource'].includes(request.operation);
+  if(request.operation==='download_resource'&&(request.role!=='student'||!request.args||
+     Object.keys(request.args).length!==2||typeof request.args.page_id!=='string'||typeof request.args.resource_id!=='string'||
+     !/^[a-zA-Z0-9_-]{8,128}$/.test(request.args.page_id)||!/^[a-f0-9]{64}$/.test(request.args.resource_id)))
+    throw new BridgeError('RESOURCE_DOWNLOAD_ARGUMENTS','Student page and resource IDs are required');
   let browser;
   if (slowRead && request.role==='teacher' && request.operation==='browse' && request.args?.view==='review_roster_readonly')
     rosterStage=phase=>process.stderr.write('CX_ROSTER_STAGE='+phase+'\n');
@@ -11066,6 +11070,7 @@ async function main() {
   else if (request.operation === 'verify') result = await verify(page,context,request.role,request.args);
   else if (request.operation === 'screenshot') result = await readers.capture(page);
   else if (request.operation === 'read_resource') result = await readers.readResource(page,request.role,request.args.resource_id);
+  else if (request.operation === 'download_resource') result = await require('./downloads.cjs').downloadResource(page,request.role,request.args.resource_id,request.download_stage);
   else throw new Error('Unknown fixed operation');
   rosterStage('SERIALIZE');
   process.stdout.write(JSON.stringify({ok:true,result}));

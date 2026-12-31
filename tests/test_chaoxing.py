@@ -487,7 +487,9 @@ class ChaoxingServiceTests(unittest.TestCase):
                     self.assertEqual(process.returncode,0,process.stderr)
                     responses = [json.loads(l) for l in process.stdout.splitlines()]
                     self.assertEqual(len(responses),3)
-                    self.assertEqual(len(responses[1]["result"]["tools"]),15)
+                    self.assertEqual(len(responses[1]["result"]["tools"]),17)
+                    names = {tool["name"] for tool in responses[1]["result"]["tools"]}
+                    self.assertEqual({"download_resource", "download_status"}.issubset(names), role=="student")
                     self.assertFalse(responses[2]["result"]["isError"])
             finally:
                 manager.service("stop","chaoxing-browser")
