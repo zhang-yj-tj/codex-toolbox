@@ -368,9 +368,12 @@ function handleSSHEvent(session, value) {
       'invalid_data', 'heartbeat_timeout', 'handshake_timeout', 'agent_replaced',
       'peer_disconnected', 'ssh_disconnected', 'gateway_unavailable', 'ssh_gateway_error',
       'server_busy', 'target_unavailable', 'source_unavailable', 'device_unavailable',
-      'policy_disabled', 'authentication_required', 'connection_used', 'invalid_request'];
-    const reason = known.includes(value.code) ? value.code.toUpperCase() : 'SSH_FAILED';
-    void failSession(session, value.code === 'host_key_changed' ? 'HOST_KEY_CHANGED' : reason);
+      'policy_disabled', 'authentication_required', 'connection_used', 'invalid_request',
+      'host_key_changed', 'host_key_storage', 'invalid_host_key', 'invalid_connect',
+      'gateway_login_failed', 'source_controlled', 'ssh_key_unavailable', 'ssh_setup_timeout',
+      'ssh_handshake_failed', 'ssh_session_failed', 'ssh_session_rejected',
+      'ssh_pty_rejected', 'ssh_shell_rejected'];
+    void failSession(session, known.includes(value.code) ? value.code.toUpperCase() : 'SSH_SERVER_ERROR');
   }
 }
 
@@ -420,7 +423,7 @@ async function connectSSH(session) {
     };
   }, { target: session.target, origin: ORIGIN });
   await ready;
-  requireCondition(session.state === 'connected', session.error || 'SSH_FAILED');
+  requireCondition(session.state === 'connected', session.error || 'SSH_LOCAL_PAGE_FAILED');
 }
 
 // Executed inside the specific owned watch page. A live MediaStream, rendered
@@ -546,7 +549,8 @@ async function connect(args) {
     requireCondition(session.state === 'connected', session.error || 'SESSION_NOT_CONNECTED');
     return publicState(session);
   } catch (error) {
-    const code = session.state === 'closed' ? 'SESSION_CLOSED' : session.error || errorCode(error, mode === 'ssh' ? 'SSH_FAILED' : 'WATCH_FAILED');
+    const sshFallback = session.page ? 'SSH_LOCAL_PAGE_FAILED' : 'SSH_LOCAL_SETUP_FAILED';
+    const code = session.state === 'closed' ? 'SESSION_CLOSED' : session.error || errorCode(error, mode === 'ssh' ? sshFallback : 'WATCH_FAILED');
     await failSession(session, code);
     throw new WorkerError(code);
   }

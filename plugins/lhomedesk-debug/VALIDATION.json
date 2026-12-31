@@ -1,4 +1,11 @@
 {
+  "candidate_0_1_29": {
+    "version": "0.1.29",
+    "scope": "Preserve allowlisted SSH errors and distinguish unknown server events from local setup or page failures.",
+    "synthetic_tests": "7 SSH tests passed using offline worker stubs and an isolated loopback Chromium fixture. Checked redaction of unknown codes and diagnostic text.",
+    "actual_remote_device_tested": false,
+    "native_chat_tools_verified": false
+  },
   "candidate_0_1_28": {
     "version": "0.1.28",
     "scope": "Resolve a restated device name with explicit SSH consent and a quoted diagnostic label against the live device list.",

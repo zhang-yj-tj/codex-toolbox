@@ -223,6 +223,9 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
                                          'fingerprint':'raw-fixture-fingerprint'})
                     elif target == '999999998':
                         self.send_frame({'event':'error','code':'queue_full','message':'sensitive-auth-diagnostic'})
+                    elif target in ('999999997', '999999996'):
+                        code = 'ssh_handshake_failed' if target == '999999997' else 'sensitive_unrecognized_code'
+                        self.send_frame({'event':'error','code':code,'message':'sensitive-auth-diagnostic'})
                     elif target != '888888888':
                         self.send_frame({'event':'status','state':'connected'})
                         self.send_frame({'event':'output','data':'你好 ' + target + '\r\n'})
@@ -246,6 +249,44 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
             pass
         finally:
             self.server.record(path=path, target=target, closed=True)
+
+
+class WorkerErrors(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('node'), 'Node required')
+    def test_ssh_failure_stages_without_browser_or_network(self):
+        script = r"""
+const assert = require('node:assert/strict');
+const source = require('node:fs').readFileSync(process.argv[1], 'utf8');
+const worker = source.slice(0, source.indexOf('const input = readline.createInterface'));
+const run = new Function('require', 'assert', worker + `
+  verifyService = async () => '111111111';
+  ownedPage = async () => { throw new Error('private setup'); };
+  const args = {target:'222222222', mode:'ssh', expected_signal:'ws://127.0.0.1',
+    expected_controller:'a'.repeat(64), expected_passwordless:true};
+  return (async () => {
+    const check = async expected => {
+      const token = expected;
+      await assert.rejects(connect({...args, session:token}), {code:expected, message:expected});
+      assert.equal(sessions.get(token).error, expected);
+      sessions.delete(token);
+    };
+    await check('SSH_LOCAL_SETUP_FAILED');
+    ownedPage = async () => ({page:{}});
+    connectSSH = async () => { throw new Error('private browser exception'); };
+    await check('SSH_LOCAL_PAGE_FAILED');
+    for (const code of ['ssh_handshake_failed', 'ssh_session_rejected', 'ssh_setup_timeout',
+                        'host_key_changed', 'ssh_pty_rejected', 'gateway_login_failed', 'private_value', null]) {
+      connectSSH = async session => handleSSHEvent(session, {event:'error', code, message:'private text'});
+      await check(!code || code === 'private_value' ? 'SSH_SERVER_ERROR' : code.toUpperCase());
+    }
+  })();
+`);
+run(require, assert).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+        result = subprocess.run([shutil.which('node'), '-e', script, str(PLUGIN / 'worker.cjs')],
+                                capture_output=True, timeout=15,
+                                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+        self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
 
 
 class WorkerFixture(unittest.TestCase):
@@ -411,6 +452,18 @@ class WorkerFixture(unittest.TestCase):
         result = self.rpc('connect', session='busyqueue', target='999999998', mode='ssh')
         self.assertEqual(result['error'], 'QUEUE_FULL')
         self.assertNotIn('sensitive', str(result))
+
+    def test_ssh_connection_errors_are_allowlisted_and_sanitized(self):
+        for target, expected in [('999999997', 'SSH_HANDSHAKE_FAILED'), ('999999996', 'SSH_SERVER_ERROR')]:
+            with self.subTest(target=target):
+                session = 'failure-' + target
+                self.addCleanup(self.rpc, 'close', session=session)
+                result = self.rpc('connect', session=session, target=target, mode='ssh')
+                self.assertEqual(result['error'], expected)
+                self.assertNotIn('sensitive', str(result))
+                state = self.result('status', session=session)
+                self.assertEqual(state['error'], expected)
+                self.assertNotIn('sensitive', str(state))
 
     def test_ssh_desktop_capture_and_single_click(self):
         self.addCleanup(self.rpc, 'close', session='desktop')
