@@ -22,16 +22,27 @@ DEVICE_QUESTION = re.compile(
     r'(?:你|您)指的是[ \t]*(?:「(?P<quoted>[^「」\r\n]+)」|'
     r'(?P<bold>\*\*|)(?P<plain>[A-Za-z0-9][A-Za-z0-9_-]*)(?P=bold))[ \t]*吗[？?]'
 )
+SKILL_LINK = (
+    r'\[远程调试技能\]\([A-Za-z]:/Users/(?!\.{1,2}/)[\w .-]+/\.codex/plugins/cache/'
+    r'codex-toolbox/lhomedesk-debug/[0-9]+\.[0-9]+\.[0-9]+/skills/debug-remote-device/SKILL\.md\)'
+)
 DEVICE_CANDIDATE_QUESTION = re.compile(
     r'设备列表里与“(?P<query>[^“”\r\n]+)”相近的是 \*\*(?P<name>[^*\[\]\r\n]+)\*\*'
     r'（编号 (?P<device_id>[0-9]{9})）。\r?\n\r?\n你指的是这台吗？'
-    r'(?:\[远程调试技能\]\([A-Za-z]:/Users/(?!\.{1,2}/)[\w .-]+/\.codex/plugins/cache/'
-    r'codex-toolbox/lhomedesk-debug/[0-9]+\.[0-9]+\.[0-9]+/skills/debug-remote-device/SKILL\.md\)'
+    r'(?:' + SKILL_LINK +
     r'要求名称不完全匹配时先确认设备，确认后再核验连接方式。)?'
 )
+DIRECTORY_SSH_QUESTION = re.compile(
+    r'实时设备目录中，与“(?P<query>[A-Za-z0-9_-]+)”相近的设备是 \*\*(?P<name>[A-Za-z0-9_-]+)\*\*'
+    r'，编号 \*\*(?P<device_id>[0-9]{9})\*\*。\r?\n\r?\n你指的是这台吗？'
+    r'确认后我会通过 SSH 测试连接并在结束时断开。'
+    r'(?:\r?\n\r?\n(?:' + SKILL_LINK + r')?要求名称不完全匹配时先确认设备。'
+    r'目前只读取了设备目录，尚未连接。)?'
+)
 SELECT_AND_AUTHORIZE_SSH = re.compile(
-    r'(?:对的?|是的|没错|就是这台)[，,][ \t]*(?:我)?(?:允许|同意|授权)你[ \t]*'
-    r'(?:(?:通过|使用)[ \t]*(?i:SSH)[ \t]*)?连接(?:这台(?:电脑|设备)?)?[。！!]?'
+    r'(?:(?:对的?|是的|没错)(?:[，,][ \t]*就是这台)?|就是这台)[，,][ \t]*'
+    r'(?:我)?(?:允许|同意|授权)你[ \t]*'
+    r'(?:(?:通过|使用)[ \t]*(?i:SSH)[ \t]*)?连接(?:这台(?:电脑|设备)?)?(?:并测试)?[。！!]?'
 )
 CONSENT = {'允许', '同意', '可以', '授权', '可以的', '没问题', '好的', '行', '同意了'}
 NATURAL_ACTION = re.compile(
@@ -379,7 +390,8 @@ class ChatReader(ActivityReader):
                     self.question = Instruction(mode, _device_names(match[2]))
                 elif selected := DEVICE_QUESTION.fullmatch(text):
                     self.question = Instruction(None, {selected['quoted'] or selected['plain']})
-                elif candidate := DEVICE_CANDIDATE_QUESTION.fullmatch(text):
+                elif candidate := (DEVICE_CANDIDATE_QUESTION.fullmatch(text)
+                                   or DIRECTORY_SSH_QUESTION.fullmatch(text)):
                     query, name = candidate['query'], candidate['name']
                     short_name = (query.lower() if re.fullmatch(SHORT_DEVICE, query)
                                   and _has_short_name(name, query.lower()) else None)

@@ -1,4 +1,11 @@
 {
+  "candidate_0_1_33": {
+    "version": "0.1.33",
+    "scope": "Verify immediate SSH test consent after an exact device name and number in a directory clarification.",
+    "synthetic_tests": "176 non-browser tests: 174 passed, 2 skipped. The regression failed on 0.1.29 and passed after the fix.",
+    "actual_remote_device_tested": false,
+    "native_chat_tools_verified": false
+  },
   "candidate_0_1_32": {
     "version": "0.1.32",
     "scope": "Preserve allowlisted SSH upload close diagnostics and the original transfer failure when cleanup fails.",

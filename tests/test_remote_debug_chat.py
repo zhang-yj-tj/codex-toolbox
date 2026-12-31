@@ -461,6 +461,41 @@ class ChatApprovalTests(unittest.TestCase):
         self.assertFalse(self.consume())
         self.assertFalse(self.consume(target='111111111'))
 
+    def test_directory_ssh_test_needs_one_exact_device_and_immediate_permission(self):
+        self.rows = [{'name': 'LAB-A01', 'target': '123456789'},
+                     {'name': 'LAB-A02', 'target': '987654321'}]
+        question = ('实时设备目录中，与“lab-a”相近的设备是 **LAB-A01**，编号 **123456789**。\n\n'
+                    '你指的是这台吗？确认后我会通过 SSH 测试连接并在结束时断开。')
+        note = ('\n\n[远程调试技能](C:/Users/Tester/.codex/plugins/cache/codex-toolbox/'
+                'lhomedesk-debug/0.1.29/skills/debug-remote-device/SKILL.md)'
+                '要求名称不完全匹配时先确认设备。目前只读取了设备目录，尚未连接。')
+        consent = '对，就是这台，允许你通过 SSH 连接并测试。'
+        self.write('试一下控制我的 lab-a 设备，看看能正常使用吗')
+        for context in ('引用：' + question, question.replace('LAB-A01', 'LAB-A02'),
+                        question.replace('123456789', '987654321'), question.replace('SSH', 'SSH 或只读'),
+                        question + '或另一台？', question + note.replace('C:/Users/', 'https://')):
+            self.ask(context)
+            self.write(consent)
+            self.assertFalse(self.consume(), context)
+            self.assertFalse(self.consume(target='987654321'), context)
+        for reply in ('对，就是这台', '对，就是这台，暂不允许你通过 SSH 连接并测试。',
+                      consent + '等我确认。', consent + '再连接其他设备。', '如果' + consent):
+            self.ask(question)
+            self.write(reply)
+            self.assertFalse(self.consume(), reply)
+        self.ask(question)
+        self.write('请稍等')
+        self.write(consent)
+        self.assertFalse(self.consume())
+        self.ask(question)
+        self.write(consent, thread='other')
+        self.assertFalse(self.consume())
+        self.ask(question + note)
+        self.write(consent)
+        self.assertFalse(self.consume('watch'))
+        self.assertFalse(self.consume(target='987654321'))
+        self.assertTrue(self.consume())
+
     def test_candidate_question_requires_exact_name_id_and_trusted_message_shape(self):
         self.rows = [{'name': 'WIN-TEST01', 'target': '123456789'},
                      {'name': 'WIN-TEST02', 'target': '987654321'}]
