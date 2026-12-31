@@ -274,10 +274,15 @@ class EngineTests(unittest.TestCase):
         self.assertFalse(waiting['dispatched'])
         self.assertEqual(len(self.prompts), 2)
         self.call('disconnect', {'session': ssh})
-        self.assertEqual(self.call('connect', args, OTHER)['state'], 'waiting')
-        self.call('disconnect', {'session': watch})
-        self.assertEqual(self.call('connect', args, OTHER)['state'], 'connected')
+        other_ssh = self.call('connect', args, OTHER)
+        self.assertEqual(other_ssh['state'], 'connected')
         self.assertEqual(len(self.prompts), 3)
+        watch_args = {'target': TARGET, 'mode': 'watch', 'request_id': 'other-watch'}
+        self.assertEqual(self.call('connect', watch_args, OTHER)['state'], 'waiting')
+        self.call('disconnect', {'session': watch})
+        self.assertEqual(self.call('connection_status', {'session': other_ssh['session']}, OTHER)['state'], 'connected')
+        self.assertEqual(self.call('connect', watch_args, OTHER)['state'], 'connected')
+        self.assertEqual(self.worker.operations('close'), [{'session': ssh}, {'session': watch}])
 
     def test_reject_mismatched_activation_bridge_and_injected_scope(self):
         self.activation.error = 'ACTIVATION_REQUIRED'
@@ -479,7 +484,7 @@ class EngineTests(unittest.TestCase):
         self.assertFalse(self.approvals.valid(other_grant))
         self.assertEqual({row['session'] for row in self.worker.operations('close')}, {first, second})
 
-    def test_two_engines_cannot_share_a_device_before_grant(self):
+    def test_two_engines_wait_for_the_same_device_and_mode_before_grant(self):
         first = self.connect()
         other = entry.Engine(Path(self.tmp.name), worker=FakeWorker(), activation=self.activation,
                              bridge=self.bridge, approvals=self.approvals)
@@ -488,6 +493,7 @@ class EngineTests(unittest.TestCase):
         request = {'name': 'connect', 'arguments': args, '_meta': {'threadId': OTHER}}
         self.assertEqual(other.dispatch(request, None)['state'], 'waiting')
         self.assertFalse(other.worker.operations('connect'))
+        watch = self.connect('parallel-watch', mode='watch', thread=OTHER)
         cancelled = threading.Event()
         cancelled.set()
         with self.assertRaisesRegex(entry.DebugError, '^REQUEST_CANCELLED$'):
@@ -501,6 +507,31 @@ class EngineTests(unittest.TestCase):
         self.assertFalse(other.worker.operations('connect'))
         self.assertFalse(other.devices)
         self.assertEqual(other.dispatch(request, lambda prompt: True)['state'], 'connected')
+        self.assertEqual(self.call('connection_status', {'session': watch}, OTHER)['state'], 'connected')
+
+    def test_modes_share_a_compatibility_lock_with_the_legacy_device_lock(self):
+        home = Path(self.tmp.name)
+        directory = home / 'devices'
+        directory.mkdir()
+        path = directory / (hashlib.sha256(TARGET.encode()).hexdigest() + '.lock')
+        with path.open('a+b', buffering=0) as legacy:
+            # The old release takes this exact exclusive lock before dispatch.
+            entry._lock_device_byte(legacy)
+            for mode in ('ssh', 'watch'):
+                args = {'target': TARGET, 'mode': mode, 'request_id': mode}
+                self.assertEqual(self.call('connect', args)['state'], 'waiting')
+            self.assertFalse(self.prompts)
+            self.assertFalse(self.worker.operations('connect'))
+        ssh = self.connect('ssh')
+        watch = self.connect('watch', mode='watch', thread=OTHER)
+        with path.open('a+b', buffering=0) as legacy:
+            with self.assertRaises(OSError):
+                entry._lock_device_byte(legacy)
+            self.call('disconnect', {'session': ssh})
+            with self.assertRaises(OSError):
+                entry._lock_device_byte(legacy)
+            self.call('disconnect', {'session': watch}, thread=OTHER)
+            entry._lock_device_byte(legacy)
 
     def test_connect_idempotence_and_request_conflict(self):
         original = self.connect()

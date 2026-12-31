@@ -1,4 +1,5 @@
 """LHomeDesk remote debugging. UTF-8 stdio only; no automatic windows."""
+from contextlib import ExitStack
 from pathlib import Path
 import argparse
 import hashlib
@@ -29,6 +30,39 @@ class DebugError(RuntimeError):
 def error_code(error):
     value = getattr(error, 'code', str(error))
     return value if isinstance(value, str) and re.fullmatch(r'[A-Z][A-Z0-9_]{1,79}', value) else 'REMOTE_DEBUG_FAILED'
+
+
+def _lock_device_byte(stream, *, shared=False):
+    if os.name != 'nt':
+        import fcntl
+        mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+        fcntl.flock(stream, mode | fcntl.LOCK_NB)
+        return
+
+    import msvcrt
+    if not shared:
+        stream.seek(0)
+        msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+        return
+
+    # The CRT read-lock variants are exclusive too. Use Windows shared byte locking
+    # on the exact byte used by older versions of the plugin.
+    import ctypes
+    from ctypes import wintypes
+
+    class Overlapped(ctypes.Structure):
+        _fields_ = [('Internal', ctypes.c_size_t), ('InternalHigh', ctypes.c_size_t),
+                    ('Offset', wintypes.DWORD), ('OffsetHigh', wintypes.DWORD),
+                    ('hEvent', wintypes.HANDLE)]
+
+    lock_file = ctypes.WinDLL('kernel32', use_last_error=True).LockFileEx
+    lock_file.argtypes = (wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD,
+                          wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(Overlapped))
+    lock_file.restype = wintypes.BOOL
+    fail_immediately = 0x00000001
+    if not lock_file(msvcrt.get_osfhandle(stream.fileno()), fail_immediately,
+                     0, 1, 0, ctypes.byref(Overlapped())):
+        raise ctypes.WinError(ctypes.get_last_error())
 
 
 def tools():
@@ -75,42 +109,40 @@ class Engine:
         self.binding_monitor = threading.Thread(target=self._binding_monitor, daemon=True)
         self.binding_monitor.start()
 
-    def _reserve(self, target, thread):
-        # Keep the descriptor through worker close, including concurrent channels.
+    def _reserve(self, target, mode, thread):
+        # Keep both locks until this mode's last channel has closed.
+        key = (target, mode)
         with self.lock:
-            if target in self.devices:
-                owner = self.devices[target]
+            if key in self.devices:
+                owner = self.devices[key]
                 if owner['thread'] != thread:
                     return False
                 owner['count'] += 1
                 return True
             directory = plain_path(self.home / 'devices')
             directory.mkdir(exist_ok=True, parents=True)
-            path = plain_path(directory / (hashlib.sha256(target.encode()).hexdigest() + '.lock'))
-            stream = path.open('a+b', buffering=0)
-            try:
-                stream.seek(0)
-                if os.name == 'nt':
-                    import msvcrt
-                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError as error:
-                stream.close()
-                if error.errno in (errno.EACCES, errno.EAGAIN):
-                    return False
-                raise
-            self.devices[target] = {'stream': stream, 'thread': thread, 'count': 1}
+            stem = hashlib.sha256(target.encode()).hexdigest()
+            with ExitStack() as locks:
+                legacy = locks.enter_context(plain_path(directory / (stem + '.lock')).open('a+b', buffering=0))
+                channel = locks.enter_context(plain_path(directory / f'{stem}-{mode}.lock').open('a+b', buffering=0))
+                try:
+                    _lock_device_byte(legacy, shared=True)
+                    _lock_device_byte(channel)
+                except OSError as error:
+                    if error.errno in (errno.EACCES, errno.EAGAIN):
+                        return False
+                    raise
+                self.devices[key] = {'locks': locks.pop_all(), 'thread': thread, 'count': 1}
             return True
 
-    def _release(self, target):
+    def _release(self, target, mode):
+        key = (target, mode)
         with self.lock:
-            owner = self.devices.get(target)
+            owner = self.devices.get(key)
             if owner:
                 owner['count'] -= 1
                 if not owner['count']:
-                    self.devices.pop(target)['stream'].close()
+                    self.devices.pop(key)['locks'].close()
 
     def _worker_failed(self):
         self.approvals.revoke_all()
@@ -119,7 +151,7 @@ class Engine:
                 if not row['closed']:
                     row['closed'] = True
                     row.setdefault('close_reason', 'WORKER_FAILED')
-                    self._release(row['target'])
+                    self._release(row['target'], row['mode'])
 
     def _close(self, ident, reason=None):
         with self.lock:
@@ -151,7 +183,7 @@ class Engine:
             if 'close_reason' in row:
                 result['close_reason'] = row['close_reason']
             row['close_result'] = result
-            self._release(row['target'])
+            self._release(row['target'], row['mode'])
         return result
 
     @staticmethod
@@ -302,13 +334,13 @@ class Engine:
                 raise DebugError('INVALID_ARGUMENTS')
             if cancelled.is_set():
                 raise DebugError('REQUEST_CANCELLED')
-            if not self._reserve(target, thread):
+            if not self._reserve(target, mode, thread):
                 return {'state': 'waiting', 'retry_after_ms': 1000, 'request_id': request,
                         'resource': 'device', 'dispatched': False}
             try:
                 return self._connect(thread, target, mode, request, approve, cancelled)
             finally:
-                self._release(target)
+                self._release(target, mode)
         ident = args.get('session')
         row = self._owned(params, ident, check=name != 'disconnect', local_thread=local_thread)
         if name == 'disconnect':
@@ -386,7 +418,7 @@ class Engine:
                     raise DebugError('CONNECTION_CLOSED_USE_NEW_REQUEST')
             else:
                 ident = uuid.uuid4().hex
-                self.devices[target]['count'] += 1
+                self.devices[target, mode]['count'] += 1
                 self.connections[ident] = {'thread': thread, 'target': target, 'mode': mode, 'grant': grant, 'closed': False}
                 self.requests[key] = ident
         if existing:

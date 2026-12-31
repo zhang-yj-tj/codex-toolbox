@@ -1,4 +1,11 @@
 {
+  "candidate_0_1_30": {
+    "version": "0.1.30",
+    "scope": "Serialize same-mode channels across chats while allowing SSH and read-only watch to coexist. Preserve the exclusive legacy device lock during a rolling upgrade.",
+    "synthetic_tests": "Windows non-browser suite: 174 passed, 2 skipped (176 total). The Chromium loopback suite passed all 18 tests outside the restricted shell, which reproduced BROWSER_DISCONNECTED on both the candidate and a 0.1.29 control. A separate Windows process-level fixture used the installed 0.1.29 and candidate 0.1.30 entrypoints to verify bidirectional lock exclusion, independent modes and release while the other mode stays active.",
+    "actual_remote_device_tested": false,
+    "native_chat_tools_verified": false
+  },
   "candidate_0_1_29": {
     "version": "0.1.29",
     "scope": "Preserve allowlisted SSH errors and distinguish unknown server events from local setup or page failures.",

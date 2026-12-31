@@ -30,11 +30,11 @@
     },
     {
       "id": "lhomedesk-debug",
-      "version": "0.1.29",
+      "version": "0.1.30",
       "title": "LHomeDesk 远程调试（实验版）",
       "description": "双激活入口内网优先；按当前聊天授权通过 SSH 调试、截图和点击或只读观看；三小时无真实消息自动断开。",
       "path": "plugins/lhomedesk-debug",
-      "sha256": "8f15e86775d4a95416efe7cf037c99d74e9ccd699f69d4fda14f5b1e181cd897",
+      "sha256": "de33326d4dd82160d87a0c0ad8fa9cb668da78b64014da5585afc1f0feb51864",
       "platforms": [
         "windows"
       ],
