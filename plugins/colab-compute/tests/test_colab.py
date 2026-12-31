@@ -53,6 +53,48 @@ class FakeClient:
 
 
 class LifecycleTests(unittest.TestCase):
+    def archive_case(self, responses):
+        from unittest.mock import MagicMock
+        record = self.journal.create()
+        job = record['id']
+        self.journal.update(job, 'running')
+        def response(status, data):
+            reply = MagicMock(status=status)
+            reply.read.return_value = data
+            return reply
+        tls = MagicMock()
+        tls.getresponse.side_effect = [response(*row) if isinstance(row, tuple) else row for row in responses]
+        with patch.object(auth, 'load', return_value={'project': 'test'}), \
+                patch.object(auth, 'access_token', return_value='test'), \
+                patch.object(colab.request, 'getproxies', return_value={}), \
+                patch.object(colab.http.client, 'HTTPSConnection', return_value=tls):
+            client = colab.Client('fixture')
+            cleanup = colab.close_owned(client, self.journal, job, archive=True)
+        return job, cleanup, [(call.args[0], call.args[1]) for call in tls.request.call_args_list]
+
+    def test_archive_requires_owned_delete_then_exact_confirmed_absence(self):
+        job, cleanup, calls = self.archive_case([
+            (200, b'{}'), (404, b'{"error":{"code":404,"status":"NOT_FOUND"}}')])
+        self.assertEqual(cleanup['state'], 'closed')
+        self.assertEqual(self.journal.get(job)['state'], 'closed')
+        path = '/v1beta/runtimes/codex-' + job
+        self.assertEqual(calls, [('DELETE', path + '?allowMissing=true'), ('GET', path)])
+
+    def test_archive_unknowns_keep_journal_and_do_not_replay(self):
+        for reply in [TimeoutError(), (404, b'{}'), (404, b'{"error":{"status":"NOT_FOUND","code":403}}'),
+                      (200, b'{}'), (503, b'{}'), (302, b'{}'), (404, b'not JSON')]:
+            with self.subTest(reply=reply):
+                job, cleanup, calls = self.archive_case([(200, b'{}'), reply])
+                self.assertEqual(cleanup['state'], 'cleanup_pending')
+                self.assertEqual(self.journal.get(job)['state'], 'closing')
+                self.assertEqual([method for method, _ in calls], ['DELETE', 'GET'])
+        job, result, calls = self.archive_case([TimeoutError()])
+        self.assertEqual(result['state'], 'cleanup_pending')
+        self.assertEqual(len(calls), 1)
+        with patch.object(colab.Client, 'archive_close', return_value=False) as verify:
+            colab.close_owned(colab.Client.__new__(colab.Client), self.journal, job, archive=True)
+            verify.assert_called_once_with('runtimes/codex-' + job, verify_only=True)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.journal = colab.Journal(self.temp.name)

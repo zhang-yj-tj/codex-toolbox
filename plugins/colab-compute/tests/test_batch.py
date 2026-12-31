@@ -17,6 +17,11 @@ SPEC = {'shape': 'synthetic'}
 
 
 class Service:
+    def archive_close(self, name, *, verify_only):
+        if not verify_only:
+            self.call('delete_runtime', {'name': name})
+        return name not in self.runtimes
+
     def __init__(self):
         self.calls = []
         self.cells = []

@@ -8,6 +8,27 @@ import hook_admin
 
 
 class HookLifecycleTests(unittest.TestCase):
+    def test_reviewed_command_migrates_only_the_exact_old_package(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            home = root / 'state'
+            for version in ('0.1.10', '0.1.11'):
+                source = root / version / 'session_end.py'
+                source.parent.mkdir()
+                source.write_bytes(hook_admin.SOURCE.read_bytes())
+            with patch.object(hook_admin, 'SOURCE', root / '0.1.10' / source.name):
+                hook_admin.manage('install', home, root)
+            config = root / 'hooks.json'
+            before = config.read_bytes()
+            with patch.object(hook_admin, 'SOURCE', source):
+                self.assertTrue(hook_admin.manage('sync', home, root)['changed'])
+                self.assertEqual(next(root.glob('*.bak')).read_bytes(), before)
+                self.assertFalse(hook_admin.manage('sync', home, root)['changed'])
+                row, = json.loads(config.read_bytes())['hooks']['SessionEnd']
+                self.assertIn('0.1.11', row['hooks'][0]['command'])
+                self.assertNotIn('trust', str(row))
+
     def test_sync_only_migrates_the_exact_reviewable_legacy_entry(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

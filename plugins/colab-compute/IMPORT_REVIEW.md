@@ -1,3 +1,9 @@
+## 0.1.11 归档时限内核对远端与回执
+
+0.1.10 真实受信主线程归档后，Google 列表已无该实例，原回执仍 owned。核对 colab.py、batch.py、main.py、hook_admin.py、session_end.py、插件注册、Skill、README、回归与分发配置。旧新入口均须本人审查，命令固定安装目录，只迁移已核对的旧命令与脚本，保留备份。保留 COLAB-AUTH-01、COLAB-AUTH-02、COLAB-RUN-01、COLAB-RECOVERY-01，未增删人工断点。根开发规则和 docs/templates/AGENTS.md 已覆盖专属实例、保存和核验、未知状态与用户授权，无需增改。遵守宿主和 Windows 进程期限，未增设后台服务或任务。
+
+对照 Google 官方 Colab v1beta 的公开 discovery 运行时删除与读取定义，沿用同一授权与项目。仅在已完成和保存的所属租约回收时，使用 HTTPS 连接的精确删除、同名 404 NOT_FOUND 证据替代 MCP 重新握手和列表读回。接入代理时保留系统路由，禁重定向。在本机认证环境只读验证专名不存在与列表。断线、同名仍存在、HTTP 失败、无效回执、跨聊天归属和版本迁移有隔离测试。官方主线程归档自动读回须在用户完成对新路径的审阅后另验；网络超时仍应保留任务账本。
+
 ## 0.1.9 原生宿主调用身份绑定
 
 通过本机官方 app-server 的两条零模型调用临时聊天和独立协议夹具核查。新线程启动子进程没有 CODEX_THREAD_ID，但每次 tools/call 的 params._meta.threadId 与宿主对应，两个会话实例互异。main.py 依据该字段和原连接私有表核对动态任务，绝不采信工具参数中的线程字符串。同步工具清单、指引和跨线程回归。未更改 SessionEnd 命令、脚本、所有权核对或信任配置。保留 COLAB-AUTH-01、COLAB-AUTH-02、COLAB-RUN-01 和 COLAB-RECOVERY-01 四项授权决策，未增删审批。根 AGENTS.md 与分发模板的同任务复用和跨聊天隔离要求仍一致，无需更改。

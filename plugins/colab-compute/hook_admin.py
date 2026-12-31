@@ -12,10 +12,14 @@ SOURCE = Path(__file__).resolve().parent / 'session_end.py'
 LEGACY_SHA = '90e4e1d7470434592539f15cc936b3b1b391f2fbda9f8dda833caa9a209b98ca'
 
 
-def command_entry(script, *, legacy=False):
+def valid_entrypoint(path, source):
+    return path.is_file() and not path.is_symlink() and path.read_bytes().replace(b'\r\n', b'\n') == source
+
+
+def command_entry(script, *, legacy=False, package=None):
     args = [sys.executable, '-I', '-B', str(script)]
     if not legacy:
-        args.extend(['--recover', str(SOURCE.parent)])
+        args.extend(['--recover', str(package or SOURCE.parent)])
     return {'hooks': [{'type': 'command', 'command': subprocess.list2cmdline(args),
                        'timeout': 3, 'statusMessage': 'Colab 结束本聊天算力任务'}]}
 
@@ -65,6 +69,11 @@ def manage(action, home, codex):
     entry = command_entry(script)
     # Only migrate the exact shipped signal-only handler. Never copy its trust.
     previous = None
+    if SOURCE.parent.name == '0.1.11' and valid_entrypoint(script, source):
+        prior = SOURCE.parent.with_name('0.1.10')
+        old = command_entry(script, package=prior)
+        if old in handlers and not prior.is_symlink() and valid_entrypoint(prior / 'session_end.py', source):
+            previous = old
     for candidate in (home / 'hooks').glob('session_end_017_*.py'):
         old = command_entry(candidate, legacy=True)
         if (old in handlers and candidate.name == f'session_end_017_{LEGACY_SHA[:12]}.py'

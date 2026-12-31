@@ -292,7 +292,12 @@ def worker(home, request_id, lock, *, reconcile=False, disconnected=None, watch=
                 elif not owned:
                     result['cleanup'] = 'not_created'
             if 'id' in result:
-                colab.apply_cleanup(result, colab.close_owned(client, journal, result['id']))
+                archive = (task and ended(folder, payload) and not result.get('marker')
+                           and result['completed'] == result['total'] and result['state'] == 'completed')
+                if archive:
+                    result.update(cleanup='closing', end_reason='session_end')
+                    save()
+                colab.apply_cleanup(result, colab.close_owned(client, journal, result['id'], archive=archive))
             save()
             if task:
                 lease = home / 'leases' / payload['thread_hash'] / (request_id + '.active')

@@ -1,4 +1,5 @@
 """Authenticated remote MCP transport and conservative runtime cleanup journal."""
+import http.client
 import json
 import os
 import re
@@ -63,6 +64,52 @@ def tool_status(value):
 
 
 class Client:
+    def archive_close(self, runtime, *, verify_only):
+        """Use Google's runtime REST API within the host's short SessionEnd window."""
+        if not RUNTIME.fullmatch(runtime):
+            raise ValueError('INVALID_RUNTIME_NAME')
+        host = 'colaboratory.googleapis.com'
+        path = '/v1beta/' + runtime
+        token = auth.access_token(self.account_file)
+        # Keep the configured proxy route. On direct connections reuse TLS for GET.
+        proxy = request.getproxies().get('https')
+        connection = None
+        if proxy and not request.proxy_bypass(host):
+            opener = request.build_opener(transfer.NoRedirect)
+        else:
+            connection = http.client.HTTPSConnection(host, timeout=2)
+
+        def query(method, suffix=''):
+            req = request.Request('https://' + host + path + suffix, method=method,
+                                  headers={'x-goog-user-project': self.project, 'Accept': 'application/json'})
+            req.add_unredirected_header('Authorization', 'Bearer ' + token)
+            if connection is not None:
+                connection.request(method, req.selector, headers=dict(req.header_items()))
+                reply = connection.getresponse()
+            else:
+                try:
+                    reply = opener.open(req, timeout=2)
+                except error.HTTPError as exc:
+                    reply = exc
+            with reply:
+                data = reply.read(65537)
+                if len(data) > 65536:
+                    raise RemoteError('RESPONSE_TOO_LARGE')
+                return reply.status, json.loads(data, object_pairs_hook=transfer.unique_object)
+
+        try:
+            if not verify_only:
+                status, body = query('DELETE', '?allowMissing=true')
+                if status != 200 or body != {}:
+                    return False
+            status, body = query('GET')
+            details = body.get('error') if isinstance(body, dict) else None
+            return (status == 404 and isinstance(details, dict) and details.get('code') == 404
+                    and details.get('status') == 'NOT_FOUND' and 'name' not in body)
+        finally:
+            if connection is not None:
+                connection.close()
+
     def __init__(self, account_file):
         self.account_file = Path(account_file)
         self.project = auth.load(self.account_file)['project']
@@ -276,7 +323,7 @@ def listed_runtimes(client):
     return [x['name'] for x in items]
 
 
-def close_owned(client, journal, job):
+def close_owned(client, journal, job, *, archive=False):
     record = journal.get(job)
     if not RUNTIME.fullmatch(record['runtime']) or record['runtime'] != 'runtimes/codex-' + job:
         raise ValueError('INVALID_OWNERSHIP_RECORD')
@@ -284,6 +331,21 @@ def close_owned(client, journal, job):
         return {'id': job, 'state': 'not_created', **(journal.rejection_evidence(job) or {})}
     if record['state'] == 'closed':
         return {'id': job, 'state': record['state']}
+    if archive and record['state'] in ('running', 'closing', 'cleanup_pending'):
+        # A killed HTTP call may already have removed the instance. An existing
+        # closing record permits only a read here, never a second deletion.
+        verify_only = record['state'] != 'running'
+        if not verify_only:
+            journal.update(job, 'closing')
+        try:
+            if client.archive_close(record['runtime'], verify_only=verify_only):
+                journal.update(job, 'closed')
+                return {'id': job, 'state': 'closed'}
+        except auth.AuthenticationRequired:
+            return {'id': job, 'state': 'cleanup_pending', 'authentication_required': True}
+        except Exception:
+            pass
+        return {'id': job, 'state': 'cleanup_pending'}
     if record['state'] in ('closing', 'cleanup_pending'):
         try:
             if record['runtime'] not in listed_runtimes(client):
