@@ -1,4 +1,11 @@
 {
+  "candidate_0_1_28": {
+    "version": "0.1.28",
+    "scope": "Resolve a restated device name with explicit SSH consent and a quoted diagnostic label against the live device list.",
+    "synthetic_tests": "175 non-browser tests: 173 passed, 2 skipped. The reproduced chat approval regression passes.",
+    "actual_remote_device_tested": false,
+    "native_chat_tools_verified": false
+  },
   "candidate_0_1_27": {
     "version": "0.1.27",
     "scope": "Recognize explicit SSH upload consent for a previously confirmed device without reviving expired authorization.",

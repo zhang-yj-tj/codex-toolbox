@@ -385,6 +385,82 @@ class ChatApprovalTests(unittest.TestCase):
         self.write('对的，允许你连接')
         self.assertTrue(self.consume())
 
+    named_consent = '对，就是测试机001，允许你通过 SSH 连接，继续排查“未检查”弹窗，并看看能否恢复丢失的 TestApp 配置。'
+
+    def test_repeated_name_and_explicit_ssh_consent_are_self_contained(self):
+        self.rows.append({'name': '测试机002', 'target': '987654321'})
+        for context in ('你说的「测试机 111」，是设备列表中的「测试机001」（123456789）吗？'
+                        '\n\n远程调试技能要求先确认设备。', None):
+            if context:
+                self.ask(context)
+            self.write(self.named_consent)
+            self.assertFalse(self.consume('watch'))
+            self.assertFalse(self.consume(target='987654321'))
+            self.assertTrue(self.consume())
+            self.write('撤销远控授权')
+            self.assertFalse(self.consume())
+        self.write('是的，就是测试机001，同意你通过 SSH 连接。')
+        self.clock.advance(IDLE_SECONDS)
+        with self.assertRaises(ApprovalError) as error:
+            self.acquire()
+        self.assertEqual(error.exception.code, 'CHAT_APPROVAL_EXPIRED')
+        self.write('继续')
+        self.assertFalse(self.consume())
+
+    def test_explicit_ssh_consent_resolves_full_name_before_different_tasks(self):
+        self.rows[0]['name'] = '实验室 Test-01'
+        for name, task in (
+            ('「实验室 Test-01」', '检查磁盘空间和系统日志'),
+            ('实验室 Test-01', '继续核对版本号，并验证服务状态'),
+            ('实验室 Test-01', '继续排查网络连接问题'),
+            ('「实验室 Test-01」', '排查“连接失败”的原因'),
+            ('「实验室 Test-01」', '分析‘启动失败’的原因'),
+            ('实验室 Test-01', '读取日志，看看能否找回昨天的备份'),
+        ):
+            self.write(f'没错，就是{name}，我同意你通过 SSH 连接，{task}。')
+            self.assertTrue(self.consume(), task)
+            self.write('撤销远控授权')
+        self.write('对，就是「实验室 Test」，允许你通过 SSH 连接，检查磁盘空间。')
+        self.assertFalse(self.consume())
+
+    def test_repeated_name_rejects_non_consent_or_conflicting_scope(self):
+        self.rows.append({'name': '测试机002', 'target': '987654321'})
+        reply = self.named_consent
+        for text in (
+            '对，就是测试机001。', '“' + reply + '”', '原话是：' + reply, '如果' + reply,
+            reply.replace('允许你', '不允许你'), reply.replace('连接，', '连接？'),
+            reply.replace('允许你通过 SSH 连接', '“允许你通过 SSH 连接”'),
+            reply.replace('未检查', '允许你连接'), reply.replace('未检查', '取消'),
+            reply.replace('SSH', '只读观看'), reply.replace('SSH', 'SSH 或只读观看'),
+            reply.replace('测试机001', '测试机001和测试机002'),
+            reply.replace('测试机001', '测试机0010'), reply.replace('测试机001', '测试机'),
+            reply.replace('TestApp', '测试机002'), reply.replace('弹窗', '弹窗，再连测试机002'),
+            reply.replace('未检查', '未检查”或“连接另一台'),
+            reply.replace('未检查', '未检查’'), reply.replace('未检查', '未检查“'),
+            reply.replace('未检查', '暂时不要操作'), reply.replace('未检查', '原话'),
+            reply.replace('弹窗', '弹窗，如果我确认再操作'), reply.replace('弹窗', '弹窗，仅当我批准'),
+            reply.replace('弹窗', '弹窗，先不要执行'), reply.replace('弹窗', '弹窗，改为只读观看'),
+            reply.replace('弹窗', '弹窗，接着连接失败的机器'),
+            reply.replace('弹窗', '弹窗，再连接网络设备'),
+            reply.replace('弹窗', '弹窗，然后再登录设备乙'), reply.replace('弹窗', '弹窗，改用 RDP'),
+            reply.replace('弹窗', '弹窗，等我授权'), reply.replace('弹窗', '弹窗' * 110),
+            reply + '先别连接。', reply + '等我确认。', reply + '这是示例。',
+        ):
+            self.write(text)
+            self.assertFalse(self.consume(), text)
+            self.assertFalse(self.consume(target='987654321'), text)
+            self.assertFalse(self.consume('watch'), text)
+        self.ask('允许我只读查看「测试机001」吗？')
+        self.write(reply)
+        self.assertFalse(self.consume())
+        self.ask('您指的是「测试机002」吗？')
+        self.write(reply)
+        self.assertFalse(self.consume())
+        self.rows.append({'name': '测试机001', 'target': '111111111'})
+        self.write(reply)
+        self.assertFalse(self.consume())
+        self.assertFalse(self.consume(target='111111111'))
+
     def test_candidate_question_requires_exact_name_id_and_trusted_message_shape(self):
         self.rows = [{'name': 'WIN-TEST01', 'target': '123456789'},
                      {'name': 'WIN-TEST02', 'target': '987654321'}]

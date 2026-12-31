@@ -1,6 +1,6 @@
 """LHomeDesk remote debugging integration."""
 
-VERSION = '0.1.27'
+VERSION = '0.1.28'
 SSH_CLOSE_REASONS = frozenset({
     'QUEUE_FULL', 'INPUT_QUEUE_FULL', 'PEER_DISCONNECTED', 'SSH_DISCONNECTED',
 })

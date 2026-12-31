@@ -111,6 +111,21 @@ NAMED_SSH = re.compile(
     r'你[ \t]*通过[ \t]*(?i:SSH)[ \t]*连接这台(?:电脑|设备)'
     r'(?:[,，][ \t]*(?:继续)?(?:排查|检查|诊断|核对|修复)(?P<task>[^,，。！!「」\r\n]*))?[。！!]?'
 )
+# The device and SSH grant must be explicit and unquoted, independent of the task description.
+CONFIRMED_NAMED_SSH = re.compile(
+    r'(?:对的?|是的|没错)[，,][ \t]*就是[ \t]*'
+    r'(?:「(?P<quoted>[\w .-]+)」|(?P<plain>[\w .-]+?))[ \t]*[，,][ \t]*'
+    r'(?:我)?(?:允许|同意|授权)你[ \t]*(?:通过|使用)[ \t]*(?i:SSH)[ \t]*连接'
+    r'(?:[，,][ \t]*(?:继续)?(?:排查|检查|诊断|核对|修复|分析|查看|验证|测试|处理|调试|读取)'
+    r'(?P<task>[^。！？?!;；\r\n]{1,200}))?[。！!]?'
+)
+TASK_LABEL = re.compile(r'“[\w .-]{1,40}”|‘[\w .-]{1,40}’')
+TASK_SCOPE_CHANGE = re.compile(
+    r'连接(?!(?:失败|故障|问题|中断|异常|超时|错误))|连上|接入|登录|登陆|授权|同意|允许|要是|别|暂缓|暂停|停止|确认|'
+    r'引用|转述|原话|等到|等我|再连|然后连|接着连|同时连|并连|另连|'
+    r'另一台|其他设备|其他主机|换成|换到|前提|条件|除非|仅当|之后才|再说|先不|作废|并非|这句话|'
+    r'(?i:ssh|rdp|vnc)|[「」<>]'
+)
 NATURAL_WATCH = re.compile(r'(?:只读|观看|远程查看)')
 DEVICE_LABEL = re.compile(r'(?:笔记本(?:电脑)?|台式(?:机|电脑)|主机|电脑|设备)[ \t]+')
 AFTER_DEVICE = re.compile(
@@ -203,6 +218,17 @@ def _instruction(text, question):
     forms = message_forms(text)
     if forms & CONSENT:
         return question if question and question.mode else None
+    if explicit := CONFIRMED_NAMED_SSH.fullmatch(natural):
+        name = explicit['quoted'] or explicit['plain']
+        if question and (question.mode not in (None, 'ssh') or name not in question.names):
+            return
+        # Inspect the label contents too. A feasibility check can concern work after the grant.
+        task = TASK_LABEL.sub(lambda label: label[0][1:-1], explicit['task'] or '')
+        task = re.sub(r'(?<=看看)能否(?=恢复|修复|找回|重启|更新|启动|清理|解决|还原|读取)', '', task)
+        if (NATURAL_DENY.search(name) or NATURAL_DENY.search(task)
+                or NATURAL_WATCH.search(task) or TASK_SCOPE_CHANGE.search(task)):
+            return
+        return Instruction('ssh', {name}, natural=(natural, ''), device_id=question.device_id if question else None)
     if NATURAL_DENY.search(natural):
         return
     if question and question.mode in (None, 'ssh') and SELECT_AND_AUTHORIZE_SSH.fullmatch(natural):
