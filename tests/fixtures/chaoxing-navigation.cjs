@@ -2327,9 +2327,35 @@ async function checkResponseReplay(context) {
       '<div class="submissionFile"><a download href="/unsafe/source.zip">下载附件</a></div>'+
       '<script>loadStudentFiles();fetch("/wrong/grade")</script>';
     paperSlots+=emptyItem(15,'<div class="editor"><iframe src="about:blank"></iframe></div><img class="ans_img" src="/images/key.png">');
+    // Only a declared, matching native object in the unique student DD
+    // can survive remote-frame removal. Frame navigation remains forbidden.
+    const upload=(id,ext='py')=>'<div class="native-frame"><iframe data-objectid="'+id+'" src="/files/'+id+'.'+ext+'"></iframe></div>';
+    const digest=n=>String(n).padStart(32,'a');
+    paperSlots+=emptyItem(16,upload(digest(16)))+
+      emptyItem(17,upload(digest(17),'png'))+
+      emptyItem(18,upload(digest(18)).replace('/files/','https://unknown.invalid/files/'))+
+      emptyItem(19,upload(digest(19)).replace('/files/','/wrong/grade/'))+
+      emptyItem(20,upload(digest(20)).replace('.py','.py?save=1'))+
+      emptyItem(21,upload(digest(21)).replace('data-objectid','srcdoc="no" data-objectid'))+
+      emptyItem(22,upload(digest(22)).replace('/files/'+digest(22),'/files/'+digest(32)))+
+      emptyItem(23,upload(digest(23))).replace('参考源码',upload(digest(23))+'参考源码')+
+      emptyItem(24,upload(digest(24)))+emptyItem(25,upload(digest(24)))+
+      emptyItem(26,upload(digest(26))+upload(digest(27)))+
+      emptyItem(27,'<div class="teacher-comment">'+upload(digest(28))+'</div>')+
+      emptyItem(28,'',upload(digest(29)))+
+      emptyItem(29,'').replace('参考源码',upload(digest(30))+'参考源码')+
+      emptyItem(30,upload(digest(31))).replace('</dd></dl>','</dd></dl><dl><dt><i>学生答案：</i></dt><dd></dd></dl>');
     const whole=(await navigate(filteredArgs)).answer_preview;
     assert.equal(whole.questions[14].material_binding.embedded.editor,1);
     assert.equal(whole.questions[14].image_count,1);
+    assert.equal(whole.questions[15].file_count,1);
+    assert.equal(whole.questions[16].image_count,1);
+    assert.equal(whole.questions[15].material_binding.embedded.source_shape.recovered,1);
+    assert.equal(whole.questions[17].material_binding.embedded.source_shape.origin,'OTHER');
+    assert.equal(whole.questions[21].material_binding.embedded.source_shape.id_matches,0);
+    assert.equal(whole.questions[22].material_binding.embedded.source_shape.duplicate,1);
+    assert.ok(whole.questions.slice(17).every(q=>!q.file_count && !q.image_count));
+    assert.doesNotMatch(JSON.stringify(whole),/aaaaaaaaaaa|unknown[.]invalid|wrong[/]grade/);
     const current=whole.questions[4].material_binding.submission_check;
     assert.equal(current.cell,'UNRESOLVED_ATTACHMENT_SCOPE');
     assert.ok(current.slots.document>=3);
@@ -2342,7 +2368,7 @@ async function checkResponseReplay(context) {
     for(const preview of [emptyPage,whole]){
       assert.ok(preview.page_id && preview.resources.length>0);
       assert.deepEqual(preview.resources.filter(r=>r.part!=='reference').map(r=>[r.number,r.part,r.kind]),
-        preview===whole?[[15,'response','image']]:[]);
+        preview===whole?[[15,'response','image'],[16,'response','file'],[17,'response','image']]:[]);
       const inertReference=await readers.selectById(context.pages(),preview.page_id);
       assert.ok(!beforeNoResponse.has(inertReference));
       assert.ok(new URL(inertReference.url()).hash.startsWith('#review-snapshot-'));

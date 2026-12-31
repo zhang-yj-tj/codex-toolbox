@@ -312,6 +312,12 @@ class ReviewTests(unittest.TestCase):
   teacher={t['name']:t['inputSchema'] for t in client.tools('teacher')};student={t['name']:t['inputSchema'] for t in client.tools('student')}
   self.assertIn('allow_platform_return',teacher['prepare_plan']['properties']);self.assertNotIn('allow_platform_return',student['prepare_plan']['properties'])
   self.assertEqual(student['execute_plan']['properties']['confirmation']['enum'],['user-approved-final-submission'])
+ def test_teacher_grade_script_snapshot_is_passive_and_fails_closed(self):
+  with tempfile.TemporaryDirectory() as directory:
+   browser=browser_module.Browser(directory)
+   process=subprocess.run([browser.node(),str(ROOT/'tests/fixtures/chaoxing-grade-assets.cjs'),str(browser.package()),browser.browser_path()],capture_output=True,text=True,encoding='utf-8',timeout=100,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+   self.assertEqual(process.returncode,0,process.stderr)
+   self.assertEqual(json.loads(process.stdout),{'snapshots':True,'requests_unchanged':True,'cases':32})
  def test_real_chromium_native_teacher_submit_and_next_comments_readback(self):
   with tempfile.TemporaryDirectory() as directory:
    browser=browser_module.Browser(directory)
