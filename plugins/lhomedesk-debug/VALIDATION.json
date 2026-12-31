@@ -1,4 +1,11 @@
 {
+  "candidate_0_1_31": {
+    "version": "0.1.31",
+    "scope": "Document task-required transfers under a valid SSH grant. Exercise the local upload entry with a synthetic authorized device and denied connection.",
+    "synthetic_tests": "Windows non-browser suite: 175 passed, 2 skipped (177 total).",
+    "actual_remote_device_tested": false,
+    "native_chat_tools_verified": false
+  },
   "candidate_0_1_30": {
     "version": "0.1.30",
     "scope": "Serialize same-mode channels across chats while allowing SSH and read-only watch to coexist. Preserve the exclusive legacy device lock during a rolling upgrade.",

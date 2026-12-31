@@ -178,10 +178,23 @@ class EngineTests(unittest.TestCase):
             session = self.engine.dispatch(params, None)['session']
             self.assertEqual(self.engine.dispatch(params, None)['session'], session)
             self.call('disconnect', {'session': session})
+            # The original instruction grants SSH without naming a file. The
+            # single-file CLI must reconnect through that same verified grant.
+            from remotedebug import local_session
+            artifact = home / 'fixture.zip'
+            artifact.write_bytes(b'fixture')
+            with patch.object(local_session, 'verify_host', return_value=(THREAD, 123)), \
+                    patch.object(local_session, 'process_alive', return_value=True), \
+                    patch.object(local_session, 'emit') as emit, patch('remotedebug.upload.transfer') as transfer, \
+                    patch.object(self.engine, 'close'):
+                local_session.run_local(lambda _: self.engine, home, TARGET, 'upload', str, artifact)
+            transfer.assert_called_once_with(unittest.mock.ANY, self.worker.operations('connect')[-1]['session'],
+                                             (artifact.name, b'fixture'), emit)
+            self.assertEqual(emit.call_args.args[0], {'event': 'disconnect', 'state': 'closed'})
             again = self.engine.dispatch({'name': 'connect', 'arguments': dict(args, request_id='retry')},
                                          None, local_thread=THREAD)
             self.assertNotEqual(again['session'], session)
-            self.assertEqual(len(self.worker.operations('connect')), 2)
+            self.assertEqual(len(self.worker.operations('connect')), 3)
             self.source.advance(IDLE_SECONDS)
             self.engine.sweep()
             self.assertTrue(self.engine.connections[again['session']]['closed'])

@@ -93,6 +93,20 @@ class LocalSessionTests(unittest.TestCase):
             {'state': 'closed'},
         ])
 
+    def test_upload_stops_when_ssh_authorization_is_denied(self):
+        engine = Mock(stopped=threading.Event())
+        engine.close.side_effect = engine.stopped.set
+        engine.dispatch.side_effect = [{}, {'devices': [{'name': 'fixture', 'target': '123456789'}]},
+                                       RuntimeError('CONNECTION_APPROVAL_REQUIRED')]
+        with patch.object(local, 'verify_host', return_value=('fixture-chat', 123)), \
+                patch.object(local, 'process_alive', return_value=True), \
+                patch('remotedebug.upload.source', return_value=('fixture.zip', b'fixture')), \
+                patch('remotedebug.upload.transfer') as transfer:
+            with self.assertRaisesRegex(RuntimeError, '^CONNECTION_APPROVAL_REQUIRED$'):
+                local.run_local(lambda _: engine, None, 'fixture', 'upload', str, Path('fixture.zip'))
+        transfer.assert_not_called()
+        self.assertTrue(engine.stopped.is_set())
+
     def test_upload_waits_before_dispatch_and_disconnects_after_unknown_ack(self):
         class FixtureEngine:
             def __init__(self):
