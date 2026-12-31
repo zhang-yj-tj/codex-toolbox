@@ -1,4 +1,11 @@
 {
+  "candidate_0_1_36": {
+    "version": "0.1.36",
+    "scope": "Reduce binary read overhead without changing verification, revocation or scan limits. Identify the phase where the unchanged deadline was exceeded.",
+    "synthetic_tests": "187 non-browser remote debug tests: 185 passed, 2 skipped. Synthetic incremental polls with trailing revocation passed all 18 baseline and candidate runs. Median times in milliseconds for 48 MB, 33 MB escaped and 85000 short records: 164 to 114, 226 to 179 and 280 to 221.",
+    "actual_remote_device_tested": false,
+    "native_chat_tools_verified": false
+  },
   "candidate_0_1_35": {
     "version": "0.1.35",
     "scope": "Return only allowlisted activity failure codes on protected calls and disconnects. Keep all source and revocation checks.",

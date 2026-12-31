@@ -20,6 +20,7 @@ from . import ActivityFailure, VERSION
 MAX_LINE_BYTES = 16 * 1024 * 1024
 MAX_EVENTS_PER_POLL = 100_000
 SCAN_BATCH_BYTES = 4 * 1024 * 1024
+SCAN_BUFFER_BYTES = 1024 * 1024
 INITIAL_SCAN_SECONDS = 20
 MAX_SCAN_SECONDS = 5
 
@@ -309,11 +310,12 @@ class ActivityReader:
     def _poll(self) -> list[ActivityEvent]:
         deadline = monotonic() + (INITIAL_SCAN_SECONDS if self._path is None else MAX_SCAN_SECONDS)
         path = self._lookup_path()
+        self._check_deadline(deadline, ActivityFailure.LOOKUP_TIMEOUT)
         if self._path is not None and path != self._path:
             raise ActivityError("The activity rollout moved.",
                                 reason=ActivityFailure.FILE_MOVED)
         before = _ordinary_path(path)
-        with path.open("rb") as stream:
+        with path.open("rb", buffering=SCAN_BUFFER_BYTES) as stream:
             info = os.fstat(stream.fileno())
             identity = (info.st_dev, info.st_ino)
             if identity != (before.st_dev, before.st_ino):
@@ -339,6 +341,7 @@ class ActivityReader:
                 self._offset = header_end
 
             stream.seek(self._offset)
+            self._check_deadline(deadline, ActivityFailure.HEADER_TIMEOUT)
             events = []
             # Budget the scan rather than the file's lifetime size. Keep reading
             # from the verified offset and deliver events only after a complete
@@ -369,7 +372,11 @@ class ActivityReader:
                         raise ActivityError("The activity rollout has too many unread message events.",
                                             reason=ActivityFailure.EVENT_LIMIT)
                     events.append(ActivityEvent(timestamp, start, revoked(record)))
-                self._offset = stream.tell()
+                # Binary reads preserve the exact byte count, including CRLF and
+                # multibyte characters. Avoid a Windows file-position query per row.
+                self._offset = start + len(line)
+                del record, line
+            self._check_deadline(deadline)
             after = os.fstat(stream.fileno())
             if after.st_size < info.st_size:
                 raise ActivityError("The activity rollout was truncated while being read.",
@@ -377,13 +384,13 @@ class ActivityReader:
             if after.st_size == info.st_size and after.st_mtime_ns != info.st_mtime_ns:
                 raise ActivityError("The activity rollout was modified while being read.",
                                     reason=ActivityFailure.MTIME_DURING_READ)
-            self._check_deadline(deadline)
+            self._check_deadline(deadline, ActivityFailure.RECHECK_TIMEOUT)
             self._previous_size = info.st_size
             self._previous_mtime = info.st_mtime_ns
             return events
 
     @staticmethod
-    def _check_deadline(deadline):
+    def _check_deadline(deadline, reason=ActivityFailure.SCAN_TIMEOUT):
         if monotonic() >= deadline:
             raise ActivityScanTimeout("The activity rollout could not be verified within the scan budget.",
-                                      reason=ActivityFailure.SCAN_TIMEOUT)
+                                      reason=reason)

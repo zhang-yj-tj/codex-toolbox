@@ -275,9 +275,30 @@ class RemoteDebugApprovalTests(unittest.TestCase):
         self.assertFalse(self.manager.valid(key))
         self.assertEqual(self.manager.revoked_reason(key), "ACTIVITY_FILE_SHRANK")
 
+    def test_large_incremental_tool_records_still_process_trailing_revocation(self):
+        key = self.ensure()
+        # Multiple batches, escaped text, multibyte input and a revocation phrase inside a tool payload.
+        block = "abc\n測試" * 280_000 + "撤销远控授权"
+        for _ in range(2):
+            self.rollout.append("response_item", {"type": "function_call_output", "output": block})
+        self.assertTrue(self.manager.valid(key))
+        self.rollout.append("response_item", {"type": "function_call_output", "output": block})
+        self.rollout.item("UserMessage", client_id="client", content=[dict(type="text", text="撤销远控授权")])
+        self.assertEqual(self.manager.sweep_reasons(), {key: "APPROVAL_ENDED"})
+
+    def test_budget_failure_identifies_verification_stage_without_extending_it(self):
+        for times, expected in [([0, 5], "ACTIVITY_LOOKUP_TIMEOUT"),
+                                ([0, 0, 5], "ACTIVITY_HEADER_TIMEOUT"),
+                                ([0, 0, 0, 5], "ACTIVITY_SCAN_TIMEOUT"),
+                                ([0, 0, 0, 0, 5], "ACTIVITY_RECHECK_TIMEOUT")]:
+            key = self.ensure()
+            with self.subTest(expected=expected), patch("remotedebug.activity.monotonic", side_effect=times):
+                self.assertEqual(self.manager.sweep_reasons(), {key: expected})
+            self.assertFalse(self.manager.valid(key))
+
     def test_live_scan_diagnostics_and_limits(self):
         key = self.ensure()
-        with patch("remotedebug.activity.monotonic", side_effect=[0, 8]):
+        with patch("remotedebug.activity.monotonic", side_effect=[0, 0, 0, 8]):
             self.assertEqual(self.manager.sweep_reasons(), {key: "ACTIVITY_SCAN_TIMEOUT"})
         key = self.ensure()
         self.rollout.append("response_item", {"fake": "x" * 4096})
@@ -360,7 +381,7 @@ class RemoteDebugApprovalTests(unittest.TestCase):
         reader = ActivityReader(self.home, "chat-a")
         self.rollout.user()
         with patch("remotedebug.activity.SCAN_BATCH_BYTES", 1), patch(
-            "remotedebug.activity.monotonic", side_effect=[0, 0, 21]
+            "remotedebug.activity.monotonic", side_effect=[0, 0, 0, 21]
         ), self.assertRaisesRegex(ActivityError, "scan budget"):
             reader.poll()
         with self.assertRaisesRegex(ActivityError, "can no longer verify"):
@@ -369,10 +390,10 @@ class RemoteDebugApprovalTests(unittest.TestCase):
 
     def test_cold_scan_has_more_time_without_extending_the_live_poll_budget(self):
         reader = ActivityReader(self.home, "chat-a")
-        with patch("remotedebug.activity.monotonic", side_effect=[0, 0, 8]):
+        with patch("remotedebug.activity.monotonic", side_effect=[0, 0, 0, 0, 0, 8]):
             self.assertEqual(len(reader.poll()), 1)
         self.rollout.user()
-        with patch("remotedebug.activity.monotonic", side_effect=[0, 0, 8]):
+        with patch("remotedebug.activity.monotonic", side_effect=[0, 0, 0, 0, 0, 8]):
             with self.assertRaisesRegex(ActivityError, "scan budget"):
                 reader.poll()
 

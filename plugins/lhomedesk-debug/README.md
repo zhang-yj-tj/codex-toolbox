@@ -1,5 +1,7 @@
 # LHomeDesk 远程调试（实验版）
 
+0.1.36 增大活动文件的读取缓冲，逐行完整解码，按实际字节长度跟踪位置。首次核验仍限 20 秒，后续核验仍限 5 秒。超时回执按发现时的阶段区分索引与路径查询 `ACTIVITY_LOOKUP_TIMEOUT`、打开和头部核验 `ACTIVITY_HEADER_TIMEOUT`、读取与解析 `ACTIVITY_SCAN_TIMEOUT` 以及末次文件检查 `ACTIVITY_RECHECK_TIMEOUT`。超时仍关闭连接，回执不含聊天内容。
+
 0.1.35 连接因活动核验失败而关闭时，`close_reason` 会给出固定分类。索引忙或锁冲突为 `ACTIVITY_DB_BUSY`，其他数据库错误为 `ACTIVITY_DB_ERROR`。扫描超时、单行过大和事件超限分别为 `ACTIVITY_SCAN_TIMEOUT`、`ACTIVITY_LINE_TOO_LARGE` 和 `ACTIVITY_EVENT_LIMIT`。两次核验间文件缩短或同大小修改时间变化为 `ACTIVITY_FILE_SHRANK`、`ACTIVITY_MTIME_CHANGED`，读取过程中对应为 `ACTIVITY_TRUNCATED_DURING_READ`、`ACTIVITY_MTIME_DURING_READ`。无法分类时仍为 `ACTIVITY_CHECK_FAILED`。回执只给原因码，授权核验和断开条件沿用原规则。
 
 0.1.34 当本地聊天索引正被写入时，活动检查允许 SQLite 在每次读取时等待最多 1.25 秒。仍须读回当前聊天的登记路径并核验新增记录。索引持续不可读时关闭受影响连接。
