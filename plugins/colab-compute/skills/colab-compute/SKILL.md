@@ -13,6 +13,8 @@ description: Run user-authorized Python tasks using a dedicated Google Colab run
 
 ### 管理本机结束通知
 
+当前 0.1.12 升级后核对唯一 --recover 指向版本 0.1.12，并由本人在宿主重新审阅。旧缓存被移除时，仅迁移脚本与完整旧命令均符合的登记。下文 0.1.11 的核验规则继续沿用。
+
 0.1.11 归档时，对完成下载和逐项核验的本聊天自有实例使用官方 Google Colab REST 删除并精确读回。升级后核对 --recover 指向 0.1.11 并由本人在宿主审阅。三秒内未收到完整证据时，保持原任务的 closing 或 cleanup_pending，原编号 job_status 读回后按需 batch_reconcile。严禁据删除请求成功推断实例已消失。
 
 0.1.10 的兼容命令带 `--recover` 和安装目录，需要本人在宿主重新审阅。更新时只迁移摘要和配置均与已知旧版精确相符的入口。先标记匹配线程，再经原请求摘要和独占锁核对尝试保存并清理。SessionEnd 最长三秒，关闭可能延后至下一次 MCP 启动。主动交付前使用 task_finish，核验所有结果和 cleanup=closed。未读回时报告待回收，保留原编号。

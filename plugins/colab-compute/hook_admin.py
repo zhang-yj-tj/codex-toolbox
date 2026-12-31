@@ -69,11 +69,16 @@ def manage(action, home, codex):
     entry = command_entry(script)
     # Only migrate the exact shipped signal-only handler. Never copy its trust.
     previous = None
-    if SOURCE.parent.name == '0.1.11' and valid_entrypoint(script, source):
-        prior = SOURCE.parent.with_name('0.1.10')
-        old = command_entry(script, package=prior)
-        if old in handlers and not prior.is_symlink() and valid_entrypoint(prior / 'session_end.py', source):
-            previous = old
+    if SOURCE.parent.name == '0.1.12' and valid_entrypoint(script, source):
+        for version in ('0.1.10', '0.1.11'):
+            prior = SOURCE.parent.with_name(version)
+            old = command_entry(script, package=prior)
+            # Native updates may remove the old package before synchronization.
+            # Match the full old command plus the standalone script, never import it.
+            prior_file = prior / 'session_end.py'
+            if (old in handlers and not prior.is_symlink() and not prior_file.is_symlink()
+                    and (not prior_file.exists() or valid_entrypoint(prior_file, source))):
+                previous = old
     for candidate in (home / 'hooks').glob('session_end_017_*.py'):
         old = command_entry(candidate, legacy=True)
         if (old in handlers and candidate.name == f'session_end_017_{LEGACY_SHA[:12]}.py'

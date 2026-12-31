@@ -18,11 +18,11 @@
     },
     {
       "id": "colab-compute",
-      "version": "0.1.11",
+      "version": "0.1.12",
       "title": "Colab 算力助手",
       "description": "使用官方 Google 授权运行 Colab 任务，下载结果并核对专用实例关闭状态。",
       "path": "plugins/colab-compute",
-      "sha256": "e9d90a197c422755a5a91df900c64d53c01ce0781ef307b898455a89c545caa3",
+      "sha256": "72ece4042a5b9ee29d09e1de0205a01aa97f4e2fe98f02aa7045ba4ddacaf5cb",
       "platforms": [
         "windows"
       ],
