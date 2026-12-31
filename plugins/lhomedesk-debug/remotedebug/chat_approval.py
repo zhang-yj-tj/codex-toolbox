@@ -69,6 +69,11 @@ PLUGIN_VERSION = r'[vV]?[0-9]{1,4}(?:\.[0-9]{1,4}){2}'
 PLUGIN_UPDATE_ACTION = (
     rf'(?:(?:更新|升级)(?:插件)?(?:[ \t]*(?:至|到)[ \t]*{PLUGIN_VERSION})?|登记(?:插件)?)'
 )
+VERIFIED_ISSUE_CLOSE = (
+    r'(?:待)?(?:确认(?:正常|(?:问题|故障)(?:已)?(?:修复|解决))|(?:验证|测试|复测)(?:通过|正常))'
+    r'(?:之后|后)[，,]?[ \t]*(?:请|再)?关闭[ \t]*(?:(?:该|这个)[ \t]*)?'
+    r'(?i:issue)(?:[ \t]*#[1-9][0-9]{0,9})?'
+)
 CONTINUE_SHORT_DEVICE = re.compile(
     r'(?:(?:请)?你?(?:自己|自行)?(?:先)?(?:完成)?[ \t]*(?:插件[ \t]*)?'
     rf'(?:(?:版本[ \t]*)?{PLUGIN_VERSION}[ \t]*(?:(?:版本|版)[ \t]*)?(?:的[ \t]*)?)?'
@@ -78,9 +83,18 @@ CONTINUE_SHORT_DEVICE = re.compile(
     r'(?:请你?)?(?:继续|重新)(?:(?:通过|使用)[ \t]*(?i:SSH)[ \t]*)?连接[ \t]*'
     rf'(?P<short_name>{SHORT_DEVICE})'
     r'(?:[ \t]*(?:测试|检查|调试|验证)(?:一下)?)?'
-    r'(?:[，,][ \t]*(?:待)?(?:确认(?:正常|(?:问题|故障)(?:已)?(?:修复|解决))'
-    r'|(?:验证|测试|复测)(?:通过|正常))(?:之后|后)[，,]?[ \t]*(?:请|再)?关闭'
-    r'[ \t]*(?:(?:该|这个)[ \t]*)?(?i:issue)(?:[ \t]*#[1-9][0-9]{0,9})?)?[。！!.]?'
+    rf'(?:[，,][ \t]*{VERIFIED_ISSUE_CLOSE})?[。！!.]?'
+)
+SELECTED_UPLOAD_FILE = (
+    r'(?:(?:这(?:一)?个|该|此|前述|指定的|选定的|(?:先前|此前|刚才)(?:选定|确认|列出)的)[ \t]*)?'
+    r'(?:合成|样例|示例)?(?:测试|日志)?文件'
+)
+SSH_UPLOAD = re.compile(
+    r'(?:(?:我)?(?:允许|同意|授权)你|请你?|麻烦你)[ \t]*(?:通过|使用|用)[ \t]*(?i:SSH)[ \t]*'
+    rf'(?:(?:把|将)[ \t]*{SELECTED_UPLOAD_FILE}[ \t]*上传|上传[ \t]*{SELECTED_UPLOAD_FILE})'
+    rf'[ \t]*(?:到|至)[ \t]*(?P<short_name>{SHORT_DEVICE})'
+    rf'(?:[，,][ \t]*(?:继续(?:验证|测试|检查)(?:(?:并(?:在)?|[，,][ \t]*){VERIFIED_ISSUE_CLOSE})?'
+    rf'|{VERIFIED_ISSUE_CLOSE}))?[。！!.]?'
 )
 CONSENT_STYLE = re.compile(
     r'(?:授权|许可)(?:表达|措辞|的说法|方式)?(?:可以|能|用|可以用|说得)?'
@@ -123,6 +137,12 @@ class DeviceIdentity(NamedTuple):
     name: str
     device_id: str
     short_name: str
+
+
+def _confirmed_ssh_identity(instruction):
+    if instruction.mode == 'ssh' and instruction.device_id and instruction.short_name:
+        name, = instruction.names
+        return DeviceIdentity(name, instruction.device_id, instruction.short_name)
 
 
 def _has_short_name(name, short_name):
@@ -292,10 +312,7 @@ class ChatReader(ActivityReader):
             if withdrawn:
                 self.expired_identity = None
             elif expired and self.latest:
-                pending = self.instructions[self.latest][1]
-                if pending.mode == 'ssh' and pending.device_id and pending.short_name:
-                    name, = pending.names
-                    self.expired_identity = DeviceIdentity(name, pending.device_id, pending.short_name)
+                self.expired_identity = _confirmed_ssh_identity(self.instructions[self.latest][1])
             if expired or withdrawn:
                 self.instructions.clear()
                 self.latest = None
@@ -368,7 +385,13 @@ class ChatReader(ActivityReader):
             if retry_confirmed and retry_confirmed == previous and RELEASE_AND_DEBUG.fullmatch(text):
                 self.latest = previous
                 return stamp
-            if (previous or expired_identity) and (resume := CONTINUE_SHORT_DEVICE.fullmatch(text)):
+            if (previous or expired_identity) and (upload := SSH_UPLOAD.fullmatch(text)):
+                identity = _confirmed_ssh_identity(self.instructions[previous][1]) if previous else expired_identity
+                if not identity or identity.short_name != upload['short_name'].lower():
+                    return stamp
+                instruction = Instruction('ssh', {identity.name}, device_id=identity.device_id,
+                                          short_name=identity.short_name, short_name_required=True)
+            elif (previous or expired_identity) and (resume := CONTINUE_SHORT_DEVICE.fullmatch(text)):
                 short_name = resume['short_name'].lower()
                 if previous:
                     pending = self.instructions[previous][1]
@@ -385,7 +408,7 @@ class ChatReader(ActivityReader):
                     return stamp
         instruction = instruction or _instruction(text, question)
         if instruction:
-            # After expiry, the current user's event supplies the authorization and its timestamp.
+            # A new request by short name uses the current user's event and timestamp.
             key_input = [*ids, stamp] if instruction.short_name_required else ids
             key = hashlib.sha256(json.dumps(key_input).encode()).hexdigest()
             self.latest = key

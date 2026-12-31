@@ -24,6 +24,9 @@ class ChatApprovalTests(unittest.TestCase):
     versioned_continuation = (
         '你自己完成 0.1.25 的更新和登记，继续连接 WIN-TEST 测试，确认问题修复后关闭 issue。'
     )
+    ssh_upload_consent = (
+        '允许你通过 SSH 将合成测试文件上传到 WIN-TEST，继续验证并在确认问题修复后关闭 issue。'
+    )
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -583,6 +586,111 @@ class ChatApprovalTests(unittest.TestCase):
         self.assertFalse(self.consume())
         self.write('换个话题')
         self.assertFalse(self.consume())
+
+    def test_explicit_ssh_upload_after_inactivity_authorizes_a_fresh_connection(self):
+        self.authorize_candidate()
+        self.rows[1]['name'] = 'WIN-OTHER02'
+        self.write(self.versioned_continuation)
+        self.assertTrue(self.consume())
+        self.ask('只准备传送刚才列出的合成测试文件。')
+        directory = self.home / 'lhomedesk-consumed'
+        previous = {path.name for path in directory.iterdir() if not path.suffix}
+        self.clock.advance(IDLE_SECONDS)
+        with self.assertRaises(ApprovalError) as error:
+            self.acquire()
+        self.assertEqual(error.exception.code, 'CHAT_APPROVAL_EXPIRED')
+        self.write(self.ssh_upload_consent)
+        self.assertFalse(self.consume('watch'))
+        self.assertFalse(self.consume(target='987654321'))
+        binding = dict(local_identity='current-controller', activation_identity='current-service')
+        lease = self.acquire(**binding)
+        try:
+            self.assertEqual(lease.last_stamp, self.clock.wall)
+            with self.assertRaises(ApprovalError) as error:
+                self.acquire(**binding)
+            self.assertEqual(error.exception.code, 'CHAT_APPROVAL_BUSY')
+        finally:
+            lease.close()
+        self.assertEqual(len({path.name for path in directory.iterdir() if not path.suffix} - previous), 1)
+        with self.assertRaises(ApprovalError) as error:
+            self.acquire()
+        self.assertEqual(error.exception.code, 'CHAT_SCOPE_CHANGED')
+
+    def test_explicit_ssh_upload_also_scopes_a_current_chat(self):
+        for text in (
+            self.ssh_upload_consent,
+            '请用 SSH 上传刚才列出的文件至 win-test，继续检查。',
+            '我授权你使用SSH把这一个合成文件上传到 WIN-TEST，复测通过后再关闭 Issue #42.',
+        ):
+            self.authorize_candidate()
+            self.rows[1]['name'] = 'WIN-OTHER02'
+            self.write(text)
+            self.assertFalse(self.consume('watch'), text)
+            self.assertTrue(self.consume(), text)
+            self.write('撤销远控授权')
+
+    def test_ssh_upload_refuses_ambiguous_or_changed_intent_after_expiry(self):
+        message = self.ssh_upload_consent
+        self.write(message)
+        self.assertFalse(self.consume())
+        for text in (
+            '不' + message, '如果可以，' + message, '“' + message + '”',
+            message.replace('通过 SSH', '使用 SFTP'),
+            message.replace('通过 SSH', '只读 SSH'),
+            message.replace('通过 SSH ', ''),
+            message.replace('上传到', '查看'),
+            message.replace('合成测试文件', '合成测试文件和日志文件'),
+            message.replace('WIN-TEST', 'WIN-TES'),
+            message.replace('WIN-TEST', 'WIN-OTHER02'),
+            message.replace('WIN-TEST', 'WIN-TEST 和 WIN-OTHER02'),
+            message.replace('继续验证', '继续连接另一台'),
+            'WIN-TEST', self.retry_approval,
+        ):
+            self.authorize_candidate()
+            self.rows[1]['name'] = 'WIN-OTHER02'
+            self.clock.advance(IDLE_SECONDS)
+            self.write(text)
+            self.assertFalse(self.consume(), text)
+            self.assertFalse(self.consume('watch'), text)
+            self.assertFalse(self.consume(target='987654321'), text)
+
+    def test_ssh_upload_requires_confirmed_identity_from_genuine_events(self):
+        for interruption in ('撤销远控授权', '先不要连接', '换个话题', '只读查看 WIN-TEST01', '连接 WIN-OTHER02'):
+            self.authorize_candidate()
+            self.rows[1]['name'] = 'WIN-OTHER02'
+            self.write(interruption)
+            self.clock.advance(IDLE_SECONDS)
+            self.write(self.ssh_upload_consent)
+            self.assertFalse(self.consume(), interruption)
+        for fields in (dict(client_id=''), dict(thread='other'), dict(turn=''),
+                       dict(content=[dict(type='text', text=self.ssh_upload_consent, text_elements=[{}])])):
+            self.authorize_candidate()
+            self.rows[1]['name'] = 'WIN-OTHER02'
+            self.clock.advance(IDLE_SECONDS)
+            self.write(self.ssh_upload_consent, **fields)
+            with self.assertRaises(ApprovalError) as error:
+                self.acquire()
+            self.assertIn(error.exception.code, ('CHAT_APPROVAL_REQUIRED', 'CHAT_APPROVAL_EXPIRED'), fields)
+        self.authorize_candidate()
+        self.rows[1]['name'] = 'WIN-OTHER02'
+        self.clock.advance(IDLE_SECONDS)
+        self.ask(self.ssh_upload_consent)
+        self.rollout.append('response_item', dict(type='function_call_output', output=self.ssh_upload_consent))
+        self.assertFalse(self.consume())
+
+    def test_ssh_upload_requires_a_current_unique_directory_match(self):
+        for rows in (
+            [{'name': 'WIN-TEST01', 'target': '123456789'}, {'name': 'WIN-TEST02', 'target': '987654321'}],
+            [{'name': 'WIN-TEST01', 'target': '123456789'}, {'name': 'WIN-OTHER02', 'target': '123456789'}],
+            [{'name': 'WIN-TEST02', 'target': '123456789'}],
+            [{'name': 'WIN-TEST01', 'target': '987654321'}],
+        ):
+            self.authorize_candidate()
+            self.clock.advance(IDLE_SECONDS)
+            self.write(self.ssh_upload_consent)
+            self.rows = rows
+            self.assertFalse(self.consume(), rows)
+            self.assertFalse(self.consume(target='987654321'), rows)
 
     def test_short_name_continuation_supports_explicit_connection_wording(self):
         for directive in (

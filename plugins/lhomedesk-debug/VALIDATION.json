@@ -1,4 +1,11 @@
 {
+  "candidate_0_1_27": {
+    "version": "0.1.27",
+    "scope": "Recognize explicit SSH upload consent for a previously confirmed device without reviving expired authorization.",
+    "synthetic_tests": "172 non-browser tests: 170 passed, 2 skipped in isolated Windows test.",
+    "actual_remote_device_tested": false,
+    "native_chat_tools_verified": false
+  },
   "candidate_0_1_26": {
     "version": "0.1.26",
     "scope": "Recognize explicit versioned connection requests after inactivity as a fresh authorization, retaining only previously confirmed identity and rechecking the live directory.",
