@@ -5460,7 +5460,15 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
             query_types:[...query].sort(),query_object:!declared.length?'ABSENT':!id?'UNBOUND':
               declared.length!==1?'MULTIPLE':declared[0]===id?'MATCH':'DIFFERENT'});
         }
-        return {shape,
+        // The native file viewer declares its attachment as objectid.
+        // Its static module page is not a download. Do not follow the frame
+        // or copy any URL from it into the resource list.
+        const fileModule=rosterOnlyRead && clean && id && attrs[0]==='objectid' && same &&
+          !/[?#\s%\\]|(?:^|\/)\.\.?(?:\/|$)/.test(raw) && !el.hasAttribute('data-fileid') &&
+          !el.hasAttribute('data-download') && !el.hasAttribute('data-file-id') && !el.hasAttribute('data-object') &&
+          !el.closest('.mark_answer_comment,.answer-analysis,.rightAnswer,.correctAnswer,.mark_answer_correct,.mark_answer_right,.standard-answer') &&
+          /^\/ananas\/(?:common-)?modules\/file\/[a-z0-9_-]{1,64}\.html?$/i.test(url.pathname);
+        return {shape,fileModule,
           asset:matched && clean && !/^(?:\/images?\/.*\.(?:py|txt))$/i.test(url.pathname)?
             {kind:/^(?:py|txt)$/i.test(direct[2])?'file':'image',source:url.href}:null,id};
       };
@@ -5482,7 +5490,7 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
               add('remote');
               const frame=frameNode(node);
               frameCells.set(cell,frame);
-              if(frame.asset)hasCandidate=true;
+              if(frame.asset || frame.fileModule)hasCandidate=true;
               facts.source_shape=frame.shape;
             }
           }else if(node.matches('script')){
@@ -5543,6 +5551,35 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
           seenIds.add(id);
         }
         if(capped)break;
+      }
+      // Hidden teacher fields and duplicate declarations can survive
+      // outside a labelled DD. They may veto a viewer but never grant one.
+      const outsideIds=new Set(),declarations=[];
+      const scopedField=el=>{
+        const n=el.getAttribute('name')||'';
+        if(n==='studentFileIds')return 'STUDENT_FILES';
+        if(n==='studentAttachmentIds')return 'STUDENT_ATTACHMENTS';
+        if(n==='questionId'||n==='questionid')return 'QUESTION';
+        if(n==='workAnswerId'||n==='workanswerid')return 'ANSWER';
+        if(n==='studentId'||n==='stuId')return 'STUDENT';
+        return 'OTHER';
+      };
+      const submissionFields='input[type=hidden][name]';
+      if(rosterOnlyRead && hasCandidate && !capped)for(const el of root.querySelectorAll('input[type=hidden][value],input[type=hidden][name],[data-fileid],[data-file-id],[data-attachment],[data-original],a[download]')){
+        // Only a separate, server-rendered submission field can attest
+        // to ownership. Never accept a field in editable rich text or a DD.
+        if(el.matches(submissionFields) && ['STUDENT_FILES','STUDENT_ATTACHMENTS'].includes(scopedField(el))){
+          if(declarations.length>=100){outsideIds.add(null);break;}
+          declarations.push({el,owner:el.closest(sections)});
+        }
+        const siblingField=declarations.at(-1)?.el===el;
+        for(const attr of el.attributes){
+          if(siblingField && attr.name==='value' && /^[a-f0-9]{32}$/.test(attr.value))continue;
+          if(!/^(?:value|data-fileid|data-file-id|data-attachment|data-original|download)$/.test(attr.name))continue;
+          if(attr.value.length>4096){outsideIds.clear();outsideIds.add(null);break;}
+          for(const token of attr.value.match(/[a-f0-9]{32}/ig)||[])outsideIds.add(token.toLowerCase());
+        }
+        if(outsideIds.has(null))break;
       }
       for (const node of erased) node.remove();
       const fields=[...root.querySelectorAll('input[type=hidden]')].filter(el=>!el.closest(sections+',textarea,pre,code,[contenteditable],.mark_answer'));
@@ -5909,7 +5946,56 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
           if(frame.id && conflicts.has(frame.id))embedded.source_shape.duplicate=1;
           const owned=providerCell && mine===reply && ownership.paired_dd && ownership.local_parent &&
             ownership.direct_dd===(pairedReference?2:1) && mine.closest(sections)===section;
-          if(frame.asset && owned && exclusive && resources.length<100 && rosterOnlyRead && !embedded.inline && !embedded.script && !embedded.template && !embedded.editor){
+          const eligible=owned && exclusive && resources.length<100 && rosterOnlyRead &&
+            !embedded.inline && !embedded.script && !embedded.template && !embedded.editor;
+          if(owned && rosterOnlyRead && frame.shape.family==='FILE' && frame.id){
+            // Static schema evidence only. Do not expose raw field names,
+            // values, object tokens or markup to the calling model.
+            const slots=section.querySelectorAll('input[type=hidden]');
+            const direct=new Set(),locations=new Set();
+            let same=false,other=false;
+            for(const el of [...slots].slice(0,80)){
+              const type=scopedField(el);
+              if(el.parentElement===section)direct.add(type);
+              if(type!=='STUDENT_FILES' && type!=='STUDENT_ATTACHMENTS')continue;
+              const location=el.closest(standard)?'REFERENCE':el.closest(teacherArea)?'REVIEW':
+                el.parentElement===section?'QUESTION_DIRECT':mine.contains(el)?'STUDENT_CELL':'UNCLASSIFIED';
+              locations.add(location);
+              if(location==='QUESTION_DIRECT'){
+                if(el.value===frame.id)same=true;else other=true;
+              }
+            }
+            embedded.source_shape.declaration={direct:[...direct].sort(),locations:[...locations].sort(),same,other,
+              bounded:slots.length<=80 && !capped && !outsideIds.has(null),module:!!frame.fileModule};
+          }
+          const named=frame.fileModule?declarations.filter(r=>r.owner===section):[];
+          const declaration=named?.length===1?named[0].el:null;
+          const qids=frame.fileModule?[...section.children].filter(n=>n.matches('input[type=hidden]') && /^(?:questionid|questionId)$/.test(n.name)):[];
+          const uniqueQuestion=qids.length===1 && /^[1-9]\d{0,18}$/.test(qids[0].value) &&
+            questions.filter(q=>[...q.children].some(x=>x.matches('input[type=hidden]') && /^(?:questionid|questionId)$/.test(x.name) && x.value===qids[0].value)).length===1;
+          const studentFields=declaration?fields.filter(x=>/^(?:studentId|stuId)$/.test(x.name)):[];
+          const learner=user||studentFields[0]?.value;
+          const identityConfirmed=!!learner && /^[1-9]\d{0,18}$/.test(learner) && (user || studentFields.length===1) && studentFields.every(el=>el.value===learner);
+          const nativeScope=declaration?[...section.children].filter(el=>el.matches('input[type=hidden][name]')):[];
+          const matchesOwner=(kind,expected)=>{
+            const slots=nativeScope.filter(el=>scopedField(el)===kind);
+            return slots.length===1 && !!expected && slots[0].value===expected;
+          };
+          const declared=declaration && declaration.parentElement===section && !declaration.closest('dd,dt,dl,.mark_answer,pre,code,[contenteditable],.teacher-comment,.referenceAnswer,.standardAnswer') &&
+            declaration.value===frame.id && identityConfirmed && uniqueQuestion &&
+            matchesOwner('STUDENT',learner) && matchesOwner('ANSWER',answer) &&
+            declarations.filter(r=>r.el.value===frame.id).length===1;
+          if(embedded.source_shape.declaration)Object.assign(embedded.source_shape.declaration,{
+            unique_question:!!uniqueQuestion,owner_fields:!!declared,external_conflict:outsideIds.has(frame.id)});
+          if(eligible && frame.fileModule && declared && embedded.source_shape.declaration?.bounded && !outsideIds.has(null) && !outsideIds.has(frame.id) &&
+              !mine.querySelector('textarea,input[type=file],form,iframe,object,[contenteditable]') &&
+              !section.querySelector('.mark_answer_score iframe') && embedded.remote===1 && !embedded.other){
+            // The existing native attachment reader verifies the exact
+            // object with provider metadata on explicit read_resource only.
+            resources.push({kind:'attachment',object_id:frame.id,number,part:'response',native_file_frame:true});
+            embedded.source_shape.native_attachment=1;
+          }
+          if(frame.asset && eligible){
             resources.push({...frame.asset,number,part:'response'});
             embedded.source_shape.recovered=1;
           }
@@ -7684,7 +7770,7 @@ function passiveBlankHandlers(){
 // The platform's objective field is a read-only receipt. A writable
 // capability can refer only to the original, unique, semantically labelled
 // pair of local grade menu options on this same platform document.
-function objectiveMenu({index,selection=null}) {
+async function objectiveMenu({index,selection=null}) {
   const deny=()=>{throw new Error('Objective grade option changed or was not bound');};
   const items=[],diagnosis=[];
   const visible=el=>el && !!el.getClientRects().length && getComputedStyle(el).visibility!=='hidden';
@@ -7876,7 +7962,7 @@ function objectiveMenu({index,selection=null}) {
         privateFields.every(m=>!m.disabled && m.form===box.form) &&
         /score/i.test(privateFields[1].name||privateFields[1].id);
       // Read-only response rechecks run with provider scripts disabled.
-      if(paired)blankReceipts.push(active);
+      if(paired)blankReceipts.push({dd,widget:widgets[0],state:privateFields[0],score:privateFields[1]});
       const supported=paired && info.every(op=>!op.direct_action && op.native_function && op.inline_ready);
       if(supported)blankBindings.push({index:blankIndex+1,state:active,stateField:privateFields[0],scoreField:privateFields[1],
         dd,widget:widgets[0],score:privateFields[1].value,
@@ -7910,7 +7996,32 @@ function objectiveMenu({index,selection=null}) {
     const blankGroup=blanks.length>1 && blanks.length<=16 && blankReceipts.length===blanks.length &&
       blanks.every(el=>el.parentElement===blanks[0].parentElement) && blanks[0].parentElement.querySelectorAll(':scope > dd').length===blanks.length &&
       operations.length===0 && /填空题/.test(section.querySelector('.mark_name').textContent.slice(0,60));
-    const onlyBlank=blankGroup && blankBindings.length===blanks.length && wrong.length>0;
+    // The private score field has no proven write contract. Bind its exact
+    // ordered representation as immutable evidence; never infer points from
+    // its text, edit it or return any field contents. Only the state field
+    // may transition, and it must be right in every slot on readback.
+    const projection=()=>{
+      const rows=blanks[0].parentElement?.querySelectorAll(':scope > dd');
+      if(!rows || rows.length!==blankReceipts.length)return null;
+      const parts=[];
+      for(const [j,{dd,widget,state,score}] of blankReceipts.entries()){
+        const fields=widget.querySelectorAll(':scope > input[type=hidden]');
+        if(!dd.isConnected || rows[j]!==dd || widget.parentElement!==dd ||
+           fields.length!==2 || fields[0]!==state || fields[1]!==score ||
+           state.form!==box.form || score.form!==box.form || state.disabled || score.disabled ||
+           !/^(?:right|wrong)$/.test(state.value) || !/score/i.test(score.name||score.id))return null;
+        const values=[state.id,state.name,score.id,score.name,score.value];
+        if(values.some(v=>typeof v!=='string' || v.length>256))return null;
+        parts.push(values);
+      }
+      return JSON.stringify(parts);
+    };
+    let seal=null,baseline=null;
+    if(blankGroup && (baseline=projection()) && window.crypto?.subtle){
+      const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(baseline));
+      if(projection()===baseline)seal=Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('');
+    }
+    const onlyBlank=!!seal && blankGroup && blankBindings.length===blanks.length && wrong.length>0;
     const baseValid=trusted && !box.disabled && distinctBinding &&
       box.type==='text' && !box.classList.contains('questionScore') && !owner.querySelector('.questionScore') &&
       /^\d{1,3}(?:\.\d{1,3})?$/.test(box.value) && Number(maximum)>0 && Number(box.value)<=Number(maximum) && declarations.length===1;
@@ -7937,13 +8048,14 @@ function objectiveMenu({index,selection=null}) {
         cap_matches:Number(pairs.length===2 && pairs.every(op=>Number(op.max)===Number(maximum))),
         base_valid:Number(!!baseValid),provider_pair:Number(!!providerPair),blank_pair:Number(!!onlyBlank),
         blank_target:correctBlank && wrong.length===1?wrong[0].index:null,
-        ...(blankGroup?{blank_receipt:{count:blanks.length,all_right:blankReceipts.every(v=>v==='right'),
+        ...(blankGroup?{blank_receipt:{count:blanks.length,all_right:blankReceipts.every(v=>v.state.value==='right'),
+          wrong_positions:blankReceipts.flatMap((v,k)=>v.state.value==='wrong'?[k+1]:[]).join(','),blank_seal:seal,
           id:box.id,name:box.name,ceiling:maximum}}:{}),
         local_state:Number(!!box.value.trim() && Number(box.value)<=Number(maximum))}});
 
     if(!valid)continue;
     const binding={id:box.id,name:box.name,objective_menu:true,question:i+1,ceiling:maximum,
-      ...(correctBlank?{blank_count:blanks.length,...(wrong.length===1?{blank_position:wrong[0].index}:{blank_positions:positions})}:{})};
+      ...(correctBlank?{blank_count:blanks.length,blank_seal:seal,...(wrong.length===1?{blank_position:wrong[0].index}:{blank_positions:positions})}:{})};
     const option={key:'f'+index+':o'+(i+1),label:'原生第'+(i+1)+'题'+(correctBlank?'第'+positions.replaceAll(',','、')+'空判对':'判分菜单'),purpose:'score',tag:'LI',type:'native-choice',
       writable:true,max:maximum,value:box.value,binding,platform_choices:correctBlank?[maximum]:['0',maximum],counts_toward_total:true};
     if(selection?.key===option.key){
@@ -7980,6 +8092,9 @@ function objectiveMenu({index,selection=null}) {
               if(node.value!==value)bad(key+'_VALUE');
             }
           }
+          // Check after the field-specific diagnostics, without weakening
+          // them or allowing a changed private score to become a new baseline.
+          if(!codes.size && projection()!==baseline)codes.add('BLANK_BINDING');
           for(const [node,value] of untouched){
             if(!node.isConnected)codes.add('NEIGHBOR_DETACHED');
             if(node.value!==value)codes.add('NEIGHBOR_VALUE');
@@ -10280,14 +10395,14 @@ async function setFields(page, plan,trace={changed:0}) {
         trace.stage='OBJECTIVE_LOCAL';
         const selection={key:change.control_id,binding,before:expected.before,value:change.value,diagnose:true};
         const frame=page.mainFrame();
-        if(binding.blank_positions)watch=await frame.evaluateHandle(objectiveMenu,{index:0,selection:{...selection,watch:true}});
+        if(binding.blank_positions || binding.blank_position)watch=await frame.evaluateHandle(objectiveMenu,{index:0,selection:{...selection,watch:true}});
         if(!watch){
           const status=await frame.evaluate(objectiveMenu,{index:0,selection});
           if(status!==true){trace.stage=status?.stage||'OBJECTIVE_REFUSED';throw Error('Native objective mode refused');}
           trace.stage='OBJECTIVE_NETWORK';
           await page.waitForTimeout(180);
         }
-        const steps=binding.blank_positions?.split(',').length||0;
+        const steps=binding.blank_positions?.split(',').length||(binding.blank_position?1:0);
         for(let step=0;watch && step<steps;step++){
           const status=await watch.evaluate(reply=>typeof reply==='function'?true:reply);
           if(status!==true){trace.stage=status?.stage||'OBJECTIVE_REFUSED';throw Error('Native objective mode refused');}
@@ -10298,7 +10413,7 @@ async function setFields(page, plan,trace={changed:0}) {
           const report=await watch.evaluate(check=>check());
           // A late recovery never authorizes a second click or submission.
           const codes=list=>[...new Set(list.filter(code=>typeof code==='string' &&
-            /^(?:COUNT|NATIVE_TOTAL|NEIGHBOR_(?:DETACHED|VALUE)|(?:TARGET|UNCHANGED|EARLIER|LATER)_(?:DETACHED|ORDER|WIDGET|(?:STATE|SCORE)_(?:PARENT|FORM|DISABLED|VALUE)))$/.test(code)))];
+            /^(?:COUNT|BLANK_BINDING|NATIVE_TOTAL|NEIGHBOR_(?:DETACHED|VALUE)|(?:TARGET|UNCHANGED|EARLIER|LATER)_(?:DETACHED|ORDER|WIDGET|(?:STATE|SCORE)_(?:PARENT|FORM|DISABLED|VALUE)))$/.test(code)))];
           if(!Array.isArray(report?.first) || !Array.isArray(report?.settled) ||
              !['BEFORE','AFTER','SETTLED'].includes(report.when) || report.first.length || report.settled.length){
             if(Array.isArray(report?.first) && Array.isArray(report?.settled))
@@ -10382,10 +10497,14 @@ async function setFields(page, plan,trace={changed:0}) {
 // Receipts belong to physical provider fields. A hidden readonly input
 // is not a visible browser control. Missing, ambiguous and nonnumeric slots
 // are explicit failed checks, never TypeErrors or empty successful reads.
-function blankReceiptMatches(frame,binding){
-  if(!binding?.blank_positions)return true;
-  const receipt=frame?.objective_menus?.find(d=>d.question===binding.question)?.checks?.blank_receipt;
-  return receipt?.all_right===true && receipt.count===binding.blank_count &&
+function blankReceiptMatches(frame,binding,initial=false){
+  if(!binding || !['blank_position','blank_positions','blank_count','blank_seal'].some(key=>Object.hasOwn(binding,key)))return true;
+  const entries=frame?.objective_menus?.filter(d=>d.question===binding.question);
+  const receipt=entries?.length===1 && entries[0].checks?.blank_receipt;
+  return typeof binding.blank_seal==='string' && /^[0-9a-f]{64}$/.test(binding.blank_seal) &&
+    receipt?.blank_seal===binding.blank_seal && receipt.count===binding.blank_count &&
+    (initial ? receipt.wrong_positions===String(binding.blank_positions??binding.blank_position) :
+      receipt.all_right===true && receipt.wrong_positions==='') &&
     receipt.ceiling===binding.ceiling && receipt.id===binding.id && receipt.name===binding.name;
 }
 function reviewReceiptFields(current,plan){
@@ -10408,7 +10527,7 @@ function reviewReceiptFields(current,plan){
     const compare=(expected)=>!!field && (change.purpose==='score' && (menu || field.purpose==='score') ?
       numeric(field.value,expected) : field.value===expected);
     return {control_id:change.control_id,matched:compare(change.after) && blankReceiptMatches(owner,binding),...(plan.native_scope ?
-      {initial:compare(change.before),slots:Math.min(2,controls.length),from:menu?'TOTAL_TERM':'CONTROL',
+      {initial:compare(change.before) && blankReceiptMatches(owner,binding,true),slots:Math.min(2,controls.length),from:menu?'TOTAL_TERM':'CONTROL',
        ...(change.purpose==='score'?{before_type:scoreType(change.before),observed_type:scoreType(field?.value),
           exact_initial:!!field && (menu||field.purpose==='score') && typeof change.before==='string' && field.value===change.before}:{})}:{})};
   });

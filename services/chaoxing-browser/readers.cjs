@@ -273,23 +273,7 @@ function anonymousGet(raw,limit=LIMIT,redirects=0,family,staticAnswerImage=false
   request.on('close',()=>clearTimeout(timer));request.on('error',()=>fail('RESOURCE_HTTP_ERROR'));
  });
 }
-async function readResource(page,role,id,download=anonymousGet){
- const item=(await resources(page,role)).find(r=>r.resource_id===id);
- if(!item)throw new ReadError('RESOURCE_NOT_FOUND','The resource is not on this page/account anymore; inspect again');
- const family=platformFamily(new URL(item.frame.url()).hostname);
- if(item.kind==='image'){
-  if(!item.snapshot&&!item.loaded)throw new ReadError('IMAGE_NOT_LOADED','The image has not loaded; inspect the page network/template rather than inventing its content');
-  if(!item.snapshot&&(!Number.isSafeInteger(item.width)||!Number.isSafeInteger(item.height)||item.width<1||item.height<1||item.width*item.height>16000000))throw new ReadError('RESOURCE_TOO_LARGE','Source image dimensions exceed the bounded read limit');
-  let result;
-  if(item.source.startsWith('data:')){
-   if(item.source.length>Math.ceil(LIMIT/3)*4+256)throw new ReadError('RESOURCE_TOO_LARGE','Embedded image exceeds the four MiB read limit');
-   const match=/^data:image\/(?:png|jpeg|gif|webp);base64,([A-Za-z0-9+/\r\n]*={0,2})$/i.exec(item.source);
-   if(!match)throw new ReadError('IMAGE_FORMAT_UNSUPPORTED','The source image format is not supported; no page crop was substituted');
-   result={bytes:Buffer.from(match[1],'base64')};
-  }else{
-   const u=new URL(item.source);
-   result=u.origin===new URL(item.frame.url()).origin?await sameOriginGet(item.frame,item.source):await download(cdnURL(item.source,!!item.snapshot).href,LIMIT,0,family,!!item.snapshot);
-  }
+async function checkedSnapshotImage(page,role,id,item,result){
   if(!Buffer.isBuffer(result.bytes)||!result.bytes.length||result.bytes.length>LIMIT)throw new ReadError('RESOURCE_TOO_LARGE','Image exceeds the bounded source-byte read limit');
   const bytes=result.bytes;
   const mime=bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))?'image/png':
@@ -312,6 +296,25 @@ async function readResource(page,role,id,download=anonymousGet){
   return {mimeType:mime,data:bytes.toString('base64'),page_id:item.page_id,resource_id:id,label:item.label,
    width:item.width,height:item.height,bytes:bytes.length,sha256:crypto.createHash('sha256').update(bytes).digest('hex'),
    diagnostics:{method:'source-bytes',page_composited:false}};
+}
+async function readResource(page,role,id,download=anonymousGet){
+ const item=(await resources(page,role)).find(r=>r.resource_id===id);
+ if(!item)throw new ReadError('RESOURCE_NOT_FOUND','The resource is not on this page/account anymore; inspect again');
+ const family=platformFamily(new URL(item.frame.url()).hostname);
+ if(item.kind==='image'){
+  if(!item.snapshot&&!item.loaded)throw new ReadError('IMAGE_NOT_LOADED','The image has not loaded; inspect the page network/template rather than inventing its content');
+  if(!item.snapshot&&(!Number.isSafeInteger(item.width)||!Number.isSafeInteger(item.height)||item.width<1||item.height<1||item.width*item.height>16000000))throw new ReadError('RESOURCE_TOO_LARGE','Source image dimensions exceed the bounded read limit');
+  let result;
+  if(item.source.startsWith('data:')){
+   if(item.source.length>Math.ceil(LIMIT/3)*4+256)throw new ReadError('RESOURCE_TOO_LARGE','Embedded image exceeds the four MiB read limit');
+   const match=/^data:image\/(?:png|jpeg|gif|webp);base64,([A-Za-z0-9+/\r\n]*={0,2})$/i.exec(item.source);
+   if(!match)throw new ReadError('IMAGE_FORMAT_UNSUPPORTED','The source image format is not supported; no page crop was substituted');
+   result={bytes:Buffer.from(match[1],'base64')};
+  }else{
+   const u=new URL(item.source);
+   result=u.origin===new URL(item.frame.url()).origin?await sameOriginGet(item.frame,item.source):await download(cdnURL(item.source,!!item.snapshot).href,LIMIT,0,family,!!item.snapshot);
+  }
+  return checkedSnapshotImage(page,role,id,item,result);
  }
  let result,label=item.label;
  if(item.kind==='attachment'){
@@ -320,9 +323,24 @@ async function readResource(page,role,id,download=anonymousGet){
   if(data.objectid!==item.object_id||typeof data.download!=='string')throw new ReadError('RESOURCE_METADATA_INVALID','Native attachment metadata did not match the observed object');
   if(Number(data.length)>LIMIT)throw new ReadError('RESOURCE_TOO_LARGE','Attachment exceeds the four MiB read limit');
   label=String(data.filename||label).slice(0,250);
+  if(item.native_file_frame){
+   if(!item.snapshot || role!=='teacher' || item.part!=='response' ||
+      !/\.(?:py|txt|ipynb|png|jpe?g|gif|webp)$/i.test(label) || /[\x00-\x1f\\/]/.test(label))
+    throw new ReadError('RESOURCE_METADATA_INVALID','The declared upload is not a supported student source or raster');
+   if(!(await resources(page,role)).some(r=>r.resource_id===id))throw new ReadError('RESOURCE_NOT_FOUND','Answer snapshot changed before reading the uploaded file');
+  }
   result=await download(cdnURL(data.download).href,LIMIT,0,family);
  }else result=await sameOriginGet(item.frame,item.source);
  if(/text\/html|javascript/i.test(result.mime))throw new ReadError('RESOURCE_HTTP_ERROR','The file endpoint returned an HTML or script page instead of an attachment');
+ if(item.native_file_frame){
+  if(!(await resources(page,role)).some(r=>r.resource_id===id))throw new ReadError('RESOURCE_NOT_FOUND','Answer snapshot changed while reading the uploaded file');
+  if(!result.bytes.length || result.bytes.length>LIMIT)throw new ReadError('RESOURCE_TOO_LARGE','The declared upload size is not readable');
+  if(/\.(?:py|txt|ipynb)$/i.test(label)){
+   if(result.bytes.includes(0) || /<\s*(?:!doctype\s+html|html|script|iframe)\b/i.test(result.bytes.subarray(0,512).toString('utf8')))
+    throw new ReadError('RESOURCE_HTTP_ERROR','The file endpoint did not return readable student source');
+   result.mime='text/plain';
+  }else return checkedSnapshotImage(page,role,id,{...item,label},result);
+ }
  const base={page_id:item.page_id,resource_id:id,label,bytes:result.bytes.length,sha256:crypto.createHash('sha256').update(result.bytes).digest('hex'),mimeType:result.mime.split(';')[0].trim()};
  if(/^text\//.test(result.mime)||/\.(txt|csv|json|md)$/i.test(label)){
   let text;try{text=new TextDecoder('utf-8',{fatal:true}).decode(result.bytes);}catch{throw new ReadError('RESOURCE_ENCODING_UNSUPPORTED','The attachment is not UTF-8; preserve the original bytes instead of guessing text');}

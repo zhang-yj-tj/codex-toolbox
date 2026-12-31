@@ -2353,16 +2353,63 @@ async function checkResponseReplay(context) {
       emptyItem(35,sampleFrame('objectid',47,'/file/'+digest(47)+'/'+digest(48)+'.ipynb'))+
       emptyItem(36,sampleFrame('objectid',49,'/file/'+digest(49)+'.py').replace('objectid=','data-objectid="'+digest(50)+'" objectid='))+
       emptyItem(37,'<iframe src="/files/PRIVATE_LEAF.odd9?signature=PRIVATE_SIGNATURE"></iframe>');
+    const nativeFile=(i,src='/ananas/modules/file/index.html')=>'<div><iframe objectid="'+digest(i)+'" src="'+src+'"></iframe></div>';
+    const uploadClaim=(q,i,who='7',answer='4111151')=>'<input type="hidden" name="questionId" value="'+q+'">'+
+      '<input type="hidden" name="studentId" value="'+who+'"><input type="hidden" name="workAnswerId" value="'+answer+'">'+
+      '<input type="hidden" name="studentFileIds" value="'+digest(i)+'">';
+    paperSlots+='<input type="hidden" name="studentId" value="7">'+emptyItem(38,nativeFile(52),uploadClaim(38,52))+
+      emptyItem(39,nativeFile(53),uploadClaim(39,53))+
+      emptyItem(40,nativeFile(54,'/file/edit.html'))+
+      emptyItem(41,nativeFile(55,'https://unknown.invalid/ananas/modules/file/index.html'))+
+      emptyItem(42,nativeFile(56,'/ananas/modules/file/index.html?unsafe=1'))+
+      emptyItem(43,nativeFile(57)).replace('参考源码',nativeFile(57)+'参考源码')+
+      emptyItem(44,nativeFile(58))+emptyItem(45,nativeFile(58))+
+      emptyItem(46,nativeFile(59).replace('objectid=','data-objectid='))+
+      emptyItem(47,nativeFile(60),'<input type="hidden" name="teacherfile" value="'+digest(60)+'">')+
+      emptyItem(48,nativeFile(61)+nativeFile(62))+
+      emptyItem(49,nativeFile(63).replace('objectid=','srcdoc="inert" objectid='))+
+      emptyItem(50,nativeFile(64)).replace('学生答案：','参考答案：')+
+      emptyItem(51,'',nativeFile(65))+
+      emptyItem(52,nativeFile(66)).replace('class="stu_Answer"','class="stu_Answer teacher-comment"')+
+      emptyItem(53,nativeFile(67),uploadClaim(53,67)).replace('</dd></dl>','</dd></dl><dl><dt><i>学生答案：</i></dt><dd></dd></dl>');
+    paperSlots+=emptyItem(54,nativeFile(68))+
+      emptyItem(55,nativeFile(69),uploadClaim(55,69,'8'))+
+      emptyItem(56,nativeFile(70),uploadClaim(56,70,'7','9'))+
+      emptyItem(57,nativeFile(71),uploadClaim(57,72))+
+      emptyItem(58,nativeFile(73),uploadClaim(58,73).replace('name="questionId" value="58"','name="questionId" value="57"'))+
+      emptyItem(59,nativeFile(74)+uploadClaim(59,74))+
+      emptyItem(60,nativeFile(75),uploadClaim(60,75)).replace('参考源码',nativeFile(75)+'参考源码')+
+      emptyItem(61,nativeFile(76),uploadClaim(61,76))+emptyItem(62,nativeFile(77),uploadClaim(62,76))+
+      emptyItem(63,nativeFile(78),uploadClaim(63,78)).replace('学生答案：','标准答案：')+
+      emptyItem(64,nativeFile(79),uploadClaim(64,79)).replace('class="stu_Answer"','class="stu_Answer teacher-comment"')+
+      emptyItem(65,nativeFile(80),uploadClaim(65,80)).replace('</dd></dl>','</dd></dl><dl><dt><i>学生答案：</i></dt><dd></dd></dl>');
+    paperSlots+=emptyItem(66,nativeFile(81),uploadClaim(66,81).replace('studentFileIds','relatedFileIds'))+
+      emptyItem(67,nativeFile(82),uploadClaim(67,82).replace('studentFileIds','studentfileids'))+
+      emptyItem(68,nativeFile(83),uploadClaim(68,83).replace('studentFileIds','answerFiles'))+
+      emptyItem(69,nativeFile(84),uploadClaim(69,84).replace('studentId','accountHolder'))+
+      emptyItem(70,nativeFile(85),uploadClaim(70,85).replace('questionId','questionControl'))+
+      emptyItem(71,nativeFile(86),uploadClaim(71,86)+uploadClaim(71,86));
     const whole=(await navigate(filteredArgs)).answer_preview;
     assert.equal(whole.questions[14].material_binding.embedded.editor,1);
     assert.equal(whole.questions[14].image_count,1);
+    const proof=whole.questions.slice(37).map(q=>q.material_binding?.embedded?.source_shape?.declaration);
+    assert.deepEqual(proof[0].direct,['ANSWER','QUESTION','STUDENT','STUDENT_FILES']);
+    assert.deepEqual(proof[0].locations,['QUESTION_DIRECT']);
+    assert.equal(proof[0].owner_fields,true);
+    assert.ok(proof[0].module && proof[0].bounded && proof[0].same && !proof[0].other);
+    assert.equal(proof[16].owner_fields,false);
+    assert.equal(proof[17].owner_fields,false);
+    assert.equal(proof[19].other,true);
+    assert.equal(proof[21].locations.includes('STUDENT_CELL'),true);
+    assert.ok(proof.slice(28,31).every(z=>z.direct.includes('OTHER') && !z.direct.includes('STUDENT_FILES')));
+    assert.doesNotMatch(JSON.stringify(proof),/studentFileIds|studentId|workAnswerId|questionId|private|[a-f0-9]{32}|[/]|[?]/);
     assert.equal(whole.questions[15].file_count,1);
     assert.equal(whole.questions[16].image_count,1);
     assert.equal(whole.questions[15].material_binding.embedded.source_shape.recovered,1);
     assert.equal(whole.questions[17].material_binding.embedded.source_shape.origin,'OTHER');
     assert.equal(whole.questions[21].material_binding.embedded.source_shape.id_matches,0);
     assert.equal(whole.questions[22].material_binding.embedded.source_shape.duplicate,1);
-    const evidence=whole.questions.slice(30).map(q=>q.material_binding.embedded.source_shape);
+    const evidence=whole.questions.slice(30,37).map(q=>q.material_binding.embedded.source_shape);
     assert.deepEqual(evidence.map(t=>t.object_field),['OBJECTID','DATA_OBJECT_ID','DATA_OBJECTID','DATA','OBJECTID','AMBIGUOUS','NONE']);
     assert.deepEqual(evidence.map(t=>t.path_object),['SEGMENT','NONE','EMBEDDED','LEAF','MULTIPLE','UNBOUND','UNBOUND']);
     assert.deepEqual(evidence.map(t=>t.suffix),['PYTHON','PAGE','IMAGE','NONE','NOTEBOOK','PYTHON','OTHER']);
@@ -2372,7 +2419,9 @@ async function checkResponseReplay(context) {
     assert.equal(evidence[0].path_layout,'TRIPLE');
     assert.doesNotMatch(JSON.stringify(whole),/PRIVATE_|unknownKey|aaaaaa|submitted[.]py/);
     assert.doesNotMatch(JSON.stringify(evidence),/data-objectid|data-object-id|objectid|[/]|[?]|unknownKey|filename|signature|PRIVATE_|submitted|[a-f0-9]{32}/);
-    assert.ok(whole.questions.slice(17).every(q=>!q.file_count && !q.image_count));
+    assert.deepEqual(whole.questions.slice(37,39).map(q=>q.file_count),[1,1]);
+    assert.ok(whole.questions.slice(37,39).every(q=>q.material_binding.embedded.source_shape.native_attachment===1));
+    assert.ok(whole.questions.slice(17,37).concat(whole.questions.slice(39)).every(q=>!q.file_count && !q.image_count));
     assert.doesNotMatch(JSON.stringify(whole),/aaaaaaaaaaa|unknown[.]invalid|wrong[/]grade/);
     const current=whole.questions[4].material_binding.submission_check;
     assert.equal(current.cell,'UNRESOLVED_ATTACHMENT_SCOPE');
@@ -2386,10 +2435,41 @@ async function checkResponseReplay(context) {
     for(const preview of [emptyPage,whole]){
       assert.ok(preview.page_id && preview.resources.length>0);
       assert.deepEqual(preview.resources.filter(r=>r.part!=='reference').map(r=>[r.number,r.part,r.kind]),
-        preview===whole?[[15,'response','image'],[16,'response','file'],[17,'response','image']]:[]);
+        preview===whole?[[15,'response','image'],[16,'response','file'],[17,'response','image'],[38,'response','attachment'],[39,'response','attachment']]:[]);
       const inertReference=await readers.selectById(context.pages(),preview.page_id);
       assert.ok(!beforeNoResponse.has(inertReference));
       assert.ok(new URL(inertReference.url()).hash.startsWith('#review-snapshot-'));
+      if(preview===whole){
+        const calls=[];
+        const observed=whole.resources.filter(r=>r.kind==='attachment' && r.part==='response');
+        assert.equal(observed.length,2);
+        const sourceId=digest(52),pictureId=digest(53);
+        const meta='**/ananas/status/*';
+        const serve=route=>{
+          const token=new URL(route.request().url()).pathname.split('/').at(-1);
+          assert.ok([sourceId,pictureId].includes(token));
+          calls.push(route.request().method());
+          return route.fulfill({json:{objectid:token,filename:token===sourceId?'sample.py':'sample.png',
+            download:token===sourceId?'https://d0.cldisk.com/files/source.py':'https://d0.cldisk.com/files/image.png'}});
+        };
+        await context.route(meta,serve);
+        try{
+          assert.deepEqual(calls,[]);
+          const synthetic=async raw=>{
+            const u=new URL(raw);
+            assert.equal(u.host,'d0.cldisk.com');
+            assert.ok(['/files/source.py','/files/image.png'].includes(u.pathname));
+            return {mime:'application/octet-stream',bytes:u.pathname.endsWith('.py')?Buffer.from('# SYNTHETIC SOURCE'):
+              Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC','base64')};
+          };
+          const srcAsset=await readers.readResource(inertReference,'teacher',observed[0].resource_id,synthetic);
+          assert.equal(srcAsset.text,'# SYNTHETIC SOURCE');
+          const imageAsset=await readers.readResource(inertReference,'teacher',observed[1].resource_id,synthetic);
+          assert.equal(imageAsset.mimeType,'image/png');
+          assert.equal(imageAsset.height,1);
+          assert.deepEqual(calls,['GET','GET']);
+        }finally{await context.unroute(meta,serve);}
+      }
       await inertReference.close();
     }
     assert.deepEqual(new Set(context.pages()),beforeNoResponse);

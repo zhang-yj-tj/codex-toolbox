@@ -282,6 +282,15 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
   await bridge.setFields(extraPage,scoreOnly(fillChoice));
   assert.deepEqual(await extraPage.locator('dd > div > input:first-of-type').evaluateAll(els=>els.map(el=>el.value)),Array(5).fill('right'));
   assert.equal(await extraPage.evaluate(()=>window.touched),1);
+  const singleAfter={...scoreOnly(fillChoice).expected[0],after:'6.7',purpose:'score'};
+  const singleReceipt=async ()=>evidenceFor((await bridge.inspect(extraPage,context,'teacher')).frames[0],singleAfter);
+  assert.equal((await singleReceipt()).matched,true);
+  const initialState=extraPage.locator('dd input[name=blankState]').first();
+  await initialState.evaluate(el=>el.value='wrong');
+  assert.equal((await singleReceipt()).matched,false);
+  await initialState.evaluate(el=>el.value='right');
+  await extraPage.locator('dd input[name=scoreF]').last().evaluate(el=>el.value='true');
+  assert.equal((await singleReceipt()).matched,false);
   await assert.rejects(bridge.setFields(extraPage,scoreOnly(fillChoice)));
   const thirdWrong=fillBody.replace('value="wrong"','value="right"').replace('value="right"','value="wrong"');
   for(const unsafe of [fillBody.replace('value="right"','value="wrong"'),thirdWrong,
@@ -311,11 +320,68 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
     await assert.rejects(bridge.setFields(extraPage,invalid));
     assert.equal(await extraPage.evaluate(()=>window.touched),0);
   }
+  assert.equal(evidenceFor((await bridge.inspect(extraPage,context,'teacher')).frames[0],after).initial,true);
   await bridge.setFields(extraPage,pending);
   assert.equal(await extraPage.evaluate(()=>window.touched),2);
   assert.equal(await extraPage.locator('#score9941').inputValue(),'6.7');
   const confirmed=(await bridge.inspect(extraPage,context,'teacher')).frames[0];
   assert.equal(evidenceFor(confirmed,after).matched,true);
+  assert.match(after.binding.blank_seal,/^[0-9a-f]{64}$/);
+  const stale=structuredClone(after);
+  delete stale.binding.blank_seal;
+  assert.equal(evidenceFor(confirmed,stale).matched,false);
+  const duplicateReceipt=structuredClone(confirmed);
+  duplicateReceipt.objective_menus.push(duplicateReceipt.objective_menus.find(d=>d.question===after.binding.question));
+  assert.equal(evidenceFor(duplicateReceipt,after).matched,false);
+  const reordered=twoWrong.replace('value="false"','value="1"').replace('value="false"','value="2"');
+  await extraPage.setContent(reordered);
+  const ordered=(await bridge.inspect(extraPage,context,'teacher')).frames[0].controls.find(c=>c.binding?.objective_menu);
+  await bridge.setFields(extraPage,{...scoreOnly(ordered),native_scope:pending.native_scope});
+  const orderedAfter={...after,binding:ordered.binding};
+  const inspectOrdered=async()=>evidenceFor((await bridge.inspect(extraPage,context,'teacher')).frames[0],orderedAfter);
+  assert.equal((await inspectOrdered()).matched,true);
+  await extraPage.evaluate(()=>{
+    const fields=[...document.querySelectorAll('dd input[name=scoreF]')];
+    [fields[0].value,fields[1].value]=[fields[1].value,fields[0].value];
+  });
+  assert.equal((await inspectOrdered()).matched,false);
+  // Read the persisted representation in a fresh script-disabled document,
+  // independent of the live page. Keep all states right and total unchanged:
+  // a different target, neighbor or ordered private field must still refuse.
+  const readPage=await context.newPage();
+  try{
+    await readPage.goto(original);
+    const transport=await context.newCDPSession(readPage);
+    await transport.send('Emulation.setScriptExecutionDisabled',{value:true});
+    const complete=twoWrong.replaceAll('value="wrong"','value="right"').replace('readonly value="4.0"','readonly value="6.7"');
+    for(const [doc,expected] of [
+      [complete,true],
+      [complete.replace('value="false"','value="true"'),false],
+      [complete.replace('name="scoreF"','name="scoreOther"'),false],
+      [complete.replace('name="blankState"','name="newState"'),false],
+      [complete.replace('name="scoreF"','name="scoreF" disabled'),false],
+      [complete.replace('value="right"','value="wrong"'),false],
+      [complete.replace('name="scoreF" type="hidden" value="false"','name="scoreF" type="hidden" value="opaqueFixtureSentinel"'),false],
+    ]){
+      await readPage.setContent(doc);
+      const current=(await bridge.inspect(readPage,context,'teacher')).frames[0];
+      const outcome=evidenceFor(current,after);
+      assert.equal(outcome.matched,expected);
+      assert.ok(!JSON.stringify(outcome).includes('opaqueFixtureSentinel'));
+      assert.ok(!JSON.stringify(current.objective_menus).includes('opaqueFixtureSentinel'));
+    }
+    await transport.detach();
+  }finally{await readPage.close();}
+  // Hidden score changes before authorization must invalidate an earlier plan
+  // even if the pending positions, menu stamp and native total still match.
+  await extraPage.setContent(twoWrong.replace('value="false"','value="true"'));
+  assert.equal(evidenceFor((await bridge.inspect(extraPage,context,'teacher')).frames[0],after).initial,false);
+  await assert.rejects(bridge.setFields(extraPage,pending));
+  assert.equal(await extraPage.evaluate(()=>window.touched),0);
+  await extraPage.setContent(twoWrong);
+  await bridge.setFields(extraPage,pending);
+  await extraPage.locator('dd input[name=scoreF]').nth(1).evaluate(el=>el.value='true');
+  assert.equal(evidenceFor((await bridge.inspect(extraPage,context,'teacher')).frames[0],after).matched,false);
   await extraPage.locator('dd input[name=blankState]').last().evaluate(e=>e.value='wrong');
   assert.equal(evidenceFor((await bridge.inspect(extraPage,context,'teacher')).frames[0],after).matched,false);
   await assert.rejects(bridge.setFields(extraPage,pending));
