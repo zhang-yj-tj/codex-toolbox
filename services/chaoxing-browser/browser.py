@@ -362,6 +362,15 @@ def redirect_summary(shape):
 # receive the extra connection budget, never a write's preflight or readback.
 _read_operation = ContextVar("chaoxing_direct_read",default=None)
 
+PLAYER_OPERATIONS = frozenset({"play_video", "pause_video", "video_status"})
+
+
+def player_arguments(role, args):
+    if (role != "student" or not isinstance(args, dict) or set(args) != {"page_id", "resource_id"}
+            or not isinstance(args["page_id"], str) or not re.fullmatch(r"[a-zA-Z0-9_-]{8,128}", args["page_id"])
+            or not isinstance(args["resource_id"], str) or not re.fullmatch(r"[a-f0-9]{64}", args["resource_id"])):
+        raise ValueError("VIDEO_ARGUMENTS: explicit student chapter page and player resource IDs are required")
+
 
 @contextmanager
 def bridge_budget(operation):
@@ -988,6 +997,15 @@ class Browser:
         return self.accounts.finish(request_id,result)
 
     def call(self, role, operation, args):
+        if operation in PLAYER_OPERATIONS:
+            player_arguments(role, args)
+            generation = self.accounts.ready()
+            try:
+                endpoint = self._endpoint(generation)
+            except ValueError:
+                raise ValueError("VIDEO_BINDING_CHANGED: the original browser is unavailable") from None
+            return self._bridge({"role":role,"operation":operation,"args":args,"endpoint":endpoint,
+                                 "account_generation":generation})
         if operation == "download_resource":
             _stage.download_arguments(role, args)
         if operation == "download_status":
@@ -1019,7 +1037,8 @@ class Browser:
         self.maintain_background()
         endpoint = self.endpoint(request["role"])
         mode = self._mode_state()["generations"].get(generation,{})
-        return {**request, "endpoint":endpoint, "browser_mode":getattr(endpoint,"mode",mode.get("mode"))}
+        return {**request, "endpoint":endpoint, "browser_mode":getattr(endpoint,"mode",mode.get("mode")),
+                **({"account_generation":generation} if request["operation"] in {"inspect","browse"} else {})}
 
     def _view_download_receipt(self, request, directory, ident, receipt, request_id):
         if receipt.get("state") == "failed":
@@ -1138,6 +1157,8 @@ class Browser:
                 input=json.dumps(request), env=env, capture_output=True, encoding="utf-8", timeout=125 if slow_read else 80,
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
         except subprocess.TimeoutExpired as exc:
+            if request.get("operation") in {"play_video", "pause_video"}:
+                raise ValueError("VIDEO_OUTCOME_UNKNOWN: use video_status on the original binding; no action was retried") from None
             if (slow_read and request.get("role")=="teacher" and request.get("operation")=="browse"
                     and request.get("args",{}).get("view")=="review_roster_readonly"):
                 # subprocess.TimeoutExpired may carry bytes even in text mode.
@@ -1164,6 +1185,9 @@ class Browser:
                 "LOGIN_REQUIRED":"interaction_required=true; role browser requires authentication. Call login to open or resume its shared login window when ready",
                 "PAGE_NOT_READY":"Frames are still navigating; retry the read after the page settles",
                 "PAGE_TIMEOUT":"Page/navigation timed out; login expiry is not assumed",
+                "VIDEO_ARGUMENTS":"Explicit student chapter page and player resource IDs are required",
+                "VIDEO_BINDING_CHANGED":"The original student chapter player is no longer bound; inspect the current page",
+                "VIDEO_OUTCOME_UNKNOWN":"Use video_status on the original binding; no action was retried",
                 "PAGE_SELECTION_REQUIRED":"Multiple owned tabs are present; use list_pages then pass page_id",
                 "PAGE_NOT_FOUND":"Selected page is no longer present; list owned pages again",
                 "PAGE_REQUIRED":"No owned Chaoxing page; use list_courses or browse with a recognized URL in the background browser first",

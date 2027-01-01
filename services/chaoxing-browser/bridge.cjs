@@ -8299,7 +8299,7 @@ async function objectiveMenu({index,selection=null}) {
   if(selection)throw deny();
   return {items,diagnosis};
 }
-async function inspectOnce(page, context, role) {
+async function inspectOnce(page, context, role, generation) {
   if (loginPage(page)) throw new BridgeError('LOGIN_REQUIRED', 'The role browser is on a login page; complete login there');
   const frames = [];
   const originalFrames = page.frames();
@@ -8505,7 +8505,8 @@ async function inspectOnce(page, context, role) {
   const receiptRequired=role==='teacher' && new URL(page.url()).pathname==='/mooc2-ans/work/library/review-work' &&
     await page.evaluate(()=>window.name==='teacher-live-native-grade');
   const result = {...(receiptRequired?{native_receipt_required:true}:{}),url: page.url(), page_id:await readers.pageId(page), role, session: identity, frames,
-    resources:readers.publicResources(await readers.resources(page,role,identity))};
+    resources:[...readers.publicResources(await readers.resources(page,role,identity)),
+      ...await readers.playerResources(page,role,generation,identity)]};
   // Exclude signed URLs and navigation text that can include unrelated dynamic notices.
   // Include visible text and exact writable/action structure: stale evidence must fail closed.
   result.fingerprint = hash({url: result.url, page_id:result.page_id, session: identity,
@@ -8513,9 +8514,9 @@ async function inspectOnce(page, context, role) {
     frames: frames.map(f => ({index:f.index,text:f.text,code_blocks:f.code_blocks,controls:f.controls,actions:f.actions,...(f.review_limits ? {review_limits:f.review_limits,review_status:f.review_status} : {})}))});
   return result;
 }
-async function inspect(page, context, role) {
+async function inspect(page, context, role, generation) {
   for (let attempt = 0; attempt < 3; attempt++) {
-    try { return await inspectOnce(page,context,role); }
+    try { return await inspectOnce(page,context,role,generation); }
     catch (error) {
       if (!transientFrame(error) && error.code !== 'PAGE_NOT_READY') throw error;
       if (attempt === 2) throw new BridgeError('PAGE_NOT_READY', 'Frames are still navigating; retry the read after the page settles');
@@ -11005,6 +11006,11 @@ async function main() {
   // write must retain its original budget, even before the first interaction.
   const slowRead = request.slow_read===true &&
     ['account_status','list_pages','inspect','browse','screenshot','read_resource','download_resource'].includes(request.operation);
+  const playerOperation=Object.hasOwn(readers.playerCommands,request.operation);
+  if(playerOperation&&(request.role!=='student'||!request.args||Object.keys(request.args).length!==2||
+     typeof request.args.page_id!=='string'||typeof request.args.resource_id!=='string'||
+     !/^[a-zA-Z0-9_-]{8,128}$/.test(request.args.page_id)||!/^[a-f0-9]{64}$/.test(request.args.resource_id)))
+    throw new BridgeError('VIDEO_ARGUMENTS','Explicit student chapter page and player resource IDs are required');
   if(request.operation==='download_resource'&&(request.role!=='student'||!request.args||
      Object.keys(request.args).length!==2||typeof request.args.page_id!=='string'||typeof request.args.resource_id!=='string'||
      !/^[a-zA-Z0-9_-]{8,128}$/.test(request.args.page_id)||!/^[a-f0-9]{64}$/.test(request.args.resource_id)))
@@ -11158,6 +11164,11 @@ async function main() {
     const selected=await selectPage(pages,context);
     process.stdout.write(JSON.stringify({ok:true,result:await readers.listPages(pages,selected.page)}));process.exit(0);
   }
+  if(playerOperation){
+    const page=await readers.selectById(pages,request.args.page_id);
+    const result=await readers.playerControl(page,request.role,request.account_generation,request.operation,request.args);
+    process.stdout.write(JSON.stringify({ok:true,result}));process.exit(0);
+  }
   rosterStage('SELECT_PAGE');
   const page = await navigationPage(context,pages,request);
   rosterStage('CHECK_LOGIN');
@@ -11173,7 +11184,7 @@ async function main() {
       await assertNativeReview(page,context,request.args.native_scope);
     }
     if(request.args?.native_scope?.correction)await correctionDocument(page,request.args.native_scope.correction);
-    result = await inspect(page,context,request.role);
+    result = await inspect(page,context,request.role,request.account_generation);
     if(request.args?.native_scope && !request.args.native_scope.correction &&
        result.frames[0]?.objective_menus?.some(item=>item.partial_probe?.mode==='NATIVE_GRADE' &&
          item.blanks?.length>1 && item.blanks.every(slot=>slot.native_pair===1))){
@@ -11190,7 +11201,7 @@ async function main() {
       if (request.args.assignment_list_id || request.args.new_page) result=confirmed;
       else {
         if (await humanAuthentication(page,false)) throw new BridgeError('LOGIN_REQUIRED','Navigation requires authentication in the shared login window');
-        result = await inspect(page,context,request.role);
+        result = await inspect(page,context,request.role,request.account_generation);
       }
       if (request.args.view === 'taught_courses') {
         result.taught_courses_confirmed = confirmed === true;

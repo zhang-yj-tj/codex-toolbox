@@ -487,7 +487,7 @@ class ChaoxingServiceTests(unittest.TestCase):
                     self.assertEqual(process.returncode,0,process.stderr)
                     responses = [json.loads(l) for l in process.stdout.splitlines()]
                     self.assertEqual(len(responses),3)
-                    self.assertEqual(len(responses[1]["result"]["tools"]),18)
+                    self.assertEqual(len(responses[1]["result"]["tools"]),21 if role=="student" else 18)
                     names = {tool["name"] for tool in responses[1]["result"]["tools"]}
                     self.assertIn("open_login_window", names)
                     self.assertEqual({"download_resource", "download_status"}.issubset(names), role=="student")

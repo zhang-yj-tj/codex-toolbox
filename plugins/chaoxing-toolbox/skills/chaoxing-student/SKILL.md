@@ -26,3 +26,7 @@ list_courses、browse 的 chapters / assignments、inspect_page 读取课程、�
 提交结果以重新访问页面读回为准。unknown 只用 operation_status 查询/核验，不新建计划或自动重复提交。若识别失败或目标变动，报告当前状态；不要猜按钮或切换账号。平台账号权限、验证码、不可撤销提交限制仍然生效。
 
 特定学生账号的只读导航已经实测，写回和其他租户仍需分别验收；参考 [工作流](references/workflow.md)。
+
+## 章节播放器
+
+用户明确要求播放时，先 inspect_page 并从 playback_available=true 的 video_player 行取得 page_id 和 resource_id，再按需调用 play_video、pause_video 或 video_status。控制只适用于同一账号、页面、文档与播放器节点；绑定变化后重新检查。播放可能更新平台正常学习进度；未知回执先查询 video_status，不自动重放。不拖动、加速、伪造进度或绕过平台限制。状态和截图不等于音频可读、整段教程已观看或平台已记录进度；此接口不导出媒体。

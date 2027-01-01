@@ -8,7 +8,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VERSION = "0.4.193"
+VERSION = "0.4.194"
 VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 
 
@@ -18,6 +18,17 @@ def default_home():
     if os.name == "nt":
         return Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData/Local"))) / "CodexToolbox"
     return Path.home() / ".local/share/codex-toolbox"
+
+
+PLAYER_TOOLS = {
+    "play_video": "Request native playback on a bound student chapter video and read back its state. After a timeout, use video_status.",
+    "pause_video": "Pause a bound student chapter video through its native media element and read back its state.",
+    "video_status": "Read a bound student chapter video's current native playback state.",
+}
+PLAYER_IDS = {
+    "page_id": {"type":"string", "pattern":"^[a-zA-Z0-9_-]{8,128}$"},
+    "resource_id": {"type":"string", "pattern":"^[a-f0-9]{64}$"},
+}
 
 
 def call(home, role, operation, arguments):
@@ -69,6 +80,8 @@ def call(home, role, operation, arguments):
         raise ValueError("Update chaoxing-browser to 0.4.6+ and restart it; this MCP requires both official Chaoxing/Xuexitong site families")
     if operation == "health":
         return health
+    if operation in PLAYER_TOOLS and (role != "student" or health.get("student_chapter_player_binding") is not True):
+        raise ValueError("Student chapter playback requires a companion with student_chapter_player_binding")
     if role == "student" and operation in {"browse","inspect"} and health.get("student_list_navigation") is not True:
         raise ValueError("Update chaoxing-browser to 0.4.7+ and restart it for student portal, assignment and chapter navigation")
     if operation in {"download_resource", "download_status"} and (role != "student" or health.get("student_resource_download") is not True or health.get("student_resource_request_binding") is not True):
@@ -181,10 +194,13 @@ def tools(role):
                   "roster_page":{"type":"integer","minimum":1,"maximum":1000,"description":"review_roster_readonly, review_native_answer or review_native_grade. Select within pagination.declared.pages, default 1. Recheck the native page declaration and returned rows."},
                   "read_only_row":{"type":"string","pattern":"^[a-f0-9]{64}$","description":"review_roster_readonly, review_native_answer or review_native_grade. Use the exact row from the same assignment, class and account. review_native_answer and review_native_grade require visible_pending; visible_graded requires review_roster_readonly or the explicit correction_of workflow. A graded preview cannot submit."},
                   "course_name":STRING,"assignment_title":STRING,"class_name":STRING} if role == "teacher" else {})}),
-        tool("inspect_page","Read a selected/current role page with text, resource IDs and a bound snapshot_id. Student resources can report download_available. Video diagnostics describe unsupported players. Use page_id from list_pages when multiple tabs exist.",{"page_id":STRING},readonly=True),
+        tool("inspect_page","Read a selected/current role page with text, resource IDs and a bound snapshot_id. Student chapter player IDs have playback_available=true. Use page_id from list_pages when multiple tabs exist.",{"page_id":STRING},readonly=True),
         tool("screenshot","Capture selected/current page without waiting indefinitely for fonts. Returns rendering diagnostics with the image.",{"page_id":STRING},readonly=True),
         tool("read_resource","Read original image bytes or an attachment discovered on this page/account; never substitutes a composited page crop. No caller URL, JavaScript, file overwrite or final submission.",
              {"page_id":STRING,"resource_id":STRING},["page_id","resource_id"],True),
+        *([tool(name, description+" Use both IDs from the same player row in inspect_page.",
+                PLAYER_IDS,list(PLAYER_IDS),readonly=name=="video_status",destructive=False)
+           for name, description in PLAYER_TOOLS.items()] if role=="student" else []),
         *([tool("download_resource","Save a page-bound native student attachment or verify and save a supported clear MP4 in the service's fixed download directory. Returns a local path, byte count and SHA-256. Use inspect_page IDs; no URL, destination or overwrite.",
                 {"page_id":{"type":"string","pattern":"^[a-zA-Z0-9_-]{8,128}$"},
                  "resource_id":{"type":"string","pattern":"^[a-f0-9]{64}$"},
@@ -215,6 +231,11 @@ def dispatch(home, role, name, arguments):
     definition = definitions[name]
     if set(arguments) - set(definition["properties"]) or set(definition["required"]) - set(arguments):
         raise ValueError("Unexpected or missing tool arguments")
+    if name in PLAYER_TOOLS and any(
+        not isinstance(value, str) or not re.fullmatch(PLAYER_IDS[key]["pattern"], value)
+        for key, value in arguments.items()
+    ):
+        raise ValueError("VIDEO_ARGUMENTS: use IDs from the same bound student chapter player")
     if name in {"download_resource", "download_status"} and any(
         not isinstance(value, str) or not re.fullmatch(definition["properties"][key]["pattern"], value)
         for key, value in arguments.items()

@@ -1,5 +1,5 @@
 'use strict';
-// Read only resources observed in this owned page; no caller-provided URLs or JS.
+// Resources and native chapter controls scoped to this owned page.
 const crypto=require('node:crypto');
 const https=require('node:https');
 const dns=require('node:dns');
@@ -279,6 +279,223 @@ async function resources(page,role,expectedIdentity){
  return result;
 }
 function publicResources(rows){return rows.map(r=>({resource_id:r.resource_id,page_id:r.page_id,frame_index:r.frame_index,kind:r.kind,label:r.label,...(r.snapshot?{number:r.number,part:r.part}:r.kind==='video_diagnostic'||r.kind==='video'?{source_shape:r.shape,media_keys_present:r.encrypted,ready_state:r.ready,download_available:r.kind==='video'}:r.kind==='image'?{loaded:r.loaded,width:r.width,height:r.height}:r.download_available?{download_available:true}:{})}));}
+
+const playerCommands=Object.freeze({play_video:'play',pause_video:'pause',video_status:'status'});
+const chapterPage=url=>studentResourceOrigin(url)&&/^\/mycourse\/studentstudy\/?$/.test(new URL(url).pathname);
+const chapterFrame=url=>studentResourceOrigin(url)&&/^\/(?:mooc-ans\/)?knowledge\/cards\/?$|^\/ananas\/(?:common-)?modules\/video\/(?:index|index-pc)\.html?$/.test(new URL(url).pathname);
+const playerChanged=()=>new ReadError('VIDEO_BINDING_CHANGED','The original student chapter player is no longer bound; inspect the current page');
+
+// Runs in a named Chromium isolated world. References and document lifetime
+// survive separate bridge connections, with no DOM attributes or page scripts.
+async function playerDocument({url,scope,mode,stamp,token,deadline}){
+ if(location.href!==url)return null;
+ if(!globalThis.chapterPlayers){
+  let documentId, account, nodes, documentRoot;
+  const reset=()=>{
+   documentId=crypto.randomUUID();nodes=new WeakMap();documentRoot=document.documentElement;
+  };
+  reset();
+  for(const [target,event] of [[window,'pagehide'],[window,'popstate'],[window,'hashchange'],[window.navigation,'navigate']])
+   target?.addEventListener(event,reset);
+  const invalidate=records=>{
+   for(const record of records){
+    if(record.type==='attributes'){
+     const video=record.target.closest('video');
+     if(video)nodes.delete(video);
+    }
+    for(const removed of record.removedNodes){
+     if(removed.nodeType!==Node.ELEMENT_NODE)continue;
+     if(removed instanceof HTMLVideoElement)nodes.delete(removed);
+     for(const video of removed.querySelectorAll('video'))nodes.delete(video);
+    }
+    if(record.type==='childList'&&[...record.addedNodes,...record.removedNodes].some(n=>n instanceof HTMLSourceElement)){
+     const video=record.target.closest?.('video');
+     if(video)nodes.delete(video);
+    }
+   }
+  };
+  const observer=new MutationObserver(invalidate);
+  observer.observe(document,{subtree:true,childList:true,attributes:true,attributeFilter:['src']});
+  globalThis.chapterPlayers=identity=>{
+   invalidate(observer.takeRecords());
+   if(account!==identity||documentRoot!==document.documentElement){reset();account=identity;}
+   return {documentId,nodes};
+  };
+ }
+ const visible=el=>el.isConnected&&!!el.getClientRects().length&&el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true});
+ const state=globalThis.chapterPlayers(scope);
+ if(mode==='document')return state.documentId;
+ const frameVisible=()=>{
+  for(let w=window;w!==w.top;w=w.parent){
+   if(!w.frameElement||!visible(w.frameElement))return false;
+  }
+  return true;
+ };
+ if(!frameVisible())return null;
+ const videos=[...document.querySelectorAll('video')].slice(0,200).filter(visible);
+ if(mode==='bind'||mode==='lookup'){
+  const tokens=[];
+  for(const video of videos){
+   let binding=state.nodes.get(video);
+   if(mode==='bind'&&(!binding||binding.source!==video.srcObject)){
+    binding={token:crypto.randomUUID(),source:video.srcObject};state.nodes.set(video,binding);
+   }
+   if(binding&&binding.source===video.srcObject)tokens.push(binding.token);
+  }
+  return {stamp:state.documentId,tokens};
+ }
+ if(state.documentId!==stamp||Date.now()>deadline)return null;
+ const video=videos.find(el=>state.nodes.get(el)?.token===token&&state.nodes.get(el).source===el.srcObject);
+ if(!video)return null;
+ let outcome='observed';
+ if(mode==='play'){
+  let timer;
+  try{
+   outcome=await Promise.race([
+    HTMLMediaElement.prototype.play.call(video).then(()=> 'applied',()=> 'native_rejected'),
+    new Promise(resolve=>{timer=setTimeout(()=>resolve('timeout'),3000);})
+   ]);
+  }catch{outcome='native_rejected';}
+  finally{clearTimeout(timer);}
+ }else if(mode==='pause'){
+  HTMLMediaElement.prototype.pause.call(video);
+  outcome='applied';
+ }
+ const current=globalThis.chapterPlayers(scope);
+ if(location.href!==url||current.documentId!==stamp||!frameVisible()||!visible(video)||
+    current.nodes.get(video)?.token!==token||current.nodes.get(video).source!==video.srcObject)return null;
+ const {paused,ended,seeking,currentTime,duration,readyState,error}=video;
+ return {outcome,paused,ended,seeking,current_time:Number.isFinite(currentTime)?currentTime:null,
+   duration:Number.isFinite(duration)?duration:null,ready_state:readyState,media_error:error?.code??null};
+}
+
+async function playerWorld(page,frame,use){
+ // A child in the parent's renderer uses that target's session. A child
+ // in its own renderer has its own session. Duplicate frame URLs fail closed.
+ const context=page.context();
+ let root=frame, cdp;
+ while(root){
+  try{cdp=await context.newCDPSession(root===page.mainFrame()?page:root);break;}
+  catch(error){if(!/does not have a separate CDP session/.test(error.message)||!root.parentFrame())throw error;root=root.parentFrame();}
+ }
+ try{
+  const {frameTree}=await cdp.send('Page.getFrameTree');
+  const chain=[];
+  for(let f=frame;f!==root;f=f.parentFrame())chain.unshift(f);
+  let tree=frameTree;
+  const urlOf=f=>f.url+(f.urlFragment||'');
+  if(urlOf(tree.frame)!==root.url())return null;
+  for(const f of chain){
+   const matches=(tree.childFrames||[]).filter(t=>urlOf(t.frame)===f.url());
+   if(matches.length===1&&f.parentFrame().childFrames().filter(x=>x.url()===f.url()).length===1){tree=matches[0];continue;}
+   if(!matches.length)return null;
+   // The provider commonly embeds multiple players with the same URL. Match
+   // the actual frame owner node in its parent document, never array order.
+   const owner=await f.frameElement();
+   try{
+    const index=await owner.evaluate(el=>[...document.querySelectorAll('iframe,frame')].indexOf(el));
+    if(index<0)return null;
+    const parentWorld=await cdp.send('Page.createIsolatedWorld',{frameId:tree.frame.id,worldName:'chaoxing-chapter-player-v1'});
+    const found=[];
+    for(const candidate of matches){
+     const {backendNodeId}=await cdp.send('DOM.getFrameOwner',{frameId:candidate.frame.id});
+     const {object}=await cdp.send('DOM.resolveNode',{backendNodeId,executionContextId:parentWorld.executionContextId});
+     const value=await cdp.send('Runtime.callFunctionOn',{objectId:object.objectId,
+      functionDeclaration:"function(){return [...document.querySelectorAll('iframe,frame')].indexOf(this)}",returnByValue:true});
+     await cdp.send('Runtime.releaseObject',{objectId:object.objectId}).catch(()=>{});
+     if(value.result.value===index)found.push(candidate);
+    }
+    if(found.length!==1||await owner.evaluate(el=>[...document.querySelectorAll('iframe,frame')].indexOf(el))!==index)return null;
+    tree=found[0];
+   }finally{await owner.dispose();}
+  }
+  const {executionContextId}=await cdp.send('Page.createIsolatedWorld',{frameId:tree.frame.id,worldName:'chaoxing-chapter-player-v1'});
+  return await use(async args=>{
+   const reply=await cdp.send('Runtime.evaluate',{contextId:executionContextId,
+    expression:'('+playerDocument.toString()+')('+JSON.stringify(args)+')',
+    awaitPromise:true,returnByValue:true,userGesture:false});
+   if(reply.exceptionDetails)return null;
+   return reply.result.value;
+  });
+ }finally{await cdp.detach().catch(()=>{});}
+}
+
+async function playerIdentity(page){
+ try{return await pageSession(page);}
+ catch(error){if(error.code==='SESSION_UID_CONFLICT')return null;throw error;}
+}
+
+async function playerBindings(page,role,generation,expectedIdentity,mode='bind'){
+ const url=page.url();
+ if(role!=='student'||!chapterPage(url))return [];
+ const identity=await playerIdentity(page);
+ if(identity!==expectedIdentity)return [];
+ const page_id=await pageId(page);
+ const scope=hash([page_id,role,generation,identity]);
+ const documents=new Map();
+ const root=page.mainFrame();
+ const rootStamp=await playerWorld(page,root,run=>run({url,scope,mode:'document'}));
+ if(!identity||!rootStamp)return [];
+ documents.set(root,rootStamp);
+ const rows=[];
+ for(const [frame_index,frame] of page.frames().entries()){
+  const frameURL=frame.url();
+  if(frame!==page.mainFrame()&&(!chapterFrame(frameURL)||
+      new URL(frameURL).origin!==new URL(url).origin))continue;
+  const ancestors=[];
+  let valid=true;
+  for(let f=frame.parentFrame();f;f=f.parentFrame()){
+   const parentURL=f.url();
+   if(f!==root&&(!chapterFrame(parentURL)||new URL(parentURL).origin!==new URL(url).origin)){valid=false;break;}
+   if(!documents.has(f))documents.set(f,await playerWorld(page,f,run=>run({url:parentURL,scope,mode:'document'})));
+   const stamp=documents.get(f);
+   if(!stamp){valid=false;break;}
+   ancestors.push({frame:f,url:parentURL,stamp});
+  }
+  if(!valid)continue;
+  const binding=await playerWorld(page,frame,run=>run({url:frameURL,scope,mode}));
+  if(!binding)continue;
+  for(const token of binding.tokens){
+   const resource_id=hash([scope,url,frameURL,ancestors.map(a=>[a.url,a.stamp]),binding.stamp,token]);
+   rows.push({resource_id,page_id,frame_index,frame,frameURL,stamp:binding.stamp,token,scope,ancestors});
+  }
+ }
+ return page.url()===url&&await playerIdentity(page)===identity?rows:[];
+}
+
+async function playerResources(page,role,generation,identity){
+ try{
+  const rows=await bounded(playerBindings(page,role,generation,identity),5000,'PAGE_TIMEOUT');
+  return rows.map(({resource_id,page_id,frame_index})=>({resource_id,page_id,frame_index,
+   kind:'video_player',label:'章节视频播放器',playback_available:true}));
+ }catch{return [];}
+}
+
+async function playerControl(page,role,generation,operation,{page_id,resource_id}){
+ const mode=Object.hasOwn(playerCommands,operation)?playerCommands[operation]:null;
+ if(role!=='student'||!mode||page_id!==await pageId(page))throw playerChanged();
+ const url=page.url();
+ const identity=await playerIdentity(page);
+ const rows=await bounded(playerBindings(page,role,generation,identity,'lookup'),5000,'PAGE_TIMEOUT');
+ const item=rows.find(row=>row.resource_id===resource_id);
+ if(!item)throw playerChanged();
+ const current=async()=>{
+  if(page.url()!==url||item.frame.url()!==item.frameURL||await pageSession(page)!==identity)return false;
+  for(const ancestor of item.ancestors){
+   if(await playerWorld(page,ancestor.frame,run=>run({url:ancestor.url,scope:item.scope,mode:'document'}))!==ancestor.stamp)return false;
+  }
+  return page.url()===url&&item.frame.url()===item.frameURL&&await pageSession(page)===identity;
+ };
+ if(!await bounded(current(),5000,'PAGE_TIMEOUT'))throw playerChanged();
+ const deadline=Date.now()+2000;
+ const result=await bounded(playerWorld(page,item.frame,run=>run({
+  url:item.frameURL,scope:item.scope,mode,stamp:item.stamp,token:item.token,deadline
+ })),6000,'VIDEO_OUTCOME_UNKNOWN');
+ if(!result||!await bounded(current(),5000,'VIDEO_OUTCOME_UNKNOWN'))throw new ReadError(
+   mode==='status'?'VIDEO_BINDING_CHANGED':'VIDEO_OUTCOME_UNKNOWN','The original player could not be verified; no action was retried');
+ return {page_id,resource_id,...result};
+}
+
 async function bounded(promise,ms,code){let timer;try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new ReadError(code,'The selected page render did not respond in time; no operation was retried')),ms);})]);}finally{clearTimeout(timer);}}
 async function capture(page,clip){
  if(page.isClosed())throw new ReadError('PAGE_NOT_FOUND','The selected page was closed');
@@ -441,4 +658,4 @@ async function readResource(page,role,id,download=anonymousGet){
  }
  return {...base,data:result.bytes.toString('base64')};
 }
-module.exports={answerSnapshot,ReadError,frameData,pageId,selectById,listPages,resources,publicResources,capture,readResource,cdnURL,privateAddress,publicResourceLookup,anonymousGet,platformFamily,owned,providerCookies,uidCookies,accountIdentity,pageSession,directFileURL,studentResourceOrigin,studentResourcePage,progressiveVideoURL};
+module.exports={answerSnapshot,ReadError,frameData,pageId,selectById,listPages,resources,publicResources,playerResources,playerControl,playerCommands,capture,readResource,cdnURL,privateAddress,publicResourceLookup,anonymousGet,platformFamily,owned,providerCookies,uidCookies,accountIdentity,pageSession,directFileURL,studentResourceOrigin,studentResourcePage,progressiveVideoURL};
