@@ -146,11 +146,15 @@ def launch(engine,role):
         raise ValueError('LOCAL_LOGIN_WINDOW_UNAVAILABLE') from None
     shared._login_editor=child
     ready=threading.Event()
+    startup_done=threading.Event()
+    accepted=False
 
     def owner():
         try:
             if child.stdout.readline(7)!=b'READY\n':return
             ready.set()
+            startup_done.wait()
+            if not accepted:return
             packet=child.stdout.readline(6145)
             if not packet.endswith(b'\n') or len(packet)>6144:return
             command,_,payload=packet.rstrip(b'\n').partition(b':')
@@ -188,8 +192,17 @@ def launch(engine,role):
             child.wait()
 
     threading.Thread(target=owner,daemon=True).start()
-    if not ready.wait(5):
-        if child.poll() is None:
-            child.terminate()
-        raise ValueError('LOCAL_LOGIN_WINDOW_UNAVAILABLE')
+    # Only the deadline owner can authorize editing. A late READY cannot
+    # trigger an ACK or race with termination of a still-locked window.
+    try:
+        if not ready.wait(5):
+            if child.poll() is None:child.terminate()
+            raise ValueError('LOCAL_LOGIN_WINDOW_UNAVAILABLE')
+        if child.stdin.write(b'ACK\n')!=4:raise BrokenPipeError()
+        child.stdin.flush()
+        accepted=True
+    except (OSError,ValueError):
+        raise ValueError('LOCAL_LOGIN_WINDOW_UNAVAILABLE') from None
+    finally:
+        startup_done.set()
     return {'window':'opened','account_scope':'shared','storage':'WINDOWS_CURRENT_USER_DPAPI'}

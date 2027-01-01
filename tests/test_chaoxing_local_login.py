@@ -114,6 +114,7 @@ class LocalLoginTests(unittest.TestCase):
             child=Mock()
             child.poll.return_value=None
             child.stdin=Mock()
+            child.stdin.write.side_effect=len
             child.stdout=io.BytesIO(b'READY\n'+{'remove':b'FORGET:\n','gibberish':b'FAKE:\n','malformed':b'LOGIN:!\n'}.get(scenario,b'LOGIN:ZW5jcnlwdGVk\n'))
             done=threading.Event();child.wait.side_effect=lambda:done.set()
             gen='a'*32
@@ -126,11 +127,45 @@ class LocalLoginTests(unittest.TestCase):
                 result=vault.launch(owner,'teacher')
                 self.assertTrue(done.wait(2))
                 self.assertEqual(result['window'],'opened')
+                self.assertEqual(child.stdin.write.call_args_list[1].args,(b'ACK\n',))
                 self.assertNotIn('SyntheticFixtureMarker',repr(result)+repr(child.stdin.write.call_args_list))
                 self.assertNotIn('encrypted',repr(popen.call_args))
                 self.assertEqual(replace.call_count,int(scenario=='login_error'))
                 self.assertEqual(forget.call_count,int(scenario=='remove'))
                 self.assertEqual(owner.browser.login.call_count,int(scenario=='login_error'))
+
+    def test_timeout_cannot_ack_late_ready_or_process_early_command(self):
+        import io,threading
+        from types import SimpleNamespace
+        for cause in ('late','pipe','partial'):
+            with self.subTest(cause=cause):
+                child=Mock()
+                child.poll.return_value=None
+                child.stdout=io.BytesIO(b'READY\nFORGET:\n')
+                generation='a'*32
+                owner=SimpleNamespace(lock=threading.RLock(),browser=Mock())
+                owner.browser._login_editor=None
+                owner.browser.accounts.ready.return_value=generation
+                deadline=Mock()
+                deadline.wait.return_value=cause!='late'
+                # Let the READY reader resume only after the deadline decision.
+                thread=Mock()
+                fake=SimpleNamespace(Thread=thread,Event=Mock(side_effect=[deadline,threading.Event()]))
+                def write(data):
+                    if data==b'ACK\n':
+                        if cause=='pipe':raise BrokenPipeError()
+                        return 2
+                    return len(data)
+                child.stdin.write.side_effect=write
+                with patch.object(vault.subprocess,'Popen',return_value=child),patch.object(vault,'threading',fake), \
+                     patch.object(vault.os,'name','nt'),patch.object(vault.subprocess,'CREATE_NO_WINDOW',0,create=True), \
+                     patch.object(vault.Vault,'forget') as forget:
+                    with self.assertRaisesRegex(ValueError,'WINDOW_UNAVAILABLE'):vault.launch(owner,'teacher')
+                    thread.call_args.kwargs['target']()
+                    deadline.wait.assert_called_once_with(5)
+                    self.assertEqual(child.terminate.call_count,int(cause=='late'))
+                    self.assertEqual(child.stdin.write.call_count,1 if cause=='late' else 2)
+                    forget.assert_not_called()
 
     def test_release_occurs_only_for_a_verified_pre_submit_refusal(self):
         with tempfile.TemporaryDirectory() as d:
@@ -146,8 +181,9 @@ class LocalLoginTests(unittest.TestCase):
                     self.assertEqual(release.call_count,int(status in ('CHALLENGE','CONSENT_REQUIRED','INELIGIBLE','FOCUS_REQUIRED','IDENTITY_UNCONFIRMED','EXISTING_LOGIN_PAGE')))
 
     @unittest.skipUnless(os.name=='nt','Requires an interactive Windows desktop')
-    def test_show_window_without_activation_on_own_offscreen_dummy_only(self):
-        import ctypes, tkinter as tk
+    def test_minimized_taskbar_receipt_and_restore_on_own_offscreen_dummy_only(self):
+        import gc, ctypes, tkinter as tk
+        self.addCleanup(gc.collect)
         from tkinter import ttk
         from ctypes import wintypes
         from test_chaoxing import load
@@ -159,23 +195,189 @@ class LocalLoginTests(unittest.TestCase):
             root.title('Isolated synthetic window check')
             items=[ttk.Entry(root),ttk.Entry(root,show='*')]
             for row,field in enumerate(items):field.grid(row=row)
-            root.update_idletasks()
             api=ctypes.WinDLL('user32')
-            api.GetForegroundWindow.restype=wintypes.HWND
+            # Subscribe to this test's thread/process only, from before
+            # Tk's initial layout through the native Shell acknowledgement.
+            from ctypes import wintypes as w
+            notify=ctypes.WINFUNCTYPE(None,w.HANDLE,w.DWORD,w.HWND,w.LONG,w.LONG,w.DWORD,w.DWORD)
+            api.SetWinEventHook.argtypes=[w.DWORD,w.DWORD,w.HMODULE,notify,w.DWORD,w.DWORD,w.DWORD]
+            api.SetWinEventHook.restype=w.HANDLE
+            api.UnhookWinEvent.argtypes=[w.HANDLE]
+            activations=[]
+
+            @notify
+            def record(_hook,_event,_hwnd,_obj,_child,_thread,_stamp):
+                activations.append(True)
+
+            thread=ctypes.WinDLL('kernel32').GetCurrentThreadId()
+            listener=api.SetWinEventHook(3,3,None,record,os.getpid(),thread,0)  # EVENT_SYSTEM_FOREGROUND
+            self.assertTrue(listener)
+            self.addCleanup(lambda cb=record:api.UnhookWinEvent(listener))
             api.GetAncestor.argtypes=[wintypes.HWND,wintypes.UINT]
             api.GetAncestor.restype=wintypes.HWND
             api.GetWindowLongW.argtypes=[wintypes.HWND,ctypes.c_int]
-            prior=api.GetForegroundWindow()
-            self.assertTrue(gui.show_inactive(root,items))
-            root.update()
-            self.assertEqual(prior,api.GetForegroundWindow())
-            self.assertEqual(root.state(),'normal')
-            self.assertTrue(all(e.winfo_viewable() and e.instate(['!disabled']) for e in items))
-            style=api.GetWindowLongW(api.GetAncestor(root.winfo_id(),2),-20)
+            api.IsIconic.argtypes=[wintypes.HWND]
+            api.ShowWindow.argtypes=[wintypes.HWND,ctypes.c_int]
+            api.GetActiveWindow.restype=wintypes.HWND
+            api.GetShellWindow.restype=wintypes.HWND
+            for item in items:item.insert(0,'synthetic')
+            acknowledged=gui.show_minimized(root)
+            hwnd=api.GetAncestor(root.winfo_id(),2)
+            self.assertFalse(activations)
+            self.assertTrue(api.IsIconic(hwnd))
+            self.assertNotEqual(hwnd,api.GetActiveWindow())
+            self.assertEqual(root.state(),'iconic')
+            if not api.GetShellWindow():
+                self.assertFalse(acknowledged,'No Explorer button receipt in a headless session')
+                return
+            self.assertTrue(acknowledged,'Explorer must send TaskbarButtonCreated')
+            style=api.GetWindowLongW(hwnd,-20)
             self.assertTrue(style&0x40000)
             self.assertFalse(style&(0x80|0x08000000))
+            self.assertTrue(api.GetWindowLongW(hwnd,-16)&0x20000)
+            # Test restoration on our own inert control only. Guard against
+            # Tk's automatic activation while simulating the Shell restore.
+            def restore(dummy):
+                api.ShowWindow(hwnd,4)  # SW_SHOWNOACTIVATE
+                dummy.update()
+                return True
+            with patch.object(gui,'register_button',side_effect=restore):
+                self.assertTrue(gui.show_minimized(root))
+            self.assertFalse(activations)
+            self.assertEqual(root.state(),'normal')
+            self.assertTrue(all(e.winfo_viewable() and e.instate(['!disabled'])
+                                and e.get()=='synthetic' for e in items))
         finally:
             root.destroy()
+
+    @unittest.skipUnless(os.name=='nt','Requires Tk for Windows')
+    def test_unsaved_editor_remains_until_user_close(self):
+        import gc,io,tkinter as tk
+        self.addCleanup(gc.collect)
+        from test_chaoxing import load
+        gui=load('cx_idle_window',ROOT/'services/chaoxing-browser/login_window.py')
+        root=tk.Tk()
+        root.withdraw()
+        source=Mock(buffer=io.BytesIO(b'a'*32+b'\n'))
+        output=Mock(buffer=io.BytesIO())
+        try:
+            def idle():
+                fields=[item for frame in root.winfo_children() for item in frame.winfo_children()
+                        if item.winfo_class()=='TEntry']
+                self.assertEqual(len(fields),2)
+                for item in fields:item.insert(0,'synthetic')
+                # Walk every registered idle deadline, including the former
+                # three-minute close, without waiting on the Windows clock.
+                for timer in root.tk.call('after','info'):
+                    callback,_=root.tk.call('after','info',timer)
+                    root.tk.eval(callback)
+                self.assertTrue(root.winfo_exists())
+                self.assertTrue(all(field.get()=='synthetic' for field in fields))
+                root.tk.call(root.protocol('WM_DELETE_WINDOW'))
+            with patch.object(tk,'Tk',return_value=root),patch.object(gui,'taskbar_group',return_value=True), \
+                 patch.object(gui,'register_button',return_value=True),patch.object(root,'mainloop',side_effect=idle),\
+                 patch.object(gui,'wait_for_reply',side_effect=lambda r,reader,active,notify,timeout:notify(b'ACK')), \
+                 patch.object(sys,'stdin',source),patch.object(sys,'stdout',output):
+                gui.window()
+            self.assertEqual(output.buffer.getvalue(),b'READY\n')
+        finally:
+            try:root.destroy()
+            except tk.TclError:pass
+
+    @unittest.skipUnless(os.name=='nt','Requires Tk for Windows')
+    def test_no_input_or_command_before_explorer_receipt_and_ready_flush(self):
+        import gc,ctypes,io,tkinter as tk
+        # Dispose of Tk callback cycles here, before a worker can run GC.
+        self.addCleanup(gc.collect)
+        from test_chaoxing import load
+        gui=load('cx_startup_window',ROOT/'services/chaoxing-browser/login_window.py')
+        for scenario in ('timeout','unhook_error','early_close','broken_pipe','ack_timeout','bad_ack','close_during_ack','success'):
+            with self.subTest(scenario=scenario):
+                root=tk.Tk()
+                root.withdraw()
+                root.geometry('350x150+28200+28200')
+                source=Mock(buffer=io.BytesIO(b'a'*32+b'\n'))
+                output=Mock(buffer=io.BytesIO())
+                original=ctypes.WinDLL
+                native=original('user32')
+                native.UnhookWindowsHookEx.argtypes=[ctypes.c_void_p]
+
+                def fake_library(name):
+                    if name!='user32':return original(name)
+                    # Remove the real test-only hook, but simulate failure of
+                    # its return receipt without leaving any listener behind.
+                    wrapped=Mock(wraps=native)
+                    wrapped.SetWindowsHookExW=native.SetWindowsHookExW
+                    wrapped.CallNextHookEx=native.CallNextHookEx
+                    wrapped.UnhookWindowsHookEx.side_effect=lambda handle:native.UnhookWindowsHookEx(handle) and 0
+                    return wrapped
+
+                def controls():
+                    frame=root.winfo_children()[0]
+                    fields=[item for item in frame.winfo_children() if item.winfo_class()=='TEntry']
+                    consent=next(item for item in frame.winfo_children() if item.winfo_class()=='TCheckbutton')
+                    buttons=next(item for item in frame.winfo_children() if item.winfo_class()=='TFrame').winfo_children()
+                    return fields,consent,buttons
+
+                def locked():
+                    fields,consent,buttons=controls()
+                    self.assertEqual((len(fields),len(buttons)),(2,4))
+                    self.assertTrue(all(w.instate(['disabled']) for w in [*fields,consent,*buttons[:-1]]))
+                    self.assertTrue(buttons[-1].instate(['!disabled']))
+                    for field in fields:
+                        field.insert(0,'synthetic')
+                        self.assertEqual(field.get(),'')
+                    consent.invoke()
+                    for button in buttons[:-1]:
+                        button.invoke()
+                        root.tk.call(button.cget('command'))  # bypass widget state to exercise submit guard
+                    self.assertTrue(all(b':' not in line for line in output.buffer.getvalue().splitlines()))
+
+                def register(dummy):
+                    self.assertEqual(output.buffer.getvalue(),b'')
+                    locked()
+                    if scenario=='early_close':
+                        root.tk.call(root.protocol('WM_DELETE_WINDOW'))
+                    return scenario!='timeout'
+
+                def flush():
+                    locked()
+                    if scenario=='broken_pipe':raise BrokenPipeError()
+
+                def handshake(dummy,reader,active,notify,timeout):
+                    self.assertTrue(active())
+                    self.assertEqual(timeout,5)
+                    self.assertEqual(output.buffer.getvalue(),b'READY\n')
+                    locked()
+                    if scenario=='close_during_ack':
+                        root.tk.call(root.protocol('WM_DELETE_WINDOW'))
+                        self.assertFalse(active())
+                        notify(b'ACK')
+                    else:
+                        notify({'ack_timeout':b'','bad_ack':b'OTHER'}.get(scenario,b'ACK'))
+
+                def loop():
+                    if scenario!='success':
+                        with self.assertRaises(tk.TclError):root.winfo_exists()
+                        return
+                    fields,consent,buttons=controls()
+                    self.assertTrue(all(w.instate(['!disabled']) for w in [*fields,consent,*buttons]))
+                    self.assertEqual(output.buffer.getvalue(),b'READY\n')
+                    buttons[-1].invoke()
+
+                output.buffer.flush=Mock(side_effect=flush)
+                try:
+                    with patch.object(tk,'Tk',return_value=root),patch.object(gui,'taskbar_group',return_value=True), \
+                         patch.object(gui,'register_button',side_effect=register),patch.object(root,'mainloop',side_effect=loop) as entered,\
+                         patch.object(gui,'wait_for_reply',side_effect=handshake), \
+                         patch.object(sys,'stdin',source),patch.object(sys,'stdout',output), \
+                         patch.object(ctypes,'WinDLL',side_effect=fake_library if scenario=='unhook_error' else original):
+                        gui.window()
+                    self.assertEqual(entered.call_count,int(scenario in ('success','ack_timeout','bad_ack','close_during_ack')))
+                    self.assertEqual(output.buffer.getvalue(),b'READY\n' if scenario not in ('timeout','early_close','unhook_error') else b'')
+                finally:
+                    try:root.destroy()
+                    except tk.TclError:pass
 
     def test_receipt_thread_does_not_block_ui_and_ignores_late_results(self):
         import threading,time

@@ -48,31 +48,105 @@ def receive():
         os.close(duplicate)
 
 
-def show_inactive(root,fields):
+def taskbar_group():
+    """Use a dedicated group instead of hiding the editor among Python windows."""
     import ctypes
-    from ctypes import wintypes
+    identify=ctypes.WinDLL('shell32').SetCurrentProcessExplicitAppUserModelID
+    identify.argtypes=[ctypes.c_wchar_p]
+    identify.restype=ctypes.c_long
+    return identify('CodexToolbox.Chaoxing.LocalLogin')==0
+
+
+def show_minimized(root):
+    """Tk can activate its withdrawn wrapper during its first idle layout."""
+    import ctypes
+    from ctypes import wintypes as w
     api=ctypes.WinDLL('user32')
-    api.GetAncestor.argtypes=[wintypes.HWND,wintypes.UINT];api.GetAncestor.restype=wintypes.HWND
-    api.ShowWindow.argtypes=[wintypes.HWND,ctypes.c_int]
-    api.GetWindowLongW.argtypes=[wintypes.HWND,ctypes.c_int]
-    api.SetWindowLongW.argtypes=[wintypes.HWND,ctypes.c_int,wintypes.LONG]
-    api.SetWindowPos.argtypes=[wintypes.HWND,wintypes.HWND,ctypes.c_int,ctypes.c_int,ctypes.c_int,ctypes.c_int,wintypes.UINT]
-    api.IsWindowVisible.argtypes=[wintypes.HWND]
-    hwnd=api.GetAncestor(root.winfo_id(),2)
-    if not hwnd:return False
-    # Keep this task's editor accessible from the taskbar without taking
-    # focus on first show. Remove NOACTIVATE so a real click can activate it.
-    style=(api.GetWindowLongW(hwnd,-20)|0x40000)&~0x80
-    api.SetWindowLongW(hwnd,-20,style|0x08000000)
-    api.ShowWindow(hwnd,4)
-    root.update()
-    api.SetWindowLongW(hwnd,-20,style&~0x08000000)
-    api.SetWindowPos(hwnd,None,0,0,0,0,0x0037)
+    callback=ctypes.WINFUNCTYPE(ctypes.c_ssize_t,ctypes.c_int,w.WPARAM,w.LPARAM)
+    api.SetWindowsHookExW.argtypes=[ctypes.c_int,callback,w.HINSTANCE,w.DWORD]
+    api.SetWindowsHookExW.restype=w.HANDLE
+    api.CallNextHookEx.argtypes=[w.HANDLE,ctypes.c_int,w.WPARAM,w.LPARAM]
+    api.CallNextHookEx.restype=ctypes.c_ssize_t
+    api.UnhookWindowsHookEx.argtypes=[w.HANDLE]
+
+    @callback
+    def prevent_activation(code,wp,lp):
+        if code==5:return 1  # HCBT_ACTIVATE, this editor's UI thread only
+        return api.CallNextHookEx(None,code,wp,lp)
+
+    thread=ctypes.WinDLL('kernel32').GetCurrentThreadId()
+    hook=api.SetWindowsHookExW(5,prevent_activation,None,thread)  # WH_CBT
+    if not hook:return False
+    try:
+        root.update_idletasks()
+        acknowledged=register_button(root)
+    finally:
+        if not api.UnhookWindowsHookEx(hook):
+            root._startup_hook=prevent_activation
+            return False
+    return acknowledged
+
+
+def register_button(root):
+    """Wait for Explorer's acknowledgement on this window before advertising READY."""
+    import ctypes
+    from ctypes import wintypes as w
+    import time
+    api=ctypes.WinDLL('user32')
+    controls=ctypes.WinDLL('comctl32')
+    api.GetAncestor.argtypes=[w.HWND,w.UINT]
+    api.GetAncestor.restype=w.HWND
+    api.GetWindow.argtypes=[w.HWND,w.UINT]
+    api.GetWindow.restype=w.HWND
+    api.ShowWindow.argtypes=[w.HWND,ctypes.c_int]
+    api.GetWindowLongW.argtypes=[w.HWND,ctypes.c_int]
+    api.SetWindowLongW.argtypes=[w.HWND,ctypes.c_int,w.LONG]
+    api.SetWindowPos.argtypes=[w.HWND,w.HWND,ctypes.c_int,ctypes.c_int,ctypes.c_int,ctypes.c_int,w.UINT]
+    api.IsWindowVisible.argtypes=[w.HWND]
+    api.IsIconic.argtypes=[w.HWND]
+    api.RegisterWindowMessageW.argtypes=[w.LPCWSTR]
+    api.RegisterWindowMessageW.restype=w.UINT
+    hwnd=api.GetAncestor(root.winfo_id(),2)  # GA_ROOT is Tk's native wrapper.
+    message=api.RegisterWindowMessageW('TaskbarButtonCreated')
+    if not hwnd or not message or api.GetWindow(hwnd,4):return False  # GW_OWNER
+    callback=ctypes.WINFUNCTYPE(ctypes.c_ssize_t,w.HWND,w.UINT,w.WPARAM,w.LPARAM,
+                                ctypes.c_size_t,ctypes.c_size_t)
+    controls.SetWindowSubclass.argtypes=[w.HWND,callback,ctypes.c_size_t,ctypes.c_size_t]
+    controls.RemoveWindowSubclass.argtypes=[w.HWND,callback,ctypes.c_size_t]
+    controls.DefSubclassProc.argtypes=[w.HWND,w.UINT,w.WPARAM,w.LPARAM]
+    controls.DefSubclassProc.restype=ctypes.c_ssize_t
+    registered=False
+
+    @callback
+    def observe(handle,event,wp,lp,_key,_data):
+        nonlocal registered
+        if event==message:registered=True
+        return controls.DefSubclassProc(handle,event,wp,lp)
+
+    # Shell decides whether to create a button at first show. A temporary
+    # WS_EX_NOACTIVATE can suppress it. SW_SHOWMINNOACTIVE avoids activation.
+    app_window=0x40000
+    excluded=0x80|0x08000000  # WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
     style=api.GetWindowLongW(hwnd,-20)
-    if (not api.IsWindowVisible(hwnd) or not root.winfo_ismapped() or not fields[1].winfo_viewable()
-            or not style&0x40000 or style&(0x80|0x08000000)):
-        return False
-    return True
+    api.SetWindowLongW(hwnd,-20,(style|app_window)&~excluded)
+    if not api.SetWindowPos(hwnd,None,0,0,0,0,0x0037):return False
+    if not controls.SetWindowSubclass(hwnd,observe,1,0):return False
+    try:
+        api.ShowWindow(hwnd,7)
+        if not api.IsIconic(hwnd):return False
+        # The companion allows five seconds for startup. Tk intentionally
+        # unmaps child controls while iconic. Let a user restore immediately.
+        deadline=time.monotonic()+3
+        while not registered and time.monotonic()<deadline:
+            root.update()
+            if not root.winfo_exists():return False
+            time.sleep(.012)
+        style=api.GetWindowLongW(hwnd,-20)
+        return bool(registered and api.IsWindowVisible(hwnd) and style&app_window
+                    and not style&excluded and not api.GetWindow(hwnd,4))
+    finally:
+        if not controls.RemoveWindowSubclass(hwnd,observe,1):
+            root._taskbar_callback=observe  # retain until destruction
 
 
 def window():
@@ -83,6 +157,7 @@ def window():
     spec.loader.exec_module(vault)
     generation=sys.stdin.buffer.readline(40).decode('ascii').strip()
     vault.check(generation)
+    if not taskbar_group():return
     root=tk.Tk()
     root.withdraw()
     root.title('超星 · 本机登录')
@@ -100,13 +175,15 @@ def window():
             entry.bind(event,lambda _:'break')
         fields.append(entry)
     consent=tk.BooleanVar(value=False)
-    ttk.Checkbutton(box,text='允许用当前 Windows 用户加密保存，并在后续需要时填入官方登录页。',variable=consent).grid(row=4,column=0,columnspan=2,sticky='w',pady=(10,3))
+    authorization=ttk.Checkbutton(box,text='允许用当前 Windows 用户加密保存，并在后续需要时填入官方登录页。',variable=consent)
+    authorization.grid(row=4,column=0,columnspan=2,sticky='w',pady=(10,3))
     ttk.Label(box,text='请在超星官网自行阅读并勾选协议。验证码和二次验证由本人完成。\n仅识别 passport2.chaoxing.com 的个人密码入口。',foreground='#505967').grid(row=5,column=0,columnspan=2,sticky='w')
     notice=ttk.Label(box,text='登录过期仍可能需要重新验证。切换账号后原保存信息会失效。',wraplength=425)
     notice.grid(row=6,column=0,columnspan=2,sticky='w',pady=(12,9))
     actions=ttk.Frame(box);actions.grid(column=0,row=7,columnspan=2,sticky='ew')
     def clear():
         for e in fields:e.delete(0,'end')
+    ready=False
     pending=False
     sent=False
     closed=False
@@ -118,7 +195,7 @@ def window():
     root.protocol('WM_DELETE_WINDOW',close)
     def submit(command):
         nonlocal pending,sent
-        if closed or sent:return
+        if not ready or closed or sent:return
         if command!='FORGET' and not consent.get():
             notice.configure(text='请先确认仅在本机加密保存并授权使用。');return
         try:
@@ -126,7 +203,7 @@ def window():
         except Exception:
             notice.configure(text='保存失败。请核对输入长度及本机 Windows 加密支持。');return
         clear()
-        for widget in [*fields,*actions.winfo_children()]:widget.configure(state='disabled')
+        for widget in controls:widget.configure(state='disabled')
         sent=pending=True
         close_button.configure(text='关闭（结果未确认）',state='normal')
         notice.configure(text='等待回执，可关闭。关闭不取消已发送的请求，结果未确认时切勿重复提交。请切至官方窗口阅读并确认协议。')
@@ -159,15 +236,31 @@ def window():
 
     for title,action in [('保存并登录','LOGIN'),('仅保存','SAVE'),('删除本机保存','FORGET')]:
         ttk.Button(actions,text=title,command=lambda cmd=action:submit(cmd)).pack(side='left',padx=(0,8))
+    # Explorer registration pumps Tk messages. Keep both the widgets and
+    # their commands inert until startup succeeds and READY has been flushed.
+    controls=[*fields,authorization,*actions.winfo_children()]
+    for widget in controls:widget.configure(state='disabled')
     close_button=ttk.Button(actions,text='关闭',command=close)
     close_button.pack(side='right')
     root.bind('<Escape>',lambda e:close())
-    root.after(180000,close)
-    root.update_idletasks()
-    # The owner opens this account window explicitly. Use SW_SHOWNOACTIVATE.
-    if not show_inactive(root,fields):
-        root.destroy();return
-    sys.stdout.buffer.write(b'READY\n');sys.stdout.buffer.flush()
+    if not show_minimized(root) or closed:
+        close()
+        return
+    try:
+        sys.stdout.buffer.write(b'READY\n')
+        sys.stdout.buffer.flush()
+    except OSError:
+        close()
+        return
+    def acknowledge(value):
+        nonlocal ready
+        if closed:return
+        if value!=b'ACK':
+            close()
+            return
+        ready=True
+        for widget in controls:widget.configure(state='normal')
+    wait_for_reply(root,receive,lambda:not closed and not ready,acknowledge,timeout=5)
     root.mainloop()
 
 
