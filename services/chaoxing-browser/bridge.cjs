@@ -11007,10 +11007,8 @@ async function main() {
   const slowRead = request.slow_read===true &&
     ['account_status','list_pages','inspect','browse','screenshot','read_resource','download_resource'].includes(request.operation);
   const playerOperation=Object.hasOwn(readers.playerCommands,request.operation);
-  if(playerOperation&&(request.role!=='student'||!request.args||Object.keys(request.args).length!==2||
-     typeof request.args.page_id!=='string'||typeof request.args.resource_id!=='string'||
-     !/^[a-zA-Z0-9_-]{8,128}$/.test(request.args.page_id)||!/^[a-f0-9]{64}$/.test(request.args.resource_id)))
-    throw new BridgeError('VIDEO_ARGUMENTS','Explicit student chapter page and player resource IDs are required');
+  if(playerOperation&&!readers.validPlayerArguments(request.role,request.operation,request.args))
+    throw new BridgeError('VIDEO_ARGUMENTS','Use explicit student chapter page and player IDs; native line accepts only 公网1 or 公网2');
   if(request.operation==='download_resource'&&(request.role!=='student'||!request.args||
      Object.keys(request.args).length!==2||typeof request.args.page_id!=='string'||typeof request.args.resource_id!=='string'||
      !/^[a-zA-Z0-9_-]{8,128}$/.test(request.args.page_id)||!/^[a-f0-9]{64}$/.test(request.args.resource_id)))

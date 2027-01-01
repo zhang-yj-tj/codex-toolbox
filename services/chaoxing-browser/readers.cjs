@@ -4,6 +4,7 @@ const crypto=require('node:crypto');
 const https=require('node:https');
 const dns=require('node:dns');
 const net=require('node:net');
+const {watchPlayerNetwork}=require('./player-network.cjs');
 const LIMIT=4*1024*1024;
 class ReadError extends Error {constructor(code,message){super(message);this.code=code;}}
 // In the portal's schedule frame Playwright can return undefined for objects
@@ -280,14 +281,22 @@ async function resources(page,role,expectedIdentity){
 }
 function publicResources(rows){return rows.map(r=>({resource_id:r.resource_id,page_id:r.page_id,frame_index:r.frame_index,kind:r.kind,label:r.label,...(r.snapshot?{number:r.number,part:r.part}:r.kind==='video_diagnostic'||r.kind==='video'?{source_shape:r.shape,media_keys_present:r.encrypted,ready_state:r.ready,download_available:r.kind==='video'}:r.kind==='image'?{loaded:r.loaded,width:r.width,height:r.height}:r.download_available?{download_available:true}:{})}));}
 
-const playerCommands=Object.freeze({play_video:'play',pause_video:'pause',video_status:'status',video_alternate_line:'line2'});
+const playerCommands=Object.freeze({play_video:'play',pause_video:'pause',video_status:'status',video_alternate_line:'line'});
+const lineNames=Object.freeze(['公网1','公网2']);
+function validPlayerArguments(role,operation,args){
+ if(role!=='student'||!args||typeof args!=='object'||Array.isArray(args))return false;
+ if(Object.keys(args).some(key=>key!=='page_id'&&key!=='resource_id'&&!(operation==='video_alternate_line'&&key==='line')))return false;
+ return typeof args.page_id==='string'&&/^[a-zA-Z0-9_-]{8,128}$/.test(args.page_id)&&
+   typeof args.resource_id==='string'&&/^[a-f0-9]{64}$/.test(args.resource_id)&&
+   (!Object.hasOwn(args,'line')||lineNames.includes(args.line));
+}
 const chapterPage=url=>studentResourceOrigin(url)&&/^\/mycourse\/studentstudy\/?$/.test(new URL(url).pathname);
 const chapterFrame=url=>studentResourceOrigin(url)&&/^\/(?:mooc-ans\/)?knowledge\/cards\/?$|^\/ananas\/(?:common-)?modules\/video\/(?:index|index-pc)\.html?$/.test(new URL(url).pathname);
 const playerChanged=()=>new ReadError('VIDEO_BINDING_CHANGED','The original student chapter player is no longer bound; inspect the current page');
 
 // Runs in a named Chromium isolated world. References and document lifetime
 // survive separate bridge connections, with no DOM attributes or page scripts.
-async function playerDocument({url,scope,mode,stamp,token,deadline}){
+async function playerDocument({url,scope,mode,stamp,token,deadline,line,observe}){
  if(location.href!==url)return null;
  if(!globalThis.chapterPlayers){
   let documentId, account, nodes, documentRoot;
@@ -347,16 +356,56 @@ async function playerDocument({url,scope,mode,stamp,token,deadline}){
  if(state.documentId!==stamp||Date.now()>deadline)return null;
  const video=videos.find(el=>state.nodes.get(el)?.token===token&&state.nodes.get(el).source===el.srcObject);
  if(!video)return null;
- if(mode==='line2'){
-  // Only the provider's explicit error-dialog alternative is supported. Do
-  // not accept caller selectors, network addresses or arbitrary controls.
+ if(mode==='line'){
+  // Resolve the visible native radio group inside the selected player.
   const player=video.closest('.video-js')||document;
-  if(player===document&&videos.length!==1)return {outcome:'unavailable'};
-  const radios=[...player.querySelectorAll('input[type="radio"][name="ans-vjserrdisplay-opt"]')].filter(visible);
-  const labelled=radios.filter(el=>[...(el.labels||[])].some(label=>label.textContent.trim()==='公网2'));
-  if(!video.error||radios.length!==2||labelled.length!==1||labelled[0].checked)return {outcome:'unavailable'};
-  labelled[0].click();
-  return {outcome:'requested',reinspect_required:true};
+  if(player.querySelectorAll('video').length!==1)return {outcome:'unavailable'};
+  const radios=[...player.querySelectorAll('input[type="radio"][name="ans-vjserrdisplay-opt"]')]
+   .filter(el=>visible(el)&&(el.closest('.video-js')||document)===player);
+  const labels=radios.map(el=>[...(el.labels||[])].filter(label=>visible(label)&&player.contains(label))
+   .map(label=>label.textContent.trim()));
+  const index=labels.findIndex(names=>names.length===1&&names[0]===line);
+  if(!video.error||radios.length!==2||index<0||labels.some(names=>names.length!==1)||
+     !labels.some(names=>names[0]==='公网1')||!labels.some(names=>names[0]==='公网2')||
+     radios[index].checked||radios[index].matches(':disabled'))return {outcome:'unavailable'};
+  const requested={outcome:'requested',reinspect_required:true};
+  // A CDP Media event has no element ID. Require the original element's
+  // trusted loadstart as well as an unambiguous HTTP(S) currentSrc.
+  const soleMedia=()=>document.querySelectorAll('audio,video').length===1;
+  if(!observe||!soleMedia()||video.mediaKeys||video.srcObject){
+   radios[index].click();
+   return requested;
+  }
+  let source,ambiguous=false;
+  const parents=[];
+  for(let node=video;node;node=node.parentNode)parents.push(node);
+  const changed=records=>{
+   if(records.some(record=>[...record.removedNodes].some(node=>parents.includes(node))))ambiguous=true;
+  };
+  const observer=new MutationObserver(changed);
+  observer.observe(document,{subtree:true,childList:true});
+  const load=event=>{
+   if(!event.isTrusted)return;
+   if(event.target!==video||source!==undefined){ambiguous=true;return;}
+   source=video.currentSrc;
+  };
+  document.addEventListener('loadstart',load,true);
+  const started=Date.now();
+  try{
+   radios[index].click();
+   await new Promise(resolve=>setTimeout(resolve,1200));
+  }finally{
+   document.removeEventListener('loadstart',load,true);
+   changed(observer.takeRecords());
+   observer.disconnect();
+  }
+  if(location.href!==url||globalThis.chapterPlayers(scope).documentId!==stamp||!frameVisible())return null;
+  if(ambiguous||!visible(video)||!soleMedia()||video.mediaKeys||video.srcObject||
+     !source||source!==video.currentSrc||source.length>16384||!/^https?:\/\//i.test(source))return requested;
+  const ended=Date.now();
+  const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(source.split('#',1)[0]));
+  return {...requested,evidence:{source:[...new Uint8Array(hash)].map(byte=>byte.toString(16).padStart(2,'0')).join(''),
+   started,ended}};
  }
  let outcome='observed';
  if(mode==='play'){
@@ -388,7 +437,7 @@ async function playerDocument({url,scope,mode,stamp,token,deadline}){
    media_error_category:category,source_protocol:protocol,network_state:video.networkState};
 }
 
-async function playerWorld(page,frame,use){
+async function playerWorld(page,frame,use,signal){
  // A child in the parent's renderer uses that target's session. A child
  // in its own renderer has its own session. Duplicate frame URLs fail closed.
  const context=page.context();
@@ -397,7 +446,11 @@ async function playerWorld(page,frame,use){
   try{cdp=await context.newCDPSession(root===page.mainFrame()?page:root);break;}
   catch(error){if(!/does not have a separate CDP session/.test(error.message)||!root.parentFrame())throw error;root=root.parentFrame();}
  }
+ let detach;
+ const close=()=>detach??=bounded(cdp.detach(),2000,'PAGE_TIMEOUT').catch(()=>{});
+ signal?.addEventListener('abort',close,{once:true});
  try{
+  if(signal?.aborted)return null;
   const {frameTree}=await cdp.send('Page.getFrameTree');
   const chain=[];
   for(let f=frame;f!==root;f=f.parentFrame())chain.unshift(f);
@@ -429,14 +482,19 @@ async function playerWorld(page,frame,use){
    }finally{await owner.dispose();}
   }
   const {executionContextId}=await cdp.send('Page.createIsolatedWorld',{frameId:tree.frame.id,worldName:'chaoxing-chapter-player-v1'});
+  if(signal?.aborted)return null;
   return await use(async args=>{
+   if(signal?.aborted)return null;
    const reply=await cdp.send('Runtime.evaluate',{contextId:executionContextId,
     expression:'('+playerDocument.toString()+')('+JSON.stringify(args)+')',
     awaitPromise:true,returnByValue:true,userGesture:false});
    if(reply.exceptionDetails)return null;
    return reply.result.value;
-  });
- }finally{await cdp.detach().catch(()=>{});}
+  },cdp,tree.frame);
+ }finally{
+  signal?.removeEventListener('abort',close);
+  await close();
+ }
 }
 
 async function playerIdentity(page){
@@ -490,8 +548,10 @@ async function playerResources(page,role,generation,identity){
  }catch{return [];}
 }
 
-async function playerControl(page,role,generation,operation,{page_id,resource_id}){
+async function playerControl(page,role,generation,operation,args){
  const mode=Object.hasOwn(playerCommands,operation)?playerCommands[operation]:null;
+ if(!validPlayerArguments(role,operation,args))throw playerChanged();
+ const {page_id,resource_id,line='公网2'}=args;
  if(role!=='student'||!mode||page_id!==await pageId(page))throw playerChanged();
  const url=page.url();
  const identity=await playerIdentity(page);
@@ -507,9 +567,41 @@ async function playerControl(page,role,generation,operation,{page_id,resource_id
  };
  if(!await bounded(current(),5000,'PAGE_TIMEOUT'))throw playerChanged();
  const deadline=Date.now()+2000;
- const result=await bounded(playerWorld(page,item.frame,run=>run({
-  url:item.frameURL,scope:item.scope,mode,stamp:item.stamp,token:item.token,deadline
- })),6000,'VIDEO_OUTCOME_UNKNOWN');
+ const parameters={url:item.frameURL,scope:item.scope,mode,stamp:item.stamp,token:item.token,deadline};
+ const outcomeUnknown=()=>new ReadError('VIDEO_OUTCOME_UNKNOWN',mode==='line'?
+  'The line switch could not be confirmed; inspect_page again before any further action. No action was retried':
+  'The original player could not be verified; no action was retried');
+ let result;
+ if(mode==='line'){
+  const controller=new AbortController();
+  const {signal}=controller;
+  try{
+   result=await bounded(playerWorld(page,item.frame,async(run,cdp,cdpFrame)=>{
+    const observer=watchPlayerNetwork(cdp,cdpFrame,page,item.frame,signal);
+    try{
+     let observe=false;
+     if(cdpFrame.loaderId){
+      try{
+       await bounded(cdp.send('Network.enable',{maxPostDataSize:0}),650,'PAGE_TIMEOUT');
+       observe=true;
+      }catch{observer.invalidate();}
+     }
+     if(signal.aborted||!await current())return null;
+     const reply=await run({...parameters,line,observe});
+     const media_network=observer.finish(observe?reply?.evidence:null);
+     if(!reply||!await current()||
+        await run({...parameters,mode:'document'})!==item.stamp)return null;
+     if(reply.outcome!=='requested')return {outcome:'unavailable',media_network};
+     return {outcome:'requested',reinspect_required:true,media_network};
+    }finally{observer.invalidate();}
+   },signal),6000,'VIDEO_OUTCOME_UNKNOWN');
+   if(!result)throw outcomeUnknown();
+   return {page_id,resource_id,...result};
+  }catch{throw outcomeUnknown();}
+  finally{controller.abort();}
+ }else{
+  result=await bounded(playerWorld(page,item.frame,run=>run(parameters)),6000,'VIDEO_OUTCOME_UNKNOWN');
+ }
  if(!result||!await bounded(current(),5000,'VIDEO_OUTCOME_UNKNOWN'))throw new ReadError(
    mode==='status'?'VIDEO_BINDING_CHANGED':'VIDEO_OUTCOME_UNKNOWN','The original player could not be verified; no action was retried');
  return {page_id,resource_id,...result};
@@ -677,4 +769,4 @@ async function readResource(page,role,id,download=anonymousGet){
  }
  return {...base,data:result.bytes.toString('base64')};
 }
-module.exports={answerSnapshot,ReadError,frameData,pageId,selectById,listPages,resources,publicResources,playerResources,playerControl,playerCommands,capture,readResource,cdnURL,privateAddress,publicResourceLookup,anonymousGet,platformFamily,owned,providerCookies,uidCookies,accountIdentity,pageSession,directFileURL,studentResourceOrigin,studentResourcePage,progressiveVideoURL};
+module.exports={answerSnapshot,ReadError,frameData,pageId,selectById,listPages,resources,publicResources,playerResources,playerControl,playerCommands,validPlayerArguments,capture,readResource,cdnURL,privateAddress,publicResourceLookup,anonymousGet,platformFamily,owned,providerCookies,uidCookies,accountIdentity,pageSession,directFileURL,studentResourceOrigin,studentResourcePage,progressiveVideoURL};

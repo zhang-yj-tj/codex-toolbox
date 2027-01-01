@@ -699,3 +699,5 @@ chaoxing-teacher 与 chaoxing-student 均为本项目新增工作流，agents/op
 - 0.4.197 candidate: Match the actual provider error dialog radio name when selecting its visible alternative. Current AGENTS and distribution template still apply. Real-site recovery remains unverified.
 
 - 0.4.198 candidate: Expose only bounded, sanitized media error category, protocol and network state in player status, without media URL or raw errors. Existing AGENTS and distribution template remain applicable. Real-site diagnosis and recovery are pending.
+
+- 0.4.199 candidate: Observe only attributable media request categories during an explicit native line switch, with bounded cleanup and no raw URLs, headers, credentials or bodies. Support both visible provider lines. Existing root AGENTS and distribution template apply without changes; real-site acceptance is pending.

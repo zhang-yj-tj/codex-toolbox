@@ -4,6 +4,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const {execFile}=require('node:child_process');
 const {chromium}=require(process.argv[2]);
+const readers=require('../../services/chaoxing-browser/readers.cjs');
 const bridge=path.resolve(__dirname,'../../services/chaoxing-browser/bridge.cjs');
 const profile=process.argv[4];
 const origin='https://mooc1.chaoxing.com';
@@ -29,6 +30,12 @@ async function fixture(policy, run){
   await context.route('**/*',route=>{
    const url=new URL(route.request().url());
    if(url.origin!==origin||route.request().method()!=='GET')return route.abort();
+   if(url.pathname==='/synthetic-player-media'){
+    const fakeCookie='fixture=secret-cookie';
+    if(url.searchParams.get('line')==='2')return route.abort('connectionreset');
+    return route.fulfill({status:403,contentType:'text/html; fixture=secret-content-parameter',
+     headers:{'Set-Cookie':fakeCookie,'X-Fixture':'secret-response-header'},body:'secret-response-body'});
+   }
    const markup=url.pathname==='/mycourse/studentstudy'?
     '<h1>章节视频</h1>'+video+'<iframe src="/ananas/modules/video/index.html"></iframe><iframe src="/ananas/modules/video/index.html"></iframe>':
     url.pathname==='/ananas/modules/video/index.html'?video:'<h1>其他页面</h1>';
@@ -75,6 +82,9 @@ async function fixture(policy, run){
   assert.equal((await success('video_alternate_line',target)).outcome,'unavailable');
   assert.equal((await success('video_status',target)).paused,true);
   await refused('VIDEO_ARGUMENTS','play_video',{...target,url:chapter});
+  await refused('VIDEO_ARGUMENTS','play_video',{...target,line:'公网1'});
+  await refused('VIDEO_ARGUMENTS','video_alternate_line',{...target,line:chapter});
+  await refused('VIDEO_ARGUMENTS','video_alternate_line',{...target,line:'公网1',selector:'video'});
   await refused('VIDEO_ARGUMENTS','play_video',{resource_id:target.resource_id});
   await refused('VIDEO_ARGUMENTS','play_video',target,'teacher');
   const another=await context.newPage();await another.goto(chapter);
@@ -126,7 +136,7 @@ async function fixture(policy, run){
   assert.equal((await evaluate('playCalls')).result.value,1);
   await cdp.detach();
  });
- await fixture('no-user-gesture-required',async({page,inspect,success,args})=>{
+ await fixture('no-user-gesture-required',async({context,page,inspect,success,refused,args})=>{
   await page.evaluate(()=>{
    const video=document.querySelector('video');
    const wrap=document.createElement('div');wrap.className='video-js';video.replaceWith(wrap);wrap.append(video);
@@ -141,7 +151,75 @@ async function fixture(policy, run){
   assert.doesNotMatch(JSON.stringify(failed),/data:video|base64/);
   const outcome=await success('video_alternate_line',target);
   assert.equal(outcome.outcome,'requested');assert.equal(outcome.reinspect_required,true);
+  assert.deepEqual(outcome.media_network,{status:'uncertain'});
   assert.equal(await page.locator('input[name="ans-vjserrdisplay-opt"]').nth(1).isChecked(),true);
+  await page.evaluate(()=>{
+   const video=document.querySelector('video');
+   for(const [index,radio] of [...document.querySelectorAll('input[name="ans-vjserrdisplay-opt"]')].entries()){
+    radio.addEventListener('click',()=>{video.src='/synthetic-player-media?signature=secret-media-path&line='+(index+1);});
+   }
+  });
+  const readyError=()=>page.waitForFunction(()=>document.querySelector('video').error?.code===4);
+  const line1=await success('video_alternate_line',{...target,line:'公网1'});
+  assert.equal(line1.outcome,'requested');assert.equal(line1.reinspect_required,true);
+  assert.deepEqual(line1.media_network,{status:'observed',http_status:403,content_type:'html',
+   range_valid:true,content_range_valid:null,network_error:null});
+  assert.doesNotMatch(JSON.stringify(line1),/secret|https:|synthetic-player-media/);
+  await readyError();
+  await refused('VIDEO_BINDING_CHANGED','video_status',target);
+  const next=args((await inspect())[0]);
+  const line2=await success('video_alternate_line',{...next,line:'公网2'});
+  assert.equal(line2.outcome,'requested');assert.equal(line2.reinspect_required,true);
+  assert.deepEqual(line2.media_network,{status:'observed',http_status:null,content_type:null,
+   range_valid:true,content_range_valid:null,network_error:'net::ERR_CONNECTION_RESET'});
+  await readyError();
+  const latest=args((await inspect())[0]);
+  const active=await success('video_alternate_line',{...latest,line:'公网2'});
+  assert.equal(active.outcome,'unavailable');
+  assert.deepEqual(active.media_network,{status:'uncertain'});
+
+  // Lose the response after dispatching one native click on the exact
+  // session that enabled Network. Abort must still unhook and detach it.
+  const originalSession=context.newCDPSession;
+  let watched,dispatches=0,detached=0;
+  context.newCDPSession=async function(target){
+   const cdp=await originalSession.call(this,target);
+   const send=cdp.send.bind(cdp);
+   const detach=cdp.detach.bind(cdp);
+   cdp.send=async(method,params)=>{
+    if(method==='Network.enable')watched=cdp;
+    if(method==='Runtime.evaluate'&&params.expression.includes('"mode":"line"')){
+     assert.equal(cdp,watched);
+     dispatches++;
+     await send(method,params);
+     return new Promise(()=>{});
+    }
+    return send(method,params);
+   };
+   cdp.detach=async()=>{
+    if(cdp===watched)detached++;
+    return detach();
+   };
+   return cdp;
+  };
+  try{
+   await assert.rejects(readers.playerControl(page,'student',generation,'video_alternate_line',
+    {...latest,line:'公网1'}),{code:'VIDEO_OUTCOME_UNKNOWN',message:/inspect_page/});
+  }finally{context.newCDPSession=originalSession;}
+  assert.equal(dispatches,1);
+  assert.equal(detached,1);
+  for(const event of ['Network.requestWillBeSent','Network.responseReceived','Network.loadingFailed']){
+   assert.equal(watched.listenerCount(event),0);
+  }
+  assert.equal(await page.locator('input[name="ans-vjserrdisplay-opt"]').first().isChecked(),true);
+  await readyError();
+  const beforeNavigation=args((await inspect())[0]);
+  await page.evaluate(()=>{
+   document.querySelectorAll('input[name="ans-vjserrdisplay-opt"]')[1].addEventListener('click',()=>{
+    history.pushState({},'','#synthetic-navigation');
+   },{once:true});
+  });
+  await refused('VIDEO_OUTCOME_UNKNOWN','video_alternate_line',{...beforeNavigation,line:'公网2'});
  });
  await fixture('user-gesture-required',async({context,page,inspect,success,args})=>{
   const player=args((await inspect())[0]);

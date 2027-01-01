@@ -365,11 +365,14 @@ _read_operation = ContextVar("chaoxing_direct_read",default=None)
 PLAYER_OPERATIONS = frozenset({"play_video", "pause_video", "video_status", "video_alternate_line"})
 
 
-def player_arguments(role, args):
-    if (role != "student" or not isinstance(args, dict) or set(args) != {"page_id", "resource_id"}
+def player_arguments(role, operation, args):
+    ids = {"page_id", "resource_id"}
+    allowed = ids | {"line"} if operation == "video_alternate_line" else ids
+    if (role != "student" or not isinstance(args, dict) or not ids <= set(args) <= allowed
             or not isinstance(args["page_id"], str) or not re.fullmatch(r"[a-zA-Z0-9_-]{8,128}", args["page_id"])
-            or not isinstance(args["resource_id"], str) or not re.fullmatch(r"[a-f0-9]{64}", args["resource_id"])):
-        raise ValueError("VIDEO_ARGUMENTS: explicit student chapter page and player resource IDs are required")
+            or not isinstance(args["resource_id"], str) or not re.fullmatch(r"[a-f0-9]{64}", args["resource_id"])
+            or ("line" in args and args["line"] not in ("公网1", "公网2"))):
+        raise ValueError("VIDEO_ARGUMENTS: use explicit student chapter page and player IDs; native line accepts only 公网1 or 公网2")
 
 
 @contextmanager
@@ -998,7 +1001,7 @@ class Browser:
 
     def call(self, role, operation, args):
         if operation in PLAYER_OPERATIONS:
-            player_arguments(role, args)
+            player_arguments(role, operation, args)
             generation = self.accounts.ready()
             try:
                 endpoint = self._endpoint(generation)
@@ -1149,6 +1152,10 @@ class Browser:
         request = {**request,"slow_read":slow_read}
         env = os.environ.copy()
         env.pop("CHAOXING_MENU_RECEIPT_DIR",None)
+        if request.get("operation") == "video_alternate_line":
+            # Protocol debugging can dump raw CDP events before redaction.
+            for name in ("DEBUG", "PWDEBUG", "NODE_DEBUG"):
+                env.pop(name, None)
         if request.get("role") == "teacher":
             scope = hashlib.sha256(str(self.accounts.ready()).encode("utf-8")).hexdigest()
             env["CHAOXING_MENU_RECEIPT_DIR"] = str(self.data / "teacher-list-documents" / scope)
@@ -1157,7 +1164,9 @@ class Browser:
                 input=json.dumps(request), env=env, capture_output=True, encoding="utf-8", timeout=125 if slow_read else 80,
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
         except subprocess.TimeoutExpired as exc:
-            if request.get("operation") in {"play_video", "pause_video", "video_alternate_line"}:
+            if request.get("operation") == "video_alternate_line":
+                raise ValueError("VIDEO_OUTCOME_UNKNOWN: inspect_page again before any further action; no action was retried") from None
+            if request.get("operation") in {"play_video", "pause_video"}:
                 raise ValueError("VIDEO_OUTCOME_UNKNOWN: use video_status on the original binding; no action was retried") from None
             if (slow_read and request.get("role")=="teacher" and request.get("operation")=="browse"
                     and request.get("args",{}).get("view")=="review_roster_readonly"):

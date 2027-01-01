@@ -32,3 +32,5 @@ list_courses、browse 的 chapters / assignments、inspect_page 读取课程、�
 用户明确要求播放时，先 inspect_page 并从 playback_available=true 的 video_player 行取得 page_id 和 resource_id，再按需调用 play_video、pause_video 或 video_status。控制只适用于同一账号、页面、文档与播放器节点；绑定变化后重新检查。播放可能更新平台正常学习进度；未知回执先查询 video_status，不自动重放。不拖动、加速、伪造进度或绕过平台限制。状态和截图不等于音频可读、整段教程已观看或平台已记录进度；此接口不导出媒体。
 
 当绑定播放器发生错误并出现平台提供的公网2选项时，可用 video_alternate_line 选择该原生选项；结果不明先检查页面，选择后重新 inspect_page 并验证播放。不可推测线路可用，也不绕过访问限制。
+
+video_alternate_line 可以显式指定页面显示的公网1或公网2；同时返回可归属媒体请求的脱敏诊断，不确定即保持未知。切换后重新 inspect，禁止根据诊断推断未观察到的结果。

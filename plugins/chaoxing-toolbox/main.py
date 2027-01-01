@@ -8,7 +8,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VERSION = "0.4.198"
+VERSION = "0.4.199"
 VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 
 
@@ -24,12 +24,13 @@ PLAYER_TOOLS = {
     "play_video": "Request native playback on a bound student chapter video and read back its state. After a timeout, use video_status.",
     "pause_video": "Pause a bound student chapter video through its native media element and read back its state.",
     "video_status": "Read a bound student chapter video's current native playback state.",
-    "video_alternate_line": "Select the provider's visible 公网2 alternative only in the bound player's error dialog; then inspect again. No automatic retry.",
+    "video_alternate_line": "Select a visible native line in the bound player's error dialog. Returns redacted media network evidence only when attributable. Use inspect_page again after switching or an unknown outcome.",
 }
 PLAYER_IDS = {
     "page_id": {"type":"string", "pattern":"^[a-zA-Z0-9_-]{8,128}$"},
     "resource_id": {"type":"string", "pattern":"^[a-f0-9]{64}$"},
 }
+PLAYER_LINE = {"type":"string", "enum":["公网1", "公网2"], "default":"公网2"}
 
 
 def call(home, role, operation, arguments):
@@ -83,8 +84,9 @@ def call(home, role, operation, arguments):
         return health
     if operation in PLAYER_TOOLS and (role != "student" or health.get("student_chapter_player_binding") is not True):
         raise ValueError("Student chapter playback requires a companion with student_chapter_player_binding")
-    if operation == "video_alternate_line" and health.get("student_chapter_alternate_line") is not True:
-        raise ValueError("The native alternate line requires an updated companion")
+    if operation == "video_alternate_line" and (health.get("student_chapter_alternate_line") is not True
+            or health.get("student_chapter_media_network") is not True):
+        raise ValueError("The native line with media network diagnostics requires an updated companion")
     if role == "student" and operation in {"browse","inspect"} and health.get("student_list_navigation") is not True:
         raise ValueError("Update chaoxing-browser to 0.4.7+ and restart it for student portal, assignment and chapter navigation")
     if operation in {"download_resource", "download_status"} and (role != "student" or health.get("student_resource_download") is not True or health.get("student_resource_request_binding") is not True):
@@ -202,7 +204,8 @@ def tools(role):
         tool("read_resource","Read original image bytes or an attachment discovered on this page/account; never substitutes a composited page crop. No caller URL, JavaScript, file overwrite or final submission.",
              {"page_id":STRING,"resource_id":STRING},["page_id","resource_id"],True),
         *([tool(name, description+" Use both IDs from the same player row in inspect_page.",
-                PLAYER_IDS,list(PLAYER_IDS),readonly=name=="video_status",destructive=False)
+                {**PLAYER_IDS, "line":PLAYER_LINE} if name=="video_alternate_line" else PLAYER_IDS,
+                list(PLAYER_IDS),readonly=name=="video_status",destructive=False)
            for name, description in PLAYER_TOOLS.items()] if role=="student" else []),
         *([tool("download_resource","Save a page-bound native student attachment or verify and save a supported clear MP4 in the service's fixed download directory. Returns a local path, byte count and SHA-256. Use inspect_page IDs; no URL, destination or overwrite.",
                 {"page_id":{"type":"string","pattern":"^[a-zA-Z0-9_-]{8,128}$"},
@@ -236,9 +239,11 @@ def dispatch(home, role, name, arguments):
         raise ValueError("Unexpected or missing tool arguments")
     if name in PLAYER_TOOLS and any(
         not isinstance(value, str) or not re.fullmatch(PLAYER_IDS[key]["pattern"], value)
-        for key, value in arguments.items()
+        for key, value in arguments.items() if key in PLAYER_IDS
     ):
         raise ValueError("VIDEO_ARGUMENTS: use IDs from the same bound student chapter player")
+    if name == "video_alternate_line" and "line" in arguments and arguments["line"] not in PLAYER_LINE["enum"]:
+        raise ValueError("VIDEO_ARGUMENTS: native line accepts only 公网1 or 公网2")
     if name in {"download_resource", "download_status"} and any(
         not isinstance(value, str) or not re.fullmatch(definition["properties"][key]["pattern"], value)
         for key, value in arguments.items()

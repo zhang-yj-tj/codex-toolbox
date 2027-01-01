@@ -37,6 +37,7 @@ class PlayerTests(unittest.TestCase):
         tools = {item["name"]:item for item in client.tools("student")}
         self.assertTrue(tools["video_status"]["annotations"]["readOnlyHint"])
         self.assertFalse(tools["play_video"]["annotations"]["readOnlyHint"])
+        self.assertEqual(tools["video_alternate_line"]["inputSchema"]["properties"]["line"]["enum"], ["公网1", "公网2"])
         self.assertTrue(names.isdisjoint(item["name"] for item in client.tools("teacher")))
         with patch.object(client, "call") as call:
             for arguments in ({"page_id":IDS["page_id"]}, {**IDS, "resource_id":42},
@@ -45,6 +46,9 @@ class PlayerTests(unittest.TestCase):
                     client.dispatch(Path("."), "student", "play_video", arguments)
             with self.assertRaises(ValueError):
                 client.dispatch(Path("."), "teacher", "play_video", IDS)
+            for line in (None, 1, {}, "公网3", "https://fixture.invalid"):
+                with self.assertRaises(ValueError):
+                    client.dispatch(Path("."), "student", "video_alternate_line", {**IDS, "line":line})
             call.assert_not_called()
 
     def test_browser_dispatch_is_single_shot_for_unknown_outcome(self):
@@ -63,6 +67,13 @@ class PlayerTests(unittest.TestCase):
                 self.assertEqual(request["args"], IDS)
                 self.assertEqual(request["account_generation"], browser.accounts.ready())
                 maintain.assert_not_called()
+                run.reset_mock()
+                with patch.dict(os.environ, {"DEBUG":"pw:protocol", "PWDEBUG":"1", "NODE_DEBUG":"http"}):
+                    with self.assertRaisesRegex(ValueError, "VIDEO_OUTCOME_UNKNOWN.*inspect_page"):
+                        browser.call("student", "video_alternate_line", {**IDS, "line":"公网1"})
+                run.assert_called_once()
+                for name in ("DEBUG", "PWDEBUG", "NODE_DEBUG"):
+                    self.assertNotIn(name, run.call_args.kwargs["env"])
 
     def test_service_and_client_protocol(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(service, "Browser") as browser:
@@ -90,6 +101,9 @@ class PlayerTests(unittest.TestCase):
                     {"role":"student","operation":"play_video","arguments":IDS,"url":"https://fixture.invalid"},
                     {"role":"student","operation":"play_video","arguments":{**IDS,"seek":0}},
                     {"role":"teacher","operation":"pause_video","arguments":IDS},
+                    {"role":"student","operation":"video_alternate_line","arguments":{**IDS, "line":"公网3"}},
+                    {"role":"student","operation":"video_alternate_line","arguments":{**IDS, "line":"公网1","selector":"video"}},
+                    {"role":"student","operation":"video_status","arguments":{**IDS, "line":"公网1"}},
                 ):
                     with self.assertRaises(urllib.error.HTTPError) as caught:
                         opener.open(urllib.request.Request(base + "/call", json.dumps(body).encode(), auth), timeout=5)
@@ -97,11 +111,29 @@ class PlayerTests(unittest.TestCase):
                         self.assertEqual(response.code, 400)
                         self.assertIn("VIDEO_ARGUMENTS", json.load(response)["error"])
                 browser.return_value.call.assert_called_once()
+                for line in ("公网1","公网2"):
+                    arguments = {**IDS, "line":line}
+                    client.dispatch(home, "student", "video_alternate_line", arguments)
+                    browser.return_value.call.assert_called_with("student", "video_alternate_line", arguments)
             finally:
                 with opener.open(urllib.request.Request(base + "/shutdown", b"", auth), timeout=5):
                     pass
                 thread.join(5)
                 self.assertFalse(thread.is_alive())
+
+    def test_synthetic_cdp_media_network(self):
+        with tempfile.TemporaryDirectory() as directory:
+            try:
+                node = service.Browser(directory).node()
+            except ValueError as error:
+                self.skipTest(str(error))
+            result = subprocess.run(
+                [node, str(ROOT / "tests/fixtures/chaoxing-player-network.cjs")],
+                capture_output=True, text=True, encoding="utf-8", timeout=15,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("synthetic CDP media network checks passed", result.stdout)
 
     def test_real_chromium_with_local_synthetic_media(self):
         with tempfile.TemporaryDirectory() as directory:
