@@ -118,6 +118,28 @@ class BackgroundTests(unittest.TestCase):
                   "unresolved_state":{**status_facts,"submitted":0,"finished":1}}
             return run({**page,"page_shape":note},"review_roster_readonly")
         self.assertIn("keys=data:1,bound:1,answer:1,person:1,answer_pair:1,person_pair:1",report_keys(key_counts))
+        # The real terminal refusal is larger than the generic HTTP cap.
+        # It must remain an error, with *all* consistency counters intact.
+        full=dict(counts,empty_label=0,student_shape=20,table_rows=0,list_rows=20,indicators=20,native_calls=20)
+        pre={**dict.fromkeys(classifications,0),'unknown':20,'view':20,'caption':20}
+        state={k:0 for k in status_facts}
+        state.update(finished=20,sixth=20,ten_cells=20,score_widget=20,view_return=20)
+        keys={k:0 for k in key_counts}
+        keys.update(data=20,bound=20,answer=20,row_echo=20)
+        shape20={**shape,'layout':'ROW_MARKUP','row_signals':full,'precheck':pre,'unresolved_state':state,'row_keys':keys}
+        fixed={**page,'page_shape':shape20}
+        wire=run(fixed,'review_roster_readonly')
+        self.assertGreater(len(wire),500)
+        self.assertIn(' conflict',wire.replace(',', ' '))
+        self.assertIn('both_unique:0',wire)
+        self.assertTrue(wire.endswith('blocked=0 limited=0'))
+        self.assertNotIn('private',wire)
+        self.assertEqual(service.client_error(module.RosterPageRefusal(fixed)),wire)
+        generic=ValueError(wire+'private')
+        self.assertEqual(service.client_error(generic),wire[:500])
+        self.assertEqual(len(service.client_error(ValueError('x'*1400))),500)
+        malformed={**fixed,'page_shape':{**shape20,'row_keys':{**keys,'duplicate':-1}}}
+        self.assertNotIn('keys=',service.client_error(module.RosterPageRefusal(malformed)))
         for invalid in ({"answer":0},{"person_pair":0},{"bound":False},{"conflict":2},{"row_echo":"private"},
                         {"person":[]},{"data":0},{"duplicate":1},{"both_unique":-1}):
             self.assertNotIn(" keys=",report_keys({**key_counts,**invalid}))

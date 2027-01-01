@@ -6900,6 +6900,25 @@ async function installRosterSocketGuard(cdp) {
     throw new BridgeError('ASSIGNMENT_TARGET_MISMATCH','The isolated socket guard was not installed');
 }
 
+// A provider may schedule the initial list XHR after the shell's minimum
+// settle period. Observe for up to 1.8s plus a final 100ms denial drain.
+// This helper never issues a request and cannot authorize any transport.
+async function observeRosterStart(tab,gate,stopped) {
+  if (!gate || stopped() || gate.attempts || gate.route_seen || gate.gate!=='UNOBSERVED') return;
+  // Preserve the original quiet interval. Only idle, explicit roster-only
+  // calls enter this bounded grace period. Never replay an attempted GET.
+  for(let step=0;step<18;step++){
+    await tab.waitForTimeout(100);
+    if(stopped())return;
+    if(gate.attempts || gate.route_seen || gate.gate!=='UNOBSERVED'){
+      // Allow the corresponding abort/denial event to reach the other observer.
+      await tab.waitForTimeout(100);
+      return;
+    }
+  }
+}
+
+
 async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false) {
   rosterStage('CLASS_BIND');
   const matches=list.candidates.filter(row=>row.assignment_id===args.assignment_id);
@@ -7139,6 +7158,11 @@ async function readNativeReview(page,list,args,mode,landing=null,proofOnly=false
       const initial={frames:await tab.locator('iframe,frame').count(),
         tables:await tab.locator('table,[role="table"],[role="grid"]').count()};
       await tab.waitForTimeout(1400);
+      if (selectedSource && bootstrap && args.view==='review_roster_readonly' &&
+          args.roster_only===true && !args.read_only_row && !args.roster_filter && !args.correction_of &&
+          traffic.summary.declared_script && !initial.tables) {
+        await observeRosterStart(tab,bootstrap.result,()=>denied || frozen || tab.isClosed() || tab.url()!==row.href);
+      }
       const checkDestination=()=>{
         if (denied || tab.url()!==row.href) {
           stage='URL_CHANGED';
@@ -11258,5 +11282,5 @@ function failure(error) {
   if (transientFrame(error)) return {ok:false,code:'PAGE_NOT_READY',error:'A frame navigated while being read; no automatic write retry'};
   return {ok:false,code:'UNSUPPORTED_PAGE',error:'The browser operation failed on the current page; inspect the template and role browser'};
 }
-module.exports = {localIdentityGate,localLoginAssist,watchGradeAssets,passiveBlankHandlers,reviewSandboxPolicy,installRosterSocketGuard,reviewTraffic,correctionRoute,correctionDocument,reviewReceiptFields,providerReceipt,assertNativeReview,rosterRequests,reviewAssetResponse,reviewReplay,allowed,readURL,inspect,browse,setFields,verify,execute,failure,readViewReady,selectPage,navigationPage,accountDetails,inactivePage};
+module.exports = {localIdentityGate,localLoginAssist,watchGradeAssets,passiveBlankHandlers,reviewSandboxPolicy,installRosterSocketGuard,reviewTraffic,correctionRoute,correctionDocument,reviewReceiptFields,providerReceipt,assertNativeReview,rosterRequests,observeRosterStart,reviewAssetResponse,reviewReplay,allowed,readURL,inspect,browse,setFields,verify,execute,failure,readViewReady,selectPage,navigationPage,accountDetails,inactivePage};
 if (require.main === module) main().catch(error => { process.stdout.write(JSON.stringify(failure(error)));process.exit(1); });

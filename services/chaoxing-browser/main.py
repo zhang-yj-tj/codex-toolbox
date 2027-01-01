@@ -10,7 +10,7 @@ import secrets
 import tempfile
 import threading
 
-from browser import Browser, PLAYER_OPERATIONS, bridge_budget, player_arguments, _credentials
+from browser import Browser, RosterPageRefusal, PLAYER_OPERATIONS, bridge_budget, player_arguments, _credentials
 from core import Engine, VERSION
 _stage_spec = importlib.util.spec_from_file_location("chaoxing_service_resource_stage", Path(__file__).with_name("resource_stage.py"))
 _stage = importlib.util.module_from_spec(_stage_spec)
@@ -18,6 +18,14 @@ _stage_spec.loader.exec_module(_stage)
 DOWNLOAD_LIMIT, download_arguments, download_status_arguments = _stage.DOWNLOAD_LIMIT, _stage.download_arguments, _stage.download_status_arguments
 
 SERVICE = "chaoxing-browser"
+
+
+def client_error(exc):
+    # A roster shape is already reduced to a closed vocabulary and bounded
+    # counters. Keep its complete tail (row identities remain unverified).
+    if type(exc) is RosterPageRefusal:
+        return exc.wire_message[:1024]
+    return str(exc)[:500]
 
 
 def background_tick(engine):
@@ -168,7 +176,7 @@ def main(argv=None):
                         raise ValueError("Unknown operation")
                 self.send_json(200, {"ok":True,"result":result})
             except (ValueError, KeyError, TypeError) as exc:
-                self.send_json(400, {"ok":False,"error":str(exc)[:500]})
+                self.send_json(400, {"ok":False,"error":client_error(exc)})
             except Exception:
                 self.send_json(500, {"ok":False,"error":"Service operation failed; no automatic retry"})
 

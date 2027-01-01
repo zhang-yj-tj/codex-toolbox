@@ -1797,6 +1797,7 @@ async function checkResponseReplay(context) {
       assert.doesNotMatch(JSON.stringify(check.gate.result),/native-event|foreign|https:|onlyMine|76543219|3000333/);
     }
     let filterShell='',filterJS='',filteredBody=null;
+    let rosterStartDelay=0;
     let listEvent=actual,listResponse,method='GET',repeatRequest=false,redirectList=false,wrongClass=false,customRows='',openSuffix='',hiddenKey='';
     await context.route(scriptURL,r=>r.fulfill({contentType:'application/javascript',body:
       'function observeOther(){const extra=new XMLHttpRequest();extra.open("GET","/mooc2-ans/work/getCount?courseid=121&clazzid=76543219&workId=3000333&cpi=322");extra.send()}observeOther();'+
@@ -1806,7 +1807,8 @@ async function checkResponseReplay(context) {
         'var answer=b.getAttribute("workAnswerId");if(!answer){return;}' +
         'window.open("/mooc2-ans/work/library/review-work?courseid=121&clazzid=76543219&workid=3000333&cpi=322&workAnswerId="+answer);}'+
       'function openReview(workAnswerId,studentId){window.open("/mooc2-ans/work/library/review-work?workAnswerId="+workAnswerId)}'+
-      filterJS+'function loadRoster(){const xhr=new XMLHttpRequest();xhr.open("'+method+'","'+listEvent+'");xhr.send()}loadRoster();'+
+      filterJS+'function loadRoster(){const xhr=new XMLHttpRequest();xhr.open("'+method+'","'+listEvent+'");xhr.send()}'+
+      (rosterStartDelay?'setTimeout(loadRoster,'+rosterStartDelay+');':'loadRoster();')+
       (repeatRequest?'loadRoster();':'')}));
     let wireFailure=false;
     await context.route('**/mooc2-ans/work/mark-list*',r=>{
@@ -1825,6 +1827,19 @@ async function checkResponseReplay(context) {
         '<input type="hidden" name="selectClassid" value="76543219"><div id="studentList"></div>'+
         '<script src="'+scriptURL+'"></script>');
     };
+    rosterStartDelay=2100;
+    const lateBefore=directHits.length;
+    const lateOnly=await navigate({...filteredArgs,roster_only:true,roster_page:1});
+    assert.deepEqual(directHits.slice(lateBefore),['GET']);
+    assert.equal(lateOnly.dynamic_evidence.bootstrap.attempts,1);
+    assert.equal(lateOnly.dynamic_evidence.bootstrap.read_get,1);
+    assert.equal(lateOnly.roster.visible_pending.length,1);
+    assert.equal(lateOnly.roster.selected_row,undefined);
+    assert.equal(lateOnly.answer_preview,undefined);
+    assert.equal(lateOnly.tab_closed,true);
+    assert.deepEqual(requestsOut,['GET']);
+    requestsOut.length=0;
+    rosterStartDelay=0;
     wireFailure=true;
     const beforeFailedRead=directHits.length;
     const failedRead=await navigate(filteredArgs);
@@ -2516,8 +2531,8 @@ async function checkResponseReplay(context) {
     await context.unroute('**/ananas/status/obj_sample_15');
     await context.unroute(mixedCaseDestination);
     // Class-bound roster and answer probes.
-    // Includes the isolated failed-read probe above, which has its own single-GET assertion.
-    assert.deepEqual(directHits.slice(0),Array(55).fill('GET'));
+    // Includes the isolated late-shell and failed-read probes above, both checked independently.
+    assert.deepEqual(directHits.slice(0),Array(56).fill('GET'));
     const beforeCompletedGrades=directHits.length;
     // A completed submission can be inspected by a new row key only. It
     // must not acquire the pending workflow's answer/grade capability.

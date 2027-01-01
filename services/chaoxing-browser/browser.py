@@ -33,6 +33,14 @@ _login_intent = ContextVar("chaoxing_explicit_login",default=None)
 ROOT = Path(__file__).resolve().parent
 
 
+class RosterPageRefusal(ValueError):
+    """Only the fixed, validated roster shape receipt has a larger wire budget."""
+    def __init__(self, probe):
+        detail = review_probe_summary(probe, option=True)
+        self.wire_message = 'ASSIGNMENT_TARGET_MISMATCH: ' + detail
+        super().__init__(self.wire_message)
+
+
 def review_probe_summary(probe, *, option=False):
     """Only fixed failure phases and aggregate counts cross the service boundary."""
     phases = ("SETUP","SOURCE","GET_GATE","RESPONSE","BODY_READ","CONTINUE","RESPONSE_GATE",
@@ -1289,6 +1297,10 @@ class Browser:
                     and request.get("operation") == "browse" and request.get("args",{}).get("view") in ("review_dynamic_readonly","review_class_readonly","review_class_option_readonly","review_roster_readonly","review_native_answer","review_native_grade")):
                 detail = review_probe_summary(result.get("review_probe"),option=request["args"]["view"] in ("review_class_option_readonly","review_roster_readonly","review_native_answer","review_native_grade"))
                 if detail:
+                    probe=result["review_probe"]
+                    if (request["args"]["view"]=="review_roster_readonly" and probe.get("stage")=="ROSTER_PAGE_SCOPE"
+                            and probe.get("roster_cause")=="NO_NATIVE_ROWS" and probe.get("closed")==1):
+                        raise RosterPageRefusal(probe)
                     raise ValueError(code + ": " + detail)
             if (code == "COURSE_LINK_UNCONFIRMED" and request.get("operation")=="browse" and request.get("role")=="teacher"
                     and request.get("args",{}).get("course_link_digest") and type(result.get("course_stage")) is str):
