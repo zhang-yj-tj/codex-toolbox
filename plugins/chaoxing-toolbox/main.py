@@ -8,7 +8,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VERSION = "0.4.200"
+VERSION = "0.4.201"
 VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 
 
@@ -51,9 +51,18 @@ def call(home, role, operation, arguments):
                 return json.load(response)
         except urllib.error.HTTPError as exc:
             try:
-                error = json.load(exc).get("error", "Request rejected")
+                reply = json.load(exc)
+                error = reply.get("error", "Request rejected")
             except (ValueError, AttributeError):
                 error = "Request rejected"
+                reply = {}
+            if (path=="/call" and exc.code==400 and role=="teacher" and operation=="browse"
+                    and arguments.get("view")=="review_roster_readonly" and arguments.get("roster_only") is True
+                    and "read_only_row" not in arguments and set(reply)=={"ok","error"} and reply["ok"] is False
+                    and _roster_shape(error)):
+                raise _RosterShapeError(error) from None
+            if isinstance(error,str) and error.startswith("ASSIGNMENT_TARGET_MISMATCH: stage=ROSTER_PAGE_SCOPE ") and len(error)>500:
+                error = "ASSIGNMENT_TARGET_MISMATCH: invalid or unsupported roster receipt"
             raise ValueError(error) from None
         except urllib.error.URLError:
             raise ValueError("Companion unreachable; a timed-out mutation must be reconciled, never automatically repeated") from None
@@ -230,6 +239,62 @@ def tools(role):
     return result
 
 
+class _RosterShapeError(ValueError):
+    """Only the checked teacher roster HTTP refusal may cross the normal cap."""
+
+
+def _roster_shape(message):
+    # The 0.4.198 companion emits this *complete* bounded refusal only for
+    # NO_NATIVE_ROWS. Parse the entire wire grammar, not merely its prefix.
+    if type(message) is not str or not 500<len(message)<=1024:
+        return False
+    head,sep,body=message.partition(': ')
+    if head!='ASSIGNMENT_TARGET_MISMATCH' or not sep:return False
+    words=iter(body.split(' '))
+    def field(key, pattern):
+        value=next(words)
+        if not value.startswith(key+'=') or not re.fullmatch(pattern,value[len(key)+1:]):
+            raise ValueError()
+        return value[len(key)+1:]
+    def slots(key,names,keep_zero=False):
+        word=next(words)
+        if not word.startswith(key+'='):raise ValueError()
+        pieces=word[len(key)+1:].split(',')
+        allow='(?:0|[1-9][0-9]?)' if keep_zero else '[1-9][0-9]?'
+        if not all(re.fullmatch('[a-z_]+:'+allow,v) for v in pieces):raise ValueError()
+        labels=[v.split(':')[0] for v in pieces]
+        if labels!=[k for k in names.split() if keep_zero or k in labels]:raise ValueError()
+        values=dict(p.split(':') for p in pieces)
+        return [int(values.get(k,'0')) for k in names.split()]
+    try:
+        field('stage','ROSTER_PAGE_SCOPE')
+        for key in ('get_allowed','document','http_class','html','closed','cookie_header','policy_seen'):
+            field(key,'2' if key=='http_class' else '[01]' if key=='cookie_header' else '1')
+        for key in ('scripts','styles'):field(key,'(?:0|[1-9]|[1-5][0-9]|6[0-4])')
+        field('excluded','(?:0|[1-9][0-9]?|1[0-5][0-9]|160)')
+        for key in ('security','errors','blocked'):field(key,'(?:0|[1-9][0-9]{0,4})')
+        field('cause','NO_NATIVE_ROWS')
+        field('layout','ROW_MARKUP|MIXED_HINTS')
+        field('cardinality','CONFLICT|UNAVAILABLE|ZERO|BELOW_WINDOW|AT_BOUNDARY|OVER_CAPACITY|ROWS_EXPECTED')
+        field('position','LAST|INTERIOR')
+        field('active','AMBIGUOUS|MATCH|ABSENT')
+        pre=slots('precheck','pending graded unknown review view other scope grid limit missing multiple element concealed caption container parsed excluded')
+        state=slots('state','submitted finished not_submitted returned pending_alias compact_pending compact_graded missing_cell hidden_cell blank_cell other_cell sixth elsewhere several ten_cells score_widget view_return')
+        keys=slots('keys','data bound answer person answer_pair person_pair row_echo duplicate conflict both_unique',True)
+        rows=[]
+        for name in ('hidden header empty_label loading blank student_shape status_only unmatched table_rows list_rows role_rows indicators native_calls bound_links ambiguous conflicts blocked').split():
+            rows.append(int(field(name,'(?:0|[1-9][0-9]?)')))
+        field('limited','[01]')
+        data,bound,answer,person,ap,pp,echo,dup,conflict,both=keys
+        return (next(words,None) is None and sum(rows[:8])==sum(rows[8:11])<=99
+                and sum(pre[:3])==sum(pre[3:6])==sum(pre[6:])==rows[5]>0
+                and sum(state[:11])==sum(state[11:14])==pre[2] and max(state[15:])<=state[14]
+                and 0<state[1] and max(keys)<=state[1] and bound<=data and conflict<=data
+                and dup+both<=bound and max(ap,echo)<=answer<=bound and pp<=person<=bound and both<=min(ap,pp))
+    except (StopIteration, ValueError):
+        return False
+
+
 def dispatch(home, role, name, arguments):
     definitions = {t["name"]:t["inputSchema"] for t in tools(role)}
     if name not in definitions or not isinstance(arguments,dict):
@@ -293,7 +358,8 @@ def serve(home, role):
                             content.append({"type":"resource","resource":{"uri":"chaoxing-resource://"+data["page_id"]+"/"+data["resource_id"],"mimeType":data["mimeType"],"blob":data["data"]}})
                     result = {"content":content,"isError":False}
                 except (OSError, ValueError, KeyError, TypeError) as exc:
-                    result = {"content":[{"type":"text","text":str(exc)[:500]}],"isError":True}
+                    message = str(exc) if type(exc) is _RosterShapeError else str(exc)[:500]
+                    result = {"content":[{"type":"text","text":message}],"isError":True}
             else:
                 error = {"code":-32601,"message":"Method not found"}
             response = {"jsonrpc":"2.0","id":request["id"],"error" if error else "result":error or result}

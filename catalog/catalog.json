@@ -164,11 +164,11 @@
     },
     {
       "id": "chaoxing-toolbox",
-      "version": "0.4.200",
+      "version": "0.4.201",
       "title": "超星融合工具箱（实验版）",
       "description": "教师/学生共享账号；仅必要认证前台，完成后服务自动无头；课程作业批阅、草稿和确认后提交，手动退出换号。",
       "path": "plugins/chaoxing-toolbox",
-      "sha256": "e69af8cc8f4887f4cc4b39a16a246018403edf16308b7f3dd2e9dfcf999f1aa9",
+      "sha256": "39900beefec601cb4a3999d49d39dd722e61bf1a7bd19b2b6a78f5449008a035",
       "platforms": [
         "windows",
         "linux",

@@ -703,3 +703,5 @@ chaoxing-teacher 与 chaoxing-student 均为本项目新增工作流，agents/op
 - 0.4.199 candidate: Observe only attributable media request categories during an explicit native line switch, with bounded cleanup and no raw URLs, headers, credentials or bodies. Support both visible provider lines. Existing root AGENTS and distribution template apply without changes; real-site acceptance is pending.
 
 - 0.4.200 candidate: Bound passive observation of an already authorized roster-only initial request and retain a sanitized terminal roster refusal in full; do not infer missing identities or alter automatic grading. Teacher guidance preserves platform automatic scores when only subjective grading is requested. Existing root AGENTS and distribution template need no change because triggers, authorization and dependencies are unchanged. Real-site acceptance remains pending.
+
+- 0.4.201 candidate: Preserve only strictly validated bounded roster-shape refusals through the teacher MCP error boundary; generic errors remain capped. No new access, authorization, dependencies or instruction-template change. Live teacher roster acceptance is pending.
