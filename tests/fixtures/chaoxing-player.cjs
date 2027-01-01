@@ -130,14 +130,14 @@ async function fixture(policy, run){
   await page.evaluate(()=>{
    const video=document.querySelector('video');
    const wrap=document.createElement('div');wrap.className='video-js';video.replaceWith(wrap);wrap.append(video);
-   wrap.insertAdjacentHTML('beforeend','<label>公网1<input class="ans-vjserrdisplay-opt" type="radio" name="line" checked></label><label>公网2<input class="ans-vjserrdisplay-opt" type="radio" name="line"></label>');
+   wrap.insertAdjacentHTML('beforeend','<label>公网1<input name="ans-vjserrdisplay-opt" type="radio" checked></label><label>公网2<input name="ans-vjserrdisplay-opt" type="radio"></label>');
    video.src='data:video/mp4;base64,AAAA';
   });
   await page.waitForFunction(()=>document.querySelector('video').error!==null);
   const target=args((await inspect())[0]);
   const outcome=await success('video_alternate_line',target);
   assert.equal(outcome.outcome,'requested');assert.equal(outcome.reinspect_required,true);
-  assert.equal(await page.locator('input.ans-vjserrdisplay-opt').nth(1).isChecked(),true);
+  assert.equal(await page.locator('input[name="ans-vjserrdisplay-opt"]').nth(1).isChecked(),true);
  });
  await fixture('user-gesture-required',async({context,page,inspect,success,args})=>{
   const player=args((await inspect())[0]);

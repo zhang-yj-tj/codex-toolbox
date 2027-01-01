@@ -350,8 +350,9 @@ async function playerDocument({url,scope,mode,stamp,token,deadline}){
  if(mode==='line2'){
   // Only the provider's explicit error-dialog alternative is supported. Do
   // not accept caller selectors, network addresses or arbitrary controls.
-  const player=video.closest('.video-js');
-  const radios=player?[...player.querySelectorAll('input.ans-vjserrdisplay-opt[type="radio"]')].filter(visible):[];
+  const player=video.closest('.video-js')||document;
+  if(player===document&&videos.length!==1)return {outcome:'unavailable'};
+  const radios=[...player.querySelectorAll('input[type="radio"][name="ans-vjserrdisplay-opt"]')].filter(visible);
   const labelled=radios.filter(el=>[...(el.labels||[])].some(label=>label.textContent.trim()==='公网2'));
   if(!video.error||radios.length!==2||labelled.length!==1||labelled[0].checked)return {outcome:'unavailable'};
   labelled[0].click();
