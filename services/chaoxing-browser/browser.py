@@ -25,6 +25,10 @@ _session_spec.loader.exec_module(_sessions)
 _stage_spec = importlib.util.spec_from_file_location("chaoxing_resource_stage",Path(__file__).with_name("resource_stage.py"))
 _stage = importlib.util.module_from_spec(_stage_spec)
 _stage_spec.loader.exec_module(_stage)
+_credential_spec = importlib.util.spec_from_file_location("chaoxing_local_credential_vault",Path(__file__).with_name("credential_vault.py"))
+_credentials = importlib.util.module_from_spec(_credential_spec)
+_credential_spec.loader.exec_module(_credentials)
+_login_intent = ContextVar("chaoxing_explicit_login",default=None)
 
 ROOT = Path(__file__).resolve().parent
 
@@ -502,6 +506,8 @@ class Browser:
         if endpoint and not pending:
             details = self._authentication_status(role,endpoint)
             if details.get("login_state") == "session_present" and details.get("authenticated_page_ready"):
+                if not details.get("human_input_required") and not details.get("authentication_family_mismatch") and not details.get("authentication_tab_present"):
+                    _credentials.Vault(self.data).confirmed(generation)
                 self.maintain_background()
                 endpoint = self._endpoint(generation)
                 return {"opened":False,"account_scope":"shared","account_generation":generation,
@@ -509,7 +515,11 @@ class Browser:
                         "authenticated_page_ready":bool(details.get("authenticated_page_ready")),
                         "message":"Existing shared login reused without opening an authentication window"}
         request_id = pending if pending and pending.startswith("login-") else "login-" + uuid.uuid4().hex
-        result = self.set_browser_mode(role,"visible",request_id)
+        token = _login_intent.set(generation if not pending else None)
+        try:
+            result = self.set_browser_mode(role,"visible",request_id)
+        finally:
+            _login_intent.reset(token)
         return {**result,"login_state":result.get("login_state","login_required"),
                 "interaction_required":result.get("login_state") != "session_present","login_tool":"login"}
 
@@ -672,6 +682,7 @@ class Browser:
                 or details.get("page_recovery_required") or details.get("authentication_tab_present")
                 or not details.get("authenticated_page_ready")):
             return {"changed":False}
+        _credentials.Vault(self.data).confirmed(generation)
         return self.set_browser_mode("student","background","auto-background-" + uuid.uuid4().hex)
 
     def set_browser_mode(self, role, mode, request_id, purpose="authentication"):
@@ -812,7 +823,23 @@ class Browser:
         self._save_modes(state)
         request["args"] = {**args,"window_key":key,"window_retry":retry}
         try:
-            result = self._bridge(request)
+            if (operation=="ensure_authentication_page" and not retry and
+                    _login_intent.get()==generation and self.accounts.ready()==generation):
+                pair=_credentials.Vault(self.data).claim(generation)
+                if pair:
+                    result=self._local_login_bridge(request,pair)
+                    if (result.get('login_state')=='login_required' and
+                            ((result.get('authentication_page_ready') is True and
+                              result.get('local_assistance') in ('CONSENT_REQUIRED','FOCUS_REQUIRED','CHALLENGE','INELIGIBLE','EXISTING_LOGIN_PAGE')) or
+                             (result.get('authentication_page_ready') is False and result.get('local_assistance')=='IDENTITY_UNCONFIRMED')) and
+                            self.accounts.ready()==generation):
+                        # Only explicit, pre-dispatch refusal, not a timeout,
+                        # rejection or unknown click, permits a future login.
+                        _credentials.Vault(self.data).confirmed(generation)
+                else:
+                    result=self._bridge(request)
+            else:
+                result=self._bridge(request)
         except ValueError as error:
             if not str(error).startswith(("INACTIVE_BROWSER_WINDOW_UNAVAILABLE:","AUTHENTICATION_PAGE_RETRYABLE:")):
                 raise  # Unknown result: preserve the marker and original request.
@@ -1044,6 +1071,38 @@ class Browser:
             raise ValueError("RESOURCE_DOWNLOAD_TIMEOUT: the local download did not complete") from None
         except OSError:
             raise ValueError("RESOURCE_OUTPUT_ERROR: could not stage or deliver the local download") from None
+
+    def _local_login_bridge(self,request,pair):
+        # No credential-bearing argv, environment, HTTP, MCP payload, stdout
+        # replay or exception details. Only the new browser child receives
+        # this one-shot envelope over its inherited anonymous stdin pipe.
+        if (request.get("operation")!="ensure_authentication_page" or request.get("browser_mode")!="visible" or
+                request.get("args",{}).get("window_retry") is not False):
+            raise ValueError("LOCAL_LOGIN_SCOPE_REFUSED")
+        try:
+            runtime=self.node()
+            package=self.package()
+            envelope={**request,"local_login":pair}
+            process=subprocess.run([runtime,str(ROOT/"bridge.cjs"),str(package)],
+                input=json.dumps(envelope,ensure_ascii=True).encode("ascii"),stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,creationflags=subprocess.CREATE_NO_WINDOW,timeout=65,
+                env={k:v for k,v in os.environ.items() if k.upper() in {
+                    "WINDIR","SYSTEMROOT","SYSTEMDRIVE","TEMP","TMP","USERPROFILE","LOCALAPPDATA","APPDATA","PATH","PATHEXT"}})
+            if process.returncode or len(process.stdout)>1600:
+                raise ValueError()
+            reply=json.loads(process.stdout)
+            result=reply.get("result",{})
+            if reply.get("ok") is True and result.get("login_state") in ("session_present","login_required") and type(result.get("authentication_page_ready")) is bool:
+                if result["login_state"]=="session_present":
+                    if result.get("authenticated_page_ready") is not True or result["authentication_page_ready"]:
+                        raise ValueError()
+                    return {"login_state":"session_present","authenticated_page_ready":True,"authentication_page_ready":False}
+                known=("OFFICIAL_ACTION","MANUAL","CHALLENGE","CONSENT_REQUIRED","FOCUS_REQUIRED","INELIGIBLE","IDENTITY_UNCONFIRMED","EXISTING_LOGIN_PAGE")
+                return {"login_state":"login_required","authentication_page_ready":result["authentication_page_ready"],
+                        "local_assistance":result.get("local_assistance") if result.get("local_assistance") in known else "MANUAL"}
+        except Exception:
+            pass
+        raise ValueError("LOCAL_LOGIN_UNCONFIRMED: inspect the official window; no automatic retry") from None
 
     def _bridge(self, request):
         direct = _read_operation.get()

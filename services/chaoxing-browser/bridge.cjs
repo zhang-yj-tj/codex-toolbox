@@ -81,6 +81,131 @@ async function verifyAuthentication(context) {
   await page.close().catch(() => {});  // Only the unsuccessful background read we created.
   throw new BridgeError('AUTHENTICATION_UNVERIFIED','Background account verification did not establish a valid course page or authentication challenge');
 }
+// Invoked only for our just-created, visible password page, once per vault
+// authorization. Verification and identity prompts belong to the provider.
+function localIdentityGate(details,hasIdentity){
+  const verified=details.login_state==='session_present' && details.authenticated_page_ready===true &&
+    !details.human_input_required && !details.authentication_tab_present && !details.authentication_family_mismatch &&
+    !details.account_identity_conflict && !details.conflicting_site_families?.length;
+  if(verified)return {authentication_page_ready:false,authenticated_page_ready:true,login_state:'session_present'};
+  if(hasIdentity || details.login_state!=='login_required' || details.authenticated_page_ready ||
+     details.account_identity_conflict || details.authentication_family_mismatch || details.conflicting_site_families?.length)
+    return {authentication_page_ready:false,authenticated_page_ready:false,login_state:'login_required',local_assistance:'IDENTITY_UNCONFIRMED'};
+  return null;
+}
+async function localLoginAssist(context, page, response, saved, freshTarget, waitMs=18000) {
+  const official='https://passport2.chaoxing.com/login';
+  if(!freshTarget || !Array.isArray(saved) || saved.length!==2 ||
+     saved.some(v=>typeof v!=='string' || !v || /[\x00-\x1f\x7f]/.test(v)) ||
+     saved[0].length>30 || /\s/.test(saved[0]) || saved[1].length>20)return 'INELIGIBLE';
+  let cdp;
+  try {
+    const top=page.mainFrame(),req=response?.request();
+    if(!response || response.url()!==official || response.status()!==200 || response.fromServiceWorker() ||
+       req.method()!=='GET' || req.postData() || req.redirectedFrom() || req.frame()!==top ||
+       !req.isNavigationRequest() || page.url()!==official || !/^text\/html(?:;|$)/i.test(response.headers()['content-type']||''))
+      return 'INELIGIBLE';
+    const exact=async()=>{
+      if(page.isClosed() || page.url()!==official || top!==page.mainFrame() || page.frames().length!==1)return false;
+      // A stale work-list URL alone is not an active identity. Never reuse
+      // or navigate a preexisting business page, authentication or MFA tab.
+      const prior=context.pages().filter(t=>t!==page && allowed(t.url()));
+      if(readers.uidCookies(await context.cookies()).length)return false;
+      for(const other of prior){
+        if(loginPage(other) || await humanAuthentication(other,true))return false;
+      }
+      return !readers.uidCookies(await context.cookies()).length;
+    };
+    if(!await exact())return 'INELIGIBLE';
+    cdp=await context.newCDPSession(page);
+    // Playwright can emulate focus on attached pages. Require actual focus
+    // on the owned login target, never activating a tab on the user's behalf.
+    await cdp.send('Emulation.setFocusEmulationEnabled',{enabled:false});
+    const tree=(await cdp.send('Page.getFrameTree')).frameTree;
+    if(!tree?.frame?.loaderId || tree.frame.url!==official || tree.childFrames?.length)return 'INELIGIBLE';
+    const world=await cdp.send('Page.createIsolatedWorld',{frameId:tree.frame.id,worldName:'chaoxing-local-form-v1'});
+    let frozen=false;
+    cdp.on('Page.frameNavigated',()=>{frozen=true;});
+    cdp.on('Page.navigatedWithinDocument',()=>{frozen=true;});
+    await cdp.send('Page.enable');
+    // The private inputs never appear in page source, URL, selector strings,
+    // generated JavaScript or a locator/debug trace. Values go only as CDP
+    // arguments to a fixed function in the original isolated execution world.
+    function form(account,secret){
+      if (location.href!=='https://passport2.chaoxing.com/login' || window!==top || !isSecureContext ||
+          document.baseURI!==location.href || document.readyState==='loading' || document.forms.length!==1 ||
+          document.querySelector('iframe,frame,object,embed,base,[contenteditable=true]'))return 'MANUAL';
+      const one=selector=>document.querySelectorAll(selector).length===1 && document.querySelector(selector);
+      const visible=node=>{
+        if (!node || !node.isConnected || !node.getClientRects().length || node.matches(':disabled'))return false;
+        for(let e=node;e;e=e.parentElement){
+          const s=getComputedStyle(e);
+          if(s.visibility!=='visible' || s.display==='none' || Number(s.opacity)<0.5 || s.pointerEvents==='none')return false;
+        }
+        const r=node.getBoundingClientRect();
+        return r.width>=7 && r.height>=7 && node.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+      };
+      const who=one('input#phone'),key=one('input#pwd'),go=one('button#loginBtn'),agree=one('#passportAgreement .checkBox');
+      const panel=document.forms[0];
+      if(!who || !key || !go || !agree || ![who,key,go].every(el=>el.form===panel && panel.contains(el)) ||
+         (panel.getAttribute('action')||'')!=='' || panel.action!==location.href || panel.target ||
+         who.type!=='text' || key.type!=='password' || go.type!=='button' || who.readOnly || key.readOnly ||
+         who.name || key.name || who.value || key.value || ![who,key,go].every(visible) ||
+         document.querySelectorAll('input[type="password"]').length!==1 ||
+         !/^\s*hasAgreePolicy\(loginByPhoneAndPwd\)\s*&&\s*loginByPhoneAndPwd\(\)\s*;?\s*$/.test(go.getAttribute('onclick')||''))
+        return 'MANUAL';
+      if([...document.querySelectorAll('input,textarea,select,#captcha,[id*=captcha i],[class*=captcha i],[id*=verify i],[role=dialog]')]
+          .some(el=>el!==who && el!==key && visible(el)))return 'CHALLENGE';
+      if(!visible(agree) || !agree.classList.contains('checkedBox'))return 'CONSENT_REQUIRED';
+      // Do not transport a secret merely because the provider preselected
+      // the policy on an inactive window. Recheck focus also after delivery.
+      if(document.visibilityState!=='visible' || document.hasFocus()!==true)
+        return secret?'MANUAL':'FOCUS_REQUIRED';
+      if(!secret)return 'READY';
+      // Never select the agreement or interact with verification controls.
+      // A single click invokes only the provider's normal login handler.
+      panel.autocomplete='off';who.autocomplete='off';key.autocomplete='off';
+      who.value=account;key.value=secret;
+      try {
+        if(who.value!==account || key.value!==secret || !agree.classList.contains('checkedBox') ||
+           !visible(agree) || !visible(go) || location.href!=='https://passport2.chaoxing.com/login')return 'MANUAL';
+        go.click();
+        return 'OFFICIAL_ACTION';
+      } finally {
+        key.value='';who.value='';
+      }
+    }
+    const read=async pair=>{
+      const reply=await cdp.send('Runtime.callFunctionOn',{executionContextId:world.executionContextId,
+        functionDeclaration:form.toString(),arguments:pair?pair.map(value=>({value})):[],
+        silent:true,returnByValue:true,generatePreview:false,userGesture:false});
+      return !reply.exceptionDetails && reply.result?.value;
+    };
+    const until=Date.now()+Math.min(18000,Math.max(0,waitMs));
+    let state=await read();
+    while(['CONSENT_REQUIRED','FOCUS_REQUIRED'].includes(state) && !frozen && Date.now()<until){
+      await page.waitForTimeout(Math.min(280,until-Date.now()));
+      if(frozen || Date.now()>=until)break;
+      state=await read();
+    }
+    // These states are emitted exclusively before any secret-bearing CDP
+    // call. An exception after dispatch is always an unknown outcome.
+    if(state!=='READY')return ['CHALLENGE','CONSENT_REQUIRED','FOCUS_REQUIRED'].includes(state)?state:'INELIGIBLE';
+    if(frozen || !await exact())return 'INELIGIBLE';
+    const active=(await cdp.send('Page.getFrameTree')).frameTree;
+    if(frozen || active.frame.id!==tree.frame.id || active.frame.loaderId!==tree.frame.loaderId ||
+       active.frame.url!==official || active.childFrames?.length)return 'INELIGIBLE';
+    state=await read();
+    if(frozen)return 'INELIGIBLE';
+    if(state!=='READY')return ['CHALLENGE','CONSENT_REQUIRED','FOCUS_REQUIRED'].includes(state)?state:'INELIGIBLE';
+    // An isolated-world click is dispatch evidence only: the site's
+    // callback can fail synchronously without throwing back across worlds.
+    // Never infer acceptance from it and never release the one-shot hold.
+    return await read(saved)==='OFFICIAL_ACTION'?'OFFICIAL_ACTION':'MANUAL';
+  } catch {return 'MANUAL';}
+  finally {if(cdp)await cdp.detach().catch(()=>{});}
+}
+
 async function verifiedAuthenticationPage(page) {
   if (!await humanAuthentication(page,false)) return false;
   const ready = await page.evaluate(() => location.protocol === 'https:' && document.readyState !== 'loading' &&
@@ -10975,15 +11100,25 @@ async function main() {
   if (request.operation === 'ensure_authentication_page') {
     // A reused browser can contain only blank or unrelated tabs. Prepare the
     // official login page without closing or replacing any existing tab.
+    const assisted=request.browser_mode==='visible' && !request.args.window_retry && Array.isArray(request.local_login);
     for (const page of pages) {
       if (await verifiedAuthenticationPage(page)) {
-        process.stdout.write(JSON.stringify({ok:true,result:{authentication_page_ready:true,login_state:'login_required'}}));
+        process.stdout.write(JSON.stringify({ok:true,result:{authentication_page_ready:true,login_state:'login_required',...(assisted?{local_assistance:'EXISTING_LOGIN_PAGE'}:{})}}));
         process.exit(0);
       }
     }
     if (request.args.window_retry && (await accountDetails(context,pages)).authenticated_page_ready) {
-      process.stdout.write(JSON.stringify({ok:true,result:{authentication_page_ready:false,login_state:'session_present'}}));
+      process.stdout.write(JSON.stringify({ok:true,result:{authentication_page_ready:false,authenticated_page_ready:true,login_state:'session_present'}}));
       process.exit(0);
+    }
+    // An already authenticated profile always wins. An identity cookie
+    // alone cannot turn an expired or ambiguous session into success.
+    if(assisted){
+      const guarded=localIdentityGate(await accountDetails(context,pages),readers.uidCookies(await context.cookies()).length>0);
+      if(guarded){
+        process.stdout.write(JSON.stringify({ok:true,result:guarded}));
+        process.exit(0);
+      }
     }
     const family=await preferredFamily(context,(await selectPage(pages,context)).page,pages);
     const page = request.browser_mode === 'visible' ? await inactivePage(browser,context,request.args) : await context.newPage();
@@ -10991,11 +11126,15 @@ async function main() {
       const response = await page.goto('https://passport2.'+family+'/login',{waitUntil:'domcontentloaded',timeout:20000});
       if (!allowed(page.url()) || (response && response.status() >= 400)) throw new Error('Login navigation unavailable');
       if (await verifiedAuthenticationPage(page)) {
-        process.stdout.write(JSON.stringify({ok:true,result:{authentication_page_ready:true,login_state:'login_required'}}));
+        const assistance=assisted && family==='chaoxing.com'
+          ? await localLoginAssist(context,page,response,request.local_login,true) : assisted?'INELIGIBLE':null;
+        delete request.local_login;
+        process.stdout.write(JSON.stringify({ok:true,result:{authentication_page_ready:true,login_state:'login_required',
+          ...(assistance?{local_assistance:assistance}:{})}}));
         process.exit(0);
       }
       if ((await accountDetails(context,[page])).authenticated_page_ready) {
-        process.stdout.write(JSON.stringify({ok:true,result:{authentication_page_ready:false,login_state:'session_present'}}));
+        process.stdout.write(JSON.stringify({ok:true,result:{authentication_page_ready:false,authenticated_page_ready:true,login_state:'session_present'}}));
         process.exit(0);
       }
     } catch {}
@@ -11110,5 +11249,5 @@ function failure(error) {
   if (transientFrame(error)) return {ok:false,code:'PAGE_NOT_READY',error:'A frame navigated while being read; no automatic write retry'};
   return {ok:false,code:'UNSUPPORTED_PAGE',error:'The browser operation failed on the current page; inspect the template and role browser'};
 }
-module.exports = {watchGradeAssets,passiveBlankHandlers,reviewSandboxPolicy,installRosterSocketGuard,reviewTraffic,correctionRoute,correctionDocument,reviewReceiptFields,providerReceipt,assertNativeReview,rosterRequests,reviewAssetResponse,reviewReplay,allowed,readURL,inspect,browse,setFields,verify,execute,failure,readViewReady,selectPage,navigationPage,accountDetails,inactivePage};
+module.exports = {localIdentityGate,localLoginAssist,watchGradeAssets,passiveBlankHandlers,reviewSandboxPolicy,installRosterSocketGuard,reviewTraffic,correctionRoute,correctionDocument,reviewReceiptFields,providerReceipt,assertNativeReview,rosterRequests,reviewAssetResponse,reviewReplay,allowed,readURL,inspect,browse,setFields,verify,execute,failure,readViewReady,selectPage,navigationPage,accountDetails,inactivePage};
 if (require.main === module) main().catch(error => { process.stdout.write(JSON.stringify(failure(error)));process.exit(1); });

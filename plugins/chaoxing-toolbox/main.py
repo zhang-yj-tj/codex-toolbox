@@ -8,7 +8,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VERSION = "0.4.191"
+VERSION = "0.4.192"
 VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 
 
@@ -47,6 +47,8 @@ def call(home, role, operation, arguments):
     health = request("/health")
     if health.get("instance") != runtime.get("instance") or health.get("service") != "chaoxing-browser":
         raise ValueError("Companion identity mismatch")
+    if operation=="open_login_window" and health.get("local_login_window") is not True:
+        raise ValueError("The local login window requires the current Windows companion and an interactive desktop")
     if health.get("account_scope") != "shared":
         raise ValueError("Update chaoxing-browser to 0.2.0+ and restart it; this MCP requires a shared account session")
     if health.get("background_browser") is not True:
@@ -138,6 +140,7 @@ def tools(role):
     result = [
         tool("health","Check companion health; does not start or install services.",readonly=True),
         tool("login","Explicit interactive login: reuse a valid shared session in the background, or open the required authentication window. The system browser may activate on launch. Log in once for both roles; never request passwords or cookies in chat."),
+        tool("open_login_window","Open the local Windows Chaoxing account editor. Teacher and student share one account. Enter credentials only there, never in tools or chat. Saving and forgetting require a local choice. Existing valid sessions take precedence. Verification and agreement require the user on the official site."),
         tool("account_status","Read shared login state and account generation used by all Chaoxing components.",readonly=True),
         tool("set_browser_mode","Switch the SAME account between background headless and visible login modes. Does not logout. Reuse request_id on retry; after login normally choose background.",
              {"mode":{"type":"string","enum":["background","visible"]},"request_id":STRING,
