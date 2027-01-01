@@ -6234,6 +6234,18 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
   const preview={review_read_only:true,display_name:name,scope_confirmed:true,questions,snapshot_id:snapshot,
     binding_source:exam.proof,write_enabled:false,question_layouts:patterns,
     source:'NATIVE_REVIEW_RESPONSE',materials_incomplete:!!(missing || resources.length || exam.blocked || !questions.length)};
+  // Compare two independently authenticated, inert provider documents. Never
+  // infer an identity from a name, an image, a page number or the tail count.
+  // This binds original markup and ordered answers, not bytes behind a URL.
+  if (!captured.graded && ['review_roster_readonly','review_native_grade'].includes(args.view) &&
+      args.read_only_row && answer && name && exam.course && exam.clazz && exam.answer_key_match &&
+      exam.paired_all && (exam.name || (person && exam.states.user==='MATCH')) &&
+      questions.every((q,i)=>q.number===i+1)) {
+    preview.review_binding=hash(['native-review-v1',identity,answer,snapshot,args.page_id,args.assignment_list_id,
+      args.course_name,args.assignment_title,args.roster_page||1,args.read_only_row,
+      questions.map(q=>[q.number,q.question_type,q.max_score,q.prompt,q.response,q.answer_source]),
+      resources.map(r=>[r.number,r.part,r.kind,r.object_id||null,r.source||null])]);
+  }
   if(captured.graded){
     if((args.view!=='review_roster_readonly' && !args.correction_of) || !args.read_only_row)return {check};
     const original=exam.graded_controls?.score;
@@ -6251,7 +6263,7 @@ async function boundAnswerPreview(cdp,world,context,scope,identity,args,captured
   if (['review_native_answer','review_native_grade'].includes(args.view)){
     const fingerprint=hash([identity,args.assignment_id,args.class_name,answer,name,questions,resources.map(
       r=>[r.kind,r.number,r.part,r.object_id||new URL(r.source).pathname])]);
-    return {check,preview,native:{target,fingerprint,scope,exam,declaration:result.value.declaration,gradeCallbacks:result.value.gradeCallbacks,submissionPath:result.value.submissionPath,official:result.value.official}};
+    return {check,preview,native:{target,fingerprint,scope,exam,reviewBinding:preview.review_binding,declaration:result.value.declaration,gradeCallbacks:result.value.gradeCallbacks,submissionPath:result.value.submissionPath,official:result.value.official}};
   }
   if (resources.length) {
     const saved=await readers.answerSnapshot(context,target,identity,snapshot,resources);
@@ -6836,7 +6848,8 @@ async function openNativeAnswer(context,bound,identity,args,guard) {
       kept=true;
       return {page_id,inspect_required:true,prepared:false,submitted:false,control_count:doc.controls.length,
         grade_capability:{...visibleHandlers,scripts:fixed.declared_scripts,inline_handler:fixed.inline_handler,source_rechecked:true,callback_provenance:provenance},
-        official_action_count:submit.length,source_binding:{...proof,page_id,document:stamp,material_digest:evidenceReady.fingerprint}};
+        official_action_count:submit.length,source_binding:{...proof,page_id,document:stamp,material_digest:evidenceReady.fingerprint,
+          ...(evidenceReady.reviewBinding?{review_binding:evidenceReady.reviewBinding}:{})}};
     }
     await tab.evaluate(()=>{window.name='teacher-static-native-read';});
     kept=true;

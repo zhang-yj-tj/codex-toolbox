@@ -308,6 +308,7 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
       'function initialRoster(){var xhr=new XMLHttpRequest();xhr.open("GET","'+actual+'");xhr.send()}initialRoster();'}));
     let injectDuplicate=false;
     await context.unroute(nativeDestination);
+    let mutation='';
     const activeCalls=[], sideEffects=[];
     await context.route('**/fixture/review-write',r=>{sideEffects.push('write');return r.abort();});
     await context.route('**/danger',r=>{sideEffects.push('unexpected');return r.abort();});
@@ -316,7 +317,7 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
     await context.route(nativeDestination,r=>{
       activeCalls.push(r.request().method());
       return r.fulfill({headers:{'Content-Security-Policy':"object-src 'none'","Content-Type":"text/html; charset=utf-8"},body:
-        '<script src="'+officialJS+'"></script><input type="hidden" name="courseid" value="121"><input type="hidden" name="clazzid" value="76543219">'+
+        mutation+'<script src="'+officialJS+'"></script><input type="hidden" name="courseid" value="121"><input type="hidden" name="clazzid" value="76543219">'+
         '<form id="form1" action="/fixture/review-write"><input type="hidden" id="fullScore" value="20">'+
         '<input type="hidden" id="passingStandard" value="12"><input id="tmpscore" type="text" value="12">'+
         '<div class="mark_item"><div class="mark_name">程序题</div><div class="mark_answer"><div class="student-answer">safe answer'+
@@ -331,6 +332,18 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
     });
     customRows=pairItem('测试甲',4111151,nativeDestination);
     const openingArgs={...filteredArgs,view:'review_native_answer',read_only_row:dual.roster.selected_row};
+    const boundRead=async()=>navigate({...openingArgs,view:'review_roster_readonly'});
+    assert.equal((await boundRead()).answer_preview.review_binding,undefined);
+    const identityBadge='<span>测试甲</span>';
+    mutation=identityBadge;
+    const fresh=(await boundRead()).answer_preview;
+    assert.match(fresh.review_binding,/^[a-f0-9]{64}$/);
+    assert.notEqual(fresh.review_binding,fresh.snapshot_id);
+    mutation=identityBadge+'<span hidden>shift</span>';
+    const changed=(await boundRead()).answer_preview;
+    assert.notEqual(changed.review_binding,fresh.review_binding);
+    mutation='';
+    activeCalls.length=0;
     const nativePage=await navigate(openingArgs);
     assert.equal(nativePage.prepared,false);
     assert.equal(nativePage.submitted,false);
@@ -344,6 +357,7 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
     assert.doesNotMatch(await gradePage.locator('body').innerText(),/测试甲|循环作业|研究课程/);
     assert.deepEqual(activeCalls,['GET']);
     await gradePage.close();
+    mutation=identityBadge;
     const submission=await navigate({...openingArgs,view:'review_native_grade'});
     assert.equal(submission.official_action_count,1,JSON.stringify(submission.control_probe));
     const officialTab=await readers.selectById(context.pages(),submission.page_id);
@@ -352,6 +366,7 @@ const bridge=require('../../services/chaoxing-browser/bridge.cjs');
     assert.equal(await officialTab.evaluate(()=>typeof window.markAction),'function');
     // Engine.encode serializes snapshots with sort_keys=True before prepare.
     const originalReceipt=submission.source_binding;
+    assert.equal(originalReceipt.review_binding,fresh.review_binding);
     const sortedReceipt=JSON.parse(JSON.stringify(originalReceipt,(_,x)=>x && x.constructor===Object ?
       Object.fromEntries(Object.entries(x).sort(([a],[b])=>a.localeCompare(b))) : x));
     assert.notDeepEqual(Object.keys(originalReceipt.source_context),Object.keys(sortedReceipt.source_context));
