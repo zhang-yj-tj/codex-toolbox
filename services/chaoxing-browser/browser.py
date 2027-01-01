@@ -362,7 +362,7 @@ def redirect_summary(shape):
 # receive the extra connection budget, never a write's preflight or readback.
 _read_operation = ContextVar("chaoxing_direct_read",default=None)
 
-PLAYER_OPERATIONS = frozenset({"play_video", "pause_video", "video_status"})
+PLAYER_OPERATIONS = frozenset({"play_video", "pause_video", "video_status", "video_alternate_line"})
 
 
 def player_arguments(role, args):
@@ -1157,7 +1157,7 @@ class Browser:
                 input=json.dumps(request), env=env, capture_output=True, encoding="utf-8", timeout=125 if slow_read else 80,
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
         except subprocess.TimeoutExpired as exc:
-            if request.get("operation") in {"play_video", "pause_video"}:
+            if request.get("operation") in {"play_video", "pause_video", "video_alternate_line"}:
                 raise ValueError("VIDEO_OUTCOME_UNKNOWN: use video_status on the original binding; no action was retried") from None
             if (slow_read and request.get("role")=="teacher" and request.get("operation")=="browse"
                     and request.get("args",{}).get("view")=="review_roster_readonly"):

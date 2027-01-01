@@ -691,3 +691,5 @@ chaoxing-teacher 与 chaoxing-student 均为本项目新增工作流，agents/op
 - 0.4.193 candidate: Keep the request ID in the service receipt and pass only the two bound page/resource IDs to the browser bridge. Classify explicit bridge failures separately from unknown outcomes. Existing root AGENTS.md and distribution template already cover retry and readback requirements; no rule change is needed. Real-site download and video acceptance remain pending.
 
 - 0.4.194 candidate: Add bound native student chapter playback, pause and state inspection. Respect provider limits and unknown outcomes; do not expose arbitrary scripts, seek or media extraction. Root AGENTS.md and distribution template reviewed; existing account and task-scoped course rules apply without rule changes. Synthetic tests do not establish actual provider playback or audio access.
+
+- 0.4.195 candidate: Allow only the bound player’s visible provider error-dialog alternative. Do not expose arbitrary controls or bypass access restrictions. Existing AGENTS and distribution rules apply without changes; original-site recovery remains unverified.

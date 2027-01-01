@@ -72,6 +72,7 @@ async function fixture(policy, run){
   const child=args(players[1]);
   const sibling=args(players[2]);
   assert.notEqual(child.resource_id,sibling.resource_id);
+  assert.equal((await success('video_alternate_line',target)).outcome,'unavailable');
   assert.equal((await success('video_status',target)).paused,true);
   await refused('VIDEO_ARGUMENTS','play_video',{...target,url:chapter});
   await refused('VIDEO_ARGUMENTS','play_video',{resource_id:target.resource_id});
@@ -124,6 +125,19 @@ async function fixture(policy, run){
   assert.equal((await success('video_status',target)).paused,true);
   assert.equal((await evaluate('playCalls')).result.value,1);
   await cdp.detach();
+ });
+ await fixture('no-user-gesture-required',async({page,inspect,success,args})=>{
+  await page.evaluate(()=>{
+   const video=document.querySelector('video');
+   const wrap=document.createElement('div');wrap.className='video-js';video.replaceWith(wrap);wrap.append(video);
+   wrap.insertAdjacentHTML('beforeend','<label>公网1<input class="ans-vjserrdisplay-opt" type="radio" name="line" checked></label><label>公网2<input class="ans-vjserrdisplay-opt" type="radio" name="line"></label>');
+   video.src='data:video/mp4;base64,AAAA';
+  });
+  await page.waitForFunction(()=>document.querySelector('video').error!==null);
+  const target=args((await inspect())[0]);
+  const outcome=await success('video_alternate_line',target);
+  assert.equal(outcome.outcome,'requested');assert.equal(outcome.reinspect_required,true);
+  assert.equal(await page.locator('input.ans-vjserrdisplay-opt').nth(1).isChecked(),true);
  });
  await fixture('user-gesture-required',async({context,page,inspect,success,args})=>{
   const player=args((await inspect())[0]);

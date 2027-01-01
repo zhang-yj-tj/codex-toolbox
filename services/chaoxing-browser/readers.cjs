@@ -280,7 +280,7 @@ async function resources(page,role,expectedIdentity){
 }
 function publicResources(rows){return rows.map(r=>({resource_id:r.resource_id,page_id:r.page_id,frame_index:r.frame_index,kind:r.kind,label:r.label,...(r.snapshot?{number:r.number,part:r.part}:r.kind==='video_diagnostic'||r.kind==='video'?{source_shape:r.shape,media_keys_present:r.encrypted,ready_state:r.ready,download_available:r.kind==='video'}:r.kind==='image'?{loaded:r.loaded,width:r.width,height:r.height}:r.download_available?{download_available:true}:{})}));}
 
-const playerCommands=Object.freeze({play_video:'play',pause_video:'pause',video_status:'status'});
+const playerCommands=Object.freeze({play_video:'play',pause_video:'pause',video_status:'status',video_alternate_line:'line2'});
 const chapterPage=url=>studentResourceOrigin(url)&&/^\/mycourse\/studentstudy\/?$/.test(new URL(url).pathname);
 const chapterFrame=url=>studentResourceOrigin(url)&&/^\/(?:mooc-ans\/)?knowledge\/cards\/?$|^\/ananas\/(?:common-)?modules\/video\/(?:index|index-pc)\.html?$/.test(new URL(url).pathname);
 const playerChanged=()=>new ReadError('VIDEO_BINDING_CHANGED','The original student chapter player is no longer bound; inspect the current page');
@@ -347,6 +347,16 @@ async function playerDocument({url,scope,mode,stamp,token,deadline}){
  if(state.documentId!==stamp||Date.now()>deadline)return null;
  const video=videos.find(el=>state.nodes.get(el)?.token===token&&state.nodes.get(el).source===el.srcObject);
  if(!video)return null;
+ if(mode==='line2'){
+  // Only the provider's explicit error-dialog alternative is supported. Do
+  // not accept caller selectors, network addresses or arbitrary controls.
+  const player=video.closest('.video-js');
+  const radios=player?[...player.querySelectorAll('input.ans-vjserrdisplay-opt[type="radio"]')].filter(visible):[];
+  const labelled=radios.filter(el=>[...(el.labels||[])].some(label=>label.textContent.trim()==='公网2'));
+  if(!video.error||radios.length!==2||labelled.length!==1||labelled[0].checked)return {outcome:'unavailable'};
+  labelled[0].click();
+  return {outcome:'requested',reinspect_required:true};
+ }
  let outcome='observed';
  if(mode==='play'){
   let timer;

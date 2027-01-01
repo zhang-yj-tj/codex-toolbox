@@ -33,7 +33,7 @@ IDS = {"page_id":"synthetic-page", "resource_id":"a" * 64}
 class PlayerTests(unittest.TestCase):
     def test_fixed_student_tools_refuse_other_inputs(self):
         names = set(client.PLAYER_TOOLS)
-        self.assertEqual(names, {"play_video", "pause_video", "video_status"})
+        self.assertEqual(names, {"play_video", "pause_video", "video_status", "video_alternate_line"})
         tools = {item["name"]:item for item in client.tools("student")}
         self.assertTrue(tools["video_status"]["annotations"]["readOnlyHint"])
         self.assertFalse(tools["play_video"]["annotations"]["readOnlyHint"])

@@ -8,7 +8,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VERSION = "0.4.194"
+VERSION = "0.4.195"
 VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 
 
@@ -24,6 +24,7 @@ PLAYER_TOOLS = {
     "play_video": "Request native playback on a bound student chapter video and read back its state. After a timeout, use video_status.",
     "pause_video": "Pause a bound student chapter video through its native media element and read back its state.",
     "video_status": "Read a bound student chapter video's current native playback state.",
+    "video_alternate_line": "Select the provider's visible 公网2 alternative only in the bound player's error dialog; then inspect again. No automatic retry.",
 }
 PLAYER_IDS = {
     "page_id": {"type":"string", "pattern":"^[a-zA-Z0-9_-]{8,128}$"},
@@ -82,6 +83,8 @@ def call(home, role, operation, arguments):
         return health
     if operation in PLAYER_TOOLS and (role != "student" or health.get("student_chapter_player_binding") is not True):
         raise ValueError("Student chapter playback requires a companion with student_chapter_player_binding")
+    if operation == "video_alternate_line" and health.get("student_chapter_alternate_line") is not True:
+        raise ValueError("The native alternate line requires an updated companion")
     if role == "student" and operation in {"browse","inspect"} and health.get("student_list_navigation") is not True:
         raise ValueError("Update chaoxing-browser to 0.4.7+ and restart it for student portal, assignment and chapter navigation")
     if operation in {"download_resource", "download_status"} and (role != "student" or health.get("student_resource_download") is not True or health.get("student_resource_request_binding") is not True):
