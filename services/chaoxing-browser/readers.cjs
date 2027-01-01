@@ -376,8 +376,16 @@ async function playerDocument({url,scope,mode,stamp,token,deadline}){
  if(location.href!==url||current.documentId!==stamp||!frameVisible()||!visible(video)||
     current.nodes.get(video)?.token!==token||current.nodes.get(video).source!==video.srcObject)return null;
  const {paused,ended,seeking,currentTime,duration,readyState,error}=video;
+ const message=String(error?.message||'').toLowerCase();
+ const category=!error?null:/403|forbidden/.test(message)?'http_forbidden':
+   /404|not found/.test(message)?'http_not_found':/certificate|ssl|tls/.test(message)?'tls':
+   /mixed.content/.test(message)?'mixed_content':/network|connection|dns|http/.test(message)?'network':
+   /decode|decoder/.test(message)?'decode':/demux|format|unsupported|source/.test(message)?'format_or_source':'other';
+ const source=video.currentSrc||video.src||'';
+ const protocol=/^https:/i.test(source)?'https':/^http:/i.test(source)?'http':/^blob:/i.test(source)?'blob':source?'other':'none';
  return {outcome,paused,ended,seeking,current_time:Number.isFinite(currentTime)?currentTime:null,
-   duration:Number.isFinite(duration)?duration:null,ready_state:readyState,media_error:error?.code??null};
+   duration:Number.isFinite(duration)?duration:null,ready_state:readyState,media_error:error?.code??null,
+   media_error_category:category,source_protocol:protocol,network_state:video.networkState};
 }
 
 async function playerWorld(page,frame,use){

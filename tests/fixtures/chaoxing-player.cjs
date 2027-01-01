@@ -135,6 +135,10 @@ async function fixture(policy, run){
   });
   await page.waitForFunction(()=>document.querySelector('video').error!==null);
   const target=args((await inspect())[0]);
+  const failed=await success('video_status',target);
+  assert.equal(failed.media_error,4);assert.equal(failed.source_protocol,'other');
+  assert.ok(['network','decode','format_or_source','other'].includes(failed.media_error_category));
+  assert.doesNotMatch(JSON.stringify(failed),/data:video|base64/);
   const outcome=await success('video_alternate_line',target);
   assert.equal(outcome.outcome,'requested');assert.equal(outcome.reinspect_required,true);
   assert.equal(await page.locator('input[name="ans-vjserrdisplay-opt"]').nth(1).isChecked(),true);

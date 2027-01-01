@@ -697,3 +697,5 @@ chaoxing-teacher 与 chaoxing-student 均为本项目新增工作流，agents/op
 - 0.4.196 candidate: Allow only the bound player’s visible provider error-dialog alternative. Do not expose arbitrary controls or bypass access restrictions. Existing AGENTS and distribution rules apply without changes; original-site recovery remains unverified.
 
 - 0.4.197 candidate: Match the actual provider error dialog radio name when selecting its visible alternative. Current AGENTS and distribution template still apply. Real-site recovery remains unverified.
+
+- 0.4.198 candidate: Expose only bounded, sanitized media error category, protocol and network state in player status, without media URL or raw errors. Existing AGENTS and distribution template remain applicable. Real-site diagnosis and recovery are pending.
