@@ -7,6 +7,19 @@ def load(name,path):
 client=load('cx_resource_client',ROOT/'plugins/chaoxing-toolbox/main.py');browser_module=load('cx_resource_browser',SERVICE/'browser.py')
 core=load('cx_resource_core',SERVICE/'core.py')
 class ResourceTests(unittest.TestCase):
+ def test_download_client_requires_fixed_request_binding_capability(self):
+  with tempfile.TemporaryDirectory() as directory:
+   home=Path(directory);runtime=home/'run/chaoxing-browser/runtime.json';runtime.parent.mkdir(parents=True)
+   runtime.write_text(json.dumps({'service':'chaoxing-browser','port':1234,'instance':'fixture','token':'synthetic'}))
+   health={'service':'chaoxing-browser','instance':'fixture','account_scope':'shared','background_browser':True,
+           'automatic_background':True,'page_resources':True,'source_images':True,'native_teacher_review':True,
+           'quiet_browser':True,'empty_page_recovery':True,'official_site_families':['chaoxing.com','xuexitong.com'],
+           'student_resource_download':True}
+   with patch.object(client.urllib.request,'build_opener') as build:
+    build.return_value.open.return_value=io.BytesIO(json.dumps(health).encode())
+    with self.assertRaisesRegex(ValueError,'student_resource_request_binding'):
+     client.dispatch(home,'student','download_resource',{'page_id':'fixture-page','resource_id':'a'*64,'request_id':'request-fixture'})
+    build.return_value.open.assert_called_once()
  def test_real_chromium_preview_page_media_and_readonly_resources(self):
   with tempfile.TemporaryDirectory() as directory:
    browser=browser_module.Browser(directory)

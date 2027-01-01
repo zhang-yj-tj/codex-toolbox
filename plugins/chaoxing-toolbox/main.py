@@ -8,7 +8,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VERSION = "0.4.191"
+VERSION = "0.4.192"
 VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 
 
@@ -69,8 +69,8 @@ def call(home, role, operation, arguments):
         return health
     if role == "student" and operation in {"browse","inspect"} and health.get("student_list_navigation") is not True:
         raise ValueError("Update chaoxing-browser to 0.4.7+ and restart it for student portal, assignment and chapter navigation")
-    if operation in {"download_resource", "download_status"} and (role != "student" or health.get("student_resource_download") is not True):
-        raise ValueError("Student local download requires chaoxing-browser 0.4.189+ with student_resource_download")
+    if operation in {"download_resource", "download_status"} and (role != "student" or health.get("student_resource_download") is not True or health.get("student_resource_request_binding") is not True):
+        raise ValueError("Student local download requires chaoxing-browser 0.4.190+ with student_resource_request_binding")
     if role == "teacher" and operation == "browse" and arguments.get("view") == "taught_courses" and health.get("teacher_course_navigation") is not True:
         raise ValueError("Update chaoxing-browser to 0.4.8+ and restart it for the native teaching tab")
     if role == "teacher" and operation == "browse" and ("assignment_list_id" in arguments or arguments.get("view")=="assignment_page") and health.get("teacher_assignment_navigation") is not True:

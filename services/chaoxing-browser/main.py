@@ -102,7 +102,7 @@ def main(argv=None):
             self.send_json(200, {"service":SERVICE,"version":VERSION,"instance":instance,"ok":True,
                                  "account_scope":"shared","background_browser":True,"automatic_background":True,"page_resources":True,"source_images":True,"native_teacher_review":True,"quiet_browser":True,"empty_page_recovery":True,
                                  "official_site_families":["chaoxing.com","xuexitong.com"],
-                                 "student_list_navigation":True,"student_resource_download":True,"student_resource_download_max_bytes":DOWNLOAD_LIMIT,
+                                 "student_list_navigation":True,"student_resource_download":True,"student_resource_request_binding":True,"student_resource_download_max_bytes":DOWNLOAD_LIMIT,
                                  "teacher_course_navigation":True,"teacher_assignment_navigation":True,
                                  "assignment_menu_read":True,"assignment_menu_replay":True,"assignment_menu_evidence":True,"bound_course_shell":True,"bound_course_diagnostic":True,"independent_course_page":True,"native_teacher_course_page":True,"independent_teacher_portal":True,
                                  "answer_snapshot_retirement":True,"answer_snapshot_audit":True,"native_review_readonly":True,"native_review_dynamic_readonly":True,"native_review_class_readonly":True,"native_review_class_option_readonly":True,"native_review_roster_only":True,"native_review_roster_readonly":True,"native_review_grade":True,"native_assignment_class_filter":True})

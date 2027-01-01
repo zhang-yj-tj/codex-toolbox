@@ -382,6 +382,12 @@ class BrowserEndpoint(str):
         return value
 
 
+class DownloadBridgeError(ValueError):
+    def __init__(self, code, message):
+        super().__init__(code + ": " + message)
+        self.code = code
+
+
 class Browser:
     def __init__(self, data_dir):
         self.data = Path(data_dir)
@@ -960,11 +966,7 @@ class Browser:
         if operation == "download_status":
             _stage.download_status_arguments(role, args)
         generation = self.accounts.ready()
-        self.maintain_background()
-        endpoint = self.endpoint(role)
-        mode = self._mode_state()["generations"].get(generation,{})
-        request = {"role":role,"operation":operation,"args":args,"endpoint":endpoint,
-                   "browser_mode":getattr(endpoint,"mode",mode.get("mode"))}
+        request = {"role":role,"operation":operation,"args":args}
         if operation == "download_resource":
             return self._download_resource(request, generation)
         if operation == "download_status":
@@ -974,6 +976,7 @@ class Browser:
             if receipt is None:
                 return {"state":"not_found", "request_id":args["request_id"]}
             return self._view_download_receipt(request, directory, ident, receipt, args["request_id"])
+        request = self._browser_request(request, generation)
         result = self._bridge(request)
         if isinstance(result,dict):
             result["account_generation"] = generation
@@ -985,13 +988,22 @@ class Browser:
                     result["session_checkpoint_saved"] = False
         return result
 
+    def _browser_request(self, request, generation):
+        self.maintain_background()
+        endpoint = self.endpoint(request["role"])
+        mode = self._mode_state()["generations"].get(generation,{})
+        return {**request, "endpoint":endpoint, "browser_mode":getattr(endpoint,"mode",mode.get("mode"))}
+
     def _view_download_receipt(self, request, directory, ident, receipt, request_id):
+        if receipt.get("state") == "failed":
+            return {"state":"failed", "request_id":request_id, "code":receipt["code"]}
         if receipt.get("state") not in ("completed", "prepared"):
             return {"state":"unknown", "request_id":request_id}
         page_id, session = receipt.get("page_id"), receipt.get("account_session")
         if not isinstance(page_id,str) or not isinstance(session,str) or not re.fullmatch(r"[a-f0-9]{64}", session):
             raise ValueError("RESOURCE_OUTPUT_ERROR: invalid receipt binding")
-        current = self._bridge({**request, "operation":"inspect", "args":{"page_id":page_id}})
+        current = self._bridge({**self._browser_request(request, self.accounts.ready()),
+                                "operation":"inspect", "args":{"page_id":page_id}})
         if current.get("page_id") != page_id or current.get("session") != session:
             raise ValueError("RESOURCE_NOT_FOUND: the original page or account changed")
         recovered = _stage.recover_delivery(directory, ident, receipt)
@@ -1014,11 +1026,19 @@ class Browser:
                     raise ValueError("RESOURCE_REQUEST_CONFLICT: request_id is already bound to another resource")
                 if old.get("state") in ("completed", "prepared"):
                     return self._view_download_receipt(request, directory, ident, old, args["request_id"])
+                if old.get("state") == "failed":
+                    raise ValueError("RESOURCE_REQUEST_FAILED: inspect download_status; the original request will not be replayed")
                 raise ValueError("RESOURCE_REQUEST_UNKNOWN: inspect download_status; the original request will not be replayed")
+            bridge_request = self._browser_request(request, generation)
+            bridge_args = {"page_id":args["page_id"], "resource_id":args["resource_id"]}
             _stage.write_receipt(directory, ident, {"state":"running", "binding":binding_digest}, create=True)
             with _stage.ResourceStage(directory, _stage.DOWNLOAD_LIMIT, time.monotonic() + 130, external=True, ident=ident) as stage:
                 binding = {"directory":str(directory), "operation_id":stage.operation_id}
-                receipt = self._bridge({**request, "download_stage":binding})
+                try:
+                    receipt = self._bridge({**bridge_request, "args":bridge_args, "download_stage":binding})
+                except DownloadBridgeError as exc:
+                    _stage.write_receipt(directory, ident, {"state":"failed", "binding":binding_digest, "code":exc.code})
+                    raise
                 if (not isinstance(receipt, dict) or receipt.get("page_id") != args["page_id"]
                         or receipt.get("resource_id") != args["resource_id"]
                         or receipt.get("kind") not in ("attachment", "video")
@@ -1106,6 +1126,7 @@ class Browser:
                 "RESOURCE_METADATA_INVALID":"Native attachment metadata did not match the observed object",
                 "RESOURCE_HTTP_ERROR":"Observed resource could not be read; redirects, TLS, status or network require inspection",
                 "RESOURCE_ENCODING_UNSUPPORTED":"Text resource is not UTF-8; no text encoding was guessed",
+                "RESOURCE_DOWNLOAD_ARGUMENTS":"Student page and resource IDs from the same inspection are required",
                 "VIDEO_DIAGNOSTIC_ONLY":"Video metadata is diagnostic only; no media URL or DRM access was authorized",
                 "VIDEO_CONTAINER_UNSUPPORTED":"The service could not verify a supported clear, non-fragmented MP4 container",
                 "VIDEO_DRM_UNSUPPORTED":"The player or container indicates encrypted or protected video",
@@ -1138,12 +1159,17 @@ class Browser:
                     and result.get("code")=="ROSTER_SETUP_TIMEOUT"
                     and result.get("setup_phase") in _ROSTER_SETUP_PHASES):
                 raise ValueError("ROSTER_SETUP_TIMEOUT: stage="+result["setup_phase"]+"; no roster navigation was dispatched")
-            code = result.get("code") if result.get("code") in messages else "UNSUPPORTED_PAGE"
+            reported_code = result.get("code")
+            code = reported_code if isinstance(reported_code, str) and reported_code in messages else "UNSUPPORTED_PAGE"
+            message = messages[code]
             if code == "BROWSER_CONNECTION_FAILED" and isinstance(result.get("connection"),dict):
                 connection = result["connection"]
                 kind, elapsed = connection.get("kind"), connection.get("elapsed")
                 if kind in ("timeout","other") and elapsed in ("under_1s","1_to_15s","15_to_60s","60s_plus"):
-                    raise ValueError(f"{code}: stage=connect kind={kind} elapsed={elapsed}")
+                    message = f"stage=connect kind={kind} elapsed={elapsed}"
+            if request.get("operation") == "download_resource" and result.get("ok") is False and code != "UNSUPPORTED_PAGE":
+                # Only explicit, classified bridge failures can finalize the receipt.
+                raise DownloadBridgeError(code, message)
             if request.get("role") == "teacher" and request.get("operation") == "browse":
                 view = request.get("args",{}).get("view")
                 if (view == "assignment_class_filter" and code == "ASSIGNMENT_SELECTION_REQUIRED"
@@ -1239,5 +1265,5 @@ class Browser:
                 detail = redirect_summary(result.get("redirect_shape"))
                 if detail:
                     raise ValueError(code + ": " + detail)
-            raise ValueError(code + ": " + messages[code])
+            raise ValueError(code + ": " + message)
         return result["result"]
