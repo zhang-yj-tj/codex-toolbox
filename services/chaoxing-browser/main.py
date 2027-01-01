@@ -10,7 +10,7 @@ import secrets
 import tempfile
 import threading
 
-from browser import Browser, bridge_budget
+from browser import Browser, bridge_budget, _credentials
 from core import Engine, VERSION
 _stage_spec = importlib.util.spec_from_file_location("chaoxing_service_resource_stage", Path(__file__).with_name("resource_stage.py"))
 _stage = importlib.util.module_from_spec(_stage_spec)
@@ -100,7 +100,7 @@ def main(argv=None):
             if self.path != "/health":
                 return self.send_json(404, {"error":"not_found"})
             self.send_json(200, {"service":SERVICE,"version":VERSION,"instance":instance,"ok":True,
-                                 "account_scope":"shared","background_browser":True,"automatic_background":True,"page_resources":True,"source_images":True,"native_teacher_review":True,"quiet_browser":True,"empty_page_recovery":True,
+                                 "local_login_window":os.name=="nt","account_scope":"shared","background_browser":True,"automatic_background":True,"page_resources":True,"source_images":True,"native_teacher_review":True,"quiet_browser":True,"empty_page_recovery":True,
                                  "official_site_families":["chaoxing.com","xuexitong.com"],
                                  "student_list_navigation":True,"student_resource_download":True,"student_resource_request_binding":True,"student_resource_download_max_bytes":DOWNLOAD_LIMIT,
                                  "teacher_course_navigation":True,"teacher_assignment_navigation":True,
@@ -134,8 +134,10 @@ def main(argv=None):
                     download_status_arguments(role, arguments)
                 # Serialize both roles and account switching against every write.
                 with engine.lock, bridge_budget(operation):
-                    if operation == "login":
-                        result = engine.browser.login(role)
+                    if operation in ("login","open_login_window"):
+                        if set(body)!={"role","operation","arguments"} or arguments:
+                            raise ValueError("LOCAL_LOGIN_ARGUMENTS_REFUSED")
+                        result = engine.browser.login(role) if operation=="login" else _credentials.launch(engine,role)
                     elif operation == "retire_answer_snapshots":
                         if set(body) != {"role","operation","arguments"}:
                             raise ValueError("SNAPSHOT_AUDIT_SCOPE_INVALID")
